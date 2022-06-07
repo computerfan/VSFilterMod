@@ -1549,6 +1549,46 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
             buff.MakeLower();
             ret.m_fScaledBAS = buff.Find(L"yes") >= 0;
         }
+        else if (entry == L"ycbcr matrix")
+        {
+            buff = GetStr(buff);
+            buff.MakeLower();
+            if (buff.Left(4) == L"none")
+            {
+                ret.m_eYCbCrMatrix = CSimpleTextSubtitle::YCbCrMatrix_AUTO;
+                ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_AUTO;
+            }
+            else if (buff.Left(6) == L"tv.601")
+            {
+                ret.m_eYCbCrMatrix = CSimpleTextSubtitle::YCbCrMatrix_BT601;
+                ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_TV;
+            }
+            else if (buff.Left(6) == L"tv.709")
+            {
+                ret.m_eYCbCrMatrix = CSimpleTextSubtitle::YCbCrMatrix_BT709;
+                ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_TV;
+            }
+            else if (buff.Left(7) == L"tv.2020")
+            {
+                ret.m_eYCbCrMatrix = CSimpleTextSubtitle::YCbCrMatrix_BT2020;
+                ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_TV;
+            }
+            else if (buff.Left(6) == L"pc.601")
+            {
+                ret.m_eYCbCrMatrix = CSimpleTextSubtitle::YCbCrMatrix_BT601;
+                ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_PC;
+            }
+            else if (buff.Left(6) == L"pc.709")
+            {
+                ret.m_eYCbCrMatrix = CSimpleTextSubtitle::YCbCrMatrix_BT709;
+                ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_PC;
+            }
+            else if (buff.Left(7) == L"pc.2020")
+            {
+                ret.m_eYCbCrMatrix = CSimpleTextSubtitle::YCbCrMatrix_BT2020;
+                ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_PC;
+            }
+        }
         else if(entry == L"[v4 styles]")
         {
             fRet = true;
@@ -1715,6 +1755,7 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
         }
         else if (entry == L"update details")
         {
+            if (buff.IsEmpty()) continue;
             std::vector<TCHAR> tmp(MAX_PATH);
             size_t buflen = GetModuleFileName(0, tmp.data(), MAX_PATH);
             CString tmpstr = tmp.data();
@@ -2013,6 +2054,8 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_lcid = 0;
     m_ePARCompensationType = EPCTDisabled;
     m_dPARCompensation = 1.0;
+    m_eYCbCrMatrix = YCbCrMatrix_AUTO;
+    m_eYCbCrRange = YCbCrRange_AUTO;
 
 #ifdef _VSMOD // indexing
 #ifdef INDEXING
@@ -2153,7 +2196,10 @@ void CSimpleTextSubtitle::Empty()
 #endif
 #endif
 }
-
+static bool SegmentCompStart(const STSSegment& segment, REFERENCE_TIME start)
+{
+    return (segment.start < start);
+}
 void CSimpleTextSubtitle::Add(CStringW str, bool fUnicode, int start, int end, CString style, CString actor, CString effect, CRect marginRect, int layer, int readorder)
 {
     if(str.Trim().IsEmpty() || start > end) return;
@@ -2175,7 +2221,102 @@ void CSimpleTextSubtitle::Add(CStringW str, bool fUnicode, int start, int end, C
     sub.end = end;
     sub.readorder = readorder < 0 ? GetCount() : readorder;
 
-    int n = __super::Add(sub);
+    int n = (int)__super::GetCount();
+    
+    // Entries with a null duration don't belong to any segments since
+    // they are not to be rendered. We choose not to skip them completely
+    // so that they are not lost when saving a subtitle file from MPC-HC
+    // and so that one can change the timings of such entries using the
+    // Subresync bar if necessary.
+    if (start == end) {
+        return;
+    }
+
+    size_t segmentsCount = m_segments.GetCount();
+
+    if (segmentsCount == 0) { // First segment
+        n = (int)__super::Add(sub);
+        STSSegment stss(start, end);
+        stss.subs.Add(n);
+        m_segments.Add(stss);
+    }
+    else {
+        STSSegment* segmentsStart = m_segments.GetData();
+        STSSegment* segmentsEnd = segmentsStart + segmentsCount;
+        STSSegment* segment = std::lower_bound(segmentsStart, segmentsEnd, start, SegmentCompStart);
+
+        n = (int)__super::Add(sub);
+
+        size_t i = segment - segmentsStart;
+        if (i > 0 && m_segments[i - 1].end > start) {
+            // The beginning of i-1th segment isn't modified
+            // by the new entry so separate it in two segments
+            STSSegment stss(m_segments[i - 1].start, start);
+            stss.subs.Copy(m_segments[i - 1].subs);
+            m_segments[i - 1].start = start;
+            m_segments.InsertAt(i - 1, stss);
+        }
+        else if (i < segmentsCount && start < m_segments[i].start) {
+            // The new entry doesn't start in an existing segment.
+            // It might even not overlap with any segment at all
+            STSSegment stss(start, min(end, m_segments[i].start));
+            stss.subs.Add(n);
+            m_segments.InsertAt(i, stss);
+            i++;
+}
+
+        REFERENCE_TIME lastEnd = _I64_MAX;
+        for (; i < m_segments.GetCount() && m_segments[i].start < end; i++) {
+            STSSegment& s = m_segments[i];
+
+            if (lastEnd < s.start) {
+                // There is a gap between the segments overlapped by
+                // the new entry so we have to create a new one
+                STSSegment stss(lastEnd, s.start);
+                stss.subs.Add(n);
+                lastEnd = s.start; // s might not point on the right segment after inserting so do the modification now
+                m_segments.InsertAt(i, stss);
+            }
+            else {
+                if (end < s.end) {
+                    // The end of current segment isn't modified
+                    // by the new entry so separate it in two segments
+                    STSSegment stss(end, s.end);
+                    stss.subs.Copy(s.subs);
+                    s.end = end; // s might not point on the right segment after inserting so do the modification now
+                    m_segments.InsertAt(i + 1, stss);
+                }
+
+                // The array might have been reallocated so create a new reference
+                STSSegment& sAdd = m_segments[i];
+
+                // Add the entry to the current segment now that we are you it belongs to it
+                size_t entriesCount = sAdd.subs.GetCount();
+                // Take a shortcut when possible
+                if (!entriesCount || sub.readorder >= GetAt(sAdd.subs[entriesCount - 1]).readorder) {
+                    sAdd.subs.Add(n);
+                }
+                else {
+                    for (size_t j = 0; j < entriesCount; j++) {
+                        if (sub.readorder < GetAt(sAdd.subs[j]).readorder) {
+                            sAdd.subs.InsertAt(j, n);
+                            break;
+                        }
+                    }
+                }
+
+                lastEnd = sAdd.end;
+            }
+        }
+
+        if (end > m_segments[i - 1].end) {
+            // The new entry ends after the last overlapping segment.
+            // It might even not overlap with any segment at all
+            STSSegment stss(max(start, m_segments[i - 1].end), end);
+            stss.subs.Add(n);
+            m_segments.InsertAt(i, stss);
+        }
+    }
 }
 
 #ifdef _VSMOD
@@ -3138,12 +3279,14 @@ void STSStyle::SetDefault()
     fUnderline = false;
     fStrikeOut = false;
     fBlur = 0;
-    fGaussianBlur = 0;
+    fGaussianBlurX = fGaussianBlurY = 0;
     fontShiftX = fontShiftY = fontAngleZ = fontAngleX = fontAngleY = 0;
     relativeTo = 2;
 #ifdef _VSMOD
     // patch m001. Vertical fontspacing
     mod_verticalSpace = 0;
+    // vpatch v002. Horizontal fontspacing
+    mod_horizontalSpace = 0;
     // patch m002. Z-coord
     mod_z = 0;
     // patch m003. random text points
@@ -3175,11 +3318,14 @@ bool STSStyle::operator == (STSStyle& s)
            && alpha[2] == s.alpha[2]
            && alpha[3] == s.alpha[3]
            && fBlur == s.fBlur
-           && fGaussianBlur == s.fGaussianBlur
+           && fGaussianBlurX == s.fGaussianBlurX
+           && fGaussianBlurY == s.fGaussianBlurY
            && relativeTo == s.relativeTo
 #ifdef _VSMOD
            // patch m001. Vertical fontspacing
            && mod_verticalSpace == s.mod_verticalSpace
+           // vpatch v002. Horizontal fontspacing
+           && mod_horizontalSpace == s.mod_horizontalSpace
            // patch m002. Z-coord
            && mod_z == s.mod_z
            // patch m003. random text points
@@ -3238,11 +3384,14 @@ void STSStyle::mod_CopyStyleFrom(STSStyle& s)
     alpha[2] = s.alpha[2];
     alpha[3] = s.alpha[3];
     fBlur = s.fBlur;
-    fGaussianBlur = s.fGaussianBlur;
+    fGaussianBlurX = s.fGaussianBlurX;
+    fGaussianBlurY = s.fGaussianBlurY;
     relativeTo = s.relativeTo;
 
     //patch m001. Vertical fontspacing
     mod_verticalSpace = s.mod_verticalSpace;
+    // vpatch v002. Horizontal fontspacing
+    mod_horizontalSpace = s.mod_horizontalSpace;
     //patch m002. Z-coord
     mod_z = s.mod_z;
     //patch m003. random text points
@@ -3336,7 +3485,7 @@ CString& operator <<= (CString& style, STSStyle& s)
                  s.fontName, s.fontSize,
                  s.fontScaleX, s.fontScaleY,
                  s.fontSpacing, s.fontWeight,
-                 (int)s.fItalic, (int)s.fUnderline, (int)s.fStrikeOut, s.fBlur, s.fGaussianBlur,
+                 (int)s.fItalic, (int)s.fUnderline, (int)s.fStrikeOut, s.fBlur, s.fGaussianBlurX, s.fGaussianBlurY,
                  s.fontAngleZ, s.fontAngleX, s.fontAngleY,
                  s.relativeTo);
 
@@ -3375,7 +3524,8 @@ STSStyle& operator <<= (STSStyle& s, CString& style)
             s.fUnderline = !!GetInt(str, ';');
             s.fStrikeOut = !!GetInt(str, ';');
             s.fBlur = GetInt(str, ';');
-            s.fGaussianBlur = GetFloat(str, ';');
+            s.fGaussianBlurX = GetFloat(str, ';');
+            s.fGaussianBlurY = GetFloat(str, ';');
             s.fontAngleZ = GetFloat(str, ';');
             s.fontAngleX = GetFloat(str, ';');
             s.fontAngleY = GetFloat(str, ';');
@@ -3669,6 +3819,7 @@ void MOD_GRADIENT::clear()
     subpixx = 0;
     subpixy = 0;
     fadalpha = 0xFF;
+    bodyIsGradAlpha = false;
 }
 
 #include <math.h>
@@ -3701,6 +3852,7 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
         // unwarp
         tx += b_images[i].xoffset;
         ty += b_images[i].yoffset;
+        ty += clipDiff;
         while(tx > b_images[i].width - 1) tx -= b_images[i].width;
         while(ty > b_images[i].height - 1) ty -= b_images[i].height;
         while(tx < 0) tx += b_images[i].width;
@@ -3741,8 +3893,8 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
             a = (b_images[i].bpp == 4) ? (((dst21[3] * (8 - subpixx) + dst22[3] * subpixx) >> 3) * (subpixy) + ((a * (8 - subpixx) + dst12[3] * subpixx) >> 3) * (8 - subpixy)) >> 3 : 0xFF;
         }
         // alpha fix
-        DWORD al = (a * b_images[i].alpha * (0xff - fadalpha));
-        colorb = (al & 0xFF0000) << 8 | r << 16 | g << 8 | b;
+        BYTE al = div_255_fast(div_255_fast(a * b_images[i].alpha) * (0xff - fadalpha));
+        colorb = al << 24 | r << 16 | g << 8 | b;
 
         return colorb;
     }

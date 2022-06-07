@@ -26,7 +26,21 @@
 #include "TextFile.h"
 #include "GFN.h"
 
+#define div_255_fast(x) (((x) + 1 + (((x) + 1) >> 8)) >> 8)
+
 typedef enum {TIME, FRAME} tmode; // the meaning of STSEntry::start/end
+
+#ifdef _VSMOD // vpatch v003. blending mode
+typedef enum {
+    BLEND_NORMAL,
+    BLEND_OVERLAY,
+    BLEND_ADD,
+    BLEND_SUBSTRACT,
+    BLEND_MULTIPLY,
+    BLEND_SCREEN,
+    BLEND_DIFFERENCE
+} MOD_BLEND; // blending mode
+#endif
 
 #ifdef _VSMOD // patch m003. random text points
 class MOD_RANDOM
@@ -82,6 +96,7 @@ public:
     COLORREF	alphas[4]; // a
     COLORREF	color[4][4]; // vc (rgb is reverted to style.colors)
     BYTE		alpha[4][4]; // va
+    bool        bodyIsGradAlpha;
     int		mode[4];
 
 // for renderer
@@ -98,6 +113,8 @@ public:
 
 // for background image
     MOD_PNGIMAGE	b_images[4];
+
+    int clipDiff;
 
     MOD_GRADIENT();
     bool operator == (MOD_GRADIENT& mg);
@@ -158,13 +175,15 @@ public:
     bool	fUnderline;
     bool	fStrikeOut;
     int		fBlur;
-    double	fGaussianBlur;
+    double	fGaussianBlurX, fGaussianBlurY;
     double	fontAngleZ, fontAngleX, fontAngleY;
     double	fontShiftX, fontShiftY;
     int		relativeTo; // 0: window, 1: video, 2: undefined (~window)
 #ifdef _VSMOD
     // patch m001. Vertical fontspacing
     double  mod_verticalSpace;
+    // patch v002. Horizontal fontspacing
+    double  mod_horizontalSpace;
     // patch m002. Z-coord
     double mod_z;
     // patch m003. random text points
@@ -295,6 +314,21 @@ public:
 
     EPARCompensationType m_ePARCompensationType;
     double m_dPARCompensation;
+    enum YCbCrMatrix
+    {
+        YCbCrMatrix_BT601,
+        YCbCrMatrix_BT709,
+        YCbCrMatrix_BT2020,
+        YCbCrMatrix_AUTO
+    };
+    enum YCbCrRange
+    {
+        YCbCrRange_PC,
+        YCbCrRange_TV,
+        YCbCrRange_AUTO
+    };
+    YCbCrMatrix    m_eYCbCrMatrix;
+    YCbCrRange     m_eYCbCrRange;
 
 public:
     CSimpleTextSubtitle();
