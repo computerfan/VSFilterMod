@@ -68,13 +68,14 @@ CMyFont::CMyFont(STSStyle& style)
 
 // CWord
 
-CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend)
+CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley)
     : m_style(style), m_str(str)
     , m_width(0), m_ascent(0), m_descent(0)
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
+    , m_scalex(scalex), m_scaley(scaley)
     , m_fDrawn(false), m_p(INT_MAX, INT_MAX)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
-    , m_pOpaqueBox(NULL)
+    , m_pOpaqueBox(NULL), isOpaqueBox(false)
 {
     if(str.IsEmpty())
     {
@@ -131,11 +132,11 @@ void CWord::Paint(CPoint p, CPoint org)
 
         m_fDrawn = true;
 
-        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlur)) return;
+        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY)) return;
     }
     else if((m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
     {
-        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlur);
+        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY);
     }
 
     m_p = p;
@@ -150,8 +151,10 @@ void CWord::Paint(CPoint p, CPoint org)
 
 void CWord::Transform(CPoint org)
 {
-    double scalex = m_style.fontScaleX / 100;
-    double scaley = m_style.fontScaleY / 100;
+    double scalex = isOpaqueBox ? 1 : m_style.fontScaleX / 100;
+    double scaley = isOpaqueBox ? 1 : m_style.fontScaleY / 100;
+    const double xzoomf = m_scalex * 20000.0;
+    const double yzoomf = m_scaley * 20000.0;
 
     double caz = cos((3.1415 / 180) * m_style.fontAngleZ);
     double saz = sin((3.1415 / 180) * m_style.fontAngleZ);
@@ -183,6 +186,9 @@ void CWord::Transform(CPoint org)
 
         __m128 __xscale = _mm_set_ps1(scalex);
         __m128 __yscale = _mm_set_ps1(scaley);
+        const __m128 __xzoomf = _mm_set_ps1((float)(m_scalex * 20000.0));
+        const __m128 __yzoomf = _mm_set_ps1((float)(m_scaley * 20000.0));
+        const __m128 __1000 = _mm_set_ps1(1000.0f);
 
         __m128 __xsz = _mm_setzero_ps();
         __m128 __ysz = _mm_setzero_ps();
@@ -563,14 +569,15 @@ bool CWord::CreateOpaqueBox()
                -w, m_ascent + m_descent + h);
 
     m_pOpaqueBox = DNew CPolygon(style, str, 0, 0, 0, 1.0 / 8, 1.0 / 8, 0);
+    m_pOpaqueBox->isOpaqueBox = true;
 
     return(!!m_pOpaqueBox);
 }
 
 // CText
 
-CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend)
-    : CWord(style, str, ktype, kstart, kend)
+CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley)
+    : CWord(style, str, ktype, kstart, kend, scalex, scaley)
 {
     if(m_str == L" ")
     {
@@ -628,7 +635,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend)
 
 CWord* CText::Copy()
 {
-    return(DNew CText(m_style, m_str, m_ktype, m_kstart, m_kend));
+    return(DNew CText(*this));
 }
 
 bool CText::Append(CWord* w)
@@ -689,7 +696,7 @@ bool CText::CreatePath()
 // CPolygon
 
 CPolygon::CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, int baseline)
-    : CWord(style, str, ktype, kstart, kend)
+    : CWord(style, str, ktype, kstart, kend, scalex, scaley)
     , m_scalex(scalex), m_scaley(scaley), m_baseline(baseline)
 {
     ParseStr();
@@ -726,10 +733,16 @@ bool CPolygon::GetLONG(CStringW& str, LONG& ret)
     str = str.Mid(e - s);
     return(e > s);
 }
-
+bool CPolygon::Get6BitFixedPoint(CStringW& str, LONG& ret)
+{
+    LPWSTR s = (LPWSTR)(LPCWSTR)str, e = s;
+    ret = wcstod(str, &e) * 64;
+    str.Delete(0, e - s);
+    return(e > s);
+}
 bool CPolygon::GetPOINT(CStringW& str, POINT& ret)
 {
-    return(GetLONG(str, ret.x) && GetLONG(str, ret.y));
+    return(Get6BitFixedPoint(str, ret.x) && Get6BitFixedPoint(str, ret.y));
 }
 
 bool CPolygon::ParseStr()
@@ -773,6 +786,7 @@ bool CPolygon::ParseStr()
             }
             break;
         case 'l':
+            if (m_pathPointsOrg.GetCount() < 1) break;
             while(GetPOINT(s, p))
             {
                 m_pathTypesOrg.Add(PT_LINETO);
@@ -781,6 +795,7 @@ bool CPolygon::ParseStr()
             break;
         case 'b':
             j = m_pathTypesOrg.GetCount();
+            if (j < 1) break;
             while(GetPOINT(s, p))
             {
                 m_pathTypesOrg.Add(PT_BEZIERTO);
@@ -792,6 +807,7 @@ bool CPolygon::ParseStr()
             m_pathPointsOrg.SetCount(j);
             break;
         case 's':
+            if (m_pathPointsOrg.GetCount() < 1) break;
             j = lastsplinestart = m_pathTypesOrg.GetCount();
             i = 3;
             while(i-- && GetPOINT(s, p))
@@ -808,6 +824,7 @@ bool CPolygon::ParseStr()
             }
             // no break here
         case 'p':
+            if (m_pathPointsOrg.GetCount() < 3) break;
             while(GetPOINT(s, p))
             {
                 m_pathTypesOrg.Add(PT_BSPLINEPATCHTO);
@@ -846,8 +863,8 @@ bool CPolygon::ParseStr()
 
     for(i = 0; i < m_pathTypesOrg.GetCount(); i++)
     {
-        m_pathPointsOrg[i].x = (int)(64 * m_scalex * m_pathPointsOrg[i].x);
-        m_pathPointsOrg[i].y = (int)(64 * m_scaley * m_pathPointsOrg[i].y);
+        m_pathPointsOrg[i].x = (int)(m_scalex * m_pathPointsOrg[i].x);
+        m_pathPointsOrg[i].y = (int)(m_scaley * m_pathPointsOrg[i].y);
         if(minx > m_pathPointsOrg[i].x) minx = m_pathPointsOrg[i].x;
         if(miny > m_pathPointsOrg[i].y) miny = m_pathPointsOrg[i].y;
         if(maxx < m_pathPointsOrg[i].x) maxx = m_pathPointsOrg[i].x;
@@ -1042,10 +1059,13 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
 
         if(w->m_style.shadowDepthX != 0 || w->m_style.shadowDepthY != 0)
         {
-            int x = p.x + (int)(w->m_style.shadowDepthX + 0.5);
-#ifdef _VSMOD // patch m001. Vertical fontspacing
+#ifdef _VSMOD
+            // vpatch v002. Horizontal fontspacing
+            int x = p.x - w->m_style.mod_horizontalSpace + (int)(w->m_style.shadowDepthX + 0.5);
+            // patch m001. Vertical fontspacing
             int y = p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent + (int)(w->m_style.shadowDepthY + 0.5);
 #else
+            int x = p.x + (int)(w->m_style.shadowDepthX + 0.5);
             int y = p.y + m_ascent - w->m_ascent + (int)(w->m_style.shadowDepthY + 0.5);
 #endif
             DWORD a = 0xff - w->m_style.alpha[3];
@@ -1070,7 +1090,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
 #ifdef _VSMOD // patch m004. gradient colors
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw,
                                 w->m_ktype > 0 || w->m_style.alpha[0] < 0xff,
-                                (w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0) && !(w->m_ktype == 2 && time < w->m_kstart), 3, w->m_style.mod_grad, mod_vc);
+                                (w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0) && !(w->m_ktype == 2 && time < w->m_kstart), 3, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
 #else
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw,
                                 w->m_ktype > 0 || w->m_style.alpha[0] < 0xff,
@@ -1080,7 +1100,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
             else if(w->m_style.borderStyle == 1 && w->m_pOpaqueBox)
             {
 #ifdef _VSMOD // patch m004. gradient colors
-                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 3, w->m_style.mod_grad, mod_vc);
+                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 3, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
 #else
                 bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false);
 #endif
@@ -1110,10 +1130,12 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
 
         if(w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0 && !(w->m_ktype == 2 && time < w->m_kstart))
         {
-            int x = p.x;
-#ifdef _VSMOD // patch m001. Vertical fontspacing
+#ifdef _VSMOD // vpatch v002. Horizontal fontspacing
+            int x = p.x - w->m_style.mod_horizontalSpace;
+            // patch m001. Vertical fontspacing
             int y = p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent;
 #else
+            int x = p.x;
             int y = p.y + m_ascent - w->m_ascent;
 #endif
             DWORD aoutline = w->m_style.alpha[2];
@@ -1137,7 +1159,7 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
             if(w->m_style.borderStyle == 0)
             {
 #ifdef _VSMOD // patch m004. gradient colors
-                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha, true, 2, w->m_style.mod_grad, mod_vc);
+                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha && !w->m_style.mod_grad.bodyIsGradAlpha, true, 2, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
 #else
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha, true);
 #endif
@@ -1145,7 +1167,7 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
             else if(w->m_style.borderStyle == 1 && w->m_pOpaqueBox)
             {
 #ifdef _VSMOD // patch m004. gradient colors
-                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 2, w->m_style.mod_grad, mod_vc);
+                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 2, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
 #else
                 bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false);
 #endif
@@ -1172,11 +1194,13 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
         CWord* w = GetNext(pos);
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
-
-        int x = p.x;
-#ifdef _VSMOD // patch m001. Vertical fontspacing
+#ifdef _VSMOD
+        // vpatch v002. Horizontal fontspacing
+        int x = p.x - w->m_style.mod_horizontalSpace;
+        // patch m001. Vertical fontspacing
         int y = p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent;
 #else
+        int x = p.x;
         int y = p.y + m_ascent - w->m_ascent;
 #endif
         // colors
@@ -1225,8 +1249,9 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
 
         // move dividerpoint
         int bluradjust = 0;
-        if(w->m_style.fGaussianBlur > 0)
-            bluradjust += (int)(w->m_style.fGaussianBlur * 3 * 8 + 0.5) | 1;
+        double fGaussianBlur = max(w->m_style.fGaussianBlurX, w->m_style.fGaussianBlurY);
+        if(fGaussianBlur > 0)
+            bluradjust += (int)(fGaussianBlur * 3 * 8 + 0.5) | 1;
         if(w->m_style.fBlur)
             bluradjust += 8;
         double tx = w->m_style.fontAngleZ;
@@ -1249,7 +1274,7 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
         sw[3] = (int)(w->m_style.outlineWidthX + t * w->getOverlayWidth() + t * bluradjust) >> 3;
 
 #ifdef _VSMOD // patch m004. gradient colors
-        bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 0, w->m_style.mod_grad, mod_vc);
+        bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 0, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
 #else
         bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false);
 #endif
@@ -1844,7 +1869,7 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& 
 
         if(i < j)
         {
-            if(CWord* w = DNew CText(style, str.Mid(i, j - i), m_ktype, m_kstart, m_kend))
+            if(CWord* w = DNew CText(style, str.Mid(i, j - i), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
             {
                 sub->m_words.AddTail(w);
                 m_kstart = m_kend;
@@ -1853,7 +1878,7 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& 
 
         if(c == '\n')
         {
-            if(CWord* w = DNew CText(style, CStringW(), m_ktype, m_kstart, m_kend))
+            if(CWord* w = DNew CText(style, CStringW(), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
             {
                 sub->m_words.AddTail(w);
                 m_kstart = m_kend;
@@ -1861,7 +1886,7 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(c == ' ' || c == '\x00A0')
         {
-            if(CWord* w = DNew CText(style, CStringW(c), m_ktype, m_kstart, m_kend))
+            if(CWord* w = DNew CText(style, CStringW(c), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
             {
                 sub->m_words.AddTail(w);
                 m_kstart = m_kend;
@@ -1958,6 +1983,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
         else if(!cmd.Find(L"be"))
             params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
+#ifdef _VSMOD
+        else if (!cmd.Find(L"blend")) // vpatch v003. blending mode
+            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
+#endif
         else if(!cmd.Find(L"b"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
         else if(!cmd.Find(L"clip"))
@@ -1992,6 +2021,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
 #ifdef _VSMOD// patch m001. Vertical fontspacing
         else if(!cmd.Find(L"fsvp"))
+            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
+        else if (!cmd.Find(L"fshp"))// vpatch v002. Horizontal fontspacing
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
 #endif
         else if(!cmd.Find(L"fs"))
@@ -2055,6 +2086,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(!cmd.Find(L"ybord"))
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
         else if(!cmd.Find(L"yshad"))
+            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
+        else if (!cmd.Find(L"xblur"))
+            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
+        else if (!cmd.Find(L"yblur"))
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
 #ifdef _VSMOD // patch m002. Z-coord
         else if(!cmd.Find(L"z"))
@@ -2219,7 +2254,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                                                     | ((int)CalcAnimation((c & 0xff) << 16, style.mod_grad.color[i][j] & 0xff0000, fAnimate)) & 0xff0000)
                                                  : org.mod_grad.color[i][j];
                 }
-
+                if (style.mod_grad.mode[i] == 0)
+                {
+                    for (int j = 0; j < 4; j++)
+                    {
+                        style.mod_grad.alpha[i][j] = style.alpha[i];
+                    }
+                }
                 //if (!fAnimate)
                 style.mod_grad.mode[i] = 1;
 
@@ -2250,8 +2291,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 //if (!fAnimate)
                 style.mod_grad.mode[i] = 1;
 
-                if (i == 0 || i == 1)
+                if (i == 0 || i == 1) {
                     style.mod_grad.mode[0] = style.mod_grad.mode[1] = 1;
+                    style.mod_grad.bodyIsGradAlpha = true;
+                }
             }
         }
 #endif
@@ -2303,10 +2346,15 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"blur")
         {
-            double n = CalcAnimation(wcstod(p, NULL), style.fGaussianBlur, fAnimate);
-            style.fGaussianBlur = !p.IsEmpty()
-                                  ? (n < 0 ? 0 : n)
-                                      : org.fGaussianBlur;
+            double dst = wcstod(p, NULL);
+            double nx = CalcAnimation(dst, style.fGaussianBlurX, fAnimate);
+            style.fGaussianBlurX = !p.IsEmpty()
+                                  ? (nx < 0 ? 0 : nx)
+                                      : org.fGaussianBlurX;
+            double ny = CalcAnimation(dst, style.fGaussianBlurY, fAnimate);
+            style.fGaussianBlurY = !p.IsEmpty()
+                                    ? (ny < 0 ? 0 : ny)
+                                      : org.fGaussianBlurY;
         }
         else if(cmd == L"bord")
         {
@@ -2552,6 +2600,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             double dst = wcstod(p, NULL) * 8;
             double nx = CalcAnimation(dst, style.mod_verticalSpace, fAnimate);
             style.mod_verticalSpace = !p.IsEmpty() ? nx : org.mod_verticalSpace;
+        }
+        // vpatch v002. Horizontal fontspacing
+        else if (cmd == L"fshp")
+        {
+            double dst = wcstod(p, NULL) * 8;
+            double nx = CalcAnimation(dst, style.mod_horizontalSpace, fAnimate);
+            style.mod_horizontalSpace = !p.IsEmpty() ? nx : org.mod_horizontalSpace;
         }
 #endif
         else if(cmd == L"fs")
@@ -2990,6 +3045,22 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             style.shadowDepthY = !p.IsEmpty()
                                  ? ny
                                  : org.shadowDepthY;
+        }
+        else if (cmd == L"xblur")
+        {
+        double dst = wcstod(p, NULL);
+        double nx = CalcAnimation(dst, style.fGaussianBlurX, fAnimate);
+        style.fGaussianBlurX = !p.IsEmpty()
+            ? (nx < 0 ? 0 : nx)
+            : org.fGaussianBlurX;
+        }
+        else if (cmd == L"yblur")
+        {
+        double dst = wcstod(p, NULL);
+        double nx = CalcAnimation(dst, style.fGaussianBlurY, fAnimate);
+        style.fGaussianBlurY = !p.IsEmpty()
+            ? (nx < 0 ? 0 : nx)
+            : org.fGaussianBlurY;
         }
 #ifdef _VSMOD // patch m002. Z-coord
         else if(cmd == L"z")
@@ -3778,6 +3849,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
                 }
                 else mod_vc.pos = vcpos2;
                 mod_vc.enable = true;
+                mod_vc.isInverse = s->m_pClipper ? s->m_pClipper->m_inverse : false;
             }
 #endif
             break;
