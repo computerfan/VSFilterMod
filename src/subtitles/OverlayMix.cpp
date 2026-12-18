@@ -3,6 +3,7 @@
 #include "OverlayMix.h"
 #include <math.h>
 #include <vector>
+#include "Parallel.h"
 
 // \group: set while the lines of a group are drawn into the group's own buffer (see groupAtop)
 static __declspec(thread) bool s_isolated = false;
@@ -243,44 +244,32 @@ DWORD COverlayMixer::SafeSubstract(DWORD a, DWORD b)
 // Draw
 void COverlayMixer::Draw(bool Body)
 {
-    int h = Info->h;
-
-    byte* s = Info->s;
-    DWORD* dst = Info->dst;
-    int gran = (Info->sw[1] == 0xffffffff) ? Info->w : min(Info->sw[3] + 1 - Info->xo, Info->w);
-
-    // a pixel with no coverage leaves dst as it is, so its colour (a noise field can be costly) is not asked for
-    if (Body)
+    // a pixel with no coverage leaves dst as it is, so its colour (a noise field can be costly) is not asked for.
+    // Rows are independent: with a costly colour they are drawn by several threads.
+    const int H = Info->h, W = Info->w;
+    const int gran = (Info->sw[1] == 0xffffffff) ? W : min(Info->sw[3] + 1 - Info->xo, W);
+    const byte* base = Body ? Info->s : Info->src;
+    const bool iso = s_isolated;
+    auto rows = [&](int r0, int r1)
     {
-        while (h--)
+        s_isolated = iso;
+        for (int r = r0; r < r1; r++)
         {
-            for (int wt = 0; wt < Info->w; ++wt)
+            const int h = H - 1 - r;
+            const byte* s = base + (ptrdiff_t)2 * Info->overlayp * r;
+            DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
+            for (int wt = 0; wt < W; ++wt)
             {
-                const BYTE a = s[wt * 2];
+                const BYTE a = Body ? s[wt * 2] : (s[wt * 2 + 1] > s[wt * 2] ? s[wt * 2 + 1] - s[wt * 2] : 0);
                 if (a)
                     PixMix(&dst[wt], wt < gran ? Color->getcolor1(wt, h) : Color->getcolor2(wt, h), a, Info->mod_blendMode);
             }
-
-            s += 2 * Info->overlayp;
-            dst = (DWORD*)((char*)dst + Info->pitch);
         }
-    }
+    };
+    if (Color->costly())
+        vsfm::ParallelRows(H, W, rows, 4, 2048);
     else
-    {
-        s = Info->src;
-        while (h--)
-        {
-            for (int wt = 0; wt < Info->w; ++wt)
-            {
-                const BYTE a = s[wt * 2 + 1] > s[wt * 2] ? s[wt * 2 + 1] - s[wt * 2] : 0;
-                if (a)
-                    PixMix(&dst[wt], wt < gran ? Color->getcolor1(wt, h) : Color->getcolor2(wt, h), a, Info->mod_blendMode);
-            }
-
-            s += 2 * Info->overlayp;
-            dst = (DWORD*)((char*)dst + Info->pitch);
-        }
-    }
+        rows(0, H);
 }
 
 void COverlayMixerSSE2::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_blendMode = BLEND_NORMAL)
@@ -321,47 +310,33 @@ DWORD COverlayMixerSSE2::SafeSubstract(DWORD a, DWORD b)
 
 template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
 {
-    int h = Info->h;
-
-    byte* s = Info->s;
-    DWORD* dst = Info->dst;
-    int gran = (Info->sw[1] == 0xffffffff) ? Info->w : min(Info->sw[3] + 1 - Info->xo, Info->w);
-
-    if (Body)
+    // as COverlayMixer::Draw, with the clip mask; both kinds of line read Info->s
+    const int H = Info->h, W = Info->w;
+    const int gran = (Info->sw[1] == 0xffffffff) ? W : min(Info->sw[3] + 1 - Info->xo, W);
+    const bool iso = s_isolated;
+    auto rows = [&](int r0, int r1)
     {
-        while (h--)
+        s_isolated = iso;
+        for (int r = r0; r < r1; r++)
         {
-            for (int wt = 0; wt < Info->w; ++wt)
+            const int h = H - 1 - r;
+            const byte* s = Info->s + (ptrdiff_t)2 * Info->overlayp * r;
+            DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
+            for (int wt = 0; wt < W; ++wt)
             {
-                if (!s[wt * 2])
-                    continue;
-                const BYTE a = s[wt * 2] * (wt < gran ? Alpha->getcolor1(wt, h) : Alpha->getcolor2(wt, h)) >> 6;
-                if (a)
-                    PixMix(&dst[wt], wt < gran ? Color->getcolor1(wt, h) : Color->getcolor2(wt, h), a, Info->mod_blendMode);
-            }
-
-            s += 2 * Info->overlayp;
-            dst = (DWORD*)((char*)dst + Info->pitch);
-        }
-    }
-    else
-    {
-        while (h--)
-        {
-            for (int wt = 0; wt < Info->w; ++wt)
-            {
-                const DWORD c = s[wt * 2 + 1] > s[wt * 2] ? s[wt * 2 + 1] - s[wt * 2] : 0;
+                const DWORD c = Body ? s[wt * 2] : (s[wt * 2 + 1] > s[wt * 2] ? s[wt * 2 + 1] - s[wt * 2] : 0);
                 if (!c)
                     continue;
                 const BYTE a = c * (wt < gran ? Alpha->getcolor1(wt, h) : Alpha->getcolor2(wt, h)) >> 6;
                 if (a)
                     PixMix(&dst[wt], wt < gran ? Color->getcolor1(wt, h) : Color->getcolor2(wt, h), a, Info->mod_blendMode);
             }
-
-            s += 2 * Info->overlayp;
-            dst = (DWORD*)((char*)dst + Info->pitch);
         }
-    }
+    };
+    if (Color->costly())
+        vsfm::ParallelRows(H, W, rows, 4, 2048);
+    else
+        rows(0, H);
 }
 
 template void COverlayAlphaMixer<COverlayMixer>::Draw(bool Body);

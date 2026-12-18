@@ -136,5 +136,8 @@
     <ClInclude Include="OverlayMix.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="Parallel.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

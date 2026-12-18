@@ -1,0 +1,62 @@
+#pragma once
+
+#include <windows.h>
+
+// ParallelFor(n, f): runs f(i) for every i in [0, n) on the Windows thread pool and the calling thread, and
+// returns when all are done. Each f(i) must only write what no other i writes.
+namespace vsfm
+{
+    inline int CpuCount()
+    {
+        static const int n = [] { SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors; }();
+        return n;
+    }
+
+    template<class F> struct ParallelJob
+    {
+        F* f;
+        volatile LONG next;
+        LONG n;
+    };
+
+    template<class F> VOID CALLBACK ParallelWork(PTP_CALLBACK_INSTANCE, PVOID p, PTP_WORK)
+    {
+        ParallelJob<F>* job = (ParallelJob<F>*)p;
+        for (;;)
+        {
+            const LONG i = InterlockedIncrement(&job->next) - 1;
+            if (i >= job->n) break;
+            (*job->f)((int)i);
+        }
+    }
+
+    template<class F> void ParallelFor(int n, F f)
+    {
+        if (n <= 0) return;
+        const int helpers = (n < CpuCount() ? n : CpuCount()) - 1;
+        ParallelJob<F> job = { &f, 0, n };
+        PTP_WORK w = helpers > 0 ? CreateThreadpoolWork(ParallelWork<F>, &job, nullptr) : nullptr;
+        if (!w)
+        {
+            for (int i = 0; i < n; i++) f(i);
+            return;
+        }
+        for (int k = 0; k < helpers; k++) SubmitThreadpoolWork(w);
+        ParallelWork<F>(nullptr, &job, w);
+        WaitForThreadpoolWorkCallbacks(w, FALSE);
+        CloseThreadpoolWork(w);
+    }
+
+    // rows [0, rows) in bands of about `band` rows, in parallel when there are at least minWork pixels of work
+    template<class F> void ParallelRows(int rows, int width, F f, int band = 8, int minWork = 16384)
+    {
+        if (rows <= 0) return;
+        if ((long long)rows * width < minWork || rows <= band)
+        {
+            f(0, rows);
+            return;
+        }
+        const int nb = (rows + band - 1) / band;
+        ParallelFor(nb, [&](int b) { const int r0 = b * band; f(r0, r0 + band < rows ? r0 + band : rows); });
+    }
+}

@@ -11,6 +11,8 @@ public:
 
     virtual DWORD getcolor1(int x, int y) { return 0; }
     virtual DWORD getcolor2(int x, int y) { return 0; }
+    // worth spreading over threads: colour computed per pixel
+    virtual bool costly() { return false; }
 };
 
 // Solid color
@@ -39,6 +41,7 @@ public:
 
     DWORD getcolor1(int x, int y) { return mod_grad.getmixcolor(x, y, type); }
     DWORD getcolor2(int x, int y) { return mod_grad.getmixcolor(x, y, 1); }
+    bool costly() { return true; }
 };
 
 // \mask: another getter's colours through the line's noise matte (owns the getter it wraps)
@@ -54,6 +57,7 @@ public:
 
     DWORD getcolor1(int x, int y) { return mod_grad.applymask(in->getcolor1(x, y), x, y); }
     DWORD getcolor2(int x, int y) { return mod_grad.applymask(in->getcolor2(x, y), x, y); }
+    bool costly() { return true; }
 };
 
 // Clip mask
