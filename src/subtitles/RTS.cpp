@@ -2646,58 +2646,62 @@ void CRenderedTextSubtitle::ParseLuaTable(CSubtitle* sub, STSStyle& style)
 }
 #endif
 
+// whether s begins with p: what !s.Find(p) asks, without searching the rest of s
+static inline bool StartsWith(LPCWSTR s, LPCWSTR p)
+{
+    while(*p)
+        if(*s++ != *p++) return false;
+    return true;
+}
+
 bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate)
 {
     if(!sub) return(false);
 
     int nTags = 0, nUnrecognizedTags = 0;
+    LPCWSTR src = str;
 
     for(int i = 0, j; (j = str.Find('\\', i)) >= 0; i = j)
     {
-        CStringW cmd;
-        for(WCHAR c = str[++j]; c && c != '(' && c != '\\'; cmd += c, c = str[++j]);
+        // the tag's name, with a value written straight after it (\fscx120): up to a bracket or the next tag
+        const int n0 = ++j;
+        while(src[j] && src[j] != '(' && src[j] != '\\') j++;
+        CStringW cmd(src + n0, j - n0);
         cmd.Trim();
         if(cmd.IsEmpty()) continue;
 
         CAtlArray<CStringW> params;
 
-        if(str[j] == '(')
+        if(src[j] == '(')
         {
-            CStringW param;
-            // complex tags search
-            int br = 1; // 1 bracket
-            for(WCHAR c = str[++j]; c && br > 0; param += c, c = str[++j])
+            // complex tags search: up to the matching bracket
+            const int p0 = ++j;
+            for(int br = 1; src[j]; j++) // 1 bracket
             {
-                if(c == '(') br++;
-                if(c == ')') br--;
+                if(src[j] == '(') br++;
+                if(src[j] == ')') br--;
                 if(br == 0) break;
             }
+            CStringW param(src + p0, j - p0);
             param.Trim();
 
-            while(!param.IsEmpty())
+            // split at commas until a backslash comes first: from there on it is one parameter (the tags of \t)
+            for(LPCWSTR q = param, e = q + param.GetLength(); q < e; )
             {
-                int i = param.Find(','), j = param.Find('\\');
-
-                if(i >= 0 && (j < 0 || i < j))
-                {
-                    CStringW s = param.Left(i).Trim();
-                    if(!s.IsEmpty()) params.Add(s);
-                    param = i + 1 < param.GetLength() ? param.Mid(i + 1) : L"";
-                }
-                else
-                {
-                    param.Trim();
-                    if(!param.IsEmpty()) params.Add(param);
-                    param.Empty();
-                }
+                LPCWSTR c = wmemchr(q, ',', e - q), b = wmemchr(q, '\\', e - q);
+                const bool comma = c && (!b || c < b);
+                CStringW p(q, int((comma ? c : e) - q));
+                p.Trim();
+                if(!p.IsEmpty()) params.Add(p);
+                q = comma ? c + 1 : e;
             }
         }
 
 #ifdef _LUA
         // Direct function call!
-        CStringA Func(cmd);
         if(LuaHasFunction(L, cmd))
         {
+            CStringA Func(cmd);
             // Find function =D
             lua_getglobal(L, Func);
 
@@ -2751,152 +2755,152 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else
 #endif
-        if(!cmd.Find(L"1c") || !cmd.Find(L"2c") || !cmd.Find(L"3c") || !cmd.Find(L"4c"))
+        if(StartsWith(cmd, L"1c") || StartsWith(cmd, L"2c") || StartsWith(cmd, L"3c") || StartsWith(cmd, L"4c"))
             params.Add(cmd.Mid(2).Trim(L"&H")), cmd = cmd.Left(2);
-        else if(!cmd.Find(L"1a") || !cmd.Find(L"2a") || !cmd.Find(L"3a") || !cmd.Find(L"4a"))
+        else if(StartsWith(cmd, L"1a") || StartsWith(cmd, L"2a") || StartsWith(cmd, L"3a") || StartsWith(cmd, L"4a"))
             params.Add(cmd.Mid(2).Trim(L"&H")), cmd = cmd.Left(2);
 #ifdef _VSMOD // patch m010. png background
-        else if(!cmd.Find(L"1img") || !cmd.Find(L"2img") || !cmd.Find(L"3img") || !cmd.Find(L"4img"))
+        else if(StartsWith(cmd, L"1img") || StartsWith(cmd, L"2img") || StartsWith(cmd, L"3img") || StartsWith(cmd, L"4img"))
             ;//params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(!cmd.Find(L"1noise") || !cmd.Find(L"2noise") || !cmd.Find(L"3noise") || !cmd.Find(L"4noise"))
+        else if(StartsWith(cmd, L"1noise") || StartsWith(cmd, L"2noise") || StartsWith(cmd, L"3noise") || StartsWith(cmd, L"4noise"))
             ;
-        else if(!cmd.Find(L"glass") || !cmd.Find(L"bloom") || !cmd.Find(L"mask") || !cmd.Find(L"group"))
+        else if(StartsWith(cmd, L"glass") || StartsWith(cmd, L"bloom") || StartsWith(cmd, L"mask") || StartsWith(cmd, L"group"))
             ;
 #endif
 #ifdef _VSMOD // patch m004. gradient colors
-        else if(!cmd.Find(L"1vc") || !cmd.Find(L"2vc") || !cmd.Find(L"3vc") || !cmd.Find(L"4vc"))
+        else if(StartsWith(cmd, L"1vc") || StartsWith(cmd, L"2vc") || StartsWith(cmd, L"3vc") || StartsWith(cmd, L"4vc"))
             ;//params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-        else if(!cmd.Find(L"1va") || !cmd.Find(L"2va") || !cmd.Find(L"3va") || !cmd.Find(L"4va"))
+        else if(StartsWith(cmd, L"1va") || StartsWith(cmd, L"2va") || StartsWith(cmd, L"3va") || StartsWith(cmd, L"4va"))
             ;//params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
 #endif
-        else if(!cmd.Find(L"alpha"))
+        else if(StartsWith(cmd, L"alpha"))
             params.Add(cmd.Mid(5).Trim(L"&H")), cmd = cmd.Left(5);
-        else if(!cmd.Find(L"an"))
+        else if(StartsWith(cmd, L"an"))
             params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(!cmd.Find(L"a"))
+        else if(StartsWith(cmd, L"a"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(!cmd.Find(L"blur"))
+        else if(StartsWith(cmd, L"blur"))
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(!cmd.Find(L"bord"))
+        else if(StartsWith(cmd, L"bord"))
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(!cmd.Find(L"be"))
+        else if(StartsWith(cmd, L"be"))
             params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
 #ifdef _VSMOD
-        else if (!cmd.Find(L"blend")) // vpatch v003. blending mode
+        else if (StartsWith(cmd, L"blend")) // vpatch v003. blending mode
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
 #endif
-        else if(!cmd.Find(L"b"))
+        else if(StartsWith(cmd, L"b"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(!cmd.Find(L"clip"))
+        else if(StartsWith(cmd, L"clip"))
             ;
-        else if(!cmd.Find(L"c"))
+        else if(StartsWith(cmd, L"c"))
             params.Add(cmd.Mid(1).Trim(L"&H")), cmd = cmd.Left(1);
 #ifdef _VSMOD // patch m008. distort
-        else if(!cmd.Find(L"distort"))
+        else if(StartsWith(cmd, L"distort"))
             ;
 #endif
-        else if(!cmd.Find(L"fade"))
+        else if(StartsWith(cmd, L"fade"))
             ;
-        else if(!cmd.Find(L"fe"))
+        else if(StartsWith(cmd, L"fe"))
             params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(!cmd.Find(L"fn"))
+        else if(StartsWith(cmd, L"fn"))
             params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(!cmd.Find(L"frx") || !cmd.Find(L"fry") || !cmd.Find(L"frz"))
+        else if(StartsWith(cmd, L"frx") || StartsWith(cmd, L"fry") || StartsWith(cmd, L"frz"))
             params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
 #ifdef _VSMOD // patch m007. symbol rotating
-        else if(!cmd.Find(L"frs"))
+        else if(StartsWith(cmd, L"frs"))
             params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
 #endif
-        else if(!cmd.Find(L"fax") || !cmd.Find(L"fay"))
+        else if(StartsWith(cmd, L"fax") || StartsWith(cmd, L"fay"))
             params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-        else if(!cmd.Find(L"fr"))
+        else if(StartsWith(cmd, L"fr"))
             params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(!cmd.Find(L"fscx") || !cmd.Find(L"fscy"))
+        else if(StartsWith(cmd, L"fscx") || StartsWith(cmd, L"fscy"))
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(!cmd.Find(L"fsc"))
+        else if(StartsWith(cmd, L"fsc"))
             params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-        else if(!cmd.Find(L"fsp"))
+        else if(StartsWith(cmd, L"fsp"))
             params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
 #ifdef _VSMOD// patch m001. Vertical fontspacing
-        else if(!cmd.Find(L"fsvp"))
+        else if(StartsWith(cmd, L"fsvp"))
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if (!cmd.Find(L"fshp"))// vpatch v002. Horizontal fontspacing
+        else if (StartsWith(cmd, L"fshp"))// vpatch v002. Horizontal fontspacing
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
 #endif
-        else if(!cmd.Find(L"fs"))
+        else if(StartsWith(cmd, L"fs"))
             params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(!cmd.Find(L"iclip"))
+        else if(StartsWith(cmd, L"iclip"))
             ;
-        else if(!cmd.Find(L"i"))
+        else if(StartsWith(cmd, L"i"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
 #ifdef _VSMOD // patch m011. jitter
-        else if(!cmd.Find(L"jitter"))
+        else if(StartsWith(cmd, L"jitter"))
             ;
 #endif
-        else if(!cmd.Find(L"kt") || !cmd.Find(L"kf") || !cmd.Find(L"ko"))
+        else if(StartsWith(cmd, L"kt") || StartsWith(cmd, L"kf") || StartsWith(cmd, L"ko"))
             params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(!cmd.Find(L"k") || !cmd.Find(L"K"))
+        else if(StartsWith(cmd, L"k") || StartsWith(cmd, L"K"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
 #ifdef _VSMOD // patch m012. add lua animation
-        else if(!cmd.Find(L"lua"))
+        else if(StartsWith(cmd, L"lua"))
             ;
 #endif
 #ifdef _VSMOD // patch m005. add some move types
-        else if(!cmd.Find(L"mover"))	// radial move
+        else if(StartsWith(cmd, L"mover"))	// radial move
             ;
-        else if(!cmd.Find(L"moves3"))	// square spline
+        else if(StartsWith(cmd, L"moves3"))	// square spline
             ;
-        else if(!cmd.Find(L"moves4"))	// cubic spline
+        else if(StartsWith(cmd, L"moves4"))	// cubic spline
             ;
 #endif
 #ifdef _VSMOD // patch m006. moveable vector clip
-        else if(!cmd.Find(L"movevc"))
+        else if(StartsWith(cmd, L"movevc"))
             ;
 #endif
-        else if(!cmd.Find(L"move"))
+        else if(StartsWith(cmd, L"move"))
             ;
-        else if(!cmd.Find(L"org"))
+        else if(StartsWith(cmd, L"org"))
             ;
-        else if(!cmd.Find(L"pbo"))
+        else if(StartsWith(cmd, L"pbo"))
             params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-        else if(!cmd.Find(L"pos"))
+        else if(StartsWith(cmd, L"pos"))
             ;
-        else if(!cmd.Find(L"p"))
+        else if(StartsWith(cmd, L"p"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(!cmd.Find(L"q"))
+        else if(StartsWith(cmd, L"q"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
 #ifdef _VSMOD // patch m003. random text points
-        else if(!cmd.Find(L"rndx") || !cmd.Find(L"rndy") || !cmd.Find(L"rndz") || !cmd.Find(L"rnds"))
+        else if(StartsWith(cmd, L"rndx") || StartsWith(cmd, L"rndy") || StartsWith(cmd, L"rndz") || StartsWith(cmd, L"rnds"))
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(!cmd.Find(L"rnd"))
+        else if(StartsWith(cmd, L"rnd"))
             params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
 #endif
-        else if(!cmd.Find(L"r"))
+        else if(StartsWith(cmd, L"r"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(!cmd.Find(L"shad"))
+        else if(StartsWith(cmd, L"shad"))
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(!cmd.Find(L"s"))
+        else if(StartsWith(cmd, L"s"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(!cmd.Find(L"t"))
+        else if(StartsWith(cmd, L"t"))
             ;
-        else if(!cmd.Find(L"u"))
+        else if(StartsWith(cmd, L"u"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(!cmd.Find(L"xbord"))
+        else if(StartsWith(cmd, L"xbord"))
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-        else if(!cmd.Find(L"xshad"))
+        else if(StartsWith(cmd, L"xshad"))
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-        else if(!cmd.Find(L"ybord"))
+        else if(StartsWith(cmd, L"ybord"))
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-        else if(!cmd.Find(L"yshad"))
+        else if(StartsWith(cmd, L"yshad"))
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-        else if (!cmd.Find(L"xblur"))
+        else if (StartsWith(cmd, L"xblur"))
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-        else if (!cmd.Find(L"yblur"))
+        else if (StartsWith(cmd, L"yblur"))
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
 #ifdef _VSMOD // patch m002. Z-coord
-        else if(!cmd.Find(L"z"))
+        else if(StartsWith(cmd, L"z"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(!cmd.Find(L"ortho")) // vpatch v001. ortho
+        else if(StartsWith(cmd, L"ortho")) // vpatch v001. ortho
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
 #endif
         else
