@@ -4125,7 +4125,9 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && noise[3] == mg.noise[3]
             && glass == mg.glass
             && glassHi == mg.glassHi
-            && bloomR == mg.bloomR && bloomK == mg.bloomK && bloomFall == mg.bloomFall && bloomLv == mg.bloomLv);
+            && bloomR == mg.bloomR && bloomK == mg.bloomK && bloomFall == mg.bloomFall && bloomLv == mg.bloomLv
+            && maskOn == mg.maskOn && (!maskOn || (mask == mg.mask && maskLo == mg.maskLo && maskHi == mg.maskHi
+                    && maskGamma == mg.maskGamma && maskChan == mg.maskChan)));
 }
 
 MOD_NOISE::MOD_NOISE()
@@ -4317,6 +4319,16 @@ void MOD_GRADIENT::clear()
     bloomK = 1.6f;
     bloomFall = 1.0f;
     bloomLv = 5;
+    mask = MOD_NOISE();
+    mask.scale = 60;
+    mask.speed = 0.6f;
+    mask.warp = 0.8f;
+    mask.screen = 1;
+    maskLo = 0.3f;
+    maskHi = 0.7f;
+    maskGamma = 1;
+    maskChan = 0;
+    maskOn = 0;
 }
 
 #include <math.h>
@@ -4379,6 +4391,36 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
     // usual color
 //	if(mode[i]==0)
     return (colors[i] | alphas[i] << 24);
+}
+
+// \mask: the matte's field through levels (black point, white point, gamma) scales the opacity, or with
+// maskChan 1 the red, green and blue channels each by a field of their own (exact for add and screen layers)
+DWORD MOD_GRADIENT::applymask(DWORD c, int tx, int ty)
+{
+    if(!(c >> 24)) return c;
+    double u, v, cx, cy;
+    basecoords(tx + xoffset, ty, mask.screen != 0, u, v, cx, cy);
+    const double span = fabs(maskHi - maskLo) < 0.0001 ? (maskHi >= maskLo ? 0.0001 : -0.0001) : maskHi - maskLo;
+    const double gam = maskGamma > 0.01 ? 1.0 / maskGamma : 100.0;
+    auto lev = [&](double t) -> DWORD
+    {
+        t = (t - maskLo) / span;
+        if(t <= 0) return 0;
+        if(t >= 1) return 256;
+        return (DWORD)(pow(t, gam) * 256);
+    };
+    if(maskChan == 0)
+    {
+        const DWORD m = lev(noiseField(mask, u - cx, v - cy, 0));
+        return ((((c >> 24) * m) >> 8) << 24) | (c & 0x00FFFFFF);
+    }
+    DWORD out = c & 0xFF000000;
+    for(int k = 0; k < 3; k++)
+    {
+        const DWORD m = lev(noiseField(mask, u - cx, v - cy, 13.7 * (k + 1)));
+        out |= ((((c >> (8 * (2 - k))) & 0xFF) * m) >> 8) << (8 * (2 - k));
+    }
+    return out;
 }
 
 // texture space of a fill: the glyph bitmap (subpixel shift included) or the screen, with the centre that

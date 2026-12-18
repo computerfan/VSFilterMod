@@ -7,6 +7,7 @@ class COverlayGetter
 {
 public:
     COverlayGetter() {}
+    virtual ~COverlayGetter() {}
 
     virtual DWORD getcolor1(int x, int y) { return 0; }
     virtual DWORD getcolor2(int x, int y) { return 0; }
@@ -38,6 +39,21 @@ public:
 
     DWORD getcolor1(int x, int y) { return mod_grad.getmixcolor(x, y, type); }
     DWORD getcolor2(int x, int y) { return mod_grad.getmixcolor(x, y, 1); }
+};
+
+// \mask: another getter's colours through the line's noise matte (owns the getter it wraps)
+class COverlayMasked : public COverlayGetter
+{
+private:
+    COverlayGetter* in;
+    MOD_GRADIENT mod_grad;
+
+public:
+    COverlayMasked(COverlayGetter* inner, MOD_GRADIENT m) { in = inner; mod_grad = m; }
+    ~COverlayMasked() { delete in; }
+
+    DWORD getcolor1(int x, int y) { return mod_grad.applymask(in->getcolor1(x, y), x, y); }
+    DWORD getcolor2(int x, int y) { return mod_grad.applymask(in->getcolor2(x, y), x, y); }
 };
 
 // Clip mask

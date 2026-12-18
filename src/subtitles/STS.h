@@ -213,6 +213,10 @@ public:
     float			bloomK;		// \bloom: strength (the glow is 1 - exp(-strength * light))
     float			bloomFall;	// \bloom: weight ratio between neighbouring levels (1 = all equal, < 1 = tighter)
     int				bloomLv;	// \bloom: levels, 1..8
+    MOD_NOISE		mask;		// \mask: the matte's noise field (its stops are unused)
+    float			maskLo, maskHi, maskGamma;	// \mask: levels; black point, white point, gamma
+    int				maskChan;	// \mask: 0 = alpha, 1 = red, green and blue each by their own field
+    int				maskOn;
 
     int clipDiff;
     int scrLeft, scrBottom; // screen position of the unclipped overlay (left column, bottom row)
@@ -223,6 +227,7 @@ public:
     void clear();
     DWORD getmixcolor(int tx, int ty, int i);
     void basecoords(int tx, int ty, bool screen, double& u, double& v, double& cx, double& cy);
+    DWORD applymask(DWORD c, int tx, int ty);
 };
 #endif
 

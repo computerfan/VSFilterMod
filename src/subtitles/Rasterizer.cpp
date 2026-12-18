@@ -1035,6 +1035,8 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #endif
 
 #ifdef _VSMOD
+    if (mod_grad.maskOn)
+        Color = new COverlayMasked(Color, rnfo.mod_grad);
     if (mod_blendMode == BLEND_BLOOM)
     {
         rnfo.fbits = (DWORD*)spd.bits;

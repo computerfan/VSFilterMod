@@ -2530,7 +2530,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             ;//params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
         else if(!cmd.Find(L"1noise") || !cmd.Find(L"2noise") || !cmd.Find(L"3noise") || !cmd.Find(L"4noise"))
             ;
-        else if(!cmd.Find(L"glass") || !cmd.Find(L"bloom"))
+        else if(!cmd.Find(L"glass") || !cmd.Find(L"bloom") || !cmd.Find(L"mask"))
             ;
 #endif
 #ifdef _VSMOD // patch m004. gradient colors
@@ -2814,6 +2814,52 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 g.bloomLv = org.mod_grad.bloomLv;
                 g.bloomFall = org.mod_grad.bloomFall;
             }
+        }
+        else if(cmd == L"mask")
+        {
+            // black,white,gamma,scale,speed,octaves,seed,warp,type,angle,stretch,offset,chan,screen (any leading part)
+            // \t animates black, white, gamma, scale, warp, angle, stretch and offset; \mask alone turns it off
+            MOD_GRADIENT& g = style.mod_grad;
+            if(params.GetCount() >= 1)
+            {
+                double num[14];
+                int nn = 0;
+                for(ptrdiff_t k = 0, j = params.GetCount(); k < j && nn < 14; k++)
+                    num[nn++] = wcstod(params[k], NULL);
+                MOD_NOISE& n = g.mask;
+                if(!fAnimate)
+                {
+                    n = MOD_NOISE();
+                    n.scale = 60;
+                    n.speed = 0.6f;
+                    n.octaves = 4;
+                    n.warp = 0.8f;
+                    n.screen = 1;
+                    g.maskLo = 0.3f;
+                    g.maskHi = 0.7f;
+                    g.maskGamma = 1;
+                    g.maskChan = 0;
+                    g.maskOn = 1;
+                    if(nn > 4) n.speed = (float)num[4];
+                    if(nn > 5) n.octaves = max(1, min(6, (int)num[5]));
+                    if(nn > 6) n.seed = (int)num[6];
+                    if(nn > 8) n.type = max(0, min(2, (int)num[8]));
+                    if(nn > 12) g.maskChan = num[12] != 0 ? 1 : 0;
+                    if(nn > 13) n.screen = num[13] != 0 ? 1 : 0;
+                }
+                if(nn > 0) g.maskLo = (float)CalcAnimation(num[0], g.maskLo, fAnimate);
+                if(nn > 1) g.maskHi = (float)CalcAnimation(num[1], g.maskHi, fAnimate);
+                if(nn > 2) g.maskGamma = (float)CalcAnimation(num[2], g.maskGamma, fAnimate);
+                if(nn > 3) n.scale = (float)CalcAnimation(num[3], n.scale, fAnimate);
+                if(nn > 7) n.warp = (float)CalcAnimation(num[7], n.warp, fAnimate);
+                if(nn > 9) n.setAngle(CalcAnimation(num[9], n.angle, fAnimate));
+                if(nn > 10) n.stretch = (float)CalcAnimation(num[10], n.stretch, fAnimate);
+                if(nn > 11) n.offset = (float)CalcAnimation(num[11], n.offset, fAnimate);
+                n.z = (float)(m_absTime / 1000.0 * n.speed);
+                sub->m_fAnimated = true;
+            }
+            else if(!fAnimate)
+                g.maskOn = 0;
         }
         else if(cmd == L"1noise" || cmd == L"2noise" || cmd == L"3noise" || cmd == L"4noise")
         {
