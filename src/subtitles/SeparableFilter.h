@@ -27,37 +27,60 @@
 #include <omp.h>
 #endif
 #include <math.h>
+#include <vector>
+
+// accum / divisor for 0 <= accum < 2^31, exactly, without a division per pixel
+struct ExactDivider
+{
+    int d; double inv;
+    explicit ExactDivider(int divisor) : d(divisor), inv(1.0 / divisor) {}
+    int operator()(int accum) const
+    {
+        int q = (int)(accum * inv);
+        if (q * d > accum) q--;
+        else if ((q + 1) * d <= accum) q++;
+        return q;
+    }
+};
 
 // Filter an image in horizontal direction with a one-dimensional filter
-// PixelWidth is the distance in bytes between pixels
+// PixelDist is the distance in bytes between pixels. Taps that fall off a row wrap around to its other end.
+// Each row is summed tap by tap into a buffer of integer sums (the same sums as tap by tap per pixel).
 template<ptrdiff_t PixelDist>
 void SeparableFilterX(unsigned char *src, unsigned char *dst, int width, int height, ptrdiff_t stride, int *kernel, int kernel_size, int divisor, int direction)
 {
-#pragma omp parallel for
+    const ExactDivider div(divisor);
+    const int r = kernel_size / 2;
+    std::vector<int> acc(width);
     for(int y = 0; y < height; y++)
     {
-        unsigned char *in = src + y * stride;
+        const unsigned char *in = src + y * stride;
         unsigned char *out = dst + y * stride;
-        for(int x = 0; x < width; x++)
+        if (direction == 2)
         {
-            int accum = 0;
+            int ksum = 0;
+            for(int k = 0; k < kernel_size; k++) ksum += kernel[k];
+            for(int x = 0; x < width; x++) acc[x] = in[x * PixelDist] * ksum;
+        }
+        else
+        {
+            for(int x = 0; x < width; x++) acc[x] = 0;
             for(int k = 0; k < kernel_size; k++)
             {
-                int xofs = 0;
-                if (direction != 2)
-                {
-                    xofs = k - kernel_size / 2;
-                    if (x + xofs < 0) xofs += width;
-                    if (x + xofs >= width) xofs -= width;
-                }
-                accum += (int)(in[xofs*PixelDist] * kernel[k]);
+                const int off = k - r, kv = kernel[k];
+                const int xa = off < 0 ? min(-off, width) : 0, xb = off > 0 ? max(width - off, 0) : width;
+                for(int x = 0; x < xa; x++) acc[x] += in[(x + off + width) * PixelDist] * kv;
+                const unsigned char *p = in + off * PixelDist;
+                for(int x = xa; x < xb; x++) acc[x] += p[x * PixelDist] * kv;
+                for(int x = xb; x < width; x++) acc[x] += in[(x + off - width) * PixelDist] * kv;
             }
-            accum /= divisor;
-            if(accum > 255) accum = 255;
-            if(accum < 0) accum = 0;
-            *out = (unsigned char)accum;
-            in += PixelDist;
-            out += PixelDist;
+        }
+        for(int x = 0; x < width; x++)
+        {
+            int v = div(acc[x]);
+            if(v > 255) v = 255;
+            if(v < 0) v = 0;
+            out[x * PixelDist] = (unsigned char)v;
         }
     }
 }
@@ -67,35 +90,36 @@ void SeparableFilterX(unsigned char *src, unsigned char *dst, int width, int hei
 // This one templated with PixelWidth since the channel interlacing is horizontal only,
 // filtering once vertically will automatically catch all channels.
 // (Width must be multiplied by pixel width for that to happen though.)
+// Rows are summed whole, tap by tap, so memory is read along rows.
 template<ptrdiff_t PixelDist>
 void SeparableFilterY(unsigned char *src, unsigned char *dst, int width, int height, ptrdiff_t stride, int *kernel, int kernel_size, int divisor, int direction)
 {
-    width *= PixelDist;
-#pragma omp parallel for
-    for(int  x = 0; x < width; x += PixelDist)
+    const ExactDivider div(divisor);
+    const int r = kernel_size / 2;
+    std::vector<int> acc(width);
+    for(int y = 0; y < height; y++)
     {
-        unsigned char *in = src + x;
-        unsigned char *out = dst + x;
-        for(int y = 0; y < height; y++)
+        for(int x = 0; x < width; x++) acc[x] = 0;
+        for(int k = 0; k < kernel_size; k++)
         {
-            int accum = 0;
-            for(int k = 0; k < kernel_size; k++)
+            int yy = y;
+            if (direction != 1)
             {
-                int yofs = 0;
-                if (direction != 1)
-                {
-                    yofs = k - kernel_size / 2;
-                    if (y + yofs < 0) yofs += height;
-                    if (y + yofs >= height) yofs -= height;
-                }
-                accum += (int)(in[yofs*stride] * kernel[k]);
+                yy = y + k - r;
+                if (yy < 0) yy += height;
+                if (yy >= height) yy -= height;
             }
-            accum /= divisor;
-            if(accum > 255) accum = 255;
-            if(accum < 0) accum = 0;
-            *out = (unsigned char)accum;
-            in += stride;
-            out += stride;
+            const unsigned char *p = src + yy * stride;
+            const int kv = kernel[k];
+            for(int x = 0; x < width; x++) acc[x] += p[x * PixelDist] * kv;
+        }
+        unsigned char *out = dst + y * stride;
+        for(int x = 0; x < width; x++)
+        {
+            int v = div(acc[x]);
+            if(v > 255) v = 255;
+            if(v < 0) v = 0;
+            out[x * PixelDist] = (unsigned char)v;
         }
     }
 }
