@@ -25,6 +25,7 @@
 #include <time.h>
 #include "RTS.h"
 #include "OverlayMix.h"
+#include <vector>
 
 #if defined (_VSMOD) && defined(_LUA)
 // path m012. Lua animation
@@ -105,6 +106,46 @@ static long revcolor(long c)
 
 // CMyFont
 
+// Making a font (the system maps it to a face) costs far more than finding it again, and every word makes its
+// font at least twice a frame, so fonts are kept once made, keyed by their whole LOGFONT. When there are too many,
+// all are let go; no CMyFont is alive then, since none is made while another is in use.
+namespace
+{
+    struct CachedFont
+    {
+        LOGFONT lf;
+        DWORD hash;
+        HFONT h;
+        int ascent, descent;
+    };
+
+    struct FontCache
+    {
+        CRITICAL_SECTION cs;
+        std::vector<CachedFont> fonts;
+        FontCache() { InitializeCriticalSection(&cs); }
+        ~FontCache()
+        {
+            for(size_t i = 0; i < fonts.size(); i++) DeleteObject(fonts[i].h);
+            DeleteCriticalSection(&cs);
+        }
+    };
+
+    FontCache& GetFontCache()
+    {
+        static FontCache cache;
+        return cache;
+    }
+
+    DWORD HashLogFont(const LOGFONT& lf)
+    {
+        DWORD h = 2166136261u;
+        const BYTE* p = (const BYTE*)&lf;
+        for(size_t i = 0; i < sizeof(lf); i++) h = (h ^ p[i]) * 16777619u;
+        return h;
+    }
+}
+
 CMyFont::CMyFont(STSStyle& style)
 {
     LOGFONT lf;
@@ -119,18 +160,55 @@ CMyFont::CMyFont(STSStyle& style)
     lf.lfOrientation = (LONG)style.mod_fontOrient;
 #endif
 
-    if(!CreateFontIndirect(&lf))
+    FontCache& cache = GetFontCache();
+    const DWORD hash = HashLogFont(lf);
+    EnterCriticalSection(&cache.cs);
+    for(size_t i = 0; i < cache.fonts.size(); i++)
     {
-        _tcscpy(lf.lfFaceName, _T("Arial"));
-        CreateFontIndirect(&lf);
+        const CachedFont& f = cache.fonts[i];
+        if(f.hash == hash && !memcmp(&f.lf, &lf, sizeof(lf)))
+        {
+            m_hObject = f.h;
+            m_ascent = f.ascent;
+            m_descent = f.descent;
+            LeaveCriticalSection(&cache.cs);
+            return;
+        }
     }
 
-    HFONT hOldFont = SelectFont(g_hDC, *this);
+    CachedFont f;
+    f.lf = lf;
+    f.hash = hash;
+    f.h = ::CreateFontIndirect(&lf);
+    if(!f.h)
+    {
+        _tcscpy(lf.lfFaceName, _T("Arial"));
+        f.h = ::CreateFontIndirect(&lf);
+    }
+
+    HFONT hOldFont = SelectFont(g_hDC, f.h);
     TEXTMETRIC tm;
     GetTextMetrics(g_hDC, &tm);
-    m_ascent = ((tm.tmAscent + 4) >> 3);
-    m_descent = ((tm.tmDescent + 4) >> 3);
+    f.ascent = m_ascent = ((tm.tmAscent + 4) >> 3);
+    f.descent = m_descent = ((tm.tmDescent + 4) >> 3);
     SelectFont(g_hDC, hOldFont);
+
+    m_hObject = f.h;
+    if(f.h)
+    {
+        if(cache.fonts.size() >= 256)
+        {
+            for(size_t i = 0; i < cache.fonts.size(); i++) ::DeleteObject(cache.fonts[i].h);
+            cache.fonts.clear();
+        }
+        cache.fonts.push_back(f);
+    }
+    LeaveCriticalSection(&cache.cs);
+}
+
+CMyFont::~CMyFont()
+{
+    m_hObject = NULL; // the cache's
 }
 
 // CWord

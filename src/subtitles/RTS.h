@@ -25,12 +25,14 @@
 #include "Rasterizer.h"
 #include "..\SubPic\ISubPic.h"
 
+// a font for a style, borrowed from a cache of the fonts made so far (it is never deleted through this object)
 class CMyFont : public CFont
 {
 public:
     int m_ascent, m_descent;
 
     CMyFont(STSStyle& style);
+    ~CMyFont();
 };
 
 class CPolygon;
