@@ -168,4 +168,8 @@ public:
 // \blend(glass): refracts the video behind the line by the slope of its coverage
 void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body);
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out);
+// \group: a group's lines are drawn into a buffer of its own, where blend modes recolour only what the group
+// holds (SetBlendIsolated); CompositeGroup puts the finished group onto dst
+void SetBlendIsolated(bool on);
+void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode);
 #endif

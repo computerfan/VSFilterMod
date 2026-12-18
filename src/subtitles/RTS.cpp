@@ -24,12 +24,75 @@
 #include <math.h>
 #include <time.h>
 #include "RTS.h"
+#include "OverlayMix.h"
 
 #if defined (_VSMOD) && defined(_LUA)
 // path m012. Lua animation
 #endif
 
 // WARNING: this isn't very thread safe, use only one RTS a time.
+#ifdef _VSMOD
+// \blend and \group: a blend mode by name, or by number when given as one or two characters; def for unknown names
+static MOD_BLEND BlendByName(const CStringW& p, MOD_BLEND def)
+{
+    if(p.GetLength() <= 2)
+        return (MOD_BLEND)wcstol(p, NULL, 10);
+    static const struct { const wchar_t* name; MOD_BLEND mode; } names[] = {
+        {L"normal", BLEND_NORMAL},
+        {L"over", BLEND_OVERLAY},
+        {L"add", BLEND_ADD},
+        {L"sub", BLEND_SUBSTRACT},
+        {L"mult", BLEND_MULTIPLY},
+        {L"scr", BLEND_SCREEN},
+        {L"diff", BLEND_DIFFERENCE},
+        {L"rsub", BLEND_SUBSTRACT_REVERSE},
+        {L"isub", BLEND_SUBSTRACT_INVERSE},
+        {L"soft", BLEND_SOFTLIGHT},
+        {L"hard", BLEND_HARDLIGHT},
+        {L"color", BLEND_COLOR},
+        {L"lum", BLEND_LUMINOSITY},
+        {L"dodge", BLEND_DODGE},
+        {L"burn", BLEND_BURN},
+        {L"glass", BLEND_GLASS},
+        {L"bloom", BLEND_BLOOM},
+    };
+    for(int k = 0; k < _countof(names); k++)
+        if(p == names[k].name)
+            return names[k].mode;
+    return def;
+}
+
+// \group(name[,blend]) in an override block of a line's text: its name and the blend mode it goes onto the frame with
+static bool FindGroupTag(const CStringW& s, CStringW& name, MOD_BLEND& mode)
+{
+    bool inTags = false;
+    for(int i = 0, n = s.GetLength(); i < n; i++)
+    {
+        const wchar_t c = s[i];
+        if(c == L'{') inTags = true;
+        else if(c == L'}') inTags = false;
+        else if(inTags && c == L'\\' && s.Mid(i + 1, 6) == L"group(")
+        {
+            int e = s.Find(L')', i + 7);
+            if(e < 0) e = n;
+            const CStringW args = s.Mid(i + 7, e - i - 7);
+            const int comma = args.Find(L',');
+            name = comma < 0 ? args : args.Left(comma);
+            name.Trim();
+            mode = BLEND_NORMAL;
+            if(comma >= 0)
+            {
+                CStringW m = args.Mid(comma + 1);
+                m.Trim();
+                mode = BlendByName(m, BLEND_NORMAL);
+            }
+            return !name.IsEmpty();
+        }
+    }
+    return false;
+}
+#endif
+
 static HDC g_hDC;
 static int g_hDC_refcnt = 0;
 
@@ -2530,7 +2593,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             ;//params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
         else if(!cmd.Find(L"1noise") || !cmd.Find(L"2noise") || !cmd.Find(L"3noise") || !cmd.Find(L"4noise"))
             ;
-        else if(!cmd.Find(L"glass") || !cmd.Find(L"bloom") || !cmd.Find(L"mask"))
+        else if(!cmd.Find(L"glass") || !cmd.Find(L"bloom") || !cmd.Find(L"mask") || !cmd.Find(L"group"))
             ;
 #endif
 #ifdef _VSMOD // patch m004. gradient colors
@@ -2861,6 +2924,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             else if(!fAnimate)
                 g.maskOn = 0;
         }
+        else if(cmd == L"group")
+            ; // read by Render before the line is drawn (FindGroupTag)
         else if(cmd == L"1noise" || cmd == L"2noise" || cmd == L"3noise" || cmd == L"4noise")
         {
             // numbers: scale,speed,octaves,seed,warp,contrast,screen,type,angle,stretch,offset (any leading part)
@@ -3837,28 +3902,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if (cmd == L"blend") // vpatch v003. blending mode
         {
-            MOD_BLEND mode = org.mod_blendMode;
-            if (p.GetLength()>2) {
-                if (p == L"over") mode = BLEND_OVERLAY;
-                else if (p == L"add") mode = BLEND_ADD;
-                else if (p == L"sub") mode = BLEND_SUBSTRACT;
-                else if (p == L"mult") mode = BLEND_MULTIPLY;
-                else if (p == L"scr") mode = BLEND_SCREEN;
-                else if (p == L"diff") mode = BLEND_DIFFERENCE;
-                else if (p == L"rsub") mode = BLEND_SUBSTRACT_REVERSE;
-                else if (p == L"isub") mode = BLEND_SUBSTRACT_INVERSE;
-                else if (p == L"soft") mode = BLEND_SOFTLIGHT;
-                else if (p == L"hard") mode = BLEND_HARDLIGHT;
-                else if (p == L"color") mode = BLEND_COLOR;
-                else if (p == L"lum") mode = BLEND_LUMINOSITY;
-                else if (p == L"dodge") mode = BLEND_DODGE;
-                else if (p == L"burn") mode = BLEND_BURN;
-                else if (p == L"glass") mode = BLEND_GLASS;
-                else if (p == L"bloom") mode = BLEND_BLOOM;
-            }
-            else {
-                mode = (MOD_BLEND)wcstol(p, NULL, 10);
-            }
+            MOD_BLEND mode = BlendByName(p, org.mod_blendMode);
             style.mod_blendMode = !p.IsEmpty()
                 ? mode
                 : org.mod_blendMode;
@@ -4338,8 +4382,60 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 
     qsort(subs.GetData(), subs.GetCount(), sizeof(LSub), lscomp);
 
+#ifdef _VSMOD
+    // \group(name[,blend]): a group's lines are drawn into a buffer of its own. There a line with a blend mode works
+    // like an adjustment layer: it recolours only what the group holds below it and never reaches the video. The
+    // finished group goes onto the frame in one piece, normally or with the blend mode its first line names, at the
+    // place of its topmost line in the stacking order.
+    struct RenderGroup { CStringW name; MOD_BLEND mode; ptrdiff_t last; CRect rc; bool done; };
+    std::vector<RenderGroup> groups;
+    std::vector<int> subGroup(subs.GetCount(), -1);
     for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
     {
+        RenderGroup rg;
+        if(!FindGroupTag(GetAt(subs[i].idx).str, rg.name, rg.mode))
+            continue;
+        size_t g = 0;
+        while(g < groups.size() && groups[g].name != rg.name) g++;
+        if(g == groups.size())
+        {
+            rg.rc = CRect(0, 0, 0, 0);
+            rg.done = false;
+            groups.push_back(rg);
+        }
+        groups[g].last = i;
+        subGroup[i] = (int)g;
+    }
+    if(!groups.empty() && !m_groupBufs.empty() && m_groupBufs[0].size() != (size_t)spd.w * spd.h)
+        m_groupBufs.clear();
+    while(m_groupBufs.size() < groups.size())
+        m_groupBufs.push_back(std::vector<DWORD>((size_t)spd.w * spd.h, 0xFF000000));
+    auto flushGroups = [&](ptrdiff_t upto)
+    {
+        for(size_t g = 0; g < groups.size(); g++)
+        {
+            RenderGroup& rg = groups[g];
+            if(rg.done || rg.last >= upto)
+                continue;
+            rg.done = true;
+            CRect rc = rg.rc & CRect(0, 0, spd.w, spd.h);
+            if(rc.IsRectEmpty())
+                continue;
+            DWORD* b = m_groupBufs[g].data();
+            CompositeGroup(spd.bits, spd.pitch, b, spd.w * 4, rc, rg.mode);
+            for(int y = rc.top; y < rc.bottom; y++)
+                for(DWORD* q = b + (size_t)y * spd.w + rc.left, *qe = b + (size_t)y * spd.w + rc.right; q < qe; q++)
+                    *q = 0xFF000000;
+            bbox2 |= rc;
+        }
+    };
+#endif
+
+    for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
+    {
+#ifdef _VSMOD
+        flushGroups(i);
+#endif
         int entry = subs[i].idx;
 
         STSEntry stse = GetAt(entry);
@@ -4698,6 +4794,24 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 
         p = p2;
 
+        // where this line is drawn: the frame, or its group's buffer
+        SubPicDesc* lspdp = &spd;
+        CRect* lboxp = &bbox2;
+#ifdef _VSMOD
+        SubPicDesc gspd;
+        SetBlendIsolated(subGroup[i] >= 0);
+        if(subGroup[i] >= 0)
+        {
+            gspd = spd;
+            gspd.bits = m_groupBufs[subGroup[i]].data();
+            gspd.pitch = spd.w * 4;
+            lspdp = &gspd;
+            lboxp = &groups[subGroup[i]].rc;
+        }
+#endif
+        SubPicDesc& lspd = *lspdp;
+        CRect& lbox = *lboxp;
+
         // Rectangles for inverse clip
         CRect iclipRect[4];
         iclipRect[0] = CRect(0, 0, spd.w, clipRect.top);
@@ -4717,26 +4831,26 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 #ifdef _VSMOD // patch m006. moveable vector clip
             if(s->m_clipInverse)
             {
-                bbox2 |= l->PaintShadow(spd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                bbox2 |= l->PaintShadow(spd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                bbox2 |= l->PaintShadow(spd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                bbox2 |= l->PaintShadow(spd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintShadow(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintShadow(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintShadow(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintShadow(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
             }
             else
             {
-                bbox2 |= l->PaintShadow(spd, clipRect, pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintShadow(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
             }
 #else
             if(s->m_clipInverse)
             {
-                bbox2 |= l->PaintShadow(spd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha);
-                bbox2 |= l->PaintShadow(spd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha);
-                bbox2 |= l->PaintShadow(spd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha);
-                bbox2 |= l->PaintShadow(spd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintShadow(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintShadow(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintShadow(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintShadow(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha);
             }
             else
             {
-                bbox2 |= l->PaintShadow(spd, clipRect, pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintShadow(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha);
             }
 #endif
             p.y += l->m_ascent + l->m_descent;
@@ -4756,26 +4870,26 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 #ifdef _VSMOD // patch m006. moveable vector clip
             if(s->m_clipInverse)
             {
-                bbox2 |= l->PaintOutline(spd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                bbox2 |= l->PaintOutline(spd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                bbox2 |= l->PaintOutline(spd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                bbox2 |= l->PaintOutline(spd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintOutline(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintOutline(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintOutline(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintOutline(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
             }
             else
             {
-                bbox2 |= l->PaintOutline(spd, clipRect, pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintOutline(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
             }
 #else
             if(s->m_clipInverse)
             {
-                bbox2 |= l->PaintOutline(spd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha);
-                bbox2 |= l->PaintOutline(spd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha);
-                bbox2 |= l->PaintOutline(spd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha);
-                bbox2 |= l->PaintOutline(spd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintOutline(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintOutline(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintOutline(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintOutline(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha);
             }
             else
             {
-                bbox2 |= l->PaintOutline(spd, clipRect, pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintOutline(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha);
             }
 #endif
             p.y += l->m_ascent + l->m_descent;
@@ -4795,26 +4909,26 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 #ifdef _VSMOD // patch m006. moveable vector clip
             if(s->m_clipInverse)
             {
-                bbox2 |= l->PaintBody(spd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                bbox2 |= l->PaintBody(spd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                bbox2 |= l->PaintBody(spd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                bbox2 |= l->PaintBody(spd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintBody(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintBody(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintBody(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintBody(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
             }
             else
             {
-                bbox2 |= l->PaintBody(spd, clipRect, pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
+                lbox |= l->PaintBody(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
             }
 #else
             if(s->m_clipInverse)
             {
-                bbox2 |= l->PaintBody(spd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha);
-                bbox2 |= l->PaintBody(spd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha);
-                bbox2 |= l->PaintBody(spd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha);
-                bbox2 |= l->PaintBody(spd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintBody(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintBody(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintBody(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintBody(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha);
             }
             else
             {
-                bbox2 |= l->PaintBody(spd, clipRect, pAlphaMask, p, org2, m_time, alpha);
+                lbox |= l->PaintBody(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha);
             }
 #endif
             p.y += l->m_ascent + l->m_descent;
@@ -4830,6 +4944,10 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 #endif
     }
 
+#ifdef _VSMOD
+    flushGroups(subs.GetCount());
+    SetBlendIsolated(false);
+#endif
     bbox = bbox2;
 
     return (subs.GetCount() && !bbox2.IsRectEmpty()) ? S_OK : S_FALSE;

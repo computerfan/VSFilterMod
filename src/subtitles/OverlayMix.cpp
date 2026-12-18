@@ -4,6 +4,10 @@
 #include <math.h>
 #include <vector>
 
+// \group: set while the lines of a group are drawn into the group's own buffer (see groupAtop)
+static __declspec(thread) bool s_isolated = false;
+void SetBlendIsolated(bool on) { s_isolated = on; }
+
 static inline double blendLum(const double* c) { return 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]; }
 
 // SetLum + ClipColor (W3C compositing): keep c's hue and saturation, take luminosity l
@@ -154,6 +158,48 @@ static __forceinline DWORD blendMixColor(DWORD* dst, DWORD* color, MOD_BLEND mod
     return blend_rb | blend_g;
 }
 
+// How much of a pixel of a group's buffer is covered: its opacity, or its brightest channel where light was added
+// without coverage (bloom), so that such light still counts as something there.
+static __forceinline DWORD groupCover(DWORD p)
+{
+    DWORD a = 255 - (p >> 24);
+    const DWORD r = (p >> 16) & 0xff, g = (p >> 8) & 0xff, b = p & 0xff;
+    const DWORD m = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    return m > a ? m : a;
+}
+
+// A group's pixels hold premultiplied colour, and their alpha byte is the transparency left (0xFF000000 = nothing
+// drawn yet), so a pixel's own colour is the stored one divided by its coverage.
+static __forceinline DWORD groupUnpremultiply(DWORD p, DWORD a)
+{
+    DWORD out = 0;
+    for (int k = 0; k < 24; k += 8)
+    {
+        const DWORD v = ((p >> k) & 0xff) * 255 / a;
+        out |= (v > 255 ? 255 : v) << k;
+    }
+    return out;
+}
+
+// Inside a \group a line with a blend mode works like an adjustment layer: it recolours what the group already holds
+// below it, as far as that covers each pixel, and adds no coverage of its own, so it never reaches past the group's
+// own pixels to the video. alpha is the line's opacity at the pixel, 0..255.
+static __forceinline void groupAtop(DWORD* dst, DWORD color, DWORD alpha, MOD_BLEND mode)
+{
+    const DWORD ab = groupCover(*dst);
+    if (ab == 0 || alpha == 0)
+        return;
+    DWORD cb = groupUnpremultiply(*dst, ab);
+    const DWORD b = blendMixColor(&cb, &color, mode);
+    DWORD out = *dst & 0xff000000;
+    for (int k = 0; k < 24; k += 8)
+    {
+        const int d = (*dst >> k) & 0xff, x = (int)(((b >> k) & 0xff) * ab / 255);
+        out |= (DWORD)(d + (x - d) * (int)alpha / 255) << k;
+    }
+    *dst = out;
+}
+
 // COverlayMixer class
 COverlayMixer::COverlayMixer(RasterizerNfo* Info, COverlayGetter* Color)
 {
@@ -163,6 +209,11 @@ COverlayMixer::COverlayMixer(RasterizerNfo* Info, COverlayGetter* Color)
 
 void COverlayMixer::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_blendMode = BLEND_NORMAL)
 {
+    if (mod_blendMode != BLEND_NORMAL && s_isolated)
+    {
+        groupAtop(dst, color, ((alpha * (color >> 24)) >> 6) & 0xff, mod_blendMode);
+        return;
+    }
     DWORD a = ((alpha * (color >> 24)) >> 6) & 0xff;
     DWORD ia = 256 - a;
     a += 1;
@@ -231,6 +282,11 @@ void COverlayMixerSSE2::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mo
 {
     BYTE palpha = ((alpha * (color >> 24)) >> 6) & 0xff;
     color &= 0xffffff;
+    if (mod_blendMode != BLEND_NORMAL && s_isolated)
+    {
+        groupAtop(dst, color, palpha, mod_blendMode);
+        return;
+    }
 
     DWORD blendColor = blendMixColor(dst, &color, mod_blendMode); // TODO: use sse2
 
@@ -513,7 +569,19 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 const int ti = (int)(t + 0.5f);
                 out |= (DWORD)(ti < 0 ? 0 : (ti > 255 ? 255 : ti)) << k;
             }
-            dst[c] = (dst[c] & 0xff000000) | out;
+            if (s_isolated)
+            {
+                // inside a \group the coverage is refracted along with the colour, and the highlight covers too
+                const float va = ((255 - (p00 >> 24)) * (1 - fx) + (255 - (p01 >> 24)) * fx) * (1 - fy)
+                                 + ((255 - (p10 >> 24)) * (1 - fx) + (255 - (p11 >> 24)) * fx) * fy;
+                const float da = (float)(255 - (dst[c] >> 24));
+                float ta = va + hl > 255 ? 255 : va + hl;
+                ta = da + (ta - da) * op / 255.0f;
+                const int ti = (int)(ta + 0.5f);
+                dst[c] = (DWORD)(255 - (ti < 0 ? 0 : (ti > 255 ? 255 : ti))) << 24 | out;
+            }
+            else
+                dst[c] = (dst[c] & 0xff000000) | out;
         }
     }
 }
@@ -706,6 +774,48 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     if (ox1 > ox0 && oy1 > oy0)
     {
         out.left = X0 + ox0; out.top = Y0 + oy0; out.right = X0 + ox1; out.bottom = Y0 + oy1;
+    }
+}
+#endif
+#ifdef _VSMOD
+// \group: puts a finished group onto dst within r. Normal is premultiplied "over" (light added without coverage
+// adds); the other modes blend the group's own colour with dst as far as the group covers. Glass and bloom act as
+// normal here: they work on what is drawn inside the group.
+void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode)
+{
+    const bool over = mode == BLEND_NORMAL || mode == BLEND_GLASS || mode == BLEND_BLOOM;
+    for (int y = r.top; y < r.bottom; y++)
+    {
+        DWORD* d = (DWORD*)((char*)dst + (ptrdiff_t)y * dpitch);
+        const DWORD* s = (const DWORD*)((const char*)src + (ptrdiff_t)y * spitch);
+        for (int x = r.left; x < r.right; x++)
+        {
+            const DWORD g = s[x];
+            if (g == 0xFF000000)
+                continue;
+            DWORD o = 0, T;
+            if (over)
+            {
+                T = g >> 24;
+                for (int k = 0; k < 24; k += 8)
+                {
+                    const DWORD v = ((d[x] >> k) & 0xff) * T / 255 + ((g >> k) & 0xff);
+                    o |= (v > 255 ? 255 : v) << k;
+                }
+            }
+            else
+            {
+                const DWORD a = groupCover(g);
+                if (a == 0)
+                    continue;
+                DWORD cs = groupUnpremultiply(g, a);
+                const DWORD b = blendMixColor(&d[x], &cs, mode);
+                for (int k = 0; k < 24; k += 8)
+                    o |= ((((d[x] >> k) & 0xff) * (255 - a) + ((b >> k) & 0xff) * a) / 255) << k;
+                T = 255 - a;
+            }
+            d[x] = o | (((d[x] >> 24) * T / 255) << 24);
+        }
     }
 }
 #endif
