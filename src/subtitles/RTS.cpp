@@ -2530,7 +2530,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             ;//params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
         else if(!cmd.Find(L"1noise") || !cmd.Find(L"2noise") || !cmd.Find(L"3noise") || !cmd.Find(L"4noise"))
             ;
-        else if(!cmd.Find(L"glass"))
+        else if(!cmd.Find(L"glass") || !cmd.Find(L"bloom"))
             ;
 #endif
 #ifdef _VSMOD // patch m004. gradient colors
@@ -2791,6 +2791,28 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 style.mod_grad.glass = org.mod_grad.glass;
                 style.mod_grad.glassHi = org.mod_grad.glassHi;
+            }
+        }
+        else if(cmd == L"bloom")
+        {
+            // radius[,strength[,levels[,falloff]]] for \blend(bloom); radius, strength and falloff animate
+            MOD_GRADIENT& g = style.mod_grad;
+            if(params.GetCount() >= 1)
+            {
+                g.bloomR = (float)CalcAnimation(wcstod(params[0], NULL), g.bloomR, fAnimate);
+                if(params.GetCount() >= 2)
+                    g.bloomK = (float)CalcAnimation(wcstod(params[1], NULL), g.bloomK, fAnimate);
+                if(params.GetCount() >= 3 && !fAnimate)
+                    g.bloomLv = max(1, min(8, (int)wcstod(params[2], NULL)));
+                if(params.GetCount() >= 4)
+                    g.bloomFall = (float)CalcAnimation(wcstod(params[3], NULL), g.bloomFall, fAnimate);
+            }
+            else if(!fAnimate)
+            {
+                g.bloomR = org.mod_grad.bloomR;
+                g.bloomK = org.mod_grad.bloomK;
+                g.bloomLv = org.mod_grad.bloomLv;
+                g.bloomFall = org.mod_grad.bloomFall;
             }
         }
         else if(cmd == L"1noise" || cmd == L"2noise" || cmd == L"3noise" || cmd == L"4noise")
@@ -3786,6 +3808,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 else if (p == L"dodge") mode = BLEND_DODGE;
                 else if (p == L"burn") mode = BLEND_BURN;
                 else if (p == L"glass") mode = BLEND_GLASS;
+                else if (p == L"bloom") mode = BLEND_BLOOM;
             }
             else {
                 mode = (MOD_BLEND)wcstol(p, NULL, 10);

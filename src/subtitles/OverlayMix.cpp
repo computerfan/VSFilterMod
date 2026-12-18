@@ -518,3 +518,194 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     }
 }
 #endif
+#ifdef _VSMOD
+// \blend(bloom): the line's own light. Its coverage times its colour (gradients, images, noise and \mask included)
+// is blurred over a pyramid of halving resolutions with one Gaussian of radius r per level (r, 2r, 4r, ... on
+// screen); the levels are summed with weights falloff^k and 1 - exp(-strength * sum) is screened onto the video,
+// so a strong core burns towards white and the wide levels leave a long soft tail. It draws outside the line's box,
+// within lim, and returns the area it touched.
+static void bloomBlur(std::vector<float>& img, std::vector<float>& tmp, int W, int H, const std::vector<float>& kw,
+                      int kr, int& bx0, int& by0, int& bx1, int& by1)
+{
+    // the data lies in [bx0,bx1) x [by0,by1); outside is zero, so only that box widened by kr is worked on
+    const int cx0 = max(0, bx0 - kr), cx1 = min(W, bx1 + kr), cy0 = max(0, by0 - kr), cy1 = min(H, by1 + kr);
+    for (int y = by0; y < by1; y++)
+    {
+        const float* row = &img[(size_t)y * W * 3];
+        float* o = &tmp[(size_t)y * W * 3];
+        for (int x = cx0; x < cx1; x++)
+        {
+            float r = 0, g = 0, b = 0;
+            const int k0 = max(-kr, bx0 - x), k1 = min(kr, bx1 - 1 - x);
+            for (int k = k0; k <= k1; k++)
+            {
+                const float* p = row + (x + k) * 3;
+                const float wgt = kw[k + kr];
+                r += p[0] * wgt; g += p[1] * wgt; b += p[2] * wgt;
+            }
+            o[x * 3] = r; o[x * 3 + 1] = g; o[x * 3 + 2] = b;
+        }
+    }
+    for (int y = cy0; y < cy1; y++)
+    {
+        float* o = &img[(size_t)y * W * 3];
+        const int k0 = max(-kr, by0 - y), k1 = min(kr, by1 - 1 - y);
+        for (int x = cx0; x < cx1; x++)
+        {
+            float r = 0, g = 0, b = 0;
+            for (int k = k0; k <= k1; k++)
+            {
+                const float* p = &tmp[((size_t)(y + k) * W + x) * 3];
+                const float wgt = kw[k + kr];
+                r += p[0] * wgt; g += p[1] * wgt; b += p[2] * wgt;
+            }
+            o[x * 3] = r; o[x * 3 + 1] = g; o[x * 3 + 2] = b;
+        }
+    }
+    bx0 = cx0; bx1 = cx1; by0 = cy0; by1 = cy1;
+}
+
+void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out)
+{
+    out.left = out.top = out.right = out.bottom = 0;
+    const int w = Info->w, h = Info->h;
+    if (w <= 0 || h <= 0 || !Info->fbits) return;
+    const float R = max(0.5f, Info->mod_grad.bloomR);
+    const float K = Info->mod_grad.bloomK;
+    const float F = max(0.0f, Info->mod_grad.bloomFall);
+    const int N = max(1, min(8, Info->mod_grad.bloomLv));
+    if (K <= 0) return;
+    const int kr = max(1, (int)ceil(R * 2.5f));
+    const int M = min(1024, kr * (1 << (N - 1)) + 2);
+    const int X0 = max((int)lim.left, Info->fx - M), X1 = min((int)lim.right, Info->fx + w + M);
+    const int Y0 = max((int)lim.top, Info->fy - M), Y1 = min((int)lim.bottom, Info->fy + h + M);
+    const int bw = X1 - X0, bh = Y1 - Y0;
+    if (bw <= 0 || bh <= 0) return;
+
+    // the light: premultiplied colour of every covered pixel
+    std::vector<float> L0((size_t)bw * bh * 3, 0.0f);
+    const byte* base = Body ? Info->s : Info->src;
+    const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
+    int bx0 = bw, by0 = bh, bx1 = 0, by1 = 0;
+    for (int r = 0; r < h; r++)
+    {
+        const byte* row = base + 2 * Info->overlayp * r;
+        const int Y = Info->fy + r - Y0;
+        if (Y < 0 || Y >= bh) continue;
+        for (int c = 0; c < w; c++)
+        {
+            int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
+            if (a && Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
+            if (!a) continue;
+            const int X = Info->fx + c - X0;
+            if (X < 0 || X >= bw) continue;
+            const DWORD col = c < gran ? Color->getcolor1(c, h - 1 - r) : Color->getcolor2(c, h - 1 - r);
+            const float op = a * (float)(col >> 24) / (64.0f * 255.0f * 255.0f);
+            if (op <= 0) continue;
+            float* p = &L0[((size_t)Y * bw + X) * 3];
+            p[0] = op * (col & 0xff); p[1] = op * ((col >> 8) & 0xff); p[2] = op * ((col >> 16) & 0xff);
+            if (X < bx0) bx0 = X; if (X >= bx1) bx1 = X + 1;
+            if (Y < by0) by0 = Y; if (Y >= by1) by1 = Y + 1;
+        }
+    }
+    if (bx1 <= bx0 || by1 <= by0) return;
+
+    std::vector<float> kw(2 * kr + 1);
+    {
+        float sum = 0;
+        for (int k = -kr; k <= kr; k++) sum += kw[k + kr] = expf(-(float)(k * k) / (2 * R * R));
+        for (int k = 0; k <= 2 * kr; k++) kw[k] /= sum;
+    }
+
+    // pyramid: each level halves the one above it (2x2 average), then gets its own blur
+    std::vector<std::vector<float> > lv(N);
+    std::vector<int> LW(N), LH(N);
+    lv[0].swap(L0); LW[0] = bw; LH[0] = bh;
+    std::vector<float> tmp((size_t)bw * bh * 3);
+    int ex0 = bx0, ey0 = by0, ex1 = bx1, ey1 = by1;
+    for (int k = 0; k < N; k++)
+    {
+        if (k > 0)
+        {
+            const int pw = LW[k - 1], ph = LH[k - 1];
+            const int W = LW[k] = (pw + 1) / 2, H = LH[k] = (ph + 1) / 2;
+            lv[k].assign((size_t)W * H * 3, 0.0f);
+            const std::vector<float>& P = lv[k - 1];
+            ex0 = ex0 / 2; ey0 = ey0 / 2; ex1 = min(W, (ex1 + 1) / 2); ey1 = min(H, (ey1 + 1) / 2);
+            for (int y = ey0; y < ey1; y++)
+                for (int x = ex0; x < ex1; x++)
+                {
+                    const int xa = 2 * x, ya = 2 * y, xb = min(pw - 1, xa + 1), yb = min(ph - 1, ya + 1);
+                    float* o = &lv[k][((size_t)y * W + x) * 3];
+                    for (int ch = 0; ch < 3; ch++)
+                        o[ch] = 0.25f * (P[((size_t)ya * pw + xa) * 3 + ch] + P[((size_t)ya * pw + xb) * 3 + ch]
+                                         + P[((size_t)yb * pw + xa) * 3 + ch] + P[((size_t)yb * pw + xb) * 3 + ch]);
+                }
+        }
+        bloomBlur(lv[k], tmp, LW[k], LH[k], kw, kr, ex0, ey0, ex1, ey1);
+    }
+
+    // sum the levels from the coarsest up, each upsampled bilinearly
+    float tot = 0;
+    for (int k = 0; k < N; k++) tot += powf(F, (float)k);
+    std::vector<float> acc = lv[N - 1];
+    for (size_t i = 0; i < acc.size(); i++) acc[i] *= powf(F, (float)(N - 1)) / tot;
+    for (int k = N - 2; k >= 0; k--)
+    {
+        const int W = LW[k], H = LH[k], cw = LW[k + 1], chh = LH[k + 1];
+        const float wk = powf(F, (float)k) / tot;
+        std::vector<float> up((size_t)W * H * 3);
+        for (int y = 0; y < H; y++)
+        {
+            float sy = (y + 0.5f) * 0.5f - 0.5f;
+            if (sy < 0) sy = 0; else if (sy > chh - 1) sy = (float)(chh - 1);
+            const int iy = (int)sy, jy = min(chh - 1, iy + 1);
+            const float fy = sy - iy;
+            for (int x = 0; x < W; x++)
+            {
+                float sx = (x + 0.5f) * 0.5f - 0.5f;
+                if (sx < 0) sx = 0; else if (sx > cw - 1) sx = (float)(cw - 1);
+                const int ix = (int)sx, jx = min(cw - 1, ix + 1);
+                const float fx = sx - ix;
+                const float* a = &acc[((size_t)iy * cw + ix) * 3];
+                const float* bb = &acc[((size_t)iy * cw + jx) * 3];
+                const float* c2 = &acc[((size_t)jy * cw + ix) * 3];
+                const float* d = &acc[((size_t)jy * cw + jx) * 3];
+                const float* s0 = &lv[k][((size_t)y * W + x) * 3];
+                float* o = &up[((size_t)y * W + x) * 3];
+                for (int ch = 0; ch < 3; ch++)
+                    o[ch] = (a[ch] * (1 - fx) + bb[ch] * fx) * (1 - fy) + (c2[ch] * (1 - fx) + d[ch] * fx) * fy + s0[ch] * wk;
+            }
+        }
+        acc.swap(up);
+    }
+
+    // screen it onto the video
+    int ox0 = bw, oy0 = bh, ox1 = 0, oy1 = 0;
+    for (int y = 0; y < bh; y++)
+    {
+        DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)(Y0 + y) * Info->pitch) + X0;
+        const float* a = &acc[(size_t)y * bw * 3];
+        for (int x = 0; x < bw; x++)
+        {
+            const float* p = a + x * 3;
+            if (p[0] + p[1] + p[2] < 0.0005f) continue;
+            DWORD o = dst[x] & 0xff000000;
+            for (int ch = 0; ch < 3; ch++)
+            {
+                const float g = 1.0f - expf(-K * p[ch]);
+                const int dv = (dst[x] >> (8 * ch)) & 0xff;
+                const int nv = dv + (int)(g * (255 - dv) + 0.5f);
+                o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
+            }
+            dst[x] = o;
+            if (x < ox0) ox0 = x; if (x >= ox1) ox1 = x + 1;
+            if (y < oy0) oy0 = y; if (y >= oy1) oy1 = y + 1;
+        }
+    }
+    if (ox1 > ox0 && oy1 > oy0)
+    {
+        out.left = X0 + ox0; out.top = Y0 + oy0; out.right = X0 + ox1; out.bottom = Y0 + oy1;
+    }
+}
+#endif

@@ -95,7 +95,8 @@ typedef enum {
     BLEND_LUMINOSITY,
     BLEND_DODGE,
     BLEND_BURN,
-    BLEND_GLASS		// refraction: the line's coverage bends the video behind it
+    BLEND_GLASS,		// refraction: the line's coverage bends the video behind it
+    BLEND_BLOOM		// the line's own colours glow: a blurred pyramid of them is screened onto the video
 } MOD_BLEND; // blending mode
 #endif
 
@@ -208,6 +209,10 @@ public:
     MOD_NOISE		noise[4];
     float			glass;		// \glass: refraction in pixels at a hard edge, for \blend(glass)
     float			glassHi;	// \glass: highlight on slopes facing the top left, 0..1
+    float			bloomR;		// \bloom: blur radius of the finest level, pixels; each coarser level doubles it
+    float			bloomK;		// \bloom: strength (the glow is 1 - exp(-strength * light))
+    float			bloomFall;	// \bloom: weight ratio between neighbouring levels (1 = all equal, < 1 = tighter)
+    int				bloomLv;	// \bloom: levels, 1..8
 
     int clipDiff;
     int scrLeft, scrBottom; // screen position of the unclipped overlay (left column, bottom row)

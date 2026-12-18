@@ -4124,7 +4124,8 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && noise[2] == mg.noise[2]
             && noise[3] == mg.noise[3]
             && glass == mg.glass
-            && glassHi == mg.glassHi);
+            && glassHi == mg.glassHi
+            && bloomR == mg.bloomR && bloomK == mg.bloomK && bloomFall == mg.bloomFall && bloomLv == mg.bloomLv);
 }
 
 MOD_NOISE::MOD_NOISE()
@@ -4312,6 +4313,10 @@ void MOD_GRADIENT::clear()
     scrBottom = 0;
     glass = 40;
     glassHi = 0.5f;
+    bloomR = 2.5f;
+    bloomK = 1.6f;
+    bloomFall = 1.0f;
+    bloomLv = 5;
 }
 
 #include <math.h>

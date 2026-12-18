@@ -1035,6 +1035,23 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #endif
 
 #ifdef _VSMOD
+    if (mod_blendMode == BLEND_BLOOM)
+    {
+        rnfo.fbits = (DWORD*)spd.bits;
+        rnfo.fw = spd.w;
+        rnfo.fh = spd.h;
+        rnfo.fx = x;
+        rnfo.fy = y;
+        COverlayGetter* Alpha = (pAlphaMask) ? new COverlayAlpha(mod_vc) : NULL;
+        RECT lim = { r.left, r.top, r.right, r.bottom }, got;
+        DrawBloom(&rnfo, Color, Alpha, fBody, lim, got);
+        if (Alpha) delete Alpha;
+        delete Color;
+#ifndef _M_X64
+        _mm_empty();
+#endif
+        return CRect(got);
+    }
     if (mod_blendMode == BLEND_GLASS)
     {
         rnfo.fbits = (DWORD*)spd.bits;
