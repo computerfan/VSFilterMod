@@ -111,8 +111,8 @@ void COverlayMixer::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_bl
 
     DWORD blendColor = blendMixColor(dst, &color, mod_blendMode);
 
-    *dst = ((((*dst & 0x00ff00ff) * ia + (color & 0x00ff00ff) * a) & 0xff00ff00) >> 8)
-        | ((((*dst & 0x0000ff00) * ia + (color & 0x0000ff00) * a) & 0x00ff0000) >> 8)
+    *dst = ((((*dst & 0x00ff00ff) * ia + (blendColor & 0x00ff00ff) * a) & 0xff00ff00) >> 8)
+        | ((((*dst & 0x0000ff00) * ia + (blendColor & 0x0000ff00) * a) & 0x00ff0000) >> 8)
         | ((((*dst >> 8) & 0x00ff0000) * ia) & 0xff000000);
 }
 
