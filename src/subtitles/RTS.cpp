@@ -3725,6 +3725,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 else if (p == L"diff") mode = BLEND_DIFFERENCE;
                 else if (p == L"rsub") mode = BLEND_SUBSTRACT_REVERSE;
                 else if (p == L"isub") mode = BLEND_SUBSTRACT_INVERSE;
+                else if (p == L"soft") mode = BLEND_SOFTLIGHT;
+                else if (p == L"hard") mode = BLEND_HARDLIGHT;
+                else if (p == L"color") mode = BLEND_COLOR;
+                else if (p == L"lum") mode = BLEND_LUMINOSITY;
+                else if (p == L"dodge") mode = BLEND_DODGE;
+                else if (p == L"burn") mode = BLEND_BURN;
             }
             else {
                 mode = (MOD_BLEND)wcstol(p, NULL, 10);

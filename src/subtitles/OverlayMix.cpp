@@ -3,9 +3,66 @@
 #include "OverlayMix.h"
 #include <math.h>
 
+static inline double blendLum(const double* c) { return 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]; }
+
+// SetLum + ClipColor (W3C compositing): keep c's hue and saturation, take luminosity l
+static inline void blendSetLum(double* c, double l)
+{
+    const double d = l - blendLum(c);
+    for (int k = 0; k < 3; k++) c[k] += d;
+    const double L = blendLum(c);
+    const double n = min(c[0], min(c[1], c[2]));
+    const double x = max(c[0], max(c[1], c[2]));
+    if (n < 0 && L - n > 1e-9)
+        for (int k = 0; k < 3; k++) c[k] = L + (c[k] - L) * L / (L - n);
+    if (x > 1 && x - L > 1e-9)
+        for (int k = 0; k < 3; k++) c[k] = L + (c[k] - L) * (1 - L) / (x - L);
+}
+
+static inline double blendChannel(double b, double s, MOD_BLEND m)
+{
+    switch (m) {
+    case BLEND_SOFTLIGHT: {
+        if (s <= 0.5) return b - (1 - 2 * s) * b * (1 - b);
+        const double d = b <= 0.25 ? ((16 * b - 12) * b + 4) * b : sqrt(b);
+        return b + (2 * s - 1) * (d - b);
+    }
+    case BLEND_HARDLIGHT:
+        return s <= 0.5 ? b * 2 * s : 1 - (1 - b) * (1 - (2 * s - 1));
+    case BLEND_DODGE:
+        return b <= 0 ? 0 : (s >= 1 ? 1 : min(1.0, b / (1 - s)));
+    case BLEND_BURN:
+        return b >= 1 ? 1 : (s <= 0 ? 0 : 1 - min(1.0, (1 - b) / s));
+    default:
+        return s;
+    }
+}
+
 static __forceinline DWORD blendMixColor(DWORD* dst, DWORD* color, MOD_BLEND mod_blendMode) {
     if (mod_blendMode == BLEND_NORMAL) {
         return *color;
+    }
+    if (mod_blendMode >= BLEND_SOFTLIGHT && mod_blendMode <= BLEND_BURN) {
+        double s[3] = { ((*color >> 16) & 0xff) / 255.0, ((*color >> 8) & 0xff) / 255.0, (*color & 0xff) / 255.0 };
+        double b[3] = { ((*dst >> 16) & 0xff) / 255.0, ((*dst >> 8) & 0xff) / 255.0, (*dst & 0xff) / 255.0 };
+        double r[3];
+        if (mod_blendMode == BLEND_COLOR) {
+            r[0] = s[0]; r[1] = s[1]; r[2] = s[2];
+            blendSetLum(r, blendLum(b));
+        }
+        else if (mod_blendMode == BLEND_LUMINOSITY) {
+            r[0] = b[0]; r[1] = b[1]; r[2] = b[2];
+            blendSetLum(r, blendLum(s));
+        }
+        else {
+            for (int k = 0; k < 3; k++) r[k] = blendChannel(b[k], s[k], mod_blendMode);
+        }
+        DWORD out = 0;
+        for (int k = 0; k < 3; k++) {
+            const double v = r[k] < 0 ? 0 : (r[k] > 1 ? 1 : r[k]);
+            out |= (DWORD)(v * 255 + 0.5) << (16 - 8 * k);
+        }
+        return out;
     }
     DWORD c_rb = (*color & 0x00ff00ff);
     DWORD c_g = (*color & 0x0000ff00);
