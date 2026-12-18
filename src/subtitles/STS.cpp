@@ -3910,6 +3910,8 @@ MOD_PNGIMAGE::MOD_PNGIMAGE()
     xoffset = 0;
     yoffset = 0;
 
+    setTransform(0, 100, 100);
+
     pointer = NULL;
 
     // rasterizer
@@ -3936,7 +3938,19 @@ bool MOD_PNGIMAGE::operator == (MOD_PNGIMAGE& png)
 {
     return(filename == png.filename
            && xoffset == png.xoffset
-           && yoffset == png.yoffset);
+           && yoffset == png.yoffset
+           && angle == png.angle
+           && xscale == png.xscale
+           && yscale == png.yscale);
+}
+
+void MOD_PNGIMAGE::setTransform(double a, double sx, double sy)
+{
+    angle = (float)a;
+    xscale = (float)sx;
+    yscale = (float)sy;
+    cosa = (float)cos(a * 3.14159265358979323846 / 180.0);
+    sina = (float)sin(a * 3.14159265358979323846 / 180.0);
 }
 
 bool MOD_PNGIMAGE::processData(png_structp png_ptr)
@@ -4107,6 +4121,30 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && b_images[3] == mg.b_images[3]);
 }
 
+// bilinear, wrapping in both directions; rows are stored bottom-up
+static void sampleWrap(const MOD_PNGIMAGE& im, double u, double v, DWORD ch[4])
+{
+    const int W = im.width, H = im.height, bpp = im.bpp;
+    const double flx = floor(u), fly = floor(v);
+    const int wx = (int)((u - flx) * 256), wy = (int)((v - fly) * 256);
+    int x0 = (int)fmod(flx, (double)W); if(x0 < 0) x0 += W;
+    int y0 = (int)fmod(fly, (double)H); if(y0 < 0) y0 += H;
+    const int x1 = x0 + 1 < W ? x0 + 1 : 0;
+    const int y1 = y0 + 1 < H ? y0 + 1 : 0;
+    const BYTE* r0 = im.pointer[H - 1 - y0];
+    const BYTE* r1 = im.pointer[H - 1 - y1];
+    const BYTE* p00 = r0 + x0 * bpp; const BYTE* p01 = r0 + x1 * bpp;
+    const BYTE* p10 = r1 + x0 * bpp; const BYTE* p11 = r1 + x1 * bpp;
+    ch[3] = 0xFF;
+    const int nch = bpp == 4 ? 4 : 3;
+    for(int c = 0; c < nch; c++)
+    {
+        const DWORD top = p00[c] * (256 - wx) + p01[c] * wx;
+        const DWORD bot = p10[c] * (256 - wx) + p11[c] * wx;
+        ch[c] = (top * (256 - wy) + bot * wy) >> 16;
+    }
+}
+
 void MOD_GRADIENT::clear()
 {
     memset(&color, 0, sizeof(color));
@@ -4125,6 +4163,7 @@ void MOD_GRADIENT::clear()
     subpixy = 0;
     fadalpha = 0xFF;
     bodyIsGradAlpha = false;
+    clipDiff = 0;
 }
 
 #include <math.h>
@@ -4154,58 +4193,37 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
     // png background
     if(mode[i] == 2)
     {
-        // unwarp
-        tx += b_images[i].xoffset;
-        ty += b_images[i].yoffset;
-        ty += clipDiff;
-        while(tx > b_images[i].width - 1) tx -= b_images[i].width;
-        while(ty > b_images[i].height - 1) ty -= b_images[i].height;
-        while(tx < 0) tx += b_images[i].width;
-        while(ty < 0) ty += b_images[i].height;
-        // now tx and ty are valid array indexes
-        // rows are inverted last,...,n,...,1,0
-        bool nlastpixx = (tx > 0);
-        bool nlastpixy = (ty < b_images[i].height - 1);
-        BYTE* dst11 = b_images[i].pointer[b_images[i].height - 1 - ty] + tx * b_images[i].bpp;
-        BYTE* dst12 = (nlastpixx) ? b_images[i].pointer[b_images[i].height - 1 - ty] + (tx - 1) * b_images[i].bpp : NULL;
-        BYTE* dst21 = (nlastpixy) ? b_images[i].pointer[b_images[i].height - ty - 2] + tx * b_images[i].bpp : NULL;
-        BYTE* dst22 = (nlastpixx && nlastpixy) ? b_images[i].pointer[b_images[i].height - ty - 2] + (tx - 1) * b_images[i].bpp : NULL;
-        BYTE r = dst11[0];
-        BYTE g = dst11[1];
-        BYTE b = dst11[2];
-        BYTE a = (b_images[i].bpp == 4) ? dst11[3] : 0xFF;
-        // subpixel positioning
-        if(nlastpixx && !nlastpixy) // last row
+        const MOD_PNGIMAGE& im = b_images[i];
+        if(im.width <= 0 || im.height <= 0 || !im.pointer)
+            return (colors[i] | alphas[i] << 24);
+        double u, v, cx, cy;
+        basecoords(tx, ty, u, v, cx, cy);
+        if(im.angle != 0 || im.xscale != 100 || im.yscale != 100)
         {
-            r = (r * (8 - subpixx) + dst12[0] * subpixx) >> 3;
-            g = (g * (8 - subpixx) + dst12[1] * subpixx) >> 3;
-            b = (b * (8 - subpixx) + dst12[2] * subpixx) >> 3;
-            a = (b_images[i].bpp == 4) ? (a * (8 - subpixx) + dst12[3] * subpixx) >> 3 : 0xFF;
+            const double dx = u - cx, dy = v - cy;
+            const double sx = fabs(im.xscale) > 0.01 ? im.xscale / 100.0 : 0.0001;
+            const double sy = fabs(im.yscale) > 0.01 ? im.yscale / 100.0 : 0.0001;
+            u = (dx * im.cosa + dy * im.sina) / sx + cx;
+            v = (-dx * im.sina + dy * im.cosa) / sy + cy;
         }
-        else if(nlastpixy && !nlastpixx) // last col
-        {
-            r = (r * (subpixy) + dst21[0] * (8 - subpixy)) >> 3;
-            g = (g * (subpixy) + dst21[1] * (8 - subpixy)) >> 3;
-            b = (b * (subpixy) + dst21[2] * (8 - subpixy)) >> 3;
-            a = (b_images[i].bpp == 4) ? (a * (subpixy) + dst21[3] * (8 - subpixy)) >> 3 : 0xFF;
-        }
-        else if(nlastpixy && nlastpixx)
-        {
-            // T.T
-            r = (((dst21[0] * (8 - subpixx) + dst22[0] * subpixx) >> 3) * (subpixy) + ((r * (8 - subpixx) + dst12[0] * subpixx) >> 3) * (8 - subpixy)) >> 3;
-            g = (((dst21[1] * (8 - subpixx) + dst22[1] * subpixx) >> 3) * (subpixy) + ((g * (8 - subpixx) + dst12[1] * subpixx) >> 3) * (8 - subpixy)) >> 3;
-            b = (((dst21[2] * (8 - subpixx) + dst22[2] * subpixx) >> 3) * (subpixy) + ((b * (8 - subpixx) + dst12[2] * subpixx) >> 3) * (8 - subpixy)) >> 3;
-            a = (b_images[i].bpp == 4) ? (((dst21[3] * (8 - subpixx) + dst22[3] * subpixx) >> 3) * (subpixy) + ((a * (8 - subpixx) + dst12[3] * subpixx) >> 3) * (8 - subpixy)) >> 3 : 0xFF;
-        }
-        // alpha fix
-        BYTE al = div_255_fast(div_255_fast(a * b_images[i].alpha) * (0xff - fadalpha));
-        colorb = al << 24 | r << 16 | g << 8 | b;
-
-        return colorb;
+        DWORD ch[4];
+        sampleWrap(im, u + im.xoffset, v + im.yoffset, ch);
+        BYTE al = div_255_fast(div_255_fast(ch[3] * im.alpha) * (0xff - fadalpha));
+        return al << 24 | ch[0] << 16 | ch[1] << 8 | ch[2];
     }
     // usual color
 //	if(mode[i]==0)
     return (colors[i] | alphas[i] << 24);
+}
+
+// texture space of a fill: the glyph bitmap (subpixel shift included), with the centre that turning and scaling
+// use. tx already includes the clip offset; ty counts rows up from the bottom of the clipped overlay.
+void MOD_GRADIENT::basecoords(int tx, int ty, double& u, double& v, double& cx, double& cy)
+{
+    u = tx - subpixx / 8.0;
+    v = ty + clipDiff - subpixy / 8.0;
+    cx = width / 2.0;
+    cy = height / 2.0;
 }
 #endif
 

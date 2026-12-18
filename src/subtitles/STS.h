@@ -125,6 +125,14 @@ public:
     int		xoffset;
     int		yoffset;
 
+    // texture transform about the centre of the glyph bitmap: degrees, percent
+    // (4-byte members only: some headers leave #pragma pack(4) behind, so 8-byte ones would lay out differently per file)
+    float	angle;
+    float	xscale;
+    float	yscale;
+    float	cosa, sina;
+    void	setTransform(double a, double sx, double sy);
+
     int		bpp;
 
     BYTE	alpha;
@@ -177,6 +185,7 @@ public:
 
     void clear();
     DWORD getmixcolor(int tx, int ty, int i);
+    void basecoords(int tx, int ty, double& u, double& v, double& cx, double& cy);
 };
 #endif
 

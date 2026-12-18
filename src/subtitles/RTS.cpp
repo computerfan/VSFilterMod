@@ -2762,6 +2762,16 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                                                          ? CalcAnimation(wcstol(params[2], NULL, 10), style.mod_grad.b_images[i].yoffset, fAnimate)
                                                          : org.mod_grad.b_images[i].yoffset;
                 }
+                if(params.GetCount() >= 4) // [,angle[,xscale[,yscale]]]: turns and scales the texture, animatable with \t
+                {
+                    MOD_PNGIMAGE& im = style.mod_grad.b_images[i];
+                    const double na = wcstod(params[3], NULL);
+                    const double nsx = params.GetCount() >= 5 ? wcstod(params[4], NULL) : 100.0;
+                    const double nsy = params.GetCount() >= 6 ? wcstod(params[5], NULL) : nsx;
+                    im.setTransform(CalcAnimation(na, im.angle, fAnimate),
+                                    CalcAnimation(nsx, im.xscale, fAnimate),
+                                    CalcAnimation(nsy, im.yscale, fAnimate));
+                }
             }
         }
 #endif
