@@ -25,6 +25,7 @@
 #include <time.h>
 #include "RTS.h"
 #include "OverlayMix.h"
+#include "Parallel.h"
 #include <vector>
 
 #if defined (_VSMOD) && defined(_LUA)
@@ -211,6 +212,17 @@ CMyFont::~CMyFont()
     m_hObject = NULL; // the cache's
 }
 
+// a word's first paint in a frame, noted while the frame is walked (see CRenderedTextSubtitle::Render)
+struct WordPaint
+{
+    CWord* w;
+    CPoint p, org;
+    bool full; // the whole paint, or the outline already made drawn again at another subpixel offset
+    bool ok;
+};
+
+static thread_local std::vector<WordPaint>* s_paintNotes = NULL;
+
 // CWord
 
 CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley)
@@ -218,7 +230,7 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     , m_width(0), m_ascent(0), m_descent(0)
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
     , m_scalex(scalex), m_scaley(scaley)
-    , m_fDrawn(false), m_p(INT_MAX, INT_MAX)
+    , m_fDrawn(false), m_p(INT_MAX, INT_MAX), m_fNoted(false)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
     , m_pOpaqueBox(NULL), isOpaqueBox(false)
 {
@@ -260,6 +272,17 @@ void CWord::Paint(CPoint p, CPoint org, int Layer)
 void CWord::Paint(CPoint p, CPoint org)
 #endif
 {
+    if(s_paintNotes)
+    {
+        if(!m_fNoted)
+        {
+            m_fNoted = true;
+            WordPaint n = { this, p, org, !m_fDrawn, false };
+            s_paintNotes->push_back(n);
+        }
+        return;
+    }
+
 #if defined (_VSMOD) && defined(_LUA)
     m_layer = Layer;
 #endif
@@ -309,6 +332,61 @@ void CWord::Paint(CPoint p, CPoint org)
 #else
         m_pOpaqueBox->Paint(p, org);
 #endif
+}
+
+bool CWord::PaintPath(bool full)
+{
+    if(!m_str) return false;
+    // a box behind the text is left to Paint, and so are transforms in Lua (there is one Lua state)
+    if(m_style.borderStyle == 1) return false;
+#if defined (_VSMOD) && defined(_LUA)
+    if(m_style.LuaBeforeTransformHandler.GetLength() > 0 || m_style.LuaCustomTransformHandler.GetLength() > 0
+       || m_style.LuaAfterTransformHandler.GetLength() > 0)
+        return false;
+#endif
+    return !full || CreatePath();
+}
+
+void CWord::PaintApart(CPoint p, CPoint org, bool full)
+{
+    // what Paint does once the outline is made
+    if(full)
+    {
+        Transform(CPoint((org.x - p.x) * 8, (org.y - p.y) * 8));
+
+        if(!ScanConvert()) return;
+
+        if(m_style.borderStyle == 0 && (m_style.outlineWidthX + m_style.outlineWidthY > 0))
+        {
+            if(!CreateWidenedRegion((int)(m_style.outlineWidthX + 0.5), (int)(m_style.outlineWidthY + 0.5))) return;
+        }
+
+        m_fDrawn = true;
+
+        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY)) return;
+    }
+    else if((m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
+    {
+        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY);
+    }
+
+    m_p = p;
+}
+
+// paints the words noted in a frame: the outlines one at a time, the rest on all cores
+static void PaintNoted(std::vector<WordPaint>& notes)
+{
+    for(size_t i = 0; i < notes.size(); i++)
+    {
+        notes[i].w->m_fNoted = false;
+        notes[i].ok = notes[i].w->PaintPath(notes[i].full);
+    }
+    vsfm::ParallelFor((int)notes.size(), [&](int i)
+    {
+        const WordPaint& n = notes[i];
+        if(n.ok) n.w->PaintApart(n.p, n.org, n.full);
+    });
+    notes.clear();
 }
 
 #ifdef _VSMOD
@@ -1737,6 +1815,7 @@ CSubtitle::CSubtitle()
     m_pClipper = NULL;
     m_clipInverse = false;
     m_scalex = m_scaley = 1;
+    m_frame = -1;
 }
 
 CSubtitle::~CSubtitle()
@@ -2169,6 +2248,7 @@ CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOve
     : ISubPicProviderImpl(pLock), m_doOverrideStyle(doOverride), m_pStyleOverride(styleOverride)
 {
     m_size = CSize(0, 0);
+    m_frames = 0;
 
     if(g_hDC_refcnt == 0)
     {
@@ -4166,16 +4246,23 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     CSubtitle* sub;
     if(m_subtitleCache.Lookup(entry, sub))
     {
-        if(sub->m_fAnimated)
+        if(sub->m_fAnimated && sub->m_frame != m_frames)
         {
             delete sub;
             sub = NULL;
         }
-        else return(sub);
+        else
+        {
+#if defined(_VSMOD) && defined(_LUA)
+            if(sub->m_fAnimated) m_entry = entry; // as when it was made
+#endif
+            return(sub);
+        }
     }
 
     sub = DNew CSubtitle();
     if(!sub) return(NULL);
+    sub->m_frame = m_frames;
 
 #if defined (_VSMOD) && defined(_LUA)
     sub->L = L;
@@ -4429,6 +4516,8 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 
     int t = (int)(rt / 10000);
 
+    m_frames++;
+
     int segment;
 //    TRACE(_T("search started: %d"), t);
     const STSSegment* stss = SearchSubs(t, fps, &segment);
@@ -4518,10 +4607,19 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
     };
 #endif
 
-    for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
+    // The frame is walked twice. The first walk draws nothing: it notes where each word is first painted, and those
+    // words are then painted together on all cores. The second walk draws them, already painted.
+    std::vector<WordPaint> notes;
+    const ptrdiff_t nsubs = subs.GetCount();
+    for(ptrdiff_t ii = vsfm::CpuCount() > 1 ? 0 : nsubs; ii < 2 * nsubs; ii++)
     {
+        const bool noting = ii < nsubs;
+        const ptrdiff_t i = noting ? ii : ii - nsubs;
+        s_paintNotes = NULL;
+        Rasterizer::s_noting = false;
+        if(ii == nsubs) PaintNoted(notes);
 #ifdef _VSMOD
-        flushGroups(i);
+        if(!noting) flushGroups(i);
 #endif
         int entry = subs[i].idx;
 
@@ -4906,6 +5004,12 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         iclipRect[2] = CRect(clipRect.right, clipRect.top, spd.w, clipRect.bottom);
         iclipRect[3] = CRect(0, clipRect.bottom, spd.w, spd.h);
 
+        if(noting)
+        {
+            s_paintNotes = &notes;
+            Rasterizer::s_noting = true;
+        }
+
         pos = s->GetHeadPosition();
         while(pos)
         {
@@ -5020,6 +5124,8 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 #endif
             p.y += l->m_ascent + l->m_descent;
         }
+
+        if(noting) continue;
 #if defined (_VSMOD) && defined(_LUA)
         // Remove user data
         {
@@ -5030,6 +5136,9 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         }
 #endif
     }
+
+    s_paintNotes = NULL;
+    Rasterizer::s_noting = false;
 
 #ifdef _VSMOD
     flushGroups(subs.GetCount());

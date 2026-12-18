@@ -156,6 +156,9 @@ public:
     void DeleteOutlines();
     bool Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY);
     int getOverlayWidth();
+    // set while a frame is only walked to note what its words are painted with (see CRenderedTextSubtitle::Render):
+    // Draw draws nothing then
+    static thread_local bool s_noting;
 #ifdef _VSMOD // patch m004. gradient colors
     CRect Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode);
 #else

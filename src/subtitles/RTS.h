@@ -80,6 +80,13 @@ public:
 #else
     void Paint(CPoint p, CPoint org);
 #endif
+
+    // Painting many words at once (see CRenderedTextSubtitle::Render): while a frame is only walked, Paint notes
+    // where a word is first painted. PaintPath then makes the outlines one at a time (they come from the one GDI
+    // device) and PaintApart does the rest, on any thread. PaintPath is false for a word left to Paint.
+    bool m_fNoted;
+    bool PaintPath(bool full);
+    void PaintApart(CPoint p, CPoint org, bool full);
 };
 
 class CText : public CWord
@@ -215,6 +222,8 @@ public:
 
     double m_scalex, m_scaley;
 
+    int m_frame; // the Render call it was made in
+
 public:
     CSubtitle();
     virtual ~CSubtitle();
@@ -262,6 +271,7 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     // temp variables, used when parsing the script
     int m_time, m_delay;
     int m_absTime; // time of the frame being rendered, ms
+    int m_frames; // Render calls so far
 #ifdef _VSMOD
     std::vector<std::vector<DWORD> > m_groupBufs; // \group: one frame-sized buffer per group, left transparent between uses
 #endif

@@ -912,6 +912,8 @@ static __forceinline void pixmix_sse2(DWORD* dst, DWORD color, DWORD alpha, MOD_
 // For CPUID usage in Rasterizer::Draw
 #include "../dsutil/vd.h"
 
+thread_local bool Rasterizer::s_noting = false;
+
 // Render a subpicture onto a surface.
 // spd is the surface to render on.
 // clipRect is a rectangular clip region to render inside.
@@ -931,7 +933,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 {
     CRect bbox(0, 0, 0, 0);
 
-    if(!switchpts || !fBody && !fBorder) return(bbox);
+    if(!switchpts || !fBody && !fBorder || s_noting) return(bbox);
 
     // Limit drawn area to intersection of rendering surface and rectangular clip area
     CRect r(0, 0, spd.w, spd.h);
