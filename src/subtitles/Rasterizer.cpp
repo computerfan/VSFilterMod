@@ -560,8 +560,11 @@ using namespace std;
 
 void Rasterizer::_OverlapRegion(tSpanBuffer& dst, tSpanBuffer& src, int dx, int dy)
 {
-    tSpanBuffer temp;
+    // dst's spans move to temp and the merge is written back into dst; temp is kept between calls (it is
+    // called once per row of the pen when an outline is widened) so its memory is not asked for each time
+    static thread_local tSpanBuffer temp;
 
+    temp.clear();
     temp.reserve(dst.size() + src.size());
 
     dst.swap(temp);
