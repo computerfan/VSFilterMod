@@ -2,6 +2,7 @@
 #include "stdafx.h"
 #include "OverlayMix.h"
 #include <math.h>
+#include <vector>
 
 static inline double blendLum(const double* c) { return 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]; }
 
@@ -446,4 +447,74 @@ template<class T> void COverlayLuaMixer<T>::Draw(bool Body)
 template void COverlayLuaMixer<COverlayMixer>::Draw(bool Body);
 template void COverlayLuaMixer<COverlayMixerSSE2>::Draw(bool Body);
 
+#endif
+
+#ifdef _VSMOD
+// \blend(glass): the line's coverage is a height map. Its slope moves the point the video is read from (refraction),
+// the fill colour tints what is seen, and slopes facing the top left catch a highlight. The video is read from a copy
+// of the area around the line, so the line never reads its own output.
+void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body)
+{
+    const int w = Info->w, h = Info->h;
+    if (w <= 0 || h <= 0 || !Info->fbits) return;
+    const float S = Info->mod_grad.glass, HI = Info->mod_grad.glassHi;
+    const int M = (int)min(256.0f, fabs(S) + 2.0f);
+    const int x0 = max(0, Info->fx - M), x1 = min(Info->fw, Info->fx + w + M);
+    const int y0 = max(0, Info->fy - M), y1 = min(Info->fh, Info->fy + h + M);
+    const int bw = x1 - x0, bh = y1 - y0;
+    if (bw <= 0 || bh <= 0) return;
+    std::vector<DWORD> buf((size_t)bw * bh);
+    for (int y = 0; y < bh; y++)
+        memcpy(&buf[(size_t)y * bw], (const char*)Info->fbits + (ptrdiff_t)(y0 + y) * Info->pitch + (ptrdiff_t)x0 * 4, (size_t)bw * 4);
+
+    const byte* base = Body ? Info->s : Info->src;
+    const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
+    auto cov = [&](int c, int r) -> int
+    {
+        if (c < 0) c = 0; else if (c >= w) c = w - 1;
+        if (r < 0) r = 0; else if (r >= h) r = h - 1;
+        const byte* row = base + 2 * Info->overlayp * r;
+        int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
+        if (Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
+        return a; // 0..64
+    };
+
+    for (int r = 0; r < h; r++)
+    {
+        DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)r * Info->pitch);
+        const int hh = h - 1 - r;
+        for (int c = 0; c < w; c++)
+        {
+            const int a = cov(c, r);
+            if (a == 0) continue;
+            const DWORD col = c < gran ? Color->getcolor1(c, hh) : Color->getcolor2(c, hh);
+            const int op = (a * (int)(col >> 24)) >> 6; // 0..255
+            if (op <= 0) continue;
+            const float gx = (float)(cov(c + 1, r) - cov(c - 1, r)); // -64..64
+            const float gy = (float)(cov(c, r + 1) - cov(c, r - 1));
+            float sx = (float)(Info->fx + c - x0) + S * gx / 64.0f;
+            float sy = (float)(Info->fy + r - y0) + S * gy / 64.0f;
+            if (sx < 0) sx = 0; else if (sx > bw - 1.001f) sx = bw - 1.001f;
+            if (sy < 0) sy = 0; else if (sy > bh - 1.001f) sy = bh - 1.001f;
+            const int ix = (int)sx, iy = (int)sy;
+            const int jx = ix + 1 < bw ? ix + 1 : ix, jy = iy + 1 < bh ? iy + 1 : iy;
+            const float fx = sx - ix, fy = sy - iy;
+            const DWORD p00 = buf[(size_t)iy * bw + ix], p01 = buf[(size_t)iy * bw + jx];
+            const DWORD p10 = buf[(size_t)jy * bw + ix], p11 = buf[(size_t)jy * bw + jx];
+            const float hl = HI * max(0.0f, gx + gy) / 64.0f * 255.0f;
+            DWORD out = 0;
+            for (int k = 0; k < 24; k += 8)
+            {
+                const float v = (((p00 >> k) & 0xff) * (1 - fx) + ((p01 >> k) & 0xff) * fx) * (1 - fy)
+                                + (((p10 >> k) & 0xff) * (1 - fx) + ((p11 >> k) & 0xff) * fx) * fy;
+                float t = v * ((col >> k) & 0xff) / 255.0f + hl;
+                const float d = (float)((dst[c] >> k) & 0xff);
+                t = d + (t - d) * op / 255.0f;
+                const int ti = (int)(t + 0.5f);
+                out |= (DWORD)(ti < 0 ? 0 : (ti > 255 ? 255 : ti)) << k;
+            }
+            dst[c] = (dst[c] & 0xff000000) | out;
+        }
+    }
+}
 #endif

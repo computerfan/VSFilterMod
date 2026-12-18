@@ -2530,6 +2530,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             ;//params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
         else if(!cmd.Find(L"1noise") || !cmd.Find(L"2noise") || !cmd.Find(L"3noise") || !cmd.Find(L"4noise"))
             ;
+        else if(!cmd.Find(L"glass"))
+            ;
 #endif
 #ifdef _VSMOD // patch m004. gradient colors
         else if(!cmd.Find(L"1vc") || !cmd.Find(L"2vc") || !cmd.Find(L"3vc") || !cmd.Find(L"4vc"))
@@ -2774,6 +2776,21 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                                     CalcAnimation(nsx, im.xscale, fAnimate),
                                     CalcAnimation(nsy, im.yscale, fAnimate));
                 }
+            }
+        }
+        else if(cmd == L"glass")
+        {
+            // strength[,highlight] for \blend(glass); animatable
+            if(params.GetCount() >= 1)
+            {
+                style.mod_grad.glass = (float)CalcAnimation(wcstod(params[0], NULL), style.mod_grad.glass, fAnimate);
+                if(params.GetCount() >= 2)
+                    style.mod_grad.glassHi = (float)CalcAnimation(wcstod(params[1], NULL), style.mod_grad.glassHi, fAnimate);
+            }
+            else if(!fAnimate)
+            {
+                style.mod_grad.glass = org.mod_grad.glass;
+                style.mod_grad.glassHi = org.mod_grad.glassHi;
             }
         }
         else if(cmd == L"1noise" || cmd == L"2noise" || cmd == L"3noise" || cmd == L"4noise")
@@ -3768,6 +3785,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 else if (p == L"lum") mode = BLEND_LUMINOSITY;
                 else if (p == L"dodge") mode = BLEND_DODGE;
                 else if (p == L"burn") mode = BLEND_BURN;
+                else if (p == L"glass") mode = BLEND_GLASS;
             }
             else {
                 mode = (MOD_BLEND)wcstol(p, NULL, 10);

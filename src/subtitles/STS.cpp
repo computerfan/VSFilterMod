@@ -4122,7 +4122,9 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && noise[0] == mg.noise[0]
             && noise[1] == mg.noise[1]
             && noise[2] == mg.noise[2]
-            && noise[3] == mg.noise[3]);
+            && noise[3] == mg.noise[3]
+            && glass == mg.glass
+            && glassHi == mg.glassHi);
 }
 
 MOD_NOISE::MOD_NOISE()
@@ -4308,6 +4310,8 @@ void MOD_GRADIENT::clear()
     clipDiff = 0;
     scrLeft = 0;
     scrBottom = 0;
+    glass = 40;
+    glassHi = 0.5f;
 }
 
 #include <math.h>

@@ -94,7 +94,8 @@ typedef enum {
     BLEND_COLOR,
     BLEND_LUMINOSITY,
     BLEND_DODGE,
-    BLEND_BURN
+    BLEND_BURN,
+    BLEND_GLASS		// refraction: the line's coverage bends the video behind it
 } MOD_BLEND; // blending mode
 #endif
 
@@ -205,6 +206,8 @@ public:
 // for background image
     MOD_PNGIMAGE	b_images[4];
     MOD_NOISE		noise[4];
+    float			glass;		// \glass: refraction in pixels at a hard edge, for \blend(glass)
+    float			glassHi;	// \glass: highlight on slopes facing the top left, 0..1
 
     int clipDiff;
     int scrLeft, scrBottom; // screen position of the unclipped overlay (left column, bottom row)

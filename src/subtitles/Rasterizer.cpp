@@ -1034,6 +1034,25 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         Color = new COverlayGradient(rnfo.mod_grad, typ);
 #endif
 
+#ifdef _VSMOD
+    if (mod_blendMode == BLEND_GLASS)
+    {
+        rnfo.fbits = (DWORD*)spd.bits;
+        rnfo.fw = spd.w;
+        rnfo.fh = spd.h;
+        rnfo.fx = x;
+        rnfo.fy = y;
+        COverlayGetter* Alpha = (pAlphaMask) ? new COverlayAlpha(mod_vc) : NULL;
+        DrawGlass(&rnfo, Color, Alpha, fBody);
+        if (Alpha) delete Alpha;
+        delete Color;
+#ifndef _M_X64
+        _mm_empty();
+#endif
+        return bbox;
+    }
+#endif
+
 #if defined (_VSMOD) && defined(_LUA)
     if (LuaRendererHandler.GetLength() > 0)
     {

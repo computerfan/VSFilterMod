@@ -77,6 +77,9 @@ public:
     MOD_GRADIENT mod_grad;
     MOD_MOVEVC mod_vc;
     MOD_BLEND mod_blendMode;
+    DWORD* fbits;   // the whole frame, for effects that read around the line (\blend(glass))
+    int fw, fh;     // frame size
+    int fx, fy;     // frame position of dst
 #else
     byte* am;
 #endif

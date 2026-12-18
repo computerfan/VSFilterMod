@@ -147,3 +147,8 @@ public:
 };
 
 #endif
+
+#ifdef _VSMOD
+// \blend(glass): refracts the video behind the line by the slope of its coverage
+void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body);
+#endif
