@@ -1368,6 +1368,7 @@ void CLine::Compact()
     l.AddTailList(this);
     RemoveAll();
 
+    // the words move into this line: one that joins the word before it is not needed any more
     CWord* last = NULL;
 
     pos = l.GetHeadPosition();
@@ -1375,9 +1376,12 @@ void CLine::Compact()
     {
         CWord* w = l.GetNext(pos);
 
-        if(!last || !last->Append(w))
-            AddTail(last = w->Copy());
+        if(last && last->Append(w))
+            delete w;
+        else
+            AddTail(last = w);
     }
+    l.RemoveAll();
 
     m_ascent = m_descent = m_borderX = m_borderY = 0;
 
@@ -1759,6 +1763,7 @@ CLine* CSubtitle::GetNextLine(POSITION& pos, int maxwidth)
 
     while(pos)
     {
+        const POSITION wpos = pos;
         CWord* w = m_words.GetNext(pos);
 
         if(ret->m_ascent < w->m_ascent) ret->m_ascent = w->m_ascent;
@@ -1797,11 +1802,15 @@ CLine* CSubtitle::GetNextLine(POSITION& pos, int maxwidth)
 
         if((ret->m_width += width) <= maxwidth || ret->IsEmpty())
         {
-            ret->AddTail(w->Copy());
+            // the line takes the words over; m_words is not read again once the lines are made
+            ret->AddTail(w);
+            m_words.SetAt(wpos, NULL);
 
             while(pos != pos2)
             {
-                ret->AddTail(m_words.GetNext(pos)->Copy());
+                const POSITION p0 = pos;
+                ret->AddTail(m_words.GetNext(pos));
+                m_words.SetAt(p0, NULL);
             }
 
             pos = pos2;
