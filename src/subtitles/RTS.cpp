@@ -4245,6 +4245,25 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
     return(dst);
 }
 
+#ifdef _VSMOD
+// The effects' sizes are written in script pixels; s is video pixels per script pixel. Glass moves the video by its
+// strength times the slope of the coverage, and a slope per video pixel is 1/s of the same slope per script pixel:
+// so the strength takes s twice (once for the slope, once for the distance) and the highlight once.
+static void ScaleEffectSizes(MOD_GRADIENT& g, double s)
+{
+    g.bloomR = (float)(g.bloomR * s);
+    g.glass = (float)(g.glass * s * s);
+    g.glassHi = (float)(g.glassHi * s);
+    for(int i = 0; i < 4; i++)
+    {
+        g.noise[i].scale = (float)(g.noise[i].scale * s);
+        g.noise[i].offset = (float)(g.noise[i].offset * s);
+    }
+    g.mask.scale = (float)(g.mask.scale * s);
+    g.mask.offset = (float)(g.mask.offset * s);
+}
+#endif
+
 CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 {
     CSubtitle* sub;
@@ -4400,6 +4419,15 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         tmp.outlineWidthY *= (m_fScaledBAS ? sub->m_scaley : 1) * 8;
         tmp.shadowDepthX *= (m_fScaledBAS ? sub->m_scalex : 1) * 8;
         tmp.shadowDepthY *= (m_fScaledBAS ? sub->m_scaley : 1) * 8;
+        // blur follows ScaledBorderAndShadow as the border does
+        if(m_fScaledBAS)
+        {
+            tmp.fGaussianBlurX *= sub->m_scalex;
+            tmp.fGaussianBlurY *= sub->m_scaley;
+        }
+#ifdef _VSMOD
+        ScaleEffectSizes(tmp.mod_grad, sub->m_scaley);
+#endif
 
         if(m_nPolygon)
         {
