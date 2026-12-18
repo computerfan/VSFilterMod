@@ -4,6 +4,7 @@
 #include <math.h>
 #include <vector>
 #include "Parallel.h"
+#include <climits>
 
 // \group: set while the lines of a group are drawn into the group's own buffer (see groupAtop)
 static __declspec(thread) bool s_isolated = false;
@@ -584,43 +585,100 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
 static void bloomBlur(std::vector<float>& img, std::vector<float>& tmp, int W, int H, const std::vector<float>& kw,
                       int kr, int& bx0, int& by0, int& bx1, int& by1)
 {
-    // the data lies in [bx0,bx1) x [by0,by1); outside is zero, so only that box widened by kr is worked on
+    // the data lies in [bx0,bx1) x [by0,by1); outside is zero, so only that box widened by kr is worked on.
+    // Both passes run along rows, one tap at a time, adding the taps in the same order for every pixel;
+    // rows are independent, so bands of them go to several threads.
     const int cx0 = max(0, bx0 - kr), cx1 = min(W, bx1 + kr), cy0 = max(0, by0 - kr), cy1 = min(H, by1 + kr);
-    for (int y = by0; y < by1; y++)
+    const int n = (cx1 - cx0) * 3;
+    const int ry0 = by0, ry1 = by1;
+    vsfm::ParallelRows(ry1 - ry0, cx1 - cx0, [&](int r0, int r1)
     {
-        const float* row = &img[(size_t)y * W * 3];
-        float* o = &tmp[(size_t)y * W * 3];
-        for (int x = cx0; x < cx1; x++)
+        for (int y = ry0 + r0; y < ry0 + r1; y++)
         {
-            float r = 0, g = 0, b = 0;
-            const int k0 = max(-kr, bx0 - x), k1 = min(kr, bx1 - 1 - x);
+            const float* row = &img[(size_t)y * W * 3];
+            float* o = &tmp[((size_t)y * W + cx0) * 3];
+            for (int i = 0; i < n; i++) o[i] = 0;
+            for (int k = -kr; k <= kr; k++)
+            {
+                const int xa = max(cx0, bx0 - k), xb = min(cx1, bx1 - k);
+                if (xa >= xb) continue;
+                const float wgt = kw[k + kr];
+                const float* p = row + (ptrdiff_t)(xa + k) * 3;
+                float* q = &tmp[((size_t)y * W + xa) * 3];
+                for (int i = 0, m = (xb - xa) * 3; i < m; i++) q[i] += p[i] * wgt;
+            }
+        }
+    });
+    vsfm::ParallelRows(cy1 - cy0, cx1 - cx0, [&](int r0, int r1)
+    {
+        for (int y = cy0 + r0; y < cy0 + r1; y++)
+        {
+            float* o = &img[((size_t)y * W + cx0) * 3];
+            for (int i = 0; i < n; i++) o[i] = 0;
+            const int k0 = max(-kr, ry0 - y), k1 = min(kr, ry1 - 1 - y);
             for (int k = k0; k <= k1; k++)
             {
-                const float* p = row + (x + k) * 3;
                 const float wgt = kw[k + kr];
-                r += p[0] * wgt; g += p[1] * wgt; b += p[2] * wgt;
+                const float* p = &tmp[((size_t)(y + k) * W + cx0) * 3];
+                for (int i = 0; i < n; i++) o[i] += p[i] * wgt;
             }
-            o[x * 3] = r; o[x * 3 + 1] = g; o[x * 3 + 2] = b;
         }
-    }
-    for (int y = cy0; y < cy1; y++)
-    {
-        float* o = &img[(size_t)y * W * 3];
-        const int k0 = max(-kr, by0 - y), k1 = min(kr, by1 - 1 - y);
-        for (int x = cx0; x < cx1; x++)
-        {
-            float r = 0, g = 0, b = 0;
-            for (int k = k0; k <= k1; k++)
-            {
-                const float* p = &tmp[((size_t)(y + k) * W + x) * 3];
-                const float wgt = kw[k + kr];
-                r += p[0] * wgt; g += p[1] * wgt; b += p[2] * wgt;
-            }
-            o[x * 3] = r; o[x * 3 + 1] = g; o[x * 3 + 2] = b;
-        }
-    }
+    });
     bx0 = cx0; bx1 = cx1; by0 = cy0; by1 = cy1;
 }
+
+// 1 - exp(-u) for u >= 0, from a table with linear steps (off by less than 2e-7): bloomTone(bloomToneTable(), u)
+enum { BLOOM_TN = 16384 };
+static const float BLOOM_TMAX = 20.0f;
+
+static const float* bloomToneTable()
+{
+    struct Table
+    {
+        float v[BLOOM_TN + 2];
+        Table() { for (int i = 0; i <= BLOOM_TN + 1; i++) v[i] = 1.0f - (float)exp(-(double)i * BLOOM_TMAX / BLOOM_TN); }
+    };
+    static const Table t;
+    return t.v;
+}
+
+static inline float bloomTone(const float* t, float u)
+{
+    if (!(u > 0)) return 0;
+    if (u >= BLOOM_TMAX) return 1.0f - expf(-u);
+    const float f = u * (BLOOM_TN / BLOOM_TMAX);
+    const int i = (int)f;
+    return t[i] + (t[i + 1] - t[i]) * (f - i);
+}
+
+// the box of what a band of rows touched; bands are merged afterwards
+struct BloomBox
+{
+    int x0, y0, x1, y1;
+    BloomBox() : x0(INT_MAX), y0(INT_MAX), x1(INT_MIN), y1(INT_MIN) {}
+    void add(int x, int y) { if (x < x0) x0 = x; if (x >= x1) x1 = x + 1; if (y < y0) y0 = y; if (y >= y1) y1 = y + 1; }
+    void add(const BloomBox& b) { if (b.x0 < x0) x0 = b.x0; if (b.x1 > x1) x1 = b.x1; if (b.y0 < y0) y0 = b.y0; if (b.y1 > y1) y1 = b.y1; }
+    bool empty() const { return x1 <= x0 || y1 <= y0; }
+};
+
+// the buffers of DrawBloom, kept between calls (one set per thread): a fresh buffer of a megabyte or more comes
+// straight from the system and faults in page by page on every call
+struct BloomScratch
+{
+    std::vector<std::vector<float> > lv;
+    std::vector<float> tmp, acc, up, hr;
+    void trim()
+    {
+        // a very large bloom (most of the frame) does not keep its buffers
+        const size_t big = (size_t)1 << 23;
+        for (size_t i = 0; i < lv.size(); i++) if (lv[i].capacity() > big) std::vector<float>().swap(lv[i]);
+        if (tmp.capacity() > big) std::vector<float>().swap(tmp);
+        if (acc.capacity() > big) std::vector<float>().swap(acc);
+        if (up.capacity() > big) std::vector<float>().swap(up);
+        if (hr.capacity() > big) std::vector<float>().swap(hr);
+    }
+};
+static thread_local BloomScratch s_bloom;
 
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out)
 {
@@ -638,34 +696,46 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     const int Y0 = max((int)lim.top, Info->fy - M), Y1 = min((int)lim.bottom, Info->fy + h + M);
     const int bw = X1 - X0, bh = Y1 - Y0;
     if (bw <= 0 || bh <= 0) return;
+    const int BAND = 8;
+    const float* const tone = bloomToneTable(); // made now, before the threads share it
+
+    BloomScratch& S = s_bloom;
+    if ((int)S.lv.size() < N) S.lv.resize(N);
+    struct Trim { BloomScratch& s; ~Trim() { s.trim(); } } trimAtEnd = { S };
 
     // the light: premultiplied colour of every covered pixel
-    std::vector<float> L0((size_t)bw * bh * 3, 0.0f);
+    std::vector<float>& L0 = S.lv[0];
+    L0.assign((size_t)bw * bh * 3, 0.0f);
     const byte* base = Body ? Info->s : Info->src;
     const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
-    int bx0 = bw, by0 = bh, bx1 = 0, by1 = 0;
-    for (int r = 0; r < h; r++)
+    std::vector<BloomBox> lit((h + BAND - 1) / BAND);
+    vsfm::ParallelRows(h, Color->costly() ? w * 8 : w, [&](int r0, int r1)
     {
-        const byte* row = base + 2 * Info->overlayp * r;
-        const int Y = Info->fy + r - Y0;
-        if (Y < 0 || Y >= bh) continue;
-        for (int c = 0; c < w; c++)
+        BloomBox& bb = lit[r0 / BAND];
+        for (int r = r0; r < r1; r++)
         {
-            int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
-            if (a && Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
-            if (!a) continue;
-            const int X = Info->fx + c - X0;
-            if (X < 0 || X >= bw) continue;
-            const DWORD col = c < gran ? Color->getcolor1(c, h - 1 - r) : Color->getcolor2(c, h - 1 - r);
-            const float op = a * (float)(col >> 24) / (64.0f * 255.0f * 255.0f);
-            if (op <= 0) continue;
-            float* p = &L0[((size_t)Y * bw + X) * 3];
-            p[0] = op * (col & 0xff); p[1] = op * ((col >> 8) & 0xff); p[2] = op * ((col >> 16) & 0xff);
-            if (X < bx0) bx0 = X; if (X >= bx1) bx1 = X + 1;
-            if (Y < by0) by0 = Y; if (Y >= by1) by1 = Y + 1;
+            const byte* row = base + 2 * Info->overlayp * r;
+            const int Y = Info->fy + r - Y0;
+            if (Y < 0 || Y >= bh) continue;
+            for (int c = 0; c < w; c++)
+            {
+                int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
+                if (a && Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
+                if (!a) continue;
+                const int X = Info->fx + c - X0;
+                if (X < 0 || X >= bw) continue;
+                const DWORD col = c < gran ? Color->getcolor1(c, h - 1 - r) : Color->getcolor2(c, h - 1 - r);
+                const float op = a * (float)(col >> 24) / (64.0f * 255.0f * 255.0f);
+                if (op <= 0) continue;
+                float* p = &L0[((size_t)Y * bw + X) * 3];
+                p[0] = op * (col & 0xff); p[1] = op * ((col >> 8) & 0xff); p[2] = op * ((col >> 16) & 0xff);
+                bb.add(X, Y);
+            }
         }
-    }
-    if (bx1 <= bx0 || by1 <= by0) return;
+    }, BAND);
+    BloomBox litBox;
+    for (size_t i = 0; i < lit.size(); i++) litBox.add(lit[i]);
+    if (litBox.empty()) return;
 
     std::vector<float> kw(2 * kr + 1);
     {
@@ -674,12 +744,15 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         for (int k = 0; k <= 2 * kr; k++) kw[k] /= sum;
     }
 
-    // pyramid: each level halves the one above it (2x2 average), then gets its own blur
-    std::vector<std::vector<float> > lv(N);
+    // pyramid: each level halves the one above it (2x2 average), then gets its own blur.
+    // box[k] is where level k is not zero.
+    std::vector<std::vector<float> >& lv = S.lv;
     std::vector<int> LW(N), LH(N);
-    lv[0].swap(L0); LW[0] = bw; LH[0] = bh;
-    std::vector<float> tmp((size_t)bw * bh * 3);
-    int ex0 = bx0, ey0 = by0, ex1 = bx1, ey1 = by1;
+    std::vector<RECT> box(N);
+    LW[0] = bw; LH[0] = bh;
+    std::vector<float>& tmp = S.tmp;
+    if (tmp.size() < (size_t)bw * bh * 3) tmp.resize((size_t)bw * bh * 3);
+    int ex0 = litBox.x0, ey0 = litBox.y0, ex1 = litBox.x1, ey1 = litBox.y1;
     for (int k = 0; k < N; k++)
     {
         if (k > 0)
@@ -700,69 +773,121 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 }
         }
         bloomBlur(lv[k], tmp, LW[k], LH[k], kw, kr, ex0, ey0, ex1, ey1);
+        box[k].left = ex0; box[k].top = ey0; box[k].right = ex1; box[k].bottom = ey1;
     }
 
-    // sum the levels from the coarsest up, each upsampled bilinearly
+    // sum the levels from the coarsest up, each upsampled bilinearly; only where a level or what is
+    // upsampled into it can be non-zero
     float tot = 0;
     for (int k = 0; k < N; k++) tot += powf(F, (float)k);
-    std::vector<float> acc = lv[N - 1];
+    std::vector<float>& acc = S.acc;
+    acc.assign(lv[N - 1].begin(), lv[N - 1].end());
     for (size_t i = 0; i < acc.size(); i++) acc[i] *= powf(F, (float)(N - 1)) / tot;
+    RECT ab = box[N - 1];
     for (int k = N - 2; k >= 0; k--)
     {
         const int W = LW[k], H = LH[k], cw = LW[k + 1], chh = LH[k + 1];
         const float wk = powf(F, (float)k) / tot;
-        std::vector<float> up((size_t)W * H * 3);
-        for (int y = 0; y < H; y++)
+        RECT ub;
+        ub.left = max(0L, min(2 * ab.left - 2, box[k].left));
+        ub.top = max(0L, min(2 * ab.top - 2, box[k].top));
+        ub.right = min((LONG)W, max(2 * ab.right + 2, box[k].right));
+        ub.bottom = min((LONG)H, max(2 * ab.bottom + 2, box[k].bottom));
+        std::vector<float>& up = S.up;
+        up.assign((size_t)W * H * 3, 0.0f);
+        // bilinear: each coarse row is first stretched across once (hr), then pairs of those rows are mixed
+        // for every fine row; the same sums as mixing four samples per pixel
+        const int x0 = ub.left, nx = ub.right - ub.left;
+        std::vector<int> ixs(nx), jxs(nx);
+        std::vector<float> fxs(nx);
+        for (int x = x0; x < ub.right; x++)
+        {
+            float sx = (x + 0.5f) * 0.5f - 0.5f;
+            if (sx < 0) sx = 0; else if (sx > cw - 1) sx = (float)(cw - 1);
+            const int ix = (int)sx;
+            ixs[x - x0] = ix; jxs[x - x0] = min(cw - 1, ix + 1); fxs[x - x0] = sx - ix;
+        }
+        auto rowOf = [&](int y, int& iy, int& jy, float& fy)
         {
             float sy = (y + 0.5f) * 0.5f - 0.5f;
             if (sy < 0) sy = 0; else if (sy > chh - 1) sy = (float)(chh - 1);
-            const int iy = (int)sy, jy = min(chh - 1, iy + 1);
-            const float fy = sy - iy;
-            for (int x = 0; x < W; x++)
-            {
-                float sx = (x + 0.5f) * 0.5f - 0.5f;
-                if (sx < 0) sx = 0; else if (sx > cw - 1) sx = (float)(cw - 1);
-                const int ix = (int)sx, jx = min(cw - 1, ix + 1);
-                const float fx = sx - ix;
-                const float* a = &acc[((size_t)iy * cw + ix) * 3];
-                const float* bb = &acc[((size_t)iy * cw + jx) * 3];
-                const float* c2 = &acc[((size_t)jy * cw + ix) * 3];
-                const float* d = &acc[((size_t)jy * cw + jx) * 3];
-                const float* s0 = &lv[k][((size_t)y * W + x) * 3];
-                float* o = &up[((size_t)y * W + x) * 3];
-                for (int ch = 0; ch < 3; ch++)
-                    o[ch] = (a[ch] * (1 - fx) + bb[ch] * fx) * (1 - fy) + (c2[ch] * (1 - fx) + d[ch] * fx) * fy + s0[ch] * wk;
-            }
+            iy = (int)sy; jy = min(chh - 1, iy + 1); fy = sy - iy;
+        };
+        int ry0 = chh, ry1 = 0;
+        for (int y = ub.top; y < ub.bottom; y++)
+        {
+            int iy, jy; float fy;
+            rowOf(y, iy, jy, fy);
+            ry0 = min(ry0, iy); ry1 = max(ry1, jy + 1);
         }
+        std::vector<float>& hr = S.hr;
+        if (hr.size() < (size_t)max(0, ry1 - ry0) * nx * 3) hr.resize((size_t)max(0, ry1 - ry0) * nx * 3);
+        vsfm::ParallelRows(ry1 - ry0, nx, [&](int r0, int r1)
+        {
+            for (int j = ry0 + r0; j < ry0 + r1; j++)
+            {
+                const float* src = &acc[(size_t)j * cw * 3];
+                float* o = &hr[(size_t)(j - ry0) * nx * 3];
+                for (int i = 0; i < nx; i++)
+                {
+                    const float fx = fxs[i];
+                    const float* a = src + ixs[i] * 3;
+                    const float* bb = src + jxs[i] * 3;
+                    for (int ch = 0; ch < 3; ch++)
+                        o[i * 3 + ch] = a[ch] * (1 - fx) + bb[ch] * fx;
+                }
+            }
+        });
+        vsfm::ParallelRows(ub.bottom - ub.top, nx, [&](int r0, int r1)
+        {
+            for (int y = ub.top + r0; y < ub.top + r1; y++)
+            {
+                int iy, jy; float fy;
+                rowOf(y, iy, jy, fy);
+                const float* t = &hr[(size_t)(iy - ry0) * nx * 3];
+                const float* b2 = &hr[(size_t)(jy - ry0) * nx * 3];
+                const float* s0 = &lv[k][((size_t)y * W + x0) * 3];
+                float* o = &up[((size_t)y * W + x0) * 3];
+                const float gy = 1 - fy;
+                for (int i = 0, n = nx * 3; i < n; i++)
+                    o[i] = t[i] * gy + b2[i] * fy + s0[i] * wk;
+            }
+        });
         acc.swap(up);
+        ab = ub;
     }
 
     // screen it onto the video
-    int ox0 = bw, oy0 = bh, ox1 = 0, oy1 = 0;
-    for (int y = 0; y < bh; y++)
+    std::vector<BloomBox> hit((ab.bottom - ab.top + BAND - 1) / BAND + 1);
+    vsfm::ParallelRows(ab.bottom - ab.top, ab.right - ab.left, [&](int r0, int r1)
     {
-        DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)(Y0 + y) * Info->pitch) + X0;
-        const float* a = &acc[(size_t)y * bw * 3];
-        for (int x = 0; x < bw; x++)
+        BloomBox& bb = hit[r0 / BAND];
+        for (int y = ab.top + r0; y < ab.top + r1; y++)
         {
-            const float* p = a + x * 3;
-            if (p[0] + p[1] + p[2] < 0.0005f) continue;
-            DWORD o = dst[x] & 0xff000000;
-            for (int ch = 0; ch < 3; ch++)
+            DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)(Y0 + y) * Info->pitch) + X0;
+            const float* a = &acc[(size_t)y * bw * 3];
+            for (int x = ab.left; x < ab.right; x++)
             {
-                const float g = 1.0f - expf(-K * p[ch]);
-                const int dv = (dst[x] >> (8 * ch)) & 0xff;
-                const int nv = dv + (int)(g * (255 - dv) + 0.5f);
-                o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
+                const float* p = a + x * 3;
+                if (p[0] + p[1] + p[2] < 0.0005f) continue;
+                DWORD o = dst[x] & 0xff000000;
+                for (int ch = 0; ch < 3; ch++)
+                {
+                    const float g = bloomTone(tone, K * p[ch]);
+                    const int dv = (dst[x] >> (8 * ch)) & 0xff;
+                    const int nv = dv + (int)(g * (255 - dv) + 0.5f);
+                    o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
+                }
+                dst[x] = o;
+                bb.add(x, y);
             }
-            dst[x] = o;
-            if (x < ox0) ox0 = x; if (x >= ox1) ox1 = x + 1;
-            if (y < oy0) oy0 = y; if (y >= oy1) oy1 = y + 1;
         }
-    }
-    if (ox1 > ox0 && oy1 > oy0)
+    }, BAND);
+    BloomBox hitBox;
+    for (size_t i = 0; i < hit.size(); i++) hitBox.add(hit[i]);
+    if (!hitBox.empty())
     {
-        out.left = X0 + ox0; out.top = Y0 + oy0; out.right = X0 + ox1; out.bottom = Y0 + oy1;
+        out.left = X0 + hitBox.x0; out.top = Y0 + hitBox.y0; out.right = X0 + hitBox.x1; out.bottom = Y0 + hitBox.y1;
     }
 }
 #endif
