@@ -2528,6 +2528,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 #ifdef _VSMOD // patch m010. png background
         else if(!cmd.Find(L"1img") || !cmd.Find(L"2img") || !cmd.Find(L"3img") || !cmd.Find(L"4img"))
             ;//params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
+        else if(!cmd.Find(L"1noise") || !cmd.Find(L"2noise") || !cmd.Find(L"3noise") || !cmd.Find(L"4noise"))
+            ;
 #endif
 #ifdef _VSMOD // patch m004. gradient colors
         else if(!cmd.Find(L"1vc") || !cmd.Find(L"2vc") || !cmd.Find(L"3vc") || !cmd.Find(L"4vc"))
@@ -2772,6 +2774,71 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                                     CalcAnimation(nsx, im.xscale, fAnimate),
                                     CalcAnimation(nsy, im.yscale, fAnimate));
                 }
+            }
+        }
+        else if(cmd == L"1noise" || cmd == L"2noise" || cmd == L"3noise" || cmd == L"4noise")
+        {
+            // numbers: scale,speed,octaves,seed,warp,contrast,screen,type,angle,stretch,offset (any leading part)
+            // colours: &HAABBGGRR& stops anywhere in the list, two to eight, evenly spaced
+            // \t animates scale, warp, contrast, angle, stretch, offset, and the colours when their count stays the same
+            int i = cmd[0] - '1';
+            if(params.GetCount() >= 1)
+            {
+                MOD_NOISE& n = style.mod_grad.noise[i];
+                double num[11];
+                int nn = 0;
+                DWORD cols[8];
+                int nc = 0;
+                for(ptrdiff_t k = 0, j = params.GetCount(); k < j; k++)
+                {
+                    CStringW q = params[k];
+                    q.Trim();
+                    if(q.GetLength() >= 2 && q[0] == L'&')
+                    {
+                        if(nc < 8)
+                        {
+                            q.Trim(L"&Hh");
+                            const DWORD c = wcstoul(q, NULL, 16);
+                            // ASS order is AABBGGRR with AA = transparency
+                            cols[nc++] = (0xFF - (c >> 24)) << 24 | (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF);
+                        }
+                    }
+                    else if(nn < 11)
+                        num[nn++] = wcstod(q, NULL);
+                }
+                if(!fAnimate)
+                {
+                    n = MOD_NOISE();
+                    style.mod_grad.mode[i] = 3;
+                    if(nn > 1) n.speed = (float)num[1];
+                    if(nn > 2) n.octaves = max(1, min(6, (int)num[2]));
+                    if(nn > 3) n.seed = (int)num[3];
+                    if(nn > 6) n.screen = num[6] != 0 ? 1 : 0;
+                    if(nn > 7) n.type = max(0, min(2, (int)num[7]));
+                    if(nc >= 1)
+                    {
+                        n.nstops = nc;
+                        for(int k = 0; k < nc; k++) n.stops[k] = cols[k];
+                    }
+                }
+                else if(nc == n.nstops)
+                {
+                    for(int k = 0; k < nc; k++)
+                    {
+                        DWORD c = 0;
+                        for(int sh = 0; sh < 32; sh += 8)
+                            c |= ((DWORD)CalcAnimation((cols[k] >> sh) & 0xFF, (n.stops[k] >> sh) & 0xFF, fAnimate) & 0xFF) << sh;
+                        n.stops[k] = c;
+                    }
+                }
+                if(nn > 0) n.scale = (float)CalcAnimation(num[0], n.scale, fAnimate);
+                if(nn > 4) n.warp = (float)CalcAnimation(num[4], n.warp, fAnimate);
+                if(nn > 5) n.contrast = (float)CalcAnimation(num[5], n.contrast, fAnimate);
+                if(nn > 8) n.setAngle(CalcAnimation(num[8], n.angle, fAnimate));
+                if(nn > 9) n.stretch = (float)CalcAnimation(num[9], n.stretch, fAnimate);
+                if(nn > 10) n.offset = (float)CalcAnimation(num[10], n.offset, fAnimate);
+                n.z = (float)(m_absTime / 1000.0 * n.speed);
+                sub->m_fAnimated = true; // the field evolves every frame
             }
         }
 #endif
@@ -4193,6 +4260,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         {
             int start = TranslateStart(entry, fps);
             m_time = t - start;
+            m_absTime = t;
             m_delay = TranslateEnd(entry, fps) - start;
 
 #if defined(_VSMOD) && defined(_LUA)

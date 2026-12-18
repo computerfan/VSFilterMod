@@ -4118,7 +4118,107 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && b_images[0] == mg.b_images[0]
             && b_images[1] == mg.b_images[1]
             && b_images[2] == mg.b_images[2]
-            && b_images[3] == mg.b_images[3]);
+            && b_images[3] == mg.b_images[3]
+            && noise[0] == mg.noise[0]
+            && noise[1] == mg.noise[1]
+            && noise[2] == mg.noise[2]
+            && noise[3] == mg.noise[3]);
+}
+
+MOD_NOISE::MOD_NOISE()
+{
+    scale = 48;
+    speed = 0.5f;
+    warp = 0;
+    contrast = 1;
+    stretch = 100;
+    offset = 0;
+    z = 0;
+    octaves = 3;
+    seed = 0;
+    screen = 0;
+    type = 0;
+    nstops = 2;
+    stops[0] = 0xFF000000;
+    stops[1] = 0xFFFFFFFF;
+    for(int k = 2; k < 8; k++) stops[k] = 0;
+    setAngle(0);
+}
+
+void MOD_NOISE::setAngle(double a)
+{
+    angle = (float)a;
+    cosa = (float)cos(a * 3.14159265358979323846 / 180.0);
+    sina = (float)sin(a * 3.14159265358979323846 / 180.0);
+}
+
+bool MOD_NOISE::operator == (MOD_NOISE& n)
+{
+    if(!(scale == n.scale && speed == n.speed && warp == n.warp && contrast == n.contrast && angle == n.angle
+            && stretch == n.stretch && offset == n.offset && z == n.z && octaves == n.octaves && seed == n.seed
+            && screen == n.screen && type == n.type && nstops == n.nstops))
+        return false;
+    for(int k = 0; k < nstops; k++)
+        if(stops[k] != n.stops[k]) return false;
+    return true;
+}
+
+// ---- sampling shared by \Nimg and \Nnoise
+// Ken Perlin's reference permutation, twice: the noise is a fixed function of its inputs (no runtime randomness)
+static const unsigned char s_perm[512] = {
+    151,160,137,91,90,15,131,13,201,95,96,53,194,233,7,225,140,36,103,30,69,142,8,99,37,240,21,10,23,190,6,148,
+    247,120,234,75,0,26,197,62,94,252,219,203,117,35,11,32,57,177,33,88,237,149,56,87,174,20,125,136,171,168,68,175,
+    74,165,71,134,139,48,27,166,77,146,158,231,83,111,229,122,60,211,133,230,220,105,92,41,55,46,245,40,244,102,143,54,
+    65,25,63,161,1,216,80,73,209,76,132,187,208,89,18,169,200,196,135,130,116,188,159,86,164,100,109,198,173,186,3,64,
+    52,217,226,250,124,123,5,202,38,147,118,126,255,82,85,212,207,206,59,227,47,16,58,17,182,189,28,42,223,183,170,213,
+    119,248,152,2,44,154,163,70,221,153,101,155,167,43,172,9,129,22,39,253,19,98,108,110,79,113,224,232,178,185,112,104,
+    218,246,97,228,251,34,242,193,238,210,144,12,191,179,162,241,81,51,145,235,249,14,239,107,49,192,214,31,181,199,106,157,
+    184,84,204,176,115,121,50,45,127,4,150,254,138,236,205,93,222,114,67,29,24,72,243,141,128,195,78,66,215,61,156,180,
+    151,160,137,91,90,15,131,13,201,95,96,53,194,233,7,225,140,36,103,30,69,142,8,99,37,240,21,10,23,190,6,148,
+    247,120,234,75,0,26,197,62,94,252,219,203,117,35,11,32,57,177,33,88,237,149,56,87,174,20,125,136,171,168,68,175,
+    74,165,71,134,139,48,27,166,77,146,158,231,83,111,229,122,60,211,133,230,220,105,92,41,55,46,245,40,244,102,143,54,
+    65,25,63,161,1,216,80,73,209,76,132,187,208,89,18,169,200,196,135,130,116,188,159,86,164,100,109,198,173,186,3,64,
+    52,217,226,250,124,123,5,202,38,147,118,126,255,82,85,212,207,206,59,227,47,16,58,17,182,189,28,42,223,183,170,213,
+    119,248,152,2,44,154,163,70,221,153,101,155,167,43,172,9,129,22,39,253,19,98,108,110,79,113,224,232,178,185,112,104,
+    218,246,97,228,251,34,242,193,238,210,144,12,191,179,162,241,81,51,145,235,249,14,239,107,49,192,214,31,181,199,106,157,
+    184,84,204,176,115,121,50,45,127,4,150,254,138,236,205,93,222,114,67,29,24,72,243,141,128,195,78,66,215,61,156,180
+};
+
+static inline double nfade(double t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+static inline double nlerp(double a, double b, double t) { return a + (b - a) * t; }
+static inline double ngrad(int h, double x, double y, double z)
+{
+    h &= 15;
+    const double u = h < 8 ? x : y;
+    const double v = h < 4 ? y : (h == 12 || h == 14 ? x : z);
+    return ((h & 1) ? -u : u) + ((h & 2) ? -v : v);
+}
+
+static double pnoise3(double x, double y, double z)
+{
+    const double fx = floor(x), fy = floor(y), fz = floor(z);
+    const int X = (int)fx & 255, Y = (int)fy & 255, Z = (int)fz & 255;
+    x -= fx; y -= fy; z -= fz;
+    const double u = nfade(x), v = nfade(y), w = nfade(z);
+    const int A = s_perm[X] + Y, AA = s_perm[A] + Z, AB = s_perm[A + 1] + Z;
+    const int B = s_perm[X + 1] + Y, BA = s_perm[B] + Z, BB = s_perm[B + 1] + Z;
+    return nlerp(nlerp(nlerp(ngrad(s_perm[AA], x, y, z), ngrad(s_perm[BA], x - 1, y, z), u),
+                       nlerp(ngrad(s_perm[AB], x, y - 1, z), ngrad(s_perm[BB], x - 1, y - 1, z), u), v),
+                 nlerp(nlerp(ngrad(s_perm[AA + 1], x, y, z - 1), ngrad(s_perm[BA + 1], x - 1, y, z - 1), u),
+                       nlerp(ngrad(s_perm[AB + 1], x, y - 1, z - 1), ngrad(s_perm[BB + 1], x - 1, y - 1, z - 1), u), v), w);
+}
+
+static double fbm3(double x, double y, double z, int octaves)
+{
+    double sum = 0, amp = 1, norm = 0;
+    for(int o = 0; o < octaves; o++)
+    {
+        sum += amp * pnoise3(x, y, z);
+        norm += amp;
+        x = x * 2.03 + 17.1; y = y * 2.03 + 3.7; z = z * 1.6 + 5.3;
+        amp *= 0.5;
+    }
+    return sum / norm;
 }
 
 // bilinear, wrapping in both directions; rows are stored bottom-up
@@ -4145,6 +4245,48 @@ static void sampleWrap(const MOD_PNGIMAGE& im, double u, double v, DWORD ch[4])
     }
 }
 
+// value of a noise field at (dx, dy) from its centre, about 0..1; dz moves along time (decorrelated copies)
+static double noiseField(const MOD_NOISE& n, double dx, double dy, double dz)
+{
+    const double st = fabs(n.stretch) > 0.01 ? n.stretch / 100.0 : 0.0001;
+    const double px = (dx * n.cosa + dy * n.sina) / st - n.offset;
+    const double py = -dx * n.sina + dy * n.cosa;
+    const double sc = n.scale > 0.5 ? n.scale : 0.5;
+    if(n.type == 2)
+    {
+        // stripe across the turned x axis; warp wobbles its edge, speed slides it
+        double pos = px / sc - n.z;
+        if(n.warp != 0)
+            pos += n.warp * 0.35 * fbm3(px / (sc * 3) + n.seed * 1.37, py / (sc * 3) + n.seed * 0.71, n.z * 0.5 + dz, 2);
+        return pos + 0.5;
+    }
+    double x = px / sc + n.seed * 17.137, y = py / sc + n.seed * 7.913;
+    const double z = n.z + n.seed * 3.271 + dz;
+    if(n.warp != 0)
+    {
+        const double qx = fbm3(x + 1.7, y + 9.2, z, 2);
+        const double qy = fbm3(x + 8.3, y + 2.8, z + 1.9, 2);
+        x += n.warp * qx;
+        y += n.warp * qy;
+    }
+    const double f = fbm3(x, y, z, n.octaves);
+    return n.type == 1 ? 1 - fabs(f) * 2.4 : f * 0.9 + 0.5;
+}
+
+// colour stops, evenly spaced over 0..1 (clamped); 0xAARRGGBB with AA = opacity
+static DWORD stopColor(const MOD_NOISE& n, double t)
+{
+    if(n.nstops <= 1) return n.nstops ? n.stops[0] : 0xFFFFFFFF;
+    if(t < 0) t = 0; else if(t > 1) t = 1;
+    const double k = t * (n.nstops - 1);
+    int k0 = (int)k; if(k0 > n.nstops - 2) k0 = n.nstops - 2;
+    const DWORD w = (DWORD)((k - k0) * 256), iw = 256 - w;
+    const DWORD a = n.stops[k0], b = n.stops[k0 + 1];
+    const DWORD rb = (((a & 0x00FF00FF) * iw + (b & 0x00FF00FF) * w) >> 8) & 0x00FF00FF;
+    const DWORD ag = ((((a >> 8) & 0x00FF00FF) * iw + ((b >> 8) & 0x00FF00FF) * w) >> 8) & 0x00FF00FF;
+    return rb | ag << 8;
+}
+
 void MOD_GRADIENT::clear()
 {
     memset(&color, 0, sizeof(color));
@@ -4164,6 +4306,8 @@ void MOD_GRADIENT::clear()
     fadalpha = 0xFF;
     bodyIsGradAlpha = false;
     clipDiff = 0;
+    scrLeft = 0;
+    scrBottom = 0;
 }
 
 #include <math.h>
@@ -4197,7 +4341,7 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
         if(im.width <= 0 || im.height <= 0 || !im.pointer)
             return (colors[i] | alphas[i] << 24);
         double u, v, cx, cy;
-        basecoords(tx, ty, u, v, cx, cy);
+        basecoords(tx, ty, false, u, v, cx, cy);
         if(im.angle != 0 || im.xscale != 100 || im.yscale != 100)
         {
             const double dx = u - cx, dy = v - cy;
@@ -4211,19 +4355,40 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
         BYTE al = div_255_fast(div_255_fast(ch[3] * im.alpha) * (0xff - fadalpha));
         return al << 24 | ch[0] << 16 | ch[1] << 8 | ch[2];
     }
+    // procedural fill
+    if(mode[i] == 3)
+    {
+        const MOD_NOISE& n = noise[i];
+        double u, v, cx, cy;
+        basecoords(tx, ty, n.screen != 0, u, v, cx, cy);
+        double t = noiseField(n, u - cx, v - cy, 0);
+        t = (t - 0.5) * n.contrast + 0.5;
+        const DWORD c = stopColor(n, t);
+        const DWORD al = div_255_fast(div_255_fast((c >> 24) * (0xff - (alphas[i] & 0xff))) * (0xff - fadalpha));
+        return al << 24 | (c & 0x00FFFFFF);
+    }
     // usual color
 //	if(mode[i]==0)
     return (colors[i] | alphas[i] << 24);
 }
 
-// texture space of a fill: the glyph bitmap (subpixel shift included), with the centre that turning and scaling
-// use. tx already includes the clip offset; ty counts rows up from the bottom of the clipped overlay.
-void MOD_GRADIENT::basecoords(int tx, int ty, double& u, double& v, double& cx, double& cy)
+// texture space of a fill: the glyph bitmap (subpixel shift included) or the screen, with the centre that
+// turning and scaling use. tx already includes the clip offset; ty counts rows up from the bottom of the clipped overlay.
+void MOD_GRADIENT::basecoords(int tx, int ty, bool screen, double& u, double& v, double& cx, double& cy)
 {
-    u = tx - subpixx / 8.0;
-    v = ty + clipDiff - subpixy / 8.0;
-    cx = width / 2.0;
-    cy = height / 2.0;
+    if(screen)
+    {
+        u = scrLeft + tx;
+        v = scrBottom - (ty + clipDiff);
+        cx = cy = 0;
+    }
+    else
+    {
+        u = tx - subpixx / 8.0;
+        v = ty + clipDiff - subpixy / 8.0;
+        cx = width / 2.0;
+        cy = height / 2.0;
+    }
 }
 #endif
 

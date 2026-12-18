@@ -259,6 +259,7 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
 
     // temp variables, used when parsing the script
     int m_time, m_delay;
+    int m_absTime; // time of the frame being rendered, ms
     int m_animStart, m_animEnd;
     double m_animAccel;
     int m_ktype, m_kstart, m_kend;

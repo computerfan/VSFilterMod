@@ -1008,6 +1008,8 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     rnfo.typ = typ;
     rnfo.mod_blendMode = mod_blendMode; // vpatch v003. blending mode
     rnfo.mod_grad.clipDiff = clipRect.bottom < yBeforeClip + mOverlayHeight ? yBeforeClip + mOverlayHeight - clipRect.bottom : 0;
+    rnfo.mod_grad.scrLeft = x - xo;
+    rnfo.mod_grad.scrBottom = yBeforeClip + mOverlayHeight - 1;
 #else
     // The complex "vector clip mask" I think.
     rnfo.am = pAlphaMask + spd.w * y + x;

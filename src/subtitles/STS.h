@@ -153,6 +153,33 @@ public:
 #endif
 
 #ifdef _VSMOD // patch m004. gradient colors
+// procedural fill (\Nnoise): fractal gradient noise with time as the third axis, or a stripe,
+// coloured through inline colour stops. A pure function of seed, position and time: no images.
+// Only 4-byte members (DirectX headers leave pack(4) set).
+class MOD_NOISE
+{
+public:
+    float	scale;		// feature size (stripe width) in pixels
+    float	speed;		// pattern units per second along time
+    float	warp;		// domain warp strength (0 = none)
+    float	contrast;
+    float	angle;		// turns the pattern, degrees, counter-clockwise
+    float	stretch;	// stretches the pattern along its turned x axis, percent
+    float	offset;		// shifts the pattern along its turned x axis, pixels
+    float	cosa, sina;
+    float	z;			// time coordinate of the frame being drawn
+    int		octaves;
+    int		seed;
+    int		screen;		// 0: each glyph's own space, 1: screen space (one field across all text)
+    int		type;		// 0: smooth, 1: veins, 2: stripe
+    int		nstops;
+    DWORD	stops[8];	// 0xAARRGGBB, AA = opacity
+
+    MOD_NOISE();
+    void setAngle(double a);
+    bool operator == (MOD_NOISE& n);
+};
+
 class MOD_GRADIENT
 {
 public:
@@ -177,15 +204,17 @@ public:
 
 // for background image
     MOD_PNGIMAGE	b_images[4];
+    MOD_NOISE		noise[4];
 
     int clipDiff;
+    int scrLeft, scrBottom; // screen position of the unclipped overlay (left column, bottom row)
 
     MOD_GRADIENT();
     bool operator == (MOD_GRADIENT& mg);
 
     void clear();
     DWORD getmixcolor(int tx, int ty, int i);
-    void basecoords(int tx, int ty, double& u, double& v, double& cx, double& cy);
+    void basecoords(int tx, int ty, bool screen, double& u, double& v, double& cx, double& cy);
 };
 #endif
 
