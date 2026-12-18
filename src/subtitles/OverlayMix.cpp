@@ -249,14 +249,17 @@ void COverlayMixer::Draw(bool Body)
     DWORD* dst = Info->dst;
     int gran = (Info->sw[1] == 0xffffffff) ? Info->w : min(Info->sw[3] + 1 - Info->xo, Info->w);
 
+    // a pixel with no coverage leaves dst as it is, so its colour (a noise field can be costly) is not asked for
     if (Body)
     {
         while (h--)
         {
-            for (int wt = 0; wt < gran; ++wt)
-                PixMix(&dst[wt], Color->getcolor1(wt, h), s[wt * 2], Info->mod_blendMode);
-            for (int wt = gran; wt < Info->w; ++wt)
-                PixMix(&dst[wt], Color->getcolor2(wt, h), s[wt * 2], Info->mod_blendMode);
+            for (int wt = 0; wt < Info->w; ++wt)
+            {
+                const BYTE a = s[wt * 2];
+                if (a)
+                    PixMix(&dst[wt], wt < gran ? Color->getcolor1(wt, h) : Color->getcolor2(wt, h), a, Info->mod_blendMode);
+            }
 
             s += 2 * Info->overlayp;
             dst = (DWORD*)((char*)dst + Info->pitch);
@@ -267,10 +270,12 @@ void COverlayMixer::Draw(bool Body)
         s = Info->src;
         while (h--)
         {
-            for (int wt = 0; wt < gran; ++wt)
-                PixMix(&dst[wt], Color->getcolor1(wt, h), SafeSubstract(s[wt * 2 + 1], s[wt * 2]), Info->mod_blendMode);
-            for (int wt = gran; wt < Info->w; ++wt)
-                PixMix(&dst[wt], Color->getcolor2(wt, h), SafeSubstract(s[wt * 2 + 1], s[wt * 2]), Info->mod_blendMode);
+            for (int wt = 0; wt < Info->w; ++wt)
+            {
+                const BYTE a = s[wt * 2 + 1] > s[wt * 2] ? s[wt * 2 + 1] - s[wt * 2] : 0;
+                if (a)
+                    PixMix(&dst[wt], wt < gran ? Color->getcolor1(wt, h) : Color->getcolor2(wt, h), a, Info->mod_blendMode);
+            }
 
             s += 2 * Info->overlayp;
             dst = (DWORD*)((char*)dst + Info->pitch);
@@ -326,10 +331,14 @@ template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
     {
         while (h--)
         {
-            for (int wt = 0; wt < gran; ++wt)
-                PixMix(&dst[wt], Color->getcolor1(wt, h), s[wt * 2] * Alpha->getcolor1(wt, h) >> 6, Info->mod_blendMode);
-            for (int wt = gran; wt < Info->w; ++wt)
-                PixMix(&dst[wt], Color->getcolor2(wt, h), s[wt * 2] * Alpha->getcolor2(wt, h) >> 6, Info->mod_blendMode);
+            for (int wt = 0; wt < Info->w; ++wt)
+            {
+                if (!s[wt * 2])
+                    continue;
+                const BYTE a = s[wt * 2] * (wt < gran ? Alpha->getcolor1(wt, h) : Alpha->getcolor2(wt, h)) >> 6;
+                if (a)
+                    PixMix(&dst[wt], wt < gran ? Color->getcolor1(wt, h) : Color->getcolor2(wt, h), a, Info->mod_blendMode);
+            }
 
             s += 2 * Info->overlayp;
             dst = (DWORD*)((char*)dst + Info->pitch);
@@ -339,10 +348,15 @@ template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
     {
         while (h--)
         {
-            for (int wt = 0; wt < gran; ++wt)
-                PixMix(&dst[wt], Color->getcolor1(wt, h), SafeSubstract(s[wt * 2 + 1], s[wt * 2]) * Alpha->getcolor1(wt, h) >> 6, Info->mod_blendMode);
-            for (int wt = gran; wt < Info->w; ++wt)
-                PixMix(&dst[wt], Color->getcolor2(wt, h), SafeSubstract(s[wt * 2 + 1], s[wt * 2]) * Alpha->getcolor2(wt, h) >> 6, Info->mod_blendMode);
+            for (int wt = 0; wt < Info->w; ++wt)
+            {
+                const DWORD c = s[wt * 2 + 1] > s[wt * 2] ? s[wt * 2 + 1] - s[wt * 2] : 0;
+                if (!c)
+                    continue;
+                const BYTE a = c * (wt < gran ? Alpha->getcolor1(wt, h) : Alpha->getcolor2(wt, h)) >> 6;
+                if (a)
+                    PixMix(&dst[wt], wt < gran ? Color->getcolor1(wt, h) : Color->getcolor2(wt, h), a, Info->mod_blendMode);
+            }
 
             s += 2 * Info->overlayp;
             dst = (DWORD*)((char*)dst + Info->pitch);
