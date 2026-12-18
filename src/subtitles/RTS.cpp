@@ -2750,48 +2750,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 if(!fAnimate)
                 {
-                    CString fpath = !m_resPath.IsEmpty() ? m_resPath : m_path.Left(m_path.ReverseFind('\\') + 1);
-
-                    bool t_init = false;
-                    // buffer
-                    for(ptrdiff_t k = 0, j = mod_images.GetCount(); k < j; k++)
-                    {
-                        MOD_PNGIMAGE t_temp = mod_images[k];
-                        if(t_temp.filename == params[0]) // found buffered image
-                        {
-                            style.mod_grad.b_images[i] = t_temp;
-                            t_init = true;
-                            break;
-                        }
-                        if(t_temp.filename == fpath + params[0]) // found buffered image
-                        {
-                            style.mod_grad.b_images[i] = t_temp;
-                            t_init = true;
-                            break;
-                        }
-                    }
-                    if(t_init)
-                    {
+                    if(LoadModImage(params[0], style.mod_grad.b_images[i]))
                         style.mod_grad.mode[i] = 2;
-                    }
-                    else
-                    {
-                        // not found
-                        MOD_PNGIMAGE t_temp;
-                        if(t_temp.initImage(params[0])) // absolute path or default directory
-                        {
-                            style.mod_grad.mode[i] = 2;
-                            style.mod_grad.b_images[i] = t_temp;
-                            mod_images.Add(t_temp);
-                        }
-                        else
-                        if(t_temp.initImage(fpath + params[0])) // path + relative path
-                        {
-                            style.mod_grad.mode[i] = 2;
-                            style.mod_grad.b_images[i] = t_temp;
-                            mod_images.Add(t_temp);
-                        }
-                    }
                 }
                 if(params.GetCount() >= 3)
                 {
@@ -3862,6 +3822,30 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
 
     return(true);
 }
+
+#ifdef _VSMOD
+// finds an image already loaded (embedded [Graphics] or file) or loads it: absolute path or default directory, then next to the script
+bool CRenderedTextSubtitle::LoadModImage(const CString& name, MOD_PNGIMAGE& out)
+{
+    CString fpath = !m_resPath.IsEmpty() ? m_resPath : m_path.Left(m_path.ReverseFind('\\') + 1);
+    for(ptrdiff_t k = 0, j = mod_images.GetCount(); k < j; k++)
+    {
+        if(mod_images[k].filename == name || mod_images[k].filename == fpath + name)
+        {
+            out = mod_images[k];
+            return true;
+        }
+    }
+    MOD_PNGIMAGE t_temp;
+    if(t_temp.initImage(name) || t_temp.initImage(fpath + name))
+    {
+        out = t_temp;
+        mod_images.Add(t_temp);
+        return true;
+    }
+    return false;
+}
+#endif
 
 double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimate)
 {
