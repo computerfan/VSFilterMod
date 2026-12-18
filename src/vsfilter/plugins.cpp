@@ -126,6 +126,27 @@ public:
         return(true);
     }
 
+    // Draw straight into an RGB32 frame, as the CSRI renderer in Aegisub does, instead of into
+    // a transparent subpicture that is then alpha-blitted: \blend modes then mix with the video.
+    // AviSynth keeps RGB frames bottom-up, so the rows are walked from the last one up.
+    bool RenderDirect(SubPicDesc& dst, REFERENCE_TIME rt, float fps)
+    {
+        if(!m_pSubPicProvider)
+            return(false);
+
+        SubPicDesc spd = dst;
+        spd.bits = (BYTE*)dst.bits + (ptrdiff_t)(dst.h - 1) * dst.pitch;
+        spd.pitch = -dst.pitch;
+        spd.vidrect = CRect(0, 0, dst.w, dst.h);
+
+        RECT bbox;
+        if(FAILED(m_pSubPicProvider->Lock()))
+            return(false);
+        HRESULT hr = m_pSubPicProvider->Render(spd, rt, fps, bbox);
+        m_pSubPicProvider->Unlock();
+        return(SUCCEEDED(hr));
+    }
+
     DWORD ThreadProc()
     {
         SetThreadPriority(m_hThread, THREAD_PRIORITY_LOWEST);
@@ -956,11 +977,17 @@ public:
 class CAvisynthFilter : public GenericVideoFilter, virtual public CFilter
 {
     bool accurate;
+    bool blend_video;
 
 public:
     VFRTranslator *vfr;
 
-    CAvisynthFilter(PClip c, IScriptEnvironment* env, VFRTranslator *_vfr = 0, bool _accurate = false) : GenericVideoFilter(c), vfr(_vfr), accurate(_accurate) {}
+    CAvisynthFilter(PClip c, IScriptEnvironment* env, VFRTranslator *_vfr = 0, bool _accurate = false, bool _blend_video = false)
+        : GenericVideoFilter(c), accurate(_accurate), blend_video(_blend_video), vfr(_vfr)
+    {
+        if (blend_video && !vi.IsRGB32())
+            env->ThrowError("TextSubMod: blend_video needs an RGB32 clip");
+    }
 
     int __stdcall SetCacheHints(int cachehints, int frame_range) override
     {
@@ -996,7 +1023,10 @@ public:
             else
                 timestamp = (REFERENCE_TIME)(10000000 * vfr->TimeStampFromFrameNumber(n));
 
-            Render(dst, timestamp, fps);
+            if (blend_video && dst.type == MSP_RGB32)
+                RenderDirect(dst, timestamp, fps);
+            else
+                Render(dst, timestamp, fps);
         }
         else
         {
@@ -1054,9 +1084,9 @@ AVSValue __cdecl VobSubCreateS(AVSValue args, void* user_data, IScriptEnvironmen
 class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
 {
 public:
-    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false) //vfr patch
+    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false, bool blend_video = false) //vfr patch
         : CTextSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : CString(fn), CharSet, fps)
-        , CAvisynthFilter(c, env, vfr, accurate)
+        , CAvisynthFilter(c, env, vfr, accurate, blend_video)
     {
         if(!m_pSubPicProvider)
 #ifdef _VSMOD
@@ -1091,7 +1121,8 @@ AVSValue __cdecl TextSubCreateGeneral(AVSValue args, void* user_data, IScriptEnv
                args[3].AsFloat(-1),
                vfr,
                utf8,
-               args[6].AsBool(false)));
+               args[6].AsBool(false),
+               args[7].AsBool(false)));
 }
 
 AVSValue __cdecl TextSubSwapUV(AVSValue args, void* user_data, IScriptEnvironment* env)
@@ -1164,7 +1195,7 @@ const char* __stdcall AvisynthPluginInit3(IScriptEnvironment * env, const AVS_Li
 
     env->AddFunction("VobSub", "cs[utf8]b[accurate]b", VobSubCreateS, 0);
 #ifdef _VSMOD
-    env->AddFunction("TextSubMod", "c[file]s[charset]i[fps]f[vfr]s[utf8]b[accurate]b", TextSubCreateGeneral, 0);
+    env->AddFunction("TextSubMod", "c[file]s[charset]i[fps]f[vfr]s[utf8]b[accurate]b[blend_video]b", TextSubCreateGeneral, 0);
     env->AddFunction("TextSubModSwapUV", "b", TextSubSwapUV, 0);
     env->AddFunction("MaskSubMod", "[file]s[width]i[height]i[fps]f[length]i[charset]i[vfr]s[utf8]b[accurate]b", MaskSubCreate, 0);
 #else
@@ -1207,6 +1238,7 @@ namespace VapourSynth {
         CTextSubVapourSynthFilter * textsub;
         CVobSubVapourSynthFilter * vobsub;
         bool accurate16bit;
+        bool blendVideo;
     };
 
     static void VS_CC vsfilterInit(VSMap *in, VSMap *out, void **instanceData, VSNode *node, VSCore *core, const VSAPI *vsapi) {
@@ -1575,7 +1607,11 @@ namespace VapourSynth {
 				else
 					timestamp = static_cast<REFERENCE_TIME>(10000000 * d->vfr->TimeStampFromFrameNumber(n));
 
-                if (d->textsub)
+                if (d->textsub && d->blendVideo)
+                {
+                    d->textsub->RenderDirect(frameBuf->subpic, timestamp, d->fps);
+                }
+                else if (d->textsub)
                 {
                     d->textsub->Render(frameBuf->subpic, timestamp, d->fps);
                     if (d->accurate16bit && frameBuf->subpic2.bits)
@@ -1668,6 +1704,16 @@ namespace VapourSynth {
         if (err)
             d.accurate16bit = false;
 
+        d.blendVideo = filterName == "TextSubMod" && vsapi->propGetInt(in, "blend_video", 0, &err) != 0;
+        if (err)
+            d.blendVideo = false;
+        if (d.blendVideo && d.vi->format->colorFamily != cmRGB) {
+            vsapi->setError(out, (filterName + ": blend_video needs an RGB clip").c_str());
+            vsapi->freeNode(d.node);
+            delete d.textsub;
+            return;
+        }
+
         vsapi->createFilter(in, out, static_cast<const char *>(userData), vsfilterInit, vsfilterGetFrame, vsfilterFree, fmParallelRequests, 0, ud.release(), core);
     }
 
@@ -1682,7 +1728,8 @@ namespace VapourSynth {
                      "charset:int:opt;"
                      "fps:float:opt;"
                      "vfr:data:opt;"
-                     "accurate:int:opt;",
+                     "accurate:int:opt;"
+                     "blend_video:int:opt;",
                      vsfilterCreate, const_cast<char *>("TextSubMod"), plugin);
         registerFunc("VobSub",
                      "clip:clip;"
