@@ -78,6 +78,7 @@ public:
     MOD_MOVEVC mod_vc;
     MOD_BLEND mod_blendMode;
     DWORD* fbits;   // the whole frame, for effects that read around the line (\blend(glass))
+    float hdrK;     // the HDR pass: the factor on the line's own light, gamma-encoded (-1: an ordinary render)
     int fw, fh;     // frame size
     int fx, fy;     // frame position of dst
 #else
@@ -236,6 +237,8 @@ public:
     // set while a frame is only walked to note what its words are painted with (see CRenderedTextSubtitle::Render):
     // Draw draws nothing then
     static thread_local bool s_noting;
+    // the HDR pass of the render on this thread (CRenderedTextSubtitle::m_hdrPass; 0: an ordinary render)
+    static thread_local float s_hdrPass;
 #ifdef _VSMOD
     // \light: set by a \3d word (see CWord::Transform3D); Draw lights its colours when it is on
     Lit3D mLit;

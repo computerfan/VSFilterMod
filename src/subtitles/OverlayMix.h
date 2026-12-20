@@ -60,6 +60,28 @@ public:
     bool costly() { return true; }
 };
 
+// the HDR pass: another getter's colours times k, their alpha kept (owns the getter it wraps)
+class COverlayScaled : public COverlayGetter
+{
+private:
+    COverlayGetter* in;
+    int k; // 0..256
+
+    DWORD scale(DWORD c) const
+    {
+        return (c & 0xff000000) | ((((c >> 16) & 0xff) * k >> 8) << 16) | ((((c >> 8) & 0xff) * k >> 8) << 8)
+               | ((c & 0xff) * k >> 8);
+    }
+
+public:
+    COverlayScaled(COverlayGetter* inner, float factor) { in = inner; k = (int)(factor * 256 + 0.5f); }
+    ~COverlayScaled() { delete in; }
+
+    DWORD getcolor1(int x, int y) { return scale(in->getcolor1(x, y)); }
+    DWORD getcolor2(int x, int y) { return scale(in->getcolor2(x, y)); }
+    bool costly() { return in->costly(); }
+};
+
 // \light: another getter's colours on a lit \3d card (owns the getter it wraps)
 class COverlayLit : public COverlayGetter
 {

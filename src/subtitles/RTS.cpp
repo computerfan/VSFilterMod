@@ -2643,6 +2643,7 @@ CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOve
     : ISubPicProviderImpl(pLock), m_doOverrideStyle(doOverride), m_pStyleOverride(styleOverride)
 {
     m_size = CSize(0, 0);
+    m_hdrPass = 0;
     m_frames = 0;
 
     if(g_hDC_refcnt == 0)
@@ -3161,6 +3162,11 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             ;
         else if(StartsWith(cmd, L"glass") || StartsWith(cmd, L"bloom") || StartsWith(cmd, L"mask") || StartsWith(cmd, L"group"))
             ;
+        else if(StartsWith(cmd, L"hdr"))
+        {
+            if(cmd.GetLength() > 3) params.Add(cmd.Mid(3));
+            cmd = cmd.Left(3);
+        }
 #endif
 #ifdef _VSMOD // 3D camera
         else if(StartsWith(cmd, L"camera") || StartsWith(cmd, L"cpos") || StartsWith(cmd, L"ctarget") || StartsWith(cmd, L"lens")
@@ -3426,6 +3432,17 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                                     CalcAnimation(nsy, im.yscale, fAnimate));
                 }
             }
+        }
+        else if(cmd == L"hdr")
+        {
+            // the line's light, times SDR white; animatable
+            if(params.GetCount() >= 1)
+            {
+                const double g = CalcAnimation(wcstod(params[0], NULL), style.mod_grad.hdr, fAnimate);
+                style.mod_grad.hdr = (float)(g > 1 ? g : 1);
+            }
+            else if(!fAnimate)
+                style.mod_grad.hdr = org.mod_grad.hdr;
         }
         else if(cmd == L"glass")
         {
@@ -5124,6 +5141,11 @@ static int lscomp(const void* ls1, const void* ls2)
 STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
 {
     CRect bbox2(0, 0, 0, 0);
+    struct HdrPass
+    {
+        HdrPass(float g) { Rasterizer::s_hdrPass = g; }
+        ~HdrPass() { Rasterizer::s_hdrPass = 0; }
+    } hdrPass(m_hdrPass);
 
     if(m_size != CSize(spd.w * 8, spd.h * 8) || m_vidrect != CRect(spd.vidrect.left * 8, spd.vidrect.top * 8, spd.vidrect.right * 8, spd.vidrect.bottom * 8))
         Init(CSize(spd.w, spd.h), spd.vidrect);

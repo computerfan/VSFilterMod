@@ -212,6 +212,7 @@ public:
     float			glassBevel;	// \glass: width of a rounded bevel, pixels (0: the coverage's own slope)
     float			glassBody;	// \glass: how much of the glass's own colour covers what is seen through it, 0..1
     float			glassAngle;	// \glass: the bevel's steepest slope, degrees (lit cards)
+    float			hdr;		// \hdr: the line's light, times SDR white (1: an ordinary line)
     float			bloomR;		// \bloom: blur radius of the finest level, pixels; each coarser level doubles it
     float			bloomK;		// \bloom: strength (the glow is 1 - exp(-strength * light))
     float			bloomFall;	// \bloom: weight ratio between neighbouring levels (1 = all equal, < 1 = tighter)

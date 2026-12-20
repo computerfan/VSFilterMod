@@ -1157,6 +1157,7 @@ static __forceinline void pixmix_sse2(DWORD* dst, DWORD color, DWORD alpha, MOD_
 #include "../dsutil/vd.h"
 
 thread_local bool Rasterizer::s_noting = false;
+thread_local float Rasterizer::s_hdrPass = 0;
 
 // Render a subpicture onto a surface.
 // spd is the surface to render on.
@@ -1259,6 +1260,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     rnfo.mod_grad.yoffset = yo;
     rnfo.typ = typ;
     rnfo.mod_blendMode = mod_blendMode; // vpatch v003. blending mode
+    rnfo.hdrK = -1;
     rnfo.mod_grad.clipDiff = clipRect.bottom < yBeforeClip + mOverlayHeight ? yBeforeClip + mOverlayHeight - clipRect.bottom : 0;
     rnfo.mod_grad.scrLeft = x - xo;
     rnfo.mod_grad.scrBottom = yBeforeClip + mOverlayHeight - 1;
@@ -1296,6 +1298,39 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             glassLit = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
         else
             Color = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
+    }
+    if (s_hdrPass > 1)
+    {
+        // the HDR pass: (g-1)/(G-1) of the line's light in linear terms, its coverage unchanged
+        const float g = mod_grad.hdr;
+        const float s = g > 1 ? min(1.0f, (g - 1) / (s_hdrPass - 1)) : 0.0f;
+        const float k = s > 0 ? powf(s, 1 / 2.4f) : 0.0f;
+        switch (mod_blendMode)
+        {
+        case BLEND_ADD:
+        case BLEND_SCREEN:
+        case BLEND_BLOOM:
+            if (k == 0) // adds nothing
+            {
+                delete glassLit;
+                delete Color;
+                return CRect(0, 0, 0, 0);
+            }
+            if (mod_blendMode == BLEND_BLOOM)
+            {
+                rnfo.hdrK = k; // on the finished glow
+                break;
+            }
+            // fall through
+        case BLEND_NORMAL:
+            Color = new COverlayScaled(Color, k);
+            break;
+        case BLEND_GLASS:
+            rnfo.hdrK = k; // glass keeps what is seen through it
+            break;
+        default:
+            break; // the other modes change the light under them: the extra light as the picture
+        }
     }
     if (mod_blendMode == BLEND_BLOOM)
     {
@@ -1500,6 +1535,7 @@ byte MOD_MOVEVC::GetAlphaValue(int wx, int wy)
 
 RasterizerNfo::RasterizerNfo()
 {
+    hdrK = -1;
     /*
     w = 0;
     h = 0;

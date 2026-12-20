@@ -380,6 +380,10 @@ protected:
     virtual void OnChanged();
 
 public:
+    // the HDR pass (TextSubMod's hdr): above 1, Render draws only the light beyond SDR white of the \hdr lines,
+    // (g-1)/(this-1) of it, and every other line as an occluder
+    float m_hdrPass;
+
     CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOverride = NULL, bool doOverride = false);
     virtual ~CRenderedTextSubtitle();
 

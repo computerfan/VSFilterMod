@@ -248,9 +248,12 @@ class CTextSubFilter : virtual public CFilter
 {
     int m_CharSet;
 
+protected:
+    CRenderedTextSubtitle* m_rts; // the script, when it is one
+
 public:
     CTextSubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET, float fps = -1)
-        : m_CharSet(CharSet)
+        : m_CharSet(CharSet), m_rts(NULL)
     {
         m_fps = fps;
         if(!fn.IsEmpty()) Open(fn, CharSet);
@@ -281,7 +284,7 @@ public:
             if(CRenderedTextSubtitle* rts = new CRenderedTextSubtitle(&m_csSubLock))
             {
                 m_pSubPicProvider = (ISubPicProvider*)rts;
-                if(rts->Open(CString(fn), CharSet)) SetFileName(fn);
+                if(rts->Open(CString(fn), CharSet)) SetFileName(fn), m_rts = rts;
                 else m_pSubPicProvider = NULL;
 
                 m_script_selected_yuv = rts->m_eYCbCrMatrix;
@@ -1093,7 +1096,7 @@ AVSValue __cdecl VobSubCreateS(AVSValue args, void* user_data, IScriptEnvironmen
 class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
 {
 public:
-    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false, bool blend_video = false) //vfr patch
+    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false, bool blend_video = false, float hdr = 0) //vfr patch
         : CTextSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : CString(fn), CharSet, fps)
         , CAvisynthFilter(c, env, vfr, accurate, blend_video)
     {
@@ -1103,6 +1106,12 @@ public:
 #else
             env->ThrowError("TextSub: Can't open \"%s\"", fn);
 #endif
+        if(hdr > 1)
+        {
+            if(!m_rts)
+                env->ThrowError("TextSubMod: hdr needs an ASS/SSA/SRT script");
+            m_rts->m_hdrPass = hdr;
+        }
     }
 };
 
@@ -1131,7 +1140,8 @@ AVSValue __cdecl TextSubCreateGeneral(AVSValue args, void* user_data, IScriptEnv
                vfr,
                utf8,
                args[6].AsBool(false),
-               args[7].AsBool(false)));
+               args[7].AsBool(false),
+               (float)args[8].AsFloat(0)));
 }
 
 AVSValue __cdecl TextSubSwapUV(AVSValue args, void* user_data, IScriptEnvironment* env)
@@ -1204,7 +1214,7 @@ const char* __stdcall AvisynthPluginInit3(IScriptEnvironment * env, const AVS_Li
 
     env->AddFunction("VobSub", "cs[utf8]b[accurate]b", VobSubCreateS, 0);
 #ifdef _VSMOD
-    env->AddFunction("TextSubMod", "c[file]s[charset]i[fps]f[vfr]s[utf8]b[accurate]b[blend_video]b", TextSubCreateGeneral, 0);
+    env->AddFunction("TextSubMod", "c[file]s[charset]i[fps]f[vfr]s[utf8]b[accurate]b[blend_video]b[hdr]f", TextSubCreateGeneral, 0);
     env->AddFunction("TextSubModSwapUV", "b", TextSubSwapUV, 0);
     env->AddFunction("MaskSubMod", "[file]s[width]i[height]i[fps]f[length]i[charset]i[vfr]s[utf8]b[accurate]b", MaskSubCreate, 0);
 #else

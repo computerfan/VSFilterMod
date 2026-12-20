@@ -510,6 +510,7 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     const float BV = Info->mod_grad.glassBevel;
     const float BODY = min(1.0f, max(0.0f, Info->mod_grad.glassBody));
     const bool own = Lit || BODY > 0; // the glass has a colour or light of its own
+    const float HK = Info->hdrK < 0 ? 1.0f : Info->hdrK; // the HDR pass: on the glass's own light only
     // the bevel's rise per pixel where it is steepest
     const double TILT = tan(min(85.0, max(0.0, (double)Info->mod_grad.glassAngle)) * 3.14159265358979 / 180);
     const bool iso = s_isolated;      // per thread: read it here, not in the workers
@@ -619,7 +620,7 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             const float fx = sx - ix, fy = sy - iy;
             const DWORD p00 = buf[(size_t)iy * bw + ix], p01 = buf[(size_t)iy * bw + jx];
             const DWORD p10 = buf[(size_t)jy * bw + ix], p11 = buf[(size_t)jy * bw + jx];
-            float hl = HI * max(0.0f, gx + gy) / 64.0f * 255.0f;
+            float hl = HK * HI * max(0.0f, gx + gy) / 64.0f * 255.0f;
             COverlayLit::GlassLight gl;
             if (Lit)
             {
@@ -639,10 +640,10 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                     const int ch = 2 - k / 8; // red, green, blue in GlassLight
                     const float b = ((col >> k) & 0xff) / 255.0f;
                     const float mine = 255.0f * b * (Lit ? (float)gl.body[ch] : 1.0f);
-                    t = (1 - BODY) * v * b + BODY * mine + hl;
+                    t = (1 - BODY) * v * b + HK * BODY * mine + hl;
                     if (Lit)
-                        t += 255.0f * (float)(gl.spec[ch] * ((1 - gl.metal) + gl.metal * b) + gl.rim[ch]
-                                              + gl.through[ch] * (0.35 + 0.65 * b));
+                        t += HK * 255.0f * (float)(gl.spec[ch] * ((1 - gl.metal) + gl.metal * b) + gl.rim[ch]
+                                                   + gl.through[ch] * (0.35 + 0.65 * b));
                 }
                 const float d = (float)((dst[c] >> k) & 0xff);
                 t = d + (t - d) * op / 255.0f;
@@ -779,6 +780,7 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     if (w <= 0 || h <= 0 || !Info->fbits) return;
     const float R = max(0.5f, Info->mod_grad.bloomR);
     const float K = Info->mod_grad.bloomK;
+    const float HK = Info->hdrK < 0 ? 1.0f : Info->hdrK; // the HDR pass: on the finished glow
     const float F = max(0.0f, Info->mod_grad.bloomFall);
     const int N = max(1, min(8, Info->mod_grad.bloomLv));
     if (K <= 0) return;
@@ -965,7 +967,7 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 DWORD o = dst[x] & 0xff000000;
                 for (int ch = 0; ch < 3; ch++)
                 {
-                    const float g = bloomTone(tone, K * p[ch]);
+                    const float g = HK * bloomTone(tone, K * p[ch]);
                     const int dv = (dst[x] >> (8 * ch)) & 0xff;
                     const int nv = dv + (int)(g * (255 - dv) + 0.5f);
                     o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
