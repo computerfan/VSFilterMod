@@ -4133,6 +4133,7 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && noise[3] == mg.noise[3]
             && glass == mg.glass
             && glassHi == mg.glassHi
+            && glassBevel == mg.glassBevel && glassBody == mg.glassBody && glassAngle == mg.glassAngle
             && bloomR == mg.bloomR && bloomK == mg.bloomK && bloomFall == mg.bloomFall && bloomLv == mg.bloomLv
             && maskOn == mg.maskOn && (!maskOn || (mask == mg.mask && maskLo == mg.maskLo && maskHi == mg.maskHi
                     && maskGamma == mg.maskGamma && maskChan == mg.maskChan)));
@@ -4323,6 +4324,9 @@ void MOD_GRADIENT::clear()
     scrBottom = 0;
     glass = 40;
     glassHi = 0.5f;
+    glassBevel = 0;
+    glassBody = 0;
+    glassAngle = 50;
     bloomR = 2.5f;
     bloomK = 1.6f;
     bloomFall = 1.0f;

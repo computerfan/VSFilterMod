@@ -71,6 +71,7 @@ private:
     double left, bottom;         // screen position of the getter's column 0 and row 0
     double shine;                // the specular exponent
     DWORD light(DWORD c, int x, int y) const;
+    void at(double u, double v, double P[3], double V[3], double N[3]) const;
     double shadow(size_t i, const double P[3], const double Lp[3]) const;
     bool project(const double Q[3], double& u, double& v, double& zc) const;
 
@@ -81,6 +82,17 @@ public:
     DWORD getcolor1(int x, int y) { return light(in->getcolor1(x, y), x, y); }
     DWORD getcolor2(int x, int y) { return light(in->getcolor2(x, y), x, y); }
     bool costly() { return true; }
+
+    // \blend(glass) on a lit card: the light on its bevel at the getter's column x, row y, red green blue
+    struct GlassLight
+    {
+        double body[3];    // the base colour times this is the glass's own colour, lit
+        double spec[3];    // specular light (times the base by \mat's metal)
+        double rim[3];     // the lights' colour reflected on the bevel's slopes
+        double through[3]; // light from behind the card passing through it (tinted by the base)
+        double metal;
+    };
+    void glass(int x, int y, double hu, double hv, double rim, GlassLight& g) const;
 };
 
 // Clip mask
@@ -193,7 +205,7 @@ public:
 
 #ifdef _VSMOD
 // \blend(glass): refracts the video behind the line by the slope of its coverage
-void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body);
+void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit);
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out);
 // \group: a group's lines are drawn into a buffer of its own, where blend modes recolour only what the group
 // holds (SetBlendIsolated); CompositeGroup puts the finished group onto dst

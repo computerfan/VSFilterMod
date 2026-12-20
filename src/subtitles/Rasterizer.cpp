@@ -1289,8 +1289,14 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #ifdef _VSMOD
     if (mod_grad.maskOn)
         Color = new COverlayMasked(Color, rnfo.mod_grad);
+    COverlayLit* glassLit = NULL; // glass lights its bevel itself
     if (mLit.on && typ != 3) // a shadow is not lit
-        Color = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
+    {
+        if (mod_blendMode == BLEND_GLASS)
+            glassLit = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
+        else
+            Color = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
+    }
     if (mod_blendMode == BLEND_BLOOM)
     {
         rnfo.fbits = (DWORD*)spd.bits;
@@ -1316,9 +1322,10 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         rnfo.fx = x;
         rnfo.fy = y;
         COverlayGetter* Alpha = (pAlphaMask) ? new COverlayAlpha(mod_vc) : NULL;
-        DrawGlass(&rnfo, Color, Alpha, fBody);
+        DrawGlass(&rnfo, Color, Alpha, fBody, glassLit);
         if (Alpha) delete Alpha;
-        delete Color;
+        if (glassLit) delete glassLit; // and the getter it holds
+        else delete Color;
 #ifndef _M_X64
         _mm_empty();
 #endif

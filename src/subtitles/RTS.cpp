@@ -3429,17 +3429,29 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"glass")
         {
-            // strength[,highlight] for \blend(glass); animatable
+            // strength[,highlight[,bevel[,body %[,angle]]]] for \blend(glass); animatable
             if(params.GetCount() >= 1)
             {
                 style.mod_grad.glass = (float)CalcAnimation(wcstod(params[0], NULL), style.mod_grad.glass, fAnimate);
                 if(params.GetCount() >= 2)
                     style.mod_grad.glassHi = (float)CalcAnimation(wcstod(params[1], NULL), style.mod_grad.glassHi, fAnimate);
+                if(params.GetCount() >= 3)
+                {
+                    const float bv = (float)CalcAnimation(wcstod(params[2], NULL), style.mod_grad.glassBevel, fAnimate);
+                    style.mod_grad.glassBevel = bv > 0 ? bv : 0;
+                }
+                if(params.GetCount() >= 4)
+                    style.mod_grad.glassBody = (float)CalcAnimation(wcstod(params[3], NULL) / 100, style.mod_grad.glassBody, fAnimate);
+                if(params.GetCount() >= 5)
+                    style.mod_grad.glassAngle = (float)CalcAnimation(wcstod(params[4], NULL), style.mod_grad.glassAngle, fAnimate);
             }
             else if(!fAnimate)
             {
                 style.mod_grad.glass = org.mod_grad.glass;
                 style.mod_grad.glassHi = org.mod_grad.glassHi;
+                style.mod_grad.glassBevel = org.mod_grad.glassBevel;
+                style.mod_grad.glassBody = org.mod_grad.glassBody;
+                style.mod_grad.glassAngle = org.mod_grad.glassAngle;
             }
         }
         else if(cmd == L"bloom")
@@ -4811,12 +4823,15 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
 #ifdef _VSMOD
 // The effects' sizes are written in script pixels; s is video pixels per script pixel. Glass moves the video by its
 // strength times the slope of the coverage, and a slope per video pixel is 1/s of the same slope per script pixel:
-// so the strength takes s twice (once for the slope, once for the distance) and the highlight once.
+// so the strength takes s twice (once for the slope, once for the distance) and the highlight once. A bevel's slope
+// is measured across its own width, which takes s: then the strength takes s once and the highlight none.
 static void ScaleEffectSizes(MOD_GRADIENT& g, double s)
 {
     g.bloomR = (float)(g.bloomR * s);
-    g.glass = (float)(g.glass * s * s);
-    g.glassHi = (float)(g.glassHi * s);
+    const double sb = g.glassBevel > 0 ? 1 : s;
+    g.glass = (float)(g.glass * s * sb);
+    g.glassHi = (float)(g.glassHi * sb);
+    g.glassBevel = (float)(g.glassBevel * s);
     for(int i = 0; i < 4; i++)
     {
         g.noise[i].scale = (float)(g.noise[i].scale * s);
