@@ -100,6 +100,7 @@ struct Light3D
     float dir[3];           // spot and parallel: the way it shines, towards its target (unit length)
     float rgb[3];           // its colour times its intensity (1 = 100%)
     float radius, distance; // falloff: full light up to radius; smooth: none beyond radius + distance
+    float rayRadius, rayDistance; // the same for the rays it sends from the cards it lights (\rays)
     float cosIn, cosOut;    // spot: full light inside the cone's feathered part, none outside the cone
     float shadowDark;       // \lshadow: how much a casting card hides it (0: it casts no shadows)
     float shadowDiff;       // \lshadow: its size in video pixels, for soft shadows

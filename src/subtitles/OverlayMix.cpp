@@ -1729,7 +1729,10 @@ double COverlayLit::rayLight(size_t i, int x, int y) const
     if (i >= lights.size()) return 0;
     double P[3], V[3], N[3], Ld[3], att;
     at(left + x, bottom - y, P, V, N);
-    if (!LightReach(lights[i], P, Ld, att)) return 0;
+    Light3D l = lights[i]; // with the reach of its rays (\lfall's 4th and 5th values)
+    l.radius = l.rayRadius;
+    l.distance = l.rayDistance;
+    if (!LightReach(l, P, Ld, att)) return 0;
     const double back = -(N[0] * Ld[0] + N[1] * Ld[1] + N[2] * Ld[2]);
     return back > 0 ? back * att : 0;
 }

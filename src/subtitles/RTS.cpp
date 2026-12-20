@@ -194,6 +194,8 @@ static Light3D MakeLight3D(const Light3DParams& p, int space, double sx, double 
     l.rgb[2] = (float)((q.color >> 16 & 0xFF) / 255.0 * i);
     l.radius = (float)(max(0.0f, q.radius) * sz);
     l.distance = (float)(max(0.0f, q.distance) * sz);
+    l.rayRadius = q.rayRadius < 0 ? l.radius : (float)(q.rayRadius * sz);
+    l.rayDistance = q.rayDistance < 0 ? l.distance : (float)(q.rayDistance * sz);
     const double half = max(0.0, min(180.0, (double)q.cone)) / 2 * CAM_PI / 180;
     const double inner = half * (1 - max(0.0, min(100.0, (double)q.feather)) / 100);
     l.cosOut = (float)cos(half);
@@ -3792,13 +3794,16 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"lfall")
         {
-            // \lfall(type[,radius[,distance]]): none (0); smooth (1), full up to radius and none beyond radius +
-            // distance; inverse square (2), full up to radius and by the square of the distance beyond
+            // \lfall(type[,radius[,distance[,ray radius[,ray distance]]]]): none (0); smooth (1), full up to radius
+            // and none beyond radius + distance; inverse square (2), full up to radius and by the square of the
+            // distance beyond. The ray radius and distance are the same for the light's \rays (left out: the light's)
             Light3DParams& c = sub->m_light;
             const size_t n = params.GetCount();
             if(n >= 1 && !fAnimate) c.fall = max(0, min(2, (int)wcstol(params[0], NULL, 10)));
             if(n >= 2) c.radius = (float)CalcAnimation(wcstod(params[1], NULL), c.radius, fAnimate);
             if(n >= 3) c.distance = (float)CalcAnimation(wcstod(params[2], NULL), c.distance, fAnimate);
+            if(n >= 4) c.rayRadius = (float)CalcAnimation(wcstod(params[3], NULL), c.rayRadius, fAnimate);
+            if(n >= 5) c.rayDistance = (float)CalcAnimation(wcstod(params[4], NULL), c.rayDistance, fAnimate);
         }
         else if(cmd == L"lcone")
         {

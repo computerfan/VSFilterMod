@@ -238,6 +238,7 @@ struct Light3DParams
     float pos[3], tgt[3];       // \lpos, \ltarget
     float intensity;            // \lint
     float radius, distance;     // \lfall
+    float rayRadius, rayDistance; // \lfall's 4th and 5th: how far its \rays reach (below 0: as far as its light)
     float cone, feather;        // \lcone
     int type, fall;             // \ltype, \lfall
     float shadowDark, shadowDiff; // \lshadow: percent (0: no shadows), pixels
@@ -249,6 +250,7 @@ struct Light3DParams
         for(int k = 0; k < 3; k++) pos[k] = tgt[k] = 0;
         intensity = 100;
         radius = distance = 500;
+        rayRadius = rayDistance = -1;
         cone = 90;
         feather = 50;
         type = fall = 0;
