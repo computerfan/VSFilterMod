@@ -2319,6 +2319,7 @@ CSubtitle::CSubtitle()
     m_fOccl = false;
     m_occl[0] = m_occl[1] = m_occl[2] = m_occl[3] = 0;
     m_occl[4] = 100;
+    m_fSmoke = false;
 #endif
 }
 
@@ -3270,7 +3271,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(StartsWith(cmd, L"1noise") || StartsWith(cmd, L"2noise") || StartsWith(cmd, L"3noise") || StartsWith(cmd, L"4noise"))
             ;
         else if(StartsWith(cmd, L"glass") || StartsWith(cmd, L"bloom") || StartsWith(cmd, L"mask") || StartsWith(cmd, L"group")
-                || StartsWith(cmd, L"rays"))
+                || StartsWith(cmd, L"rays") || StartsWith(cmd, L"smoke"))
             ;
         else if(StartsWith(cmd, L"hdr"))
         {
@@ -3850,6 +3851,32 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 sub->m_fOccl = true;
             }
             else if(!fAnimate) sub->m_fOccl = false;
+        }
+        else if(cmd == L"smoke")
+        {
+            // \smoke(amount[,rise[,life[,swirl[,wind[,glow]]]]]): smoke given off by the glyphs, drawn beneath the line
+            // (see Smoke.cpp): amount, how much a second (0: none given off, what was goes on); rise, script pixels a
+            // second the hot smoke rises (below 0: cold fog sinking); life, ms for it to fade to half; swirl, how much
+            // it curls (percent); wind, script pixels a second sideways; glow, percent of it added as light rather
+            // than laid over. Its colour is \4c and \4a, faded with the line. \smoke alone: none
+            const size_t n = params.GetCount();
+            if(n >= 1)
+            {
+                SmokeOp op;
+                op.anim = fAnimate ? 1 : 0;
+                op.t1 = m_animStart;
+                op.t2 = m_animEnd;
+                op.accel = m_animAccel;
+                op.n = (int)min(n, (size_t)6);
+                for(int q = 0; q < 6; q++) op.v[q] = q < op.n ? (float)wcstod(params[q], NULL) : 0.0f;
+                sub->m_smoke.push_back(op);
+                sub->m_fSmoke = true;
+            }
+            else if(!fAnimate)
+            {
+                sub->m_smoke.clear();
+                sub->m_fSmoke = false;
+            }
         }
         else if(cmd == L"cast")
         {
@@ -5016,6 +5043,135 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
 }
 
 #ifdef _VSMOD
+CRect CRenderedTextSubtitle::DrawSmoke(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2,
+                                       CPoint org, CPoint org2, int alpha)
+{
+    // the glyphs, where PaintBody puts them
+    struct Piece { CWord* w; int x, y; };
+    std::vector<Piece> pieces;
+    const STSStyle* first = NULL;
+    CPoint p = p2;
+    for(POSITION lp = s->GetHeadPosition(); lp; )
+    {
+        CLine* l = s->GetNext(lp);
+        p.x = (s->m_scrAlignment % 3) == 1 ? org.x
+              : (s->m_scrAlignment % 3) == 0 ? org.x - l->m_width
+              :							   org.x - (l->m_width / 2);
+        int x = p.x;
+        for(POSITION wp = l->GetHeadPosition(); wp; )
+        {
+            CWord* w = l->GetNext(wp);
+            if(w->m_fLineBreak) break;
+            const Piece pc = { w, (int)(x - w->m_style.mod_horizontalSpace),
+                               (int)(p.y - w->m_style.mod_verticalSpace + l->m_ascent - w->m_ascent) };
+            x += w->m_width;
+            if(w->m_fWhiteSpaceChar) continue;
+#ifdef _LUA
+            w->Paint(CPoint(pc.x, pc.y), org2, 1);
+#else
+            w->Paint(CPoint(pc.x, pc.y), org2);
+#endif
+            if(!first) first = &w->m_style;
+            pieces.push_back(pc);
+        }
+        p.y += l->m_ascent + l->m_descent;
+    }
+    if(pieces.empty()) return CRect(0, 0, 0, 0);
+
+    // their coverage painted at a whole pixel (the same in every frame), the eighths of a pixel added back to where
+    // it lies; painted back where they are drawn afterwards
+    const int np = (int)pieces.size();
+    std::vector<SmokePiece> got(np);
+    vsfm::ParallelFor(np, [&](int k)
+    {
+        const Piece& pc = pieces[k];
+#ifdef _LUA
+        pc.w->Paint(CPoint(pc.x & ~7, pc.y & ~7), org2, 1);
+#else
+        pc.w->Paint(CPoint(pc.x & ~7, pc.y & ~7), org2);
+#endif
+        const STSStyle& st = pc.w->m_style;
+        const bool border = st.borderStyle == 0 && st.outlineWidthX + st.outlineWidthY > 0;
+        int bw, bh, bx, by;
+        const BYTE* b = pc.w->Coverage(pc.x & ~7, pc.y & ~7, bw, bh, bx, by);
+        SmokePiece& sp = got[k];
+        sp.cov = b ? b + (border ? 1 : 0) : NULL;
+        sp.w = b ? bw : 0;
+        sp.h = b ? bh : 0;
+        sp.pitch = 2 * bw;
+        sp.step = 2;
+        sp.x = bx + (pc.x & 7) / 8.0;
+        sp.y = by + (pc.y & 7) / 8.0;
+    });
+    std::vector<SmokePiece> painted;
+    for(int k = 0; k < np; k++)
+        if(got[k].cov && got[k].w > 0 && got[k].h > 0) painted.push_back(got[k]);
+    struct Repaint
+    {
+        std::vector<Piece>& pieces;
+        CPoint org2;
+        ~Repaint()
+        {
+            vsfm::ParallelFor((int)pieces.size(), [&](int k)
+            {
+#ifdef _LUA
+                pieces[k].w->Paint(CPoint(pieces[k].x, pieces[k].y), org2, 1);
+#else
+                pieces[k].w->Paint(CPoint(pieces[k].x, pieces[k].y), org2);
+#endif
+            });
+        }
+    } repaint = { pieces, org2 };
+    if(painted.empty()) return CRect(0, 0, 0, 0);
+
+    SmokeLine L;
+    // the line: its text, style, place, length and the frame's size
+    unsigned long long h = 1469598103934665603ULL;
+    auto mix = [&](const void* data, size_t n)
+    {
+        const unsigned char* b = (const unsigned char*)data;
+        for(size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ULL; }
+    };
+    mix((LPCWSTR)stse.str, stse.str.GetLength() * sizeof(WCHAR));
+    mix((LPCTSTR)stse.style, stse.style.GetLength() * sizeof(TCHAR));
+    const int ids[4] = { entry, m_delay, spd.w, spd.h };
+    mix(ids, sizeof(ids));
+    L.key = h;
+    L.time = m_time;
+    L.duration = m_delay;
+    L.ops = &s->m_smoke;
+    L.scalex = s->m_scalex;
+    L.scaley = s->m_scaley;
+    L.pieces = painted.data();
+    L.npieces = (int)painted.size();
+    L.moving = 0;
+    L.mx1 = L.my1 = L.mx2 = L.my2 = 0;
+    L.mt1 = L.mt2 = 0;
+    if(const Effect* e = s->m_effects[EF_MOVE])
+    {
+        if(e->param[0] == 0)
+        {
+            int t1 = min(e->t[0], e->t[1]), t2 = max(e->t[0], e->t[1]);
+            if(t1 <= 0 && t2 <= 0) t1 = 0, t2 = m_delay;
+            L.moving = 1;
+            L.mx1 = e->param[1];
+            L.my1 = e->param[2];
+            L.mx2 = e->param[3];
+            L.my2 = e->param[4];
+            L.mt1 = t1;
+            L.mt2 = t2;
+        }
+    }
+    const COLORREF c = first->colors[3];
+    L.r = GetRValue(c);
+    L.g = GetGValue(c);
+    L.b = GetBValue(c);
+    L.opacity = (255 - first->alpha[3]) / 255.0 * (255 - alpha) / 255.0;
+    return CRect(SmokeDraw(spd.bits, spd.pitch, spd.w, spd.h, L));
+}
+#endif
+
+#ifdef _VSMOD
 // The effects' sizes are written in script pixels; s is video pixels per script pixel. Glass moves the video by its
 // strength times the slope of the coverage, and a slope per video pixel is 1/s of the same slope per script pixel:
 // so the strength takes s twice (once for the slope, once for the distance) and the highlight once. A bevel's slope
@@ -6071,6 +6227,9 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
                                                        s->m_occl[2] * sz, s->m_occl[3] * sz, s->m_occl[4] / 100.0);
             alpha = 255 - (int)((255 - alpha) * vis + 0.5);
         }
+        // \smoke: beneath the line, from its glyphs as they are in this frame
+        if(s->m_fSmoke && !noting && Rasterizer::s_hdrPass == 0)
+            lbox |= DrawSmoke(s, entry, stse, lspd, p2, org, org2, alpha);
 #endif
 
         // Rectangles for inverse clip

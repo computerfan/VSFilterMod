@@ -24,6 +24,7 @@
 #include "STS.h"
 #include "Rasterizer.h"
 #include "..\SubPic\ISubPic.h"
+#include "Smoke.h"
 
 // a font for a style, borrowed from a cache of the fonts made so far (it is never deleted through this object)
 class CMyFont : public CFont
@@ -305,6 +306,10 @@ public:
     // \occl(x,y,z[,radius[,strength]]): drawn as far as the \cast cards nearer the camera than z leave (x, y) seen
     bool m_fOccl;
     float m_occl[5];
+    // \smoke(amount[,rise[,life[,swirl[,wind[,glow]]]]]): smoke given off by the glyphs, drawn beneath the line; its
+    // tags in the order written, the \t ones as they animate, so that its values can be had for any moment of the line
+    bool m_fSmoke;
+    std::vector<SmokeOp> m_smoke;
 #endif
 
 public:
@@ -372,6 +377,10 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     bool ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate = false);
 #ifdef _VSMOD
     bool LoadModImage(const CString& name, MOD_PNGIMAGE& out);
+    // \smoke: the line's smoke, from its glyphs as the body pass will draw them (the line placed by p2, org, org2 as
+    // Render places it), onto spd
+    CRect DrawSmoke(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2, CPoint org, CPoint org2,
+                    int alpha);
 #endif
     bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org);
 

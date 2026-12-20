@@ -71,6 +71,9 @@
     <ClCompile Include="OverlayMix.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Smoke.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="BaseSub.h">
@@ -137,6 +140,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Parallel.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Smoke.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

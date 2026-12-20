@@ -59,6 +59,17 @@ float Rasterizer::CoverageAt(double u, double v, int ax, int ay, bool border) co
     return (float)min(1.0, c / 64);
 }
 
+const BYTE* Rasterizer::Coverage(int ax, int ay, int& w, int& h, int& x, int& y) const
+{
+    w = h = x = y = 0;
+    if(!mpOverlayBuffer || mOverlayWidth <= 0 || mOverlayHeight <= 0) return NULL;
+    w = mOverlayWidth;
+    h = mOverlayHeight;
+    x = (ax + mOffsetX + 4) >> 3;
+    y = (ay + mOffsetY + 4) >> 3;
+    return mpOverlayBuffer;
+}
+
 double Rasterizer::OcclusionAt(double u, double v, double z, double r, double k)
 {
     static const double ring[12][2] = {
