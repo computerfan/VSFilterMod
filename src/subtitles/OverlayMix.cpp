@@ -1102,9 +1102,14 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         const int bw = X1 - X0, bh = Y1 - Y0;
         if (bw <= 0 || bh <= 0) continue;
 
-        // the rim's light for this source (blue, green, red, as the frame's bytes)
-        A.assign((size_t)bw * bh * 3, 0.0f);
-        float peak = 0;
+        // a wide box is blurred shrunk, f by f pixels to a cell (the rays are soft; the blur costs what its area is)
+        const int f = max(1, min(4, (int)ceil(sqrt((double)bw * bh / 250000.0))));
+        const int cw = (bw + f - 1) / f, ch = (bh + f - 1) / f;
+        const double U = (S.u - X0) / f, V = (S.v - Y0) / f;
+        const float cell = 1.0f / (f * f);
+
+        // the rim's light for this source (blue, green, red, as the frame's bytes), each cell the mean of its pixels
+        A.assign((size_t)cw * ch * 3, 0.0f);
         for (int r = by0; r < by1; r++)
         {
             const int Yf = Info->fy + r - Y0;
@@ -1115,22 +1120,23 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                 if (e <= 0) continue;
                 const int Xf = Info->fx + c - X0;
                 if (Xf < 0 || Xf >= bw) continue;
-                float* p = &A[((size_t)Yf * bw + Xf) * 3];
+                float* p = &A[((size_t)(Yf / f) * cw + Xf / f) * 3];
                 if (S.light >= 0)
                 {
-                    const float k = (float)Lit->rayLight((size_t)S.light, c, h - 1 - r) * e;
+                    const float k = (float)Lit->rayLight((size_t)S.light, c, h - 1 - r) * e * cell;
                     if (k <= 0) continue;
-                    p[0] = S.rgb[2] * k; p[1] = S.rgb[1] * k; p[2] = S.rgb[0] * k;
+                    p[0] += S.rgb[2] * k; p[1] += S.rgb[1] * k; p[2] += S.rgb[0] * k;
                 }
                 else
                 {
                     const DWORD col = c < gran ? Color->getcolor1(c, h - 1 - r) : Color->getcolor2(c, h - 1 - r);
-                    const float op = e * (float)(col >> 24) / (255.0f * 255.0f);
-                    p[0] = op * (col & 0xff); p[1] = op * ((col >> 8) & 0xff); p[2] = op * ((col >> 16) & 0xff);
+                    const float op = e * cell * (float)(col >> 24) / (255.0f * 255.0f);
+                    p[0] += op * (col & 0xff); p[1] += op * ((col >> 8) & 0xff); p[2] += op * ((col >> 16) & 0xff);
                 }
-                peak = max(peak, max(p[0], max(p[1], p[2])));
             }
         }
+        float peak = 0;
+        for (size_t i = 0; i < A.size(); i++) peak = max(peak, A[i]);
         if (peak < 1e-5f) continue;
 
         // the zoom blur
@@ -1140,7 +1146,7 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
             const double cx = (k & 1) ? X1 : X0, cy = (k & 2) ? Y1 : Y0;
             dmax = max(dmax, sqrt((cx - S.u) * (cx - S.u) + (cy - S.v) * (cy - S.v)));
         }
-        const double span = dmax * Lr / Z;
+        const double span = dmax * Lr / Z / f;
         const int P = span <= 8 ? 1 : span <= 64 ? 2 : span <= 512 ? 3 : 4;
         int N = 1;
         for (int p = 0; p < P; p++) N *= 8;
@@ -1156,33 +1162,33 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                 sj[j] = (float)exp(-lnc * j * step);
                 wj[j] = (float)exp(-(lnc + fall) * j * step);
             }
-            vsfm::ParallelRows(bh, bw * 8, [&](int r0, int r1)
+            vsfm::ParallelRows(ch, cw * 8, [&](int r0, int r1)
             {
                 for (int yy = r0; yy < r1; yy++)
                 {
-                    const double dy = Y0 + yy + 0.5 - S.v;
-                    float* o = &B[(size_t)yy * bw * 3];
-                    for (int xx = 0; xx < bw; xx++)
+                    const double dy = yy + 0.5 - V;
+                    float* o = &B[(size_t)yy * cw * 3];
+                    for (int xx = 0; xx < cw; xx++)
                     {
-                        const double dx = X0 + xx + 0.5 - S.u;
+                        const double dx = xx + 0.5 - U;
                         float acc[3] = {0, 0, 0};
                         for (int j = 0; j < 8; j++)
                         {
-                            const float qx = (float)(S.u + dx * sj[j] - X0 - 0.5), qy = (float)(S.v + dy * sj[j] - Y0 - 0.5);
+                            const float qx = (float)(U + dx * sj[j] - 0.5), qy = (float)(V + dy * sj[j] - 0.5);
                             const int ix = (int)floorf(qx), iy = (int)floorf(qy);
-                            if (ix < -1 || iy < -1 || ix >= bw || iy >= bh) continue;
+                            if (ix < -1 || iy < -1 || ix >= cw || iy >= ch) continue;
                             const float fx = qx - ix, fy = qy - iy;
                             const float w00 = (1 - fx) * (1 - fy) * wj[j], w10 = fx * (1 - fy) * wj[j];
                             const float w01 = (1 - fx) * fy * wj[j], w11 = fx * fy * wj[j];
                             if (iy >= 0)
                             {
-                                if (ix >= 0) { const float* q = &A[((size_t)iy * bw + ix) * 3]; acc[0] += q[0] * w00; acc[1] += q[1] * w00; acc[2] += q[2] * w00; }
-                                if (ix + 1 < bw) { const float* q = &A[((size_t)iy * bw + ix + 1) * 3]; acc[0] += q[0] * w10; acc[1] += q[1] * w10; acc[2] += q[2] * w10; }
+                                if (ix >= 0) { const float* q = &A[((size_t)iy * cw + ix) * 3]; acc[0] += q[0] * w00; acc[1] += q[1] * w00; acc[2] += q[2] * w00; }
+                                if (ix + 1 < cw) { const float* q = &A[((size_t)iy * cw + ix + 1) * 3]; acc[0] += q[0] * w10; acc[1] += q[1] * w10; acc[2] += q[2] * w10; }
                             }
-                            if (iy + 1 < bh)
+                            if (iy + 1 < ch)
                             {
-                                if (ix >= 0) { const float* q = &A[((size_t)(iy + 1) * bw + ix) * 3]; acc[0] += q[0] * w01; acc[1] += q[1] * w01; acc[2] += q[2] * w01; }
-                                if (ix + 1 < bw) { const float* q = &A[((size_t)(iy + 1) * bw + ix + 1) * 3]; acc[0] += q[0] * w11; acc[1] += q[1] * w11; acc[2] += q[2] * w11; }
+                                if (ix >= 0) { const float* q = &A[((size_t)(iy + 1) * cw + ix) * 3]; acc[0] += q[0] * w01; acc[1] += q[1] * w01; acc[2] += q[2] * w01; }
+                                if (ix + 1 < cw) { const float* q = &A[((size_t)(iy + 1) * cw + ix + 1) * 3]; acc[0] += q[0] * w11; acc[1] += q[1] * w11; acc[2] += q[2] * w11; }
                             }
                         }
                         o[xx * 3] = acc[0]; o[xx * 3 + 1] = acc[1]; o[xx * 3 + 2] = acc[2];
@@ -1203,9 +1209,32 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                 DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)Yfr * Info->pitch);
                 const double dy = Yfr + 0.5 - S.v;
                 const int oy = Yfr - Info->fy;
+                // the shrunk box read back between its cells' centres
+                const float gy = (yy + 0.5f) / f - 0.5f;
+                const int gy0 = (int)floorf(gy);
+                const float ty = gy - gy0;
+                const int ya = max(0, min(ch - 1, gy0)), yb = max(0, min(ch - 1, gy0 + 1));
                 for (int xx = 0; xx < bw; xx++)
                 {
-                    const float* a = &A[((size_t)yy * bw + xx) * 3];
+                    float a[3];
+                    if (f == 1)
+                    {
+                        const float* q = &A[((size_t)yy * cw + xx) * 3];
+                        a[0] = q[0]; a[1] = q[1]; a[2] = q[2];
+                    }
+                    else
+                    {
+                        const float gx = (xx + 0.5f) / f - 0.5f;
+                        const int gx0 = (int)floorf(gx);
+                        const float tx = gx - gx0;
+                        const int xa = max(0, min(cw - 1, gx0)), xb = max(0, min(cw - 1, gx0 + 1));
+                        const float* q00 = &A[((size_t)ya * cw + xa) * 3];
+                        const float* q10 = &A[((size_t)ya * cw + xb) * 3];
+                        const float* q01 = &A[((size_t)yb * cw + xa) * 3];
+                        const float* q11 = &A[((size_t)yb * cw + xb) * 3];
+                        for (int k = 0; k < 3; k++)
+                            a[k] = (q00[k] * (1 - tx) + q10[k] * tx) * (1 - ty) + (q01[k] * (1 - tx) + q11[k] * tx) * ty;
+                    }
                     if (a[0] + a[1] + a[2] <= 0) continue;
                     const int Xfr = X0 + xx;
                     const double dx = Xfr + 0.5 - S.u;

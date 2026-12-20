@@ -825,22 +825,30 @@ static inline void MoveAt(const float mo[2][6], double tau, double x, double y, 
     dy = k * (f[3] + f[4] * x + f[5] * y);
 }
 
-// \shutter: how far the word's coverage may move while the shutter is open, in pixels (to widen the overlay)
-double Rasterizer::MotionReach() const
+// \shutter: how far the word's coverage may move while the shutter is open, in pixels, to the left, up, right and
+// down (to widen the overlay on those sides only); the move is affine, so the box's corners go furthest
+double Rasterizer::MotionReach(int reach[4]) const
 {
     const double b = mWideBorder / 8.0;
     const double xs[2] = {mPathOffsetX / 8.0 - b, (mPathOffsetX + mWidth) / 8.0 + b};
     const double ys[2] = {mPathOffsetY / 8.0 - b, (mPathOffsetY + mHeight) / 8.0 + b};
-    double r = 0;
+    double l = 0, u = 0, r = 0, d = 0;
     for(int i = 0; i < 2; i++)
         for(int j = 0; j < 2; j++)
             for(int e = 0; e < 2; e++)
             {
                 double dx, dy;
                 MoveAt(mMo, e ? mSh1 : mSh0, xs[i], ys[j], dx, dy);
-                r = max(r, sqrt(dx * dx + dy * dy));
+                l = max(l, -dx); r = max(r, dx); u = max(u, -dy); d = max(d, dy);
             }
-    return min(r, 2000.0);
+    const double s[4] = {l, u, r, d};
+    double most = 0;
+    for(int k = 0; k < 4; k++)
+    {
+        reach[k] = s[k] > 0 ? (int)ceil(min(s[k], 2000.0)) + 1 : 0;
+        most = max(most, s[k]);
+    }
+    return min(most, 2000.0);
 }
 
 // \shutter: motion blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the
@@ -866,40 +874,54 @@ void Rasterizer::MotionBlur()
     const int K = max(2, min(64, (int)ceil(way) + 1));
     std::vector<double> taus(K);
     for(int j = 0; j < K; j++) taus[j] = mSh0 + (mSh1 - mSh0) * (j + 0.5) / K;
-    std::vector<float> src((size_t)w * h);
-    std::vector<byte> out((size_t)w * h);
+    // each covered pixel is spread along its way in K steps, a K-th of it onto the four pixels about each step: the
+    // card's box, widened by the way, is mostly empty, and only what is covered costs anything
+    std::vector<float> acc((size_t)w * h);
+    const float wk = 1.0f / K;
     for(int plane = 0; plane < 2; plane++)
     {
         if(plane == 1 && mWideOutline.empty()) break;
         byte* buf = mpOverlayBuffer + plane;
-        for(size_t i = 0; i < (size_t)w * h; i++) src[i] = buf[2 * i];
-        auto at = [&](int xx, int yy) -> float
+        std::fill(acc.begin(), acc.end(), 0.0f);
+        for(int sy = 0; sy < h; sy++)
         {
-            return (xx < 0 || yy < 0 || xx >= w || yy >= h) ? 0.0f : src[(size_t)yy * w + xx];
-        };
-        for(int oy = 0; oy < h; oy++)
-        {
-            const double Y = (8.0 * oy + 4 + mOffsetY) / 8;
-            for(int ox = 0; ox < w; ox++)
+            const double Y = (8.0 * sy + 4 + mOffsetY) / 8;
+            const byte* row = buf + 2 * (size_t)sy * w;
+            for(int sx = 0; sx < w; sx++)
             {
-                const double X = (8.0 * ox + 4 + mOffsetX) / 8;
+                const int c = row[2 * sx];
+                if(!c) continue;
+                const double X = (8.0 * sx + 4 + mOffsetX) / 8;
                 const double px = mMo[0][0] + mMo[0][1] * X + mMo[0][2] * Y, py = mMo[0][3] + mMo[0][4] * X + mMo[0][5] * Y;
                 const double nx = mMo[1][0] + mMo[1][1] * X + mMo[1][2] * Y, ny = mMo[1][3] + mMo[1][4] * X + mMo[1][5] * Y;
-                float sum = 0;
+                const float v = c * wk;
                 for(int j = 0; j < K; j++)
                 {
                     const double tau = taus[j];
-                    const double sx = ox - (tau < 0 ? -tau * px : tau * nx), sy = oy - (tau < 0 ? -tau * py : tau * ny);
-                    const int x0 = (int)floor(sx), y0 = (int)floor(sy);
-                    const float fx = (float)(sx - x0), fy = (float)(sy - y0);
-                    sum += (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy)
-                           + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+                    const double ox = sx + (tau < 0 ? -tau * px : tau * nx), oy = sy + (tau < 0 ? -tau * py : tau * ny);
+                    const int x0 = (int)floor(ox), y0 = (int)floor(oy);
+                    if(x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) continue;
+                    const float fx = (float)(ox - x0), fy = (float)(oy - y0);
+                    if(y0 >= 0)
+                    {
+                        float* a = &acc[(size_t)y0 * w];
+                        if(x0 >= 0) a[x0] += v * (1 - fx) * (1 - fy);
+                        if(x0 + 1 < w) a[x0 + 1] += v * fx * (1 - fy);
+                    }
+                    if(y0 + 1 < h)
+                    {
+                        float* a = &acc[(size_t)(y0 + 1) * w];
+                        if(x0 >= 0) a[x0] += v * (1 - fx) * fy;
+                        if(x0 + 1 < w) a[x0 + 1] += v * fx * fy;
+                    }
                 }
-                const int v = (int)(sum / K + 0.5f);
-                out[(size_t)oy * w + ox] = (byte)(v > 255 ? 255 : v);
             }
         }
-        for(size_t i = 0; i < (size_t)w * h; i++) buf[2 * i] = out[i];
+        for(size_t i = 0; i < (size_t)w * h; i++)
+        {
+            const int v = (int)(acc[i] + 0.5f);
+            buf[2 * i] = (byte)(v > 255 ? 255 : v);
+        }
     }
 }
 
@@ -1068,7 +1090,8 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
 
 #ifdef _VSMOD
     const bool lens = mLensR >= 0.5f;
-    const int moveR = mMotionOn ? (int)ceil(MotionReach()) + 1 : 0;
+    int reach[4] = {0, 0, 0, 0};
+    const int moveR = mMotionOn && MotionReach(reach) > 0 ? 1 : 0;
 #else
     const bool lens = false;
     const int moveR = 0;
@@ -1083,7 +1106,6 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
 #ifdef _VSMOD
         if(lens)
             bluradjust += (int)(mLensR * 8) + 8;
-        bluradjust += moveR * 8;
 #endif
 
         // Expand the buffer a bit when we're blurring, since that can also widen the borders a bit
@@ -1097,6 +1119,15 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
 
         mOffsetX -= mWideBorder + bluradjust;
         mOffsetY -= mWideBorder + bluradjust;
+#ifdef _VSMOD
+        // \shutter: room for the trail on the sides it goes to, whole pixels so the sub-pixel offset stays
+        width += (reach[0] + reach[2]) * 8;
+        height += (reach[1] + reach[3]) * 8;
+        xsub += reach[0] * 8;
+        ysub += reach[1] * 8;
+        mOffsetX -= reach[0] * 8;
+        mOffsetY -= reach[1] * 8;
+#endif
     }
 
     mOverlayWidth = ((width + 7) >> 3) + 1;

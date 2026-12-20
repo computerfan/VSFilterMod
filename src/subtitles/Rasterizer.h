@@ -211,7 +211,7 @@ protected:
     int mMotionOn;
     float mMo[2][6];
     float mSh0, mSh1;
-    double MotionReach() const;
+    double MotionReach(int reach[4]) const;
     void MotionBlur();
 #endif
 
