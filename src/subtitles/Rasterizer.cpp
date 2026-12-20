@@ -58,6 +58,69 @@ float Rasterizer::CoverageAt(double u, double v, int ax, int ay, bool border) co
     const double c = (1 - fy) * ((1 - fx) * at(x0, y0) + fx * at(x0 + 1, y0)) + fy * ((1 - fx) * at(x0, y0 + 1) + fx * at(x0 + 1, y0 + 1));
     return (float)min(1.0, c / 64);
 }
+
+double Rasterizer::OcclusionAt(double u, double v, double z, double r, double k)
+{
+    static const double ring[12][2] = {
+        {0.4, 0}, {0, 0.4}, {-0.4, 0}, {0, -0.4},
+        {1, 0}, {0.707, 0.707}, {0, 1}, {-0.707, 0.707}, {-1, 0}, {-0.707, -0.707}, {0, -1}, {0.707, -0.707}};
+    const double PI_ = 3.14159265358979323846;
+    double vis = 1;
+    for(size_t i = 0; i < g_casters3d.size(); i++)
+    {
+        const Caster3D& c = g_casters3d[i];
+        if(c.opacity <= 0) continue;
+        const Lit3D& L = c.w->mLit;
+        // the ray of the card's camera through (u, v): from O along D, whose forward part is 1, so that t below is
+        // how far ahead of the camera it meets the card's plane
+        double O[3], D[3];
+        const double x = u - L.cx, y = v - L.cy;
+        if(L.lens == 4)
+        {
+            if(L.ortho <= 0) continue;
+            for(int q = 0; q < 3; q++)
+            {
+                O[q] = L.c[q] + (L.r[q] * x + L.d[q] * y) / L.ortho;
+                D[q] = L.f[q];
+            }
+        }
+        else
+        {
+            if(L.zoom <= 0) continue;
+            double a = x / L.zoom, b = y / L.zoom;
+            if(L.lens != 0)
+            {
+                // fisheye lenses: the angle off the axis from the distance from the centre, as COverlayLit::project
+                const double rho = sqrt(a * a + b * b);
+                const double th = L.lens == 1 ? rho : L.lens == 2 ? (rho < 2 ? 2 * asin(rho / 2) : PI_) : 2 * atan(rho / 2);
+                if(th >= PI_ / 2 - 1e-6) continue;
+                const double s = rho > 0 ? tan(th) / rho : 1;
+                a *= s;
+                b *= s;
+            }
+            for(int q = 0; q < 3; q++)
+            {
+                O[q] = L.c[q];
+                D[q] = L.f[q] + a * L.r[q] + b * L.d[q];
+            }
+        }
+        const double den = D[0] * c.n[0] + D[1] * c.n[1] + D[2] * c.n[2];
+        if(fabs(den) < 1e-12) continue;
+        const double t = ((c.p0[0] - O[0]) * c.n[0] + (c.p0[1] - O[1]) * c.n[1] + (c.p0[2] - O[2]) * c.n[2]) / den;
+        if(t <= 0 || t >= z) continue;
+        double cov = c.w->CoverageAt(u, v, c.ax, c.ay, c.border != 0);
+        if(r > 0.75)
+        {
+            double sum = cov;
+            for(int q = 0; q < 12; q++)
+                sum += c.w->CoverageAt(u + ring[q][0] * r, v + ring[q][1] * r, c.ax, c.ay, c.border != 0);
+            cov = sum / 13;
+        }
+        vis *= 1 - max(0.0, min(1.0, k)) * cov * c.opacity;
+        if(vis < 0.002) return 0;
+    }
+    return max(0.0, vis);
+}
 #endif
 
 int Rasterizer::getOverlayWidth()

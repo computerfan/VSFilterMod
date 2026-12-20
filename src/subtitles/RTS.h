@@ -302,6 +302,9 @@ public:
     bool m_fLight;
     Light3DParams m_light;
     Mat3D m_mat;
+    // \occl(x,y,z[,radius[,strength]]): drawn as far as the \cast cards nearer the camera than z leave (x, y) seen
+    bool m_fOccl;
+    float m_occl[5];
 #endif
 
 public:

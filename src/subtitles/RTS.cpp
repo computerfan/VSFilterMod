@@ -2316,6 +2316,9 @@ CSubtitle::CSubtitle()
     m_fLight = false;
     m_light.clear();
     m_mat.clear();
+    m_fOccl = false;
+    m_occl[0] = m_occl[1] = m_occl[2] = m_occl[3] = 0;
+    m_occl[4] = 100;
 #endif
 }
 
@@ -3280,7 +3283,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 || StartsWith(cmd, L"dof") || StartsWith(cmd, L"3d"))
             ;
         else if(StartsWith(cmd, L"light") || StartsWith(cmd, L"lpos") || StartsWith(cmd, L"ltarget") || StartsWith(cmd, L"ltype")
-                || StartsWith(cmd, L"lfall") || StartsWith(cmd, L"lcone") || StartsWith(cmd, L"lshadow") || StartsWith(cmd, L"mat"))
+                || StartsWith(cmd, L"lfall") || StartsWith(cmd, L"lcone") || StartsWith(cmd, L"lshadow") || StartsWith(cmd, L"mat")
+                || StartsWith(cmd, L"occl"))
             ;
         else if(StartsWith(cmd, L"cast"))
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
@@ -3831,6 +3835,21 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             const size_t n = params.GetCount();
             if(n >= 1) c.shadowDark = (float)CalcAnimation(wcstod(params[0], NULL), c.shadowDark, fAnimate);
             if(n >= 2) c.shadowDiff = (float)CalcAnimation(wcstod(params[1], NULL), c.shadowDiff, fAnimate);
+        }
+        else if(cmd == L"occl")
+        {
+            // \occl(x,y,z[,radius[,strength]]): a light's glare, hidden by what lies between the light and the camera:
+            // the line is drawn only as far as the \cast cards nearer the camera than z (along its view) leave the
+            // point (x, y) of the frame uncovered, averaged over a disc of that radius; strength (percent, 100: a card
+            // hides what it covers) times their opacity. \occl alone: off
+            const size_t n = params.GetCount();
+            if(n >= 3)
+            {
+                for(size_t q = 0; q < n && q < 5; q++)
+                    sub->m_occl[q] = (float)CalcAnimation(wcstod(params[q], NULL), sub->m_occl[q], fAnimate);
+                sub->m_fOccl = true;
+            }
+            else if(!fAnimate) sub->m_fOccl = false;
         }
         else if(cmd == L"cast")
         {
@@ -5585,8 +5604,12 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
     std::vector<WordPaint> notes;
     const ptrdiff_t nsubs = subs.GetCount();
     // \cast needs the words painted before any is drawn, so the first walk is made for it on one core too
+    // \occl reads the same cards, with or without lights
+    bool occluding = false;
+    for(ptrdiff_t k = 0; k < nsubs && !occluding; k++)
+        occluding = GetAt(subs[k].idx).str.Find(L"\\occl") >= 0;
     bool casting = false;
-    for(ptrdiff_t k = 0; k < nsubs && !g_lights3d.empty() && !casting; k++)
+    for(ptrdiff_t k = 0; k < nsubs && (!g_lights3d.empty() || occluding) && !casting; k++)
         casting = GetAt(subs[k].idx).str.Find(L"\\cast") >= 0;
     for(ptrdiff_t ii = vsfm::CpuCount() > 1 || casting ? 0 : nsubs; ii < 2 * nsubs; ii++)
     {
@@ -5600,7 +5623,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 #ifdef _VSMOD
             // \cast: the cards that cast shadows, painted by now, for lit cards to look through on the way to a light
             g_casters3d.clear();
-            for(ptrdiff_t k = 0; k < nsubs && !g_lights3d.empty(); k++)
+            for(ptrdiff_t k = 0; k < nsubs && (!g_lights3d.empty() || occluding); k++)
             {
                 if(isCam[k] || GetAt(subs[k].idx).str.Find(L"\\cast") < 0)
                     continue;
@@ -6038,6 +6061,17 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 #endif
         SubPicDesc& lspd = *lspdp;
         CRect& lbox = *lboxp;
+
+#ifdef _VSMOD
+        // \occl: the cards between the camera and the point hide the line as far as they cover it
+        if(s->m_fOccl && !noting)
+        {
+            const double sz = (s->m_scalex + s->m_scaley) / 2;
+            const double vis = Rasterizer::OcclusionAt(s->m_occl[0] * s->m_scalex, s->m_occl[1] * s->m_scaley,
+                                                       s->m_occl[2] * sz, s->m_occl[3] * sz, s->m_occl[4] / 100.0);
+            alpha = 255 - (int)((255 - alpha) * vis + 0.5);
+        }
+#endif
 
         // Rectangles for inverse clip
         CRect iclipRect[4];

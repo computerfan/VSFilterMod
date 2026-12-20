@@ -254,6 +254,9 @@ public:
     Lit3D mLit;
     // \cast: the painted coverage (0..1) at a point of the frame, for the body drawn at (ax, ay) in 1/8 pixels
     float CoverageAt(double u, double v, int ax, int ay, bool border) const;
+    // \occl: how much of the point (u, v) of the frame (pixels) the \cast cards nearer their camera than z (along its
+    // view) leave seen: their coverage averaged over a disc of radius r, times k and their opacity, 1 = all seen
+    static double OcclusionAt(double u, double v, double z, double r, double k);
 #endif
 #ifdef _VSMOD // patch m004. gradient colors
     CRect Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode);
