@@ -978,6 +978,7 @@ class CAvisynthFilter : public GenericVideoFilter, virtual public CFilter
 {
     bool accurate;
     bool blend_video;
+    bool rgba; // the script's RGBA when the filter was made: MT worker threads do not see the script's variables
 
 public:
     VFRTranslator *vfr;
@@ -987,6 +988,14 @@ public:
     {
         if (blend_video && !vi.IsRGB32())
             env->ThrowError("TextSubMod: blend_video needs an RGB32 clip");
+        rgba = false;
+        try
+        {
+            rgba = env->GetVar("RGBA").AsBool();
+        }
+        catch (const IScriptEnvironment::NotFound&)
+        {
+        }
     }
 
     int __stdcall SetCacheHints(int cachehints, int frame_range) override
@@ -1009,7 +1018,7 @@ public:
             dst.bits = (void**)frame->GetWritePtr();
             dst.bpp = vi.BitsPerPixel();
             dst.type =
-                vi.IsRGB32() ? (env->GetVar("RGBA").AsBool() ? MSP_RGBA : MSP_RGB32) :
+                vi.IsRGB32() ? (rgba ? MSP_RGBA : MSP_RGB32) :
                 vi.IsRGB24() ? MSP_RGB24 :
                 vi.IsYUY2() ? MSP_YUY2 :
                 -1;
