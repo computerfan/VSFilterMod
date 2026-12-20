@@ -48,6 +48,11 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
     mOverlayWidth = mOverlayHeight = 0;
     mPathOffsetX = mPathOffsetY = 0;
     mOffsetX = mOffsetY = 0;
+#ifdef _VSMOD
+    mLensR = mLensAngle = 0;
+    mLensGain = 1;
+    mLensBlades = 0;
+#endif
 }
 
 Rasterizer::~Rasterizer()
@@ -717,6 +722,208 @@ void Rasterizer::DeleteOutlines()
     mOutline.clear();
 }
 
+#ifdef _VSMOD
+// Straight edges longer than step (path units) get points along them, so that a transform which bends lines (a fisheye
+// lens) bends them too; a figure's closing edge as well, which ScanConvert draws whether the figure says so or not.
+void Rasterizer::SubdividePath(int step)
+{
+    if(mPathPoints < 2 || step <= 0) return;
+    std::vector<BYTE> t;
+    std::vector<POINT> p;
+    t.reserve(mPathPoints * 2);
+    p.reserve(mPathPoints * 2);
+    auto split = [&](POINT a, POINT b)
+    {
+        const double dx = b.x - a.x, dy = b.y - a.y;
+        const int k = (int)(sqrt(dx * dx + dy * dy) / step);
+        for(int i = 1; i <= k; i++)
+        {
+            const double f = (double)i / (k + 1);
+            POINT q = {(LONG)(a.x + dx * f), (LONG)(a.y + dy * f)};
+            t.push_back(PT_LINETO);
+            p.push_back(q);
+        }
+    };
+    // a figure: from a PT_MOVETO to the next; one with B-splines closes itself
+    for(size_t s = 0; s < mPathPoints; )
+    {
+        size_t e = s + 1;
+        while(e < mPathPoints && (mpPathTypes[e] & ~PT_CLOSEFIGURE) != PT_MOVETO) e++;
+        const bool startsAt = (mpPathTypes[s] & ~PT_CLOSEFIGURE) == PT_MOVETO;
+        bool spline = false;
+        for(size_t i = s; i < e; i++)
+        {
+            const BYTE base = mpPathTypes[i] & ~PT_CLOSEFIGURE;
+            spline |= base == PT_BSPLINETO || base == PT_BSPLINEPATCHTO;
+            if(base == PT_LINETO && !p.empty()) split(p.back(), mpPathPoints[i]);
+            t.push_back(mpPathTypes[i]);
+            p.push_back(mpPathPoints[i]);
+        }
+        if(startsAt && !spline && e - s > 1)
+        {
+            const POINT a = mpPathPoints[e - 1], b = mpPathPoints[s];
+            const size_t before = t.size();
+            split(a, b);
+            if(t.size() > before && (t[before - 1] & PT_CLOSEFIGURE))
+            {
+                t[before - 1] &= ~PT_CLOSEFIGURE;
+                t.back() |= PT_CLOSEFIGURE;
+            }
+        }
+        s = e;
+    }
+    if(t.size() == mPathPoints) return;
+    BYTE* nt = (BYTE*)malloc(t.size());
+    POINT* np = (POINT*)malloc(sizeof(POINT) * p.size());
+    if(!nt || !np)
+    {
+        free(nt);
+        free(np);
+        return;
+    }
+    memcpy(nt, t.data(), t.size());
+    memcpy(np, p.data(), sizeof(POINT) * p.size());
+    free(mpPathTypes);
+    free(mpPathPoints);
+    mpPathTypes = nt;
+    mpPathPoints = np;
+    mPathPoints = t.size();
+}
+
+// Lens blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the iris around it
+// (a disc, or a polygon of mLensBlades blades turned by mLensAngle), mLensR pixels in radius, times mLensGain. Each row
+// of the iris covers a span of a row of the overlay, summed from running sums, its two end pixels in part. A wide iris
+// works on the overlay shrunk to keep its radius near 10 pixels, and what comes out is stretched back.
+void Rasterizer::LensBlur()
+{
+    const int w = mOverlayWidth, h = mOverlayHeight;
+    if(w <= 0 || h <= 0 || mLensR < 0.5f) return;
+    const int f = max(1, (int)ceil(mLensR / 10));
+    const double R = (double)mLensR / f;
+    const int lw = (w + f - 1) / f, lh = (h + f - 1) / f;
+    const int rr = (int)ceil(R);
+
+    // the iris row by row: the pixel its span starts in and how much of it is covered, and the one it ends in
+    struct Span { int a, b; float wa, wb; bool on; };
+    std::vector<Span> spans(2 * rr + 1);
+    const int nb = mLensBlades >= 3 ? min(mLensBlades, 16) : 0;
+    double vx[17], vy[17];
+    for(int k = 0; k <= nb; k++)
+    {
+        const double a = (mLensAngle - 90) * 3.14159265358979 / 180 + 2 * 3.14159265358979 * k / max(nb, 1);
+        vx[k] = R * cos(a);
+        vy[k] = R * sin(a);
+    }
+    double area = 0;
+    for(int dy = -rr; dy <= rr; dy++)
+    {
+        double l = 1, r = 0; // empty
+        if(nb)
+        {
+            double mn = 1e9, mx = -1e9;
+            for(int k = 0; k < nb; k++)
+            {
+                const double y0 = vy[k], y1 = vy[k + 1];
+                if(y0 != y1 && (dy - y0) * (dy - y1) <= 0)
+                {
+                    const double x = vx[k] + (dy - y0) * (vx[k + 1] - vx[k]) / (y1 - y0);
+                    mn = min(mn, x);
+                    mx = max(mx, x);
+                }
+            }
+            if(mx > mn) l = mn, r = mx;
+        }
+        else if(abs(dy) < R)
+        {
+            r = sqrt(R * R - dy * dy);
+            l = -r;
+        }
+        Span& s = spans[dy + rr];
+        s.on = r > l;
+        if(!s.on) continue;
+        area += r - l;
+        // the span [a, b) about a pixel's centre, pixel j covering [j, j + 1)
+        const double a = 0.5 + l, b = 0.5 + r;
+        s.a = (int)floor(a);
+        s.b = (int)floor(b);
+        s.wa = s.a == s.b ? (float)(b - a) : (float)(s.a + 1 - a);
+        s.wb = s.a == s.b ? 0 : (float)(b - s.b);
+    }
+    if(area <= 0) return;
+    const float k = (float)(mLensGain / area);
+    const int P = rr + 2, pw = lw + 2 * P; // rows with nothing P pixels on either side
+    std::vector<float> src((size_t)pw * lh), pre((size_t)(pw + 1) * lh), out((size_t)lw * lh), acc(lw);
+    for(int plane = 0; plane < 2; plane++)
+    {
+        if(plane == 1 && mWideOutline.empty()) break;
+        byte* buf = mpOverlayBuffer + plane;
+        // shrunk by f: each pixel the mean of its f x f block
+        std::fill(src.begin(), src.end(), 0.0f);
+        const float inv = 1.0f / (f * f);
+        for(int y = 0; y < h; y++)
+        {
+            const byte* row = buf + (size_t)2 * w * y;
+            float* d = &src[(size_t)(y / f) * pw + P];
+            if(f == 1)
+                for(int x = 0; x < w; x++) d[x] = row[2 * x];
+            else
+                for(int x = 0; x < w; x++) d[x / f] += row[2 * x] * inv;
+        }
+        for(int y = 0; y < lh; y++)
+        {
+            const float* s = &src[(size_t)y * pw];
+            float* p = &pre[(size_t)y * (pw + 1)];
+            p[0] = 0;
+            for(int x = 0; x < pw; x++) p[x + 1] = p[x] + s[x];
+        }
+        for(int y = 0; y < lh; y++)
+        {
+            std::fill(acc.begin(), acc.end(), 0.0f);
+            for(int dy = max(-rr, -y), dyEnd = min(rr, lh - 1 - y); dy <= dyEnd; dy++)
+            {
+                const Span& sp = spans[dy + rr];
+                if(!sp.on) continue;
+                const float* s = &src[(size_t)(y + dy) * pw + P];
+                const float* p = &pre[(size_t)(y + dy) * (pw + 1) + P]; // p[j]: the row's sum left of pixel j
+                const float wa = sp.wa, wb = sp.wb;
+                const int a = sp.a, b = sp.b;
+                float* ac = acc.data();
+                if(a == b)
+                    for(int x = 0; x < lw; x++) ac[x] += s[x + a] * wa;
+                else
+                    for(int x = 0; x < lw; x++) ac[x] += s[x + a] * wa + (p[x + b] - p[x + a + 1]) + s[x + b] * wb;
+            }
+            float* o = &out[(size_t)y * lw];
+            for(int x = 0; x < lw; x++) o[x] = min(64.0f, acc[x] * k);
+        }
+        // back onto the overlay, stretched by f
+        for(int y = 0; y < h; y++)
+        {
+            byte* row = buf + (size_t)2 * w * y;
+            if(f == 1)
+            {
+                const float* o = &out[(size_t)y * lw];
+                for(int x = 0; x < w; x++) row[2 * x] = (byte)(o[x] + 0.5f);
+                continue;
+            }
+            const float fy = max(0.0f, min((float)(lh - 1), (y + 0.5f) / f - 0.5f));
+            const int y0 = (int)fy, y1 = min(y0 + 1, lh - 1);
+            const float ty = fy - y0;
+            const float* o0 = &out[(size_t)y0 * lw];
+            const float* o1 = &out[(size_t)y1 * lw];
+            for(int x = 0; x < w; x++)
+            {
+                const float fx = max(0.0f, min((float)(lw - 1), (x + 0.5f) / f - 0.5f));
+                const int x0 = (int)fx, x1 = min(x0 + 1, lw - 1);
+                const float tx = fx - x0;
+                const float v = (o0[x0] + (o0[x1] - o0[x0]) * tx) * (1 - ty) + (o1[x0] + (o1[x1] - o1[x0]) * tx) * ty;
+                row[2 * x] = (byte)(v + 0.5f);
+            }
+        }
+    }
+}
+#endif
+
 bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY)
 {
     _TrashOverlay();
@@ -746,13 +953,22 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     else if (fGaussianBlurX == 0 && fGaussianBlurY != 0)
         direction = 2;
 
-    if(!mWideOutline.empty() || fBlur || fGaussianBlur > 0)
+#ifdef _VSMOD
+    const bool lens = mLensR >= 0.5f;
+#else
+    const bool lens = false;
+#endif
+    if(!mWideOutline.empty() || fBlur || fGaussianBlur > 0 || lens)
     {
         int bluradjust = 0;
         if(fGaussianBlur > 0)
             bluradjust += (int)(fGaussianBlur * 3 * 8 + 0.5) | 1;
         if(fBlur)
             bluradjust += 8;
+#ifdef _VSMOD
+        if(lens)
+            bluradjust += (int)(mLensR * 8) + 8;
+#endif
 
         // Expand the buffer a bit when we're blurring, since that can also widen the borders a bit
         bluradjust = (bluradjust + 7)&~7;
@@ -812,6 +1028,10 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
             }
         }
     }
+
+#ifdef _VSMOD
+    if(lens) LensBlur();
+#endif
 
     // Do some gaussian blur magic
     if(fGaussianBlur > 0)

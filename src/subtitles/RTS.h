@@ -87,6 +87,14 @@ public:
     bool m_fNoted;
     bool PaintPath(bool full);
     void PaintApart(CPoint p, CPoint org, bool full);
+#ifdef _VSMOD
+    // \3d: the frame's camera the word is seen through (-1: drawn flat), where its line puts the word's body and where
+    // the word was first painted (1/8 pixels). The word is seen at its body's place; a shadow moves it on screen.
+    int m_cam3d;
+    CPoint m_anchor, m_tp;
+private:
+    void Transform3D(CPoint org);
+#endif
 };
 
 class CText : public CWord
@@ -193,6 +201,33 @@ public:
     int t[4];
 };
 
+#ifdef _VSMOD
+// what a \camera line says, in script pixels and degrees (see CRenderedTextSubtitle::Render)
+struct Cam3DParams
+{
+    float pos[3], tgt[3];       // \cpos, \ctarget
+    float roll, fov;            // \croll, \fov
+    float k1, k2;               // \lens distortion
+    float focus, aperture;      // \dof
+    float bladeAngle, gain;
+    int lens, blades;
+    bool hasPos, hasTgt;
+
+    void clear()
+    {
+        for(int k = 0; k < 3; k++) pos[k] = tgt[k] = 0;
+        roll = 0;
+        fov = 39.6f; // a 50 mm lens on a 36 mm wide frame
+        k1 = k2 = 0;
+        focus = aperture = 0;
+        bladeAngle = 0;
+        gain = 1;
+        lens = blades = 0;
+        hasPos = hasTgt = false;
+    }
+};
+#endif
+
 #if defined (_VSMOD) && defined(_LUA)
 class CSubtitle : public CAtlList<CLine*>, public CMyLua
 #else
@@ -223,6 +258,13 @@ public:
     double m_scalex, m_scaley;
 
     int m_frame; // the Render call it was made in
+
+#ifdef _VSMOD
+    // \3d: seen through a camera; \camera: a camera, which draws nothing. m_camHash names the camera (0: unnamed)
+    bool m_f3d, m_fCamera;
+    int m_camHash;
+    Cam3DParams m_cam;
+#endif
 
 public:
     CSubtitle();

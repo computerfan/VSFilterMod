@@ -128,6 +128,14 @@ protected:
     int mOffsetX, mOffsetY;
     int mOverlayWidth, mOverlayHeight;
     byte *mpOverlayBuffer;
+#ifdef _VSMOD
+    // lens blur, set by a \3d word's camera (\dof): radius in pixels (0: none), iris blades (0: round) turned by an
+    // angle in degrees, and a gain on the blurred coverage
+    float mLensR, mLensAngle, mLensGain;
+    int mLensBlades;
+    void LensBlur();
+    void SubdividePath(int step);
+#endif
 
 private:
     void _TrashPath();

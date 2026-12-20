@@ -27,6 +27,160 @@
 #include "OverlayMix.h"
 #include "Parallel.h"
 #include <vector>
+#include <algorithm>
+
+#ifdef _VSMOD
+// \camera and \3d: the frame's cameras, in video pixels, made by Render from the \camera lines on screen
+static const double CAM_PI = 3.14159265358979323846;
+
+// how far from the centre a ray th radians off the axis lands, in units of the zoom, by lens: 0 perspective,
+// 1 fisheye (equidistant), 2 equisolid fisheye, 3 stereographic; 4 (parallel) takes perspective's for its angle of view
+static double LensRadius(int lens, double th)
+{
+    switch(lens)
+    {
+    case 1: return th;
+    case 2: return 2 * sin(th / 2);
+    case 3: return 2 * tan(min(th, 3.0) / 2);
+    default: return tan(min(th, 1.55));
+    }
+}
+
+struct Cam3D
+{
+    double c[3], r[3], d[3], f[3]; // where it is; its right, down and forward
+    double cx, cy;                 // where its axis meets the frame
+    double zoom, ortho, r0;        // pixels per unit of LensRadius; the parallel lens's scale; distortion's unit radius
+    double k1, k2, focus, aperture;
+    float bladeAngle, gain;
+    int lens, blades;
+
+    bool bends() const { return (lens >= 1 && lens <= 3) || k1 != 0 || k2 != 0; }
+    void view(double x, double y, double z, double& xc, double& yc, double& zc) const
+    {
+        x -= c[0];
+        y -= c[1];
+        z -= c[2];
+        xc = x * r[0] + y * r[1] + z * r[2];
+        yc = x * d[0] + y * d[1] + z * d[2];
+        zc = x * f[0] + y * f[1] + z * f[2];
+    }
+    void project(double xc, double yc, double zc, double& u, double& v) const
+    {
+        if(lens == 4)
+        {
+            u = xc * ortho;
+            v = yc * ortho;
+        }
+        else if(lens == 0)
+        {
+            const double z = max(zc, 1.0);
+            u = zoom * xc / z;
+            v = zoom * yc / z;
+        }
+        else
+        {
+            const double rho = sqrt(xc * xc + yc * yc);
+            const double rr = zoom * LensRadius(lens, atan2(rho, zc));
+            u = rho > 0 ? rr * xc / rho : 0;
+            v = rho > 0 ? rr * yc / rho : 0;
+        }
+        if(k1 != 0 || k2 != 0)
+        {
+            const double q = (u * u + v * v) / (r0 * r0), m = 1 + k1 * q + k2 * q * q;
+            u *= m;
+            v *= m;
+        }
+        u += cx;
+        v += cy;
+    }
+    // the lens blur's radius in pixels for a point zc in front of the camera
+    double blur(double zc) const
+    {
+        return aperture > 0 ? 0.5 * aperture * fabs(zc - focus) / max(zc, 1.0) : 0;
+    }
+};
+static std::vector<Cam3D> s_cams;
+static std::vector<int> s_camHashes;
+
+static int CamHash(CStringW name)
+{
+    name.Trim();
+    if(name.IsEmpty()) return 0;
+    unsigned h = 2166136261u;
+    for(int i = 0; i < name.GetLength(); i++) h = (h ^ name[i]) * 16777619u;
+    return (int)(h | 1);
+}
+
+// how far the camera is from what it shows at its own size, for its angle of view (script pixels)
+static double CamZoom(const Cam3DParams& p, double halfW)
+{
+    const double fov = max(1.0, min((double)p.fov, p.lens >= 1 && p.lens <= 3 ? 359.0 : 179.0));
+    return halfW / LensRadius(p.lens == 4 ? 0 : p.lens, fov * CAM_PI / 360);
+}
+
+// where the camera is, or looks, when its line does not say: on the axis through the frame's centre, at the distance
+// that shows the plane z = 0 at its own size
+static void CamDefaults(Cam3DParams& p, bool pos, CSize playRes)
+{
+    float* v = pos ? p.pos : p.tgt;
+    v[0] = playRes.cx / 2.0f;
+    v[1] = playRes.cy / 2.0f;
+    v[2] = pos ? (float)-CamZoom(p, playRes.cx / 2.0) : 0.0f;
+}
+
+static Cam3D MakeCam3D(const Cam3DParams& p, double sx, double sy, CSize playRes)
+{
+    Cam3D c;
+    const double sz = (sx + sy) / 2, halfW = playRes.cx / 2.0;
+    Cam3DParams q = p;
+    if(!q.hasPos) CamDefaults(q, true, playRes);
+    if(!q.hasTgt) CamDefaults(q, false, playRes);
+    c.c[0] = q.pos[0] * sx;
+    c.c[1] = q.pos[1] * sy;
+    c.c[2] = q.pos[2] * sz;
+    double t[3] = {q.tgt[0] * sx - c.c[0], q.tgt[1] * sy - c.c[1], q.tgt[2] * sz - c.c[2]};
+    double dist = sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+    if(dist < 1e-6)
+    {
+        t[0] = t[1] = 0;
+        t[2] = dist = 1;
+    }
+    for(int k = 0; k < 3; k++) c.f[k] = t[k] / dist;
+    // right = the frame's down x forward; down = forward x right
+    double r[3] = {c.f[2], 0, -c.f[0]};
+    double rl = sqrt(r[0] * r[0] + r[2] * r[2]);
+    if(rl < 1e-9) // looking straight up or down
+    {
+        r[0] = 1;
+        r[2] = 0;
+        rl = 1;
+    }
+    for(int k = 0; k < 3; k++) r[k] /= rl;
+    double d[3] = {c.f[1] * r[2] - c.f[2] * r[1], c.f[2] * r[0] - c.f[0] * r[2], c.f[0] * r[1] - c.f[1] * r[0]};
+    // \croll turns the picture as \frz turns a line
+    const double ca = cos(q.roll * CAM_PI / 180), sa = sin(q.roll * CAM_PI / 180);
+    for(int k = 0; k < 3; k++)
+    {
+        c.r[k] = r[k] * ca + d[k] * sa;
+        c.d[k] = -r[k] * sa + d[k] * ca;
+    }
+    c.cx = playRes.cx * sx / 2;
+    c.cy = playRes.cy * sy / 2;
+    c.zoom = CamZoom(q, halfW) * sx;
+    c.ortho = c.zoom / dist;
+    c.r0 = halfW * sx;
+    c.lens = q.lens;
+    c.k1 = q.k1;
+    c.k2 = q.k2;
+    c.focus = q.focus > 0 ? q.focus * sz : dist;
+    c.aperture = q.aperture * sx;
+    c.blades = q.blades;
+    c.bladeAngle = q.bladeAngle;
+    c.gain = q.gain;
+    return c;
+}
+#endif
 
 #if defined (_VSMOD) && defined(_LUA)
 // path m012. Lua animation
@@ -243,6 +397,10 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     m_ascent = (int)(m_style.fontScaleY / 100 * font.m_ascent);
     m_descent = (int)(m_style.fontScaleY / 100 * font.m_descent);
     m_width = 0;
+#ifdef _VSMOD
+    m_cam3d = -1;
+    m_anchor = m_tp = CPoint(0, 0);
+#endif
 }
 
 CWord::~CWord()
@@ -292,6 +450,9 @@ void CWord::Paint(CPoint p, CPoint org)
     {
         if(!CreatePath()) return;
 
+#ifdef _VSMOD
+        m_tp = p;
+#endif
         CPoint morg = CPoint((org.x - p.x) * 8, (org.y - p.y) * 8);
 #if defined (_VSMOD) && defined(_LUA)
         if(m_style.LuaBeforeTransformHandler.GetLength() > 0) CustomTransform(morg, m_style.LuaBeforeTransformHandler, Layer);
@@ -352,6 +513,9 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full)
     // what Paint does once the outline is made
     if(full)
     {
+#ifdef _VSMOD
+        m_tp = p;
+#endif
         Transform(CPoint((org.x - p.x) * 8, (org.y - p.y) * 8));
 
         if(!ScanConvert()) return;
@@ -500,8 +664,96 @@ void CWord::CustomTransform(CPoint org, CString F, int Layer)
 #endif
 #endif
 
+#ifdef _VSMOD
+// \3d: the word is a flat card in the scene, turned by \frx \fry \frz about \org, at the depth \pos(x,y,z) or \z gives
+// it (script pixels), seen through the frame's camera s_cams[m_cam3d]. Its points end up relative to m_anchor, where
+// its line puts the word's body.
+void CWord::Transform3D(CPoint org)
+{
+    const Cam3D& cam = s_cams[m_cam3d];
+    if(cam.bends())
+        SubdividePath(64 * 6); // straight edges get a point every 6 pixels to bend at
+
+    const double scalex = isOpaqueBox ? 1 : m_style.fontScaleX / 100;
+    const double scaley = isOpaqueBox ? 1 : m_style.fontScaleY / 100;
+    const double caz = cos(CAM_PI / 180 * m_style.fontAngleZ), saz = sin(CAM_PI / 180 * m_style.fontAngleZ);
+    const double cax = cos(CAM_PI / 180 * m_style.fontAngleX), sax = sin(CAM_PI / 180 * m_style.fontAngleX);
+    const double cay = cos(CAM_PI / 180 * m_style.fontAngleY), say = sin(CAM_PI / 180 * m_style.fontAngleY);
+    // in 1/64 pixels on the frame: \org, and the word's place
+    const double ox = m_tp.x * 8.0 + org.x, oy = m_tp.y * 8.0 + org.y;
+    const double ax = m_anchor.x * 8.0, ay = m_anchor.y * 8.0;
+    const double z0 = m_style.mod_z / 80 * (m_scalex + m_scaley) / 2; // \z and \pos(x,y,z) keep it times 80
+
+    const size_t n = mPathPoints;
+    std::vector<double> pc(n * 3); // the points as the camera sees them
+    double mx = 0, my = 0, mz = 0;
+    for(size_t i = 0; i < n; i++)
+    {
+        double x = mpPathPoints[i].x, y = mpPathPoints[i].y;
+        const double _x = x;
+        x = scalex * (x + m_style.fontShiftX * y) + ax - ox;
+        y = scaley * (y + m_style.fontShiftY * _x) + ay - oy;
+        // \frz, \frx, \fry, as for a flat line, the card's own depth starting at 0
+        const double xx = x * caz + y * saz;
+        const double yy = -(x * saz - y * caz);
+        const double y2 = yy * cax, z2 = yy * sax;
+        const double x3 = xx * cay + z2 * say, z3 = xx * say - z2 * cay;
+        double* q = &pc[3 * i];
+        cam.view((x3 + ox) / 64, (y2 + oy) / 64, z3 / 64 + z0, q[0], q[1], q[2]);
+        mx += q[0];
+        my += q[1];
+        mz += q[2];
+    }
+    mLensR = 0;
+    if(n == 0) return;
+    mx /= n;
+    my /= n;
+    mz /= n;
+
+    // behind a perspective camera, or so close that it would cover the frame many times over: not drawn
+    bool hide = cam.lens == 0 && mz < 1;
+    if(!hide)
+    {
+        LONG x0 = LONG_MAX, y0 = LONG_MAX, x1 = LONG_MIN, y1 = LONG_MIN;
+        for(size_t i = 0; i < n; i++)
+        {
+            double u, v;
+            cam.project(pc[3 * i], pc[3 * i + 1], pc[3 * i + 2], u, v);
+            u = u * 64 - ax;
+            v = v * 64 - ay;
+            u = max(-1e8, min(1e8, u));
+            v = max(-1e8, min(1e8, v));
+            const LONG lx = (LONG)floor(u + 0.5), ly = (LONG)floor(v + 0.5);
+            mpPathPoints[i].x = lx;
+            mpPathPoints[i].y = ly;
+            x0 = min(x0, lx);
+            y0 = min(y0, ly);
+            x1 = max(x1, lx);
+            y1 = max(y1, ly);
+        }
+        hide = (x1 - x0) > cam.cx * 2 * 64 * 4 || (y1 - y0) > cam.cy * 2 * 64 * 4;
+    }
+    if(hide)
+    {
+        for(size_t i = 0; i < n; i++) mpPathPoints[i].x = mpPathPoints[i].y = 0;
+        return;
+    }
+    mLensR = (float)min(cam.blur(mz), 200.0);
+    mLensBlades = cam.blades;
+    mLensAngle = cam.bladeAngle;
+    mLensGain = cam.gain;
+}
+#endif
+
 void CWord::Transform(CPoint org)
 {
+#ifdef _VSMOD
+    if(m_cam3d >= 0 && m_cam3d < (int)s_cams.size())
+    {
+        Transform3D(org);
+        return;
+    }
+#endif
     double scalex = isOpaqueBox ? 1 : m_style.fontScaleX / 100;
     double scaley = isOpaqueBox ? 1 : m_style.fontScaleY / 100;
     const double xzoomf = m_scalex * 20000.0;
@@ -1565,6 +1817,9 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
     while(pos)
     {
         CWord* w = GetNext(pos);
+#ifdef _VSMOD
+        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent);
+#endif
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
 
@@ -1639,6 +1894,9 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
     while(pos)
     {
         CWord* w = GetNext(pos);
+#ifdef _VSMOD
+        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent);
+#endif
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
 
@@ -1710,6 +1968,9 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
     while(pos)
     {
         CWord* w = GetNext(pos);
+#ifdef _VSMOD
+        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent);
+#endif
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
 #ifdef _VSMOD
@@ -1816,6 +2077,11 @@ CSubtitle::CSubtitle()
     m_clipInverse = false;
     m_scalex = m_scaley = 1;
     m_frame = -1;
+#ifdef _VSMOD
+    m_f3d = m_fCamera = false;
+    m_camHash = 0;
+    m_cam.clear();
+#endif
 }
 
 CSubtitle::~CSubtitle()
@@ -2767,6 +3033,15 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(StartsWith(cmd, L"glass") || StartsWith(cmd, L"bloom") || StartsWith(cmd, L"mask") || StartsWith(cmd, L"group"))
             ;
 #endif
+#ifdef _VSMOD // 3D camera
+        else if(StartsWith(cmd, L"camera") || StartsWith(cmd, L"cpos") || StartsWith(cmd, L"ctarget") || StartsWith(cmd, L"lens")
+                || StartsWith(cmd, L"dof") || StartsWith(cmd, L"3d"))
+            ;
+        else if(StartsWith(cmd, L"croll"))
+            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
+        else if(StartsWith(cmd, L"fov"))
+            params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
+#endif
 #ifdef _VSMOD // patch m004. gradient colors
         else if(StartsWith(cmd, L"1vc") || StartsWith(cmd, L"2vc") || StartsWith(cmd, L"3vc") || StartsWith(cmd, L"4vc"))
             ;//params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
@@ -3097,6 +3372,66 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"group")
             ; // read by Render before the line is drawn (FindGroupTag)
+        else if(cmd == L"3d")
+        {
+            // a card in the 3D scene, seen through the camera named (none: the unnamed one); made again for every
+            // frame, as the camera can move
+            sub->m_f3d = true;
+            sub->m_camHash = CamHash(p);
+            sub->m_fAnimated = true;
+        }
+        else if(cmd == L"camera")
+        {
+            sub->m_fCamera = true;
+            sub->m_camHash = CamHash(p);
+        }
+        else if(cmd == L"cpos" || cmd == L"ctarget")
+        {
+            if(params.GetCount() >= 3)
+            {
+                Cam3DParams& c = sub->m_cam;
+                const bool isPos = cmd == L"cpos";
+                bool& has = isPos ? c.hasPos : c.hasTgt;
+                float* v = isPos ? c.pos : c.tgt;
+                if(!has)
+                {
+                    CamDefaults(c, isPos, m_dstScreenSize);
+                    has = true;
+                }
+                for(int k = 0; k < 3; k++)
+                    v[k] = (float)CalcAnimation(wcstod(params[k], NULL), v[k], fAnimate);
+            }
+        }
+        else if(cmd == L"croll")
+        {
+            if(!p.IsEmpty()) sub->m_cam.roll = (float)CalcAnimation(wcstod(p, NULL), sub->m_cam.roll, fAnimate);
+        }
+        else if(cmd == L"fov")
+        {
+            if(!p.IsEmpty()) sub->m_cam.fov = (float)CalcAnimation(wcstod(p, NULL), sub->m_cam.fov, fAnimate);
+        }
+        else if(cmd == L"lens")
+        {
+            // \lens(type[,k1[,k2]]): 0 perspective, 1 fisheye, 2 equisolid fisheye, 3 stereographic, 4 parallel; k1 and
+            // k2 bend straight lines, outward below 0 (barrel) and inward above (pincushion)
+            Cam3DParams& c = sub->m_cam;
+            const size_t n = params.GetCount();
+            if(n >= 1 && !fAnimate) c.lens = max(0, min(4, (int)wcstol(params[0], NULL, 10)));
+            if(n >= 2) c.k1 = (float)CalcAnimation(wcstod(params[1], NULL), c.k1, fAnimate);
+            if(n >= 3) c.k2 = (float)CalcAnimation(wcstod(params[2], NULL), c.k2, fAnimate);
+        }
+        else if(cmd == L"dof")
+        {
+            // \dof(focus,aperture[,blades[,angle[,gain]]]): the distance in focus (0: the target's), the blur in pixels
+            // of what is far away, the iris (0 round, else its blades) and its turn, and a gain on what is blurred
+            Cam3DParams& c = sub->m_cam;
+            const size_t n = params.GetCount();
+            if(n >= 1) c.focus = (float)CalcAnimation(wcstod(params[0], NULL), c.focus, fAnimate);
+            if(n >= 2) c.aperture = (float)CalcAnimation(wcstod(params[1], NULL), c.aperture, fAnimate);
+            if(n >= 3 && !fAnimate) c.blades = max(0, min(16, (int)wcstol(params[2], NULL, 10)));
+            if(n >= 4) c.bladeAngle = (float)CalcAnimation(wcstod(params[3], NULL), c.bladeAngle, fAnimate);
+            if(n >= 5) c.gain = (float)CalcAnimation(wcstod(params[4], NULL), c.gain, fAnimate);
+        }
         else if(cmd == L"1noise" || cmd == L"2noise" || cmd == L"3noise" || cmd == L"4noise")
         {
             // numbers: scale,speed,octaves,seed,warp,contrast,screen,type,angle,stretch,offset (any leading part)
@@ -3889,12 +4224,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 if(Effect* e = DNew Effect)
                 {
-                    e->param[0] = e->param[2] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[1] = e->param[3] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
+                    e->param[0] = 0; // usual move
+                    e->param[1] = e->param[3] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
+                    e->param[2] = e->param[4] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
                     e->t[0] = e->t[1] = 0;
 
                     sub->m_effects[EF_MOVE] = e;
-                    style.mod_z = wcstod(params[2], NULL) * 80;
+                    style.mod_z = wcstod(params[2], NULL) * 80; // as \z does
                 }
             }
 #endif
@@ -4591,6 +4927,102 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
     qsort(subs.GetData(), subs.GetCount(), sizeof(LSub), lscomp);
 
 #ifdef _VSMOD
+    // \camera lines: the frame's cameras, from their tags as they are now (the lines draw nothing). \3d lines are seen
+    // through them.
+    s_cams.clear();
+    s_camHashes.clear();
+    std::vector<char> isCam(subs.GetCount(), 0);
+    for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
+    {
+        const int entry = subs[i].idx;
+        if(GetAt(entry).str.Find(L"\\camera") < 0)
+            continue;
+        const int start = TranslateStart(entry, fps);
+        m_time = t - start;
+        m_absTime = t;
+        m_delay = TranslateEnd(entry, fps) - start;
+#ifdef _LUA
+        m_start = start;
+        m_end = start + m_delay;
+#endif
+        CSubtitle* s = GetSubtitle(entry);
+        if(!s || !s->m_fCamera)
+            continue;
+        isCam[i] = 1;
+        s_cams.push_back(MakeCam3D(s->m_cam, s->m_scalex, s->m_scaley, m_dstScreenSize));
+        s_camHashes.push_back(s->m_camHash);
+    }
+    // the camera a \3d line is seen through: the last \camera line of its name, else one where the camera is when
+    // nothing says
+    auto camFor = [&](CSubtitle* s) -> int
+    {
+        for(int c = (int)s_cams.size() - 1; c >= 0; c--)
+            if(s_camHashes[c] == s->m_camHash) return c;
+        Cam3DParams d;
+        d.clear();
+        s_cams.push_back(MakeCam3D(d, s->m_scalex, s->m_scaley, m_dstScreenSize));
+        s_camHashes.push_back(s->m_camHash);
+        return (int)s_cams.size() - 1;
+    };
+    // the \3d lines of a layer are drawn from the farthest to the nearest, in the places among the layer's lines that
+    // they hold; how far is told by where the line is placed (\pos, \move) and its depth
+    for(ptrdiff_t a = 0, n = subs.GetCount(); a < n; )
+    {
+        ptrdiff_t b = a;
+        while(b < n && subs[b].layer == subs[a].layer) b++;
+        std::vector<ptrdiff_t> slots;
+        std::vector<std::pair<double, LSub> > cards;
+        for(ptrdiff_t i = a; i < b; i++)
+        {
+            const int entry = subs[i].idx;
+            if(isCam[i] || GetAt(entry).str.Find(L"\\3d") < 0)
+                continue;
+            const int start = TranslateStart(entry, fps);
+            m_time = t - start;
+            m_absTime = t;
+            m_delay = TranslateEnd(entry, fps) - start;
+#ifdef _LUA
+            m_start = start;
+            m_end = start + m_delay;
+#endif
+            CSubtitle* s = GetSubtitle(entry);
+            if(!s || !s->m_f3d || s->IsEmpty() || s->GetHead()->IsEmpty())
+                continue;
+            const Cam3D& cam = s_cams[camFor(s)];
+            double x = cam.cx, y = cam.cy; // video pixels
+            if(const Effect* e = s->m_effects[EF_MOVE])
+            {
+                double f = 0;
+                if(e->param[0] == 0)
+                {
+                    int t1 = min(e->t[0], e->t[1]), t2 = max(e->t[0], e->t[1]);
+                    if(t1 <= 0 && t2 <= 0) t1 = 0, t2 = m_delay;
+                    f = m_time <= t1 ? 0 : m_time >= t2 || t2 <= t1 ? 1 : 1.0 * (m_time - t1) / (t2 - t1);
+                }
+                x = ((1 - f) * e->param[1] + f * e->param[3]) / 8;
+                y = ((1 - f) * e->param[2] + f * e->param[4]) / 8;
+            }
+            const double z = s->GetHead()->GetHead()->m_style.mod_z / 80 * (s->m_scalex + s->m_scaley) / 2;
+            double xc, yc, zc;
+            cam.view(x, y, z, xc, yc, zc);
+            const double depth = cam.lens == 0 || cam.lens == 4 ? zc : sqrt(xc * xc + yc * yc + zc * zc);
+            slots.push_back(i);
+            cards.push_back(std::make_pair(depth, subs[i]));
+        }
+        if(cards.size() > 1)
+        {
+            std::sort(cards.begin(), cards.end(), [](const std::pair<double, LSub>& p, const std::pair<double, LSub>& q)
+            {
+                return p.first > q.first || (p.first == q.first && p.second.readorder < q.second.readorder);
+            });
+            for(size_t k = 0; k < slots.size(); k++)
+                subs[slots[k]] = cards[k].second;
+        }
+        a = b;
+    }
+#endif
+
+#ifdef _VSMOD
     // \group(name[,blend]): a group's lines are drawn into a buffer of its own. There a line with a blend mode works
     // like an adjustment layer: it recolours only what the group holds below it and never reaches the video. The
     // finished group goes onto the frame in one piece, normally or with the blend mode its first line names, at the
@@ -4654,6 +5086,9 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         if(!noting) flushGroups(i);
 #endif
         int entry = subs[i].idx;
+#ifdef _VSMOD
+        if(isCam[i]) continue;
+#endif
 
         STSEntry stse = GetAt(entry);
 
@@ -4671,6 +5106,19 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 
         CSubtitle* s = GetSubtitle(entry);
         if(!s) continue;
+
+#ifdef _VSMOD
+        if(s->m_f3d)
+        {
+            const int cam = camFor(s);
+            for(POSITION lp = s->GetHeadPosition(); lp; )
+            {
+                CLine* l = s->GetNext(lp);
+                for(POSITION wp = l->GetHeadPosition(); wp; )
+                    l->GetNext(wp)->m_cam3d = cam;
+            }
+        }
+#endif
 
         CRect clipRect = s->m_clip;
         CRect r = s->m_rect;
