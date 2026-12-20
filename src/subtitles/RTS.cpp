@@ -3160,7 +3160,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             ;//params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
         else if(StartsWith(cmd, L"1noise") || StartsWith(cmd, L"2noise") || StartsWith(cmd, L"3noise") || StartsWith(cmd, L"4noise"))
             ;
-        else if(StartsWith(cmd, L"glass") || StartsWith(cmd, L"bloom") || StartsWith(cmd, L"mask") || StartsWith(cmd, L"group"))
+        else if(StartsWith(cmd, L"glass") || StartsWith(cmd, L"bloom") || StartsWith(cmd, L"mask") || StartsWith(cmd, L"group")
+                || StartsWith(cmd, L"rays"))
             ;
         else if(StartsWith(cmd, L"hdr"))
         {
@@ -3491,6 +3492,36 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 g.bloomK = org.mod_grad.bloomK;
                 g.bloomLv = org.mod_grad.bloomLv;
                 g.bloomFall = org.mod_grad.bloomFall;
+            }
+        }
+        else if(cmd == L"rays")
+        {
+            // \rays(length[,strength[,edge[,x,y]]]): light rays from the rim of the glyphs, away from each light behind
+            // a lit \3d card in its colour, or from the point x,y (script pixels) in the line's colour, else from the
+            // line's middle; they reach length times the rim's distance from their source beyond it; edge: the rim's
+            // width in pixels (0: the whole glyph). Length, strength and edge animate; \rays alone turns them off.
+            MOD_GRADIENT& g = style.mod_grad;
+            const size_t n = params.GetCount();
+            if(n >= 1)
+            {
+                g.raysL = (float)max(0.0, CalcAnimation(wcstod(params[0], NULL), g.raysL, fAnimate));
+                if(n >= 2)
+                    g.raysK = (float)max(0.0, CalcAnimation(wcstod(params[1], NULL), g.raysK, fAnimate));
+                else if(!fAnimate && g.raysK <= 0)
+                    g.raysK = 1;
+                if(n >= 3)
+                    g.raysEdge = (float)max(0.0, CalcAnimation(wcstod(params[2], NULL), g.raysEdge, fAnimate));
+                if(n >= 5 && !fAnimate)
+                {
+                    g.raysX = (float)wcstod(params[3], NULL);
+                    g.raysY = (float)wcstod(params[4], NULL);
+                    g.raysPt = 1;
+                }
+            }
+            else if(!fAnimate)
+            {
+                g.raysK = 0;
+                g.raysPt = 0;
             }
         }
         else if(cmd == L"mask")
@@ -4845,6 +4876,7 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
 static void ScaleEffectSizes(MOD_GRADIENT& g, double s)
 {
     g.bloomR = (float)(g.bloomR * s);
+    g.raysEdge = (float)(g.raysEdge * s);
     const double sb = g.glassBevel > 0 ? 1 : s;
     g.glass = (float)(g.glass * s * sb);
     g.glassHi = (float)(g.glassHi * sb);
@@ -5022,6 +5054,8 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         }
 #ifdef _VSMOD
         ScaleEffectSizes(tmp.mod_grad, sub->m_scaley);
+        tmp.mod_grad.raysX = (float)(tmp.mod_grad.raysX * sub->m_scalex);
+        tmp.mod_grad.raysY = (float)(tmp.mod_grad.raysY * sub->m_scaley);
 #endif
 
         if(m_nPolygon)

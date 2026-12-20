@@ -1292,13 +1292,20 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     if (mod_grad.maskOn)
         Color = new COverlayMasked(Color, rnfo.mod_grad);
     COverlayLit* glassLit = NULL; // glass lights its bevel itself
+    COverlayLit* litObj = NULL;   // \rays: the card's lights
     if (mLit.on && typ != 3) // a shadow is not lit
     {
         if (mod_blendMode == BLEND_GLASS)
-            glassLit = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
+            litObj = glassLit = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
         else
-            Color = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
+            Color = litObj = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
     }
+    // \rays: drawn after the body, as light of its own (none in the occluder pass), in the line's colour before
+    // the HDR pass scales it
+    COverlayGetter* const rayColor = Color;
+    bool raysOn = typ == 0 && fBody && mod_grad.raysK > 0 && mod_grad.raysL > 0 && mod_blendMode != BLEND_BLOOM
+                  && s_hdrPass >= 0;
+    float raysHK = 1;
     if (s_hdrPass > 1 || s_hdrPass < 0)
     {
         // the HDR pass: (g-1)/(G-1) of the line's light in linear terms, its coverage unchanged; the occluder pass:
@@ -1306,6 +1313,8 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         const float g = mod_grad.hdr;
         const float s = s_hdrPass > 1 && g > 1 ? min(1.0f, (g - 1) / (s_hdrPass - 1)) : 0.0f;
         const float k = s > 0 ? powf(s, 1 / 2.4f) : 0.0f;
+        raysHK = k;
+        if (k == 0) raysOn = false;
         switch (mod_blendMode)
         {
         case BLEND_ADD:
@@ -1333,6 +1342,18 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             break; // the other modes change the light under them: the extra light as the picture
         }
     }
+    RECT raysGot = { 0, 0, 0, 0 };
+    auto drawRays = [&](COverlayGetter* Alpha)
+    {
+        if (!raysOn) return;
+        rnfo.fbits = (DWORD*)spd.bits;
+        rnfo.fw = spd.w;
+        rnfo.fh = spd.h;
+        rnfo.fx = x;
+        rnfo.fy = y;
+        RECT lim = { r.left, r.top, r.right, r.bottom };
+        DrawRays(&rnfo, rayColor, Alpha, fBody, lim, litObj, raysHK, raysGot);
+    };
     if (mod_blendMode == BLEND_BLOOM)
     {
         rnfo.fbits = (DWORD*)spd.bits;
@@ -1359,6 +1380,8 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         rnfo.fy = y;
         COverlayGetter* Alpha = (pAlphaMask) ? new COverlayAlpha(mod_vc) : NULL;
         DrawGlass(&rnfo, Color, Alpha, fBody, glassLit);
+        drawRays(Alpha);
+        bbox |= CRect(raysGot);
         if (Alpha) delete Alpha;
         if (glassLit) delete glassLit; // and the getter it holds
         else delete Color;
@@ -1438,6 +1461,15 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     }
 #endif
 
+#ifdef _VSMOD
+    if (raysOn)
+    {
+        COverlayGetter* Alpha = (pAlphaMask) ? new COverlayAlpha(mod_vc) : NULL;
+        drawRays(Alpha);
+        if (Alpha) delete Alpha;
+        bbox |= CRect(raysGot);
+    }
+#endif
     delete Color;
     // Remember to EMMS!
     // Rendering fails in funny ways if we don't do this.

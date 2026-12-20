@@ -115,6 +115,13 @@ public:
         double metal;
     };
     void glass(int x, int y, double hu, double hv, double rim, GlassLight& g) const;
+
+    // \rays: light i of the scene, where it is seen on the frame and its colour times its intensity (red, green,
+    // blue); false for an ambient light or one the camera cannot see
+    size_t lightCount() const { return lights.size(); }
+    bool raySource(size_t i, double& u, double& v, double rgb[3]) const;
+    // \rays: how much of light i reaches the card from behind at the getter's column x, row y (0 from the front)
+    double rayLight(size_t i, int x, int y) const;
 };
 
 // Clip mask
@@ -229,6 +236,8 @@ public:
 // \blend(glass): refracts the video behind the line by the slope of its coverage
 void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit);
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out);
+void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim,
+              const COverlayLit* Lit, float HK, RECT& out);
 // \group: a group's lines are drawn into a buffer of its own, where blend modes recolour only what the group
 // holds (SetBlendIsolated); CompositeGroup puts the finished group onto dst
 void SetBlendIsolated(bool on);

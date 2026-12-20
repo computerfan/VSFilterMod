@@ -217,6 +217,11 @@ public:
     float			bloomK;		// \bloom: strength (the glow is 1 - exp(-strength * light))
     float			bloomFall;	// \bloom: weight ratio between neighbouring levels (1 = all equal, < 1 = tighter)
     int				bloomLv;	// \bloom: levels, 1..8
+	float			raysL;		// \rays: how far beyond the rim the rays reach, times its distance from their source
+	float			raysK;		// \rays: strength (0: none)
+	float			raysEdge;	// \rays: width of the rim that sends them, pixels (0: the whole glyph)
+	float			raysX, raysY;	// \rays: their source on the frame, video pixels, when raysPt
+	int				raysPt;		// \rays: from (raysX, raysY) in the line's colour, not from the lights behind the card
     MOD_NOISE		mask;		// \mask: the matte's noise field (its stops are unused)
     float			maskLo, maskHi, maskGamma;	// \mask: levels; black point, white point, gamma
     int				maskChan;	// \mask: 0 = alpha, 1 = red, green and blue each by their own field

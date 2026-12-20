@@ -989,6 +989,256 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         out.left = X0 + hitBox.x0; out.top = Y0 + hitBox.y0; out.right = X0 + hitBox.x1; out.bottom = Y0 + hitBox.y1;
     }
 }
+
+// \rays: light rays from the rim of the line's glyphs, as After Effects' Shine or CC Light Rays. From each source (a
+// light behind a lit \3d card, where it is seen on the frame, in its colour times how much of it reaches the rim from
+// behind; else the point \rays gives, or the line's middle, in the line's colour) the rim's light is drawn outward:
+// every pixel takes the light on its way back towards the source, over the last length/(1+length) of that way, by the
+// length of way (rays from a thin rim are as bright as from a thick one: divided by the rim's width), fading to 2%
+// at the rays' ends. It is a zoom blur about the source, as passes of 8 taps whose spans grow 8 times each (8, 64,
+// 512, 4096 steps), the weights of a pass multiplying with the next's. The glyphs hide the rays behind them; 1 -
+// exp(-strength x light) is screened onto the video, times HK (the HDR pass), with ordered dither.
+void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim,
+              const COverlayLit* Lit, float HK, RECT& out)
+{
+    out.left = out.top = out.right = out.bottom = 0;
+    const MOD_GRADIENT& m = Info->mod_grad;
+    const double Lr = m.raysL, Kr = m.raysK;
+    const int w = Info->w, h = Info->h;
+    if (!(Lr > 0) || !(Kr > 0) || w <= 0 || h <= 0 || !Info->fbits || !(HK > 0)) return;
+
+    // the glyphs' coverage, 0..1
+    std::vector<float> cov((size_t)w * h, 0.0f);
+    const byte* base = Body ? Info->s : Info->src;
+    int bx0 = w, by0 = h, bx1 = 0, by1 = 0;
+    for (int r = 0; r < h; r++)
+    {
+        const byte* row = base + 2 * Info->overlayp * r;
+        for (int c = 0; c < w; c++)
+        {
+            int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
+            if (a && Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
+            if (!a) continue;
+            cov[(size_t)r * w + c] = min(1.0f, a / 64.0f);
+            bx0 = min(bx0, c); bx1 = max(bx1, c + 1); by0 = min(by0, r); by1 = max(by1, r + 1);
+        }
+    }
+    if (bx1 <= bx0) return;
+
+    // the rim: the coverage less its erosion by the rim's width (a square, rows then columns)
+    const int R = (int)(m.raysEdge + 0.5f);
+    std::vector<float> rim(cov);
+    if (R >= 1)
+    {
+        std::vector<float> t1((size_t)w * h), t2((size_t)w * h);
+        for (int r = 0; r < h; r++)
+            for (int c = 0; c < w; c++)
+            {
+                float mn = 1;
+                for (int k = -R; k <= R && mn > 0; k++)
+                {
+                    const int cc = c + k;
+                    mn = min(mn, (cc < 0 || cc >= w) ? 0.0f : cov[(size_t)r * w + cc]);
+                }
+                t1[(size_t)r * w + c] = mn;
+            }
+        for (int r = 0; r < h; r++)
+            for (int c = 0; c < w; c++)
+            {
+                float mn = 1;
+                for (int k = -R; k <= R && mn > 0; k++)
+                {
+                    const int rr = r + k;
+                    mn = min(mn, (rr < 0 || rr >= h) ? 0.0f : t1[(size_t)rr * w + c]);
+                }
+                t2[(size_t)r * w + c] = mn;
+            }
+        for (size_t i = 0; i < rim.size(); i++) rim[i] = max(0.0f, cov[i] - t2[i]);
+    }
+    const float norm = (float)(Kr / (R >= 1 ? R : 4));
+
+    // the sources
+    struct Src { double u, v; float rgb[3]; int light; };
+    std::vector<Src> srcs;
+    if (m.raysPt)
+    {
+        Src s = { m.raysX, m.raysY, {1, 1, 1}, -1 };
+        srcs.push_back(s);
+    }
+    else if (Lit)
+    {
+        for (size_t i = 0; i < Lit->lightCount(); i++)
+        {
+            double u, v, rgb[3];
+            if (!Lit->raySource(i, u, v, rgb)) continue;
+            Src s = { u, v, {(float)rgb[0], (float)rgb[1], (float)rgb[2]}, (int)i };
+            srcs.push_back(s);
+        }
+    }
+    else
+    {
+        Src s = { Info->fx + (bx0 + bx1) / 2.0, Info->fy + (by0 + by1) / 2.0, {1, 1, 1}, -1 };
+        srcs.push_back(s);
+    }
+
+    const float* const tone = bloomToneTable();
+    const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
+    const double Z = 1 + Lr;
+    std::vector<float> A, B;
+    for (size_t si = 0; si < srcs.size(); si++)
+    {
+        const Src& S = srcs[si];
+        // where the rays can be: the rim's box and that box stretched from the source by 1 + length
+        const double ex0 = Info->fx + bx0, ex1 = Info->fx + bx1, ey0 = Info->fy + by0, ey1 = Info->fy + by1;
+        double rx0 = ex0, rx1 = ex1, ry0 = ey0, ry1 = ey1;
+        for (int k = 0; k < 4; k++)
+        {
+            const double cx = (k & 1) ? ex1 : ex0, cy = (k & 2) ? ey1 : ey0;
+            const double sx = S.u + (cx - S.u) * Z, sy = S.v + (cy - S.v) * Z;
+            rx0 = min(rx0, sx); rx1 = max(rx1, sx); ry0 = min(ry0, sy); ry1 = max(ry1, sy);
+        }
+        const int X0 = max((int)lim.left, (int)floor(rx0)), X1 = min((int)lim.right, (int)ceil(rx1));
+        const int Y0 = max((int)lim.top, (int)floor(ry0)), Y1 = min((int)lim.bottom, (int)ceil(ry1));
+        const int bw = X1 - X0, bh = Y1 - Y0;
+        if (bw <= 0 || bh <= 0) continue;
+
+        // the rim's light for this source (blue, green, red, as the frame's bytes)
+        A.assign((size_t)bw * bh * 3, 0.0f);
+        float peak = 0;
+        for (int r = by0; r < by1; r++)
+        {
+            const int Yf = Info->fy + r - Y0;
+            if (Yf < 0 || Yf >= bh) continue;
+            for (int c = bx0; c < bx1; c++)
+            {
+                const float e = rim[(size_t)r * w + c];
+                if (e <= 0) continue;
+                const int Xf = Info->fx + c - X0;
+                if (Xf < 0 || Xf >= bw) continue;
+                float* p = &A[((size_t)Yf * bw + Xf) * 3];
+                if (S.light >= 0)
+                {
+                    const float k = (float)Lit->rayLight((size_t)S.light, c, h - 1 - r) * e;
+                    if (k <= 0) continue;
+                    p[0] = S.rgb[2] * k; p[1] = S.rgb[1] * k; p[2] = S.rgb[0] * k;
+                }
+                else
+                {
+                    const DWORD col = c < gran ? Color->getcolor1(c, h - 1 - r) : Color->getcolor2(c, h - 1 - r);
+                    const float op = e * (float)(col >> 24) / (255.0f * 255.0f);
+                    p[0] = op * (col & 0xff); p[1] = op * ((col >> 8) & 0xff); p[2] = op * ((col >> 16) & 0xff);
+                }
+                peak = max(peak, max(p[0], max(p[1], p[2])));
+            }
+        }
+        if (peak < 1e-5f) continue;
+
+        // the zoom blur
+        double dmax = 0;
+        for (int k = 0; k < 4; k++)
+        {
+            const double cx = (k & 1) ? X1 : X0, cy = (k & 2) ? Y1 : Y0;
+            dmax = max(dmax, sqrt((cx - S.u) * (cx - S.u) + (cy - S.v) * (cy - S.v)));
+        }
+        const double span = dmax * Lr / Z;
+        const int P = span <= 8 ? 1 : span <= 64 ? 2 : span <= 512 ? 3 : 4;
+        int N = 1;
+        for (int p = 0; p < P; p++) N *= 8;
+        N -= 1;
+        const double lnc = log(Z) / N;           // each step shrinks the way to the source by exp(-lnc)
+        const double fall = 4.0 / N;             // and fades by exp(-fall)
+        B.resize(A.size());
+        for (int p = 0, step = 1; p < P; p++, step *= 8)
+        {
+            float sj[8], wj[8];
+            for (int j = 0; j < 8; j++)
+            {
+                sj[j] = (float)exp(-lnc * j * step);
+                wj[j] = (float)exp(-(lnc + fall) * j * step);
+            }
+            vsfm::ParallelRows(bh, bw * 8, [&](int r0, int r1)
+            {
+                for (int yy = r0; yy < r1; yy++)
+                {
+                    const double dy = Y0 + yy + 0.5 - S.v;
+                    float* o = &B[(size_t)yy * bw * 3];
+                    for (int xx = 0; xx < bw; xx++)
+                    {
+                        const double dx = X0 + xx + 0.5 - S.u;
+                        float acc[3] = {0, 0, 0};
+                        for (int j = 0; j < 8; j++)
+                        {
+                            const float qx = (float)(S.u + dx * sj[j] - X0 - 0.5), qy = (float)(S.v + dy * sj[j] - Y0 - 0.5);
+                            const int ix = (int)floorf(qx), iy = (int)floorf(qy);
+                            if (ix < -1 || iy < -1 || ix >= bw || iy >= bh) continue;
+                            const float fx = qx - ix, fy = qy - iy;
+                            const float w00 = (1 - fx) * (1 - fy) * wj[j], w10 = fx * (1 - fy) * wj[j];
+                            const float w01 = (1 - fx) * fy * wj[j], w11 = fx * fy * wj[j];
+                            if (iy >= 0)
+                            {
+                                if (ix >= 0) { const float* q = &A[((size_t)iy * bw + ix) * 3]; acc[0] += q[0] * w00; acc[1] += q[1] * w00; acc[2] += q[2] * w00; }
+                                if (ix + 1 < bw) { const float* q = &A[((size_t)iy * bw + ix + 1) * 3]; acc[0] += q[0] * w10; acc[1] += q[1] * w10; acc[2] += q[2] * w10; }
+                            }
+                            if (iy + 1 < bh)
+                            {
+                                if (ix >= 0) { const float* q = &A[((size_t)(iy + 1) * bw + ix) * 3]; acc[0] += q[0] * w01; acc[1] += q[1] * w01; acc[2] += q[2] * w01; }
+                                if (ix + 1 < bw) { const float* q = &A[((size_t)(iy + 1) * bw + ix + 1) * 3]; acc[0] += q[0] * w11; acc[1] += q[1] * w11; acc[2] += q[2] * w11; }
+                            }
+                        }
+                        o[xx * 3] = acc[0]; o[xx * 3 + 1] = acc[1]; o[xx * 3 + 2] = acc[2];
+                    }
+                }
+            });
+            A.swap(B);
+        }
+
+        // screened onto the video, where the glyphs do not hide them
+        std::vector<BloomBox> hit((bh + 7) / 8 + 1);
+        vsfm::ParallelRows(bh, bw, [&](int r0, int r1)
+        {
+            BloomBox& bb = hit[r0 / 8];
+            for (int yy = r0; yy < r1; yy++)
+            {
+                const int Yfr = Y0 + yy;
+                DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)Yfr * Info->pitch);
+                const double dy = Yfr + 0.5 - S.v;
+                const int oy = Yfr - Info->fy;
+                for (int xx = 0; xx < bw; xx++)
+                {
+                    const float* a = &A[((size_t)yy * bw + xx) * 3];
+                    if (a[0] + a[1] + a[2] <= 0) continue;
+                    const int Xfr = X0 + xx;
+                    const double dx = Xfr + 0.5 - S.u;
+                    const float len = (float)(sqrt(dx * dx + dy * dy) * lnc) * norm;
+                    const int ox = Xfr - Info->fx;
+                    const float hide = (ox >= 0 && ox < w && oy >= 0 && oy < h) ? 1 - cov[(size_t)oy * w + ox] : 1.0f;
+                    if (hide <= 0) continue;
+                    const float d = s_bayer4[Yfr & 3][Xfr & 3];
+                    DWORD o = dst[Xfr] & 0xff000000;
+                    bool any = false;
+                    for (int ch = 0; ch < 3; ch++)
+                    {
+                        const float g = HK * hide * bloomTone(tone, a[ch] * len);
+                        const int dv = (dst[Xfr] >> (8 * ch)) & 0xff;
+                        const int nv = dv + (int)(g * (255 - dv) + d);
+                        any = any || nv != dv;
+                        o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
+                    }
+                    if (!any) continue;
+                    dst[Xfr] = o;
+                    bb.add(Xfr, Yfr);
+                }
+            }
+        }, 8);
+        for (size_t i = 0; i < hit.size(); i++)
+        {
+            const BloomBox& b = hit[i];
+            if (b.empty()) continue;
+            if (out.right <= out.left) { out.left = b.x0; out.top = b.y0; out.right = b.x1; out.bottom = b.y1; }
+            else { out.left = min(out.left, (LONG)b.x0); out.top = min(out.top, (LONG)b.y0); out.right = max(out.right, (LONG)b.x1); out.bottom = max(out.bottom, (LONG)b.y1); }
+        }
+    }
+}
 #endif
 #ifdef _VSMOD
 // \group: puts a finished group onto dst within r. Normal is premultiplied "over" (light added without coverage
@@ -1430,5 +1680,28 @@ void COverlayLit::glass(int x, int y, double hu, double hv, double rim, GlassLig
         g.through[k] = th[k];
     }
     g.metal = L.mat.metal;
+}
+
+bool COverlayLit::raySource(size_t i, double& u, double& v, double rgb[3]) const
+{
+    if (i >= lights.size()) return false;
+    const Light3D& l = lights[i];
+    if (l.type == 3) return false;
+    double Q[3], zc;
+    for (int k = 0; k < 3; k++) Q[k] = l.type == 2 ? lit.sc[k] - l.dir[k] * 1e5 : l.pos[k];
+    if (!project(Q, u, v, zc)) return false;
+    if (lit.lens != 4 && zc < 1) return false;
+    for (int k = 0; k < 3; k++) rgb[k] = l.rgb[k];
+    return true;
+}
+
+double COverlayLit::rayLight(size_t i, int x, int y) const
+{
+    if (i >= lights.size()) return 0;
+    double P[3], V[3], N[3], Ld[3], att;
+    at(left + x, bottom - y, P, V, N);
+    if (!LightReach(lights[i], P, Ld, att)) return 0;
+    const double back = -(N[0] * Ld[0] + N[1] * Ld[1] + N[2] * Ld[2]);
+    return back > 0 ? back * att : 0;
 }
 #endif

@@ -4135,6 +4135,8 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && glassHi == mg.glassHi
             && glassBevel == mg.glassBevel && glassBody == mg.glassBody && glassAngle == mg.glassAngle && hdr == mg.hdr
             && bloomR == mg.bloomR && bloomK == mg.bloomK && bloomFall == mg.bloomFall && bloomLv == mg.bloomLv
+            && raysL == mg.raysL && raysK == mg.raysK && raysEdge == mg.raysEdge && raysX == mg.raysX && raysY == mg.raysY
+            && raysPt == mg.raysPt
             && maskOn == mg.maskOn && (!maskOn || (mask == mg.mask && maskLo == mg.maskLo && maskHi == mg.maskHi
                     && maskGamma == mg.maskGamma && maskChan == mg.maskChan)));
 }
@@ -4332,6 +4334,11 @@ void MOD_GRADIENT::clear()
     bloomK = 1.6f;
     bloomFall = 1.0f;
     bloomLv = 5;
+    raysL = 0.5f;
+    raysK = 0;
+    raysEdge = 2;
+    raysX = raysY = 0;
+    raysPt = 0;
     mask = MOD_NOISE();
     mask.scale = 60;
     mask.speed = 0.6f;
