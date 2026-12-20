@@ -745,6 +745,10 @@ static inline float bloomTone(const float* t, float u)
 }
 
 // the box of what a band of rows touched; bands are merged afterwards
+// a 4 x 4 ordered dither, thresholds in (0, 1)
+static const float s_bayer4[4][4] = {{0.5f / 16, 8.5f / 16, 2.5f / 16, 10.5f / 16}, {12.5f / 16, 4.5f / 16, 14.5f / 16, 6.5f / 16},
+                                     {3.5f / 16, 11.5f / 16, 1.5f / 16, 9.5f / 16}, {15.5f / 16, 7.5f / 16, 13.5f / 16, 5.5f / 16}};
+
 struct BloomBox
 {
     int x0, y0, x1, y1;
@@ -969,7 +973,8 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 {
                     const float g = HK * bloomTone(tone, K * p[ch]);
                     const int dv = (dst[x] >> (8 * ch)) & 0xff;
-                    const int nv = dv + (int)(g * (255 - dv) + 0.5f);
+                    // ordered dither, not rounding: the HDR pass multiplies the glow, and its steps with it
+                    const int nv = dv + (int)(g * (255 - dv) + s_bayer4[(Y0 + y) & 3][(X0 + x) & 3]);
                     o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
                 }
                 dst[x] = o;
