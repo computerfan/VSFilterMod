@@ -1106,11 +1106,12 @@ public:
 #else
             env->ThrowError("TextSub: Can't open \"%s\"", fn);
 #endif
-        if(hdr > 1)
+        // hdr above 1: the HDR pass (the \hdr lines' light beyond SDR white); below 0: the occluder pass
+        if(hdr > 1 || hdr < 0)
         {
             if(!m_rts)
                 env->ThrowError("TextSubMod: hdr needs an ASS/SSA/SRT script");
-            m_rts->m_hdrPass = hdr;
+            m_rts->m_hdrPass = hdr > 1 ? hdr : -1;
         }
     }
 };

@@ -1299,11 +1299,12 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         else
             Color = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
     }
-    if (s_hdrPass > 1)
+    if (s_hdrPass > 1 || s_hdrPass < 0)
     {
-        // the HDR pass: (g-1)/(G-1) of the line's light in linear terms, its coverage unchanged
+        // the HDR pass: (g-1)/(G-1) of the line's light in linear terms, its coverage unchanged; the occluder pass:
+        // none of it
         const float g = mod_grad.hdr;
-        const float s = g > 1 ? min(1.0f, (g - 1) / (s_hdrPass - 1)) : 0.0f;
+        const float s = s_hdrPass > 1 && g > 1 ? min(1.0f, (g - 1) / (s_hdrPass - 1)) : 0.0f;
         const float k = s > 0 ? powf(s, 1 / 2.4f) : 0.0f;
         switch (mod_blendMode)
         {

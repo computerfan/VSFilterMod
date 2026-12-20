@@ -237,7 +237,8 @@ public:
     // set while a frame is only walked to note what its words are painted with (see CRenderedTextSubtitle::Render):
     // Draw draws nothing then
     static thread_local bool s_noting;
-    // the HDR pass of the render on this thread (CRenderedTextSubtitle::m_hdrPass; 0: an ordinary render)
+    // the HDR pass of the render on this thread (CRenderedTextSubtitle::m_hdrPass; 0: an ordinary render;
+    // below 0: the occluder pass)
     static thread_local float s_hdrPass;
 #ifdef _VSMOD
     // \light: set by a \3d word (see CWord::Transform3D); Draw lights its colours when it is on
