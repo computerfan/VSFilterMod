@@ -129,6 +129,75 @@ static void CamDefaults(Cam3DParams& p, bool pos, CSize playRes)
     v[2] = pos ? (float)-CamZoom(p, playRes.cx / 2.0) : 0.0f;
 }
 
+// where a light is, or shines at, when its line does not say: where the camera is when nothing says, and the middle
+// of the plane z = 0
+static void LightDefaults(Light3DParams& p, bool pos, CSize playRes)
+{
+    float* v = pos ? p.pos : p.tgt;
+    if(pos)
+    {
+        Cam3DParams c;
+        c.clear();
+        CamDefaults(c, true, playRes);
+        for(int k = 0; k < 3; k++) v[k] = c.pos[k];
+    }
+    else
+    {
+        v[0] = playRes.cx / 2.0f;
+        v[1] = playRes.cy / 2.0f;
+        v[2] = 0;
+    }
+}
+
+// \ltype: a light type by name, or by number
+static int LightTypeByName(CStringW p)
+{
+    p.Trim();
+    p.MakeLower();
+    if(p == L"point") return 0;
+    if(p == L"spot") return 1;
+    if(p == L"parallel") return 2;
+    if(p == L"ambient") return 3;
+    return max(0, min(3, (int)wcstol(p, NULL, 10)));
+}
+
+static Light3D MakeLight3D(const Light3DParams& p, int space, double sx, double sy, CSize playRes)
+{
+    Light3DParams q = p;
+    if(!q.hasPos) LightDefaults(q, true, playRes);
+    if(!q.hasTgt) LightDefaults(q, false, playRes);
+    const double sz = (sx + sy) / 2;
+    Light3D l;
+    l.space = space;
+    l.type = q.type;
+    l.fall = q.fall;
+    const double P[3] = {q.pos[0] * sx, q.pos[1] * sy, q.pos[2] * sz};
+    double D[3] = {q.tgt[0] * sx - P[0], q.tgt[1] * sy - P[1], q.tgt[2] * sz - P[2]};
+    double dl = sqrt(D[0] * D[0] + D[1] * D[1] + D[2] * D[2]);
+    if(dl < 1e-6)
+    {
+        D[0] = D[1] = 0;
+        D[2] = dl = 1;
+    }
+    for(int k = 0; k < 3; k++)
+    {
+        l.pos[k] = (float)P[k];
+        l.dir[k] = (float)(D[k] / dl);
+    }
+    const double i = q.intensity / 100.0; // COLORREF: red in the low byte
+    l.rgb[0] = (float)((q.color & 0xFF) / 255.0 * i);
+    l.rgb[1] = (float)((q.color >> 8 & 0xFF) / 255.0 * i);
+    l.rgb[2] = (float)((q.color >> 16 & 0xFF) / 255.0 * i);
+    l.radius = (float)(max(0.0f, q.radius) * sz);
+    l.distance = (float)(max(0.0f, q.distance) * sz);
+    const double half = max(0.0, min(180.0, (double)q.cone)) / 2 * CAM_PI / 180;
+    const double inner = half * (1 - max(0.0, min(100.0, (double)q.feather)) / 100);
+    l.cosOut = (float)cos(half);
+    l.cosIn = (float)cos(inner);
+    if(l.cosIn <= l.cosOut) l.cosIn = l.cosOut + 1e-6f;
+    return l;
+}
+
 static Cam3D MakeCam3D(const Cam3DParams& p, double sx, double sy, CSize playRes)
 {
     Cam3D c;
@@ -400,6 +469,8 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
 #ifdef _VSMOD
     m_cam3d = -1;
     m_anchor = m_tp = CPoint(0, 0);
+    m_mat.clear();
+    m_litSpace = 0;
 #endif
 }
 
@@ -705,6 +776,7 @@ void CWord::Transform3D(CPoint org)
         mz += q[2];
     }
     mLensR = 0;
+    mLit.on = 0;
     if(n == 0) return;
     mx /= n;
     my /= n;
@@ -742,6 +814,39 @@ void CWord::Transform3D(CPoint org)
     mLensBlades = cam.blades;
     mLensAngle = cam.bladeAngle;
     mLensGain = cam.gain;
+
+    // \light: a scene with lights lights the card, at the point of its plane under each pixel
+    bool lights = false;
+    for(size_t k = 0; k < g_lights3d.size() && !lights; k++)
+        lights = g_lights3d[k].space == m_litSpace;
+    if(lights && m_mat.accepts)
+    {
+        Lit3D& L = mLit;
+        L.on = 1;
+        L.space = m_litSpace;
+        L.lens = cam.lens;
+        for(int k = 0; k < 3; k++)
+        {
+            L.c[k] = (float)cam.c[k];
+            L.r[k] = (float)cam.r[k];
+            L.d[k] = (float)cam.d[k];
+            L.f[k] = (float)cam.f[k];
+        }
+        L.cx = (float)cam.cx;
+        L.cy = (float)cam.cy;
+        L.zoom = (float)cam.zoom;
+        L.ortho = (float)cam.ortho;
+        // the card's right and down as \frz \frx \fry turn them; its normal is their cross product
+        const double ux[3] = {caz * cay - saz * sax * say, -saz * cax, caz * say + saz * sax * cay};
+        const double uy[3] = {saz * cay + caz * sax * say, caz * cax, saz * say - caz * sax * cay};
+        double nn[3] = {ux[1] * uy[2] - ux[2] * uy[1], ux[2] * uy[0] - ux[0] * uy[2], ux[0] * uy[1] - ux[1] * uy[0]};
+        const double nl = sqrt(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]);
+        for(int k = 0; k < 3; k++) L.n[k] = (float)(nn[k] / (nl > 0 ? nl : 1));
+        L.p0[0] = (float)(ox / 64);
+        L.p0[1] = (float)(oy / 64);
+        L.p0[2] = (float)z0;
+        L.mat = m_mat;
+    }
 }
 #endif
 
@@ -2081,6 +2186,9 @@ CSubtitle::CSubtitle()
     m_f3d = m_fCamera = false;
     m_camHash = 0;
     m_cam.clear();
+    m_fLight = false;
+    m_light.clear();
+    m_mat.clear();
 #endif
 }
 
@@ -3037,6 +3145,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(StartsWith(cmd, L"camera") || StartsWith(cmd, L"cpos") || StartsWith(cmd, L"ctarget") || StartsWith(cmd, L"lens")
                 || StartsWith(cmd, L"dof") || StartsWith(cmd, L"3d"))
             ;
+        else if(StartsWith(cmd, L"light") || StartsWith(cmd, L"lpos") || StartsWith(cmd, L"ltarget") || StartsWith(cmd, L"ltype")
+                || StartsWith(cmd, L"lfall") || StartsWith(cmd, L"lcone") || StartsWith(cmd, L"mat"))
+            ;
+        else if(StartsWith(cmd, L"lint"))
+            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
+        else if(StartsWith(cmd, L"lit"))
+            params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
         else if(StartsWith(cmd, L"croll"))
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
         else if(StartsWith(cmd, L"fov"))
@@ -3431,6 +3546,74 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             if(n >= 3 && !fAnimate) c.blades = max(0, min(16, (int)wcstol(params[2], NULL, 10)));
             if(n >= 4) c.bladeAngle = (float)CalcAnimation(wcstod(params[3], NULL), c.bladeAngle, fAnimate);
             if(n >= 5) c.gain = (float)CalcAnimation(wcstod(params[4], NULL), c.gain, fAnimate);
+        }
+        else if(cmd == L"light")
+        {
+            // a light of the 3D scene, lighting the \3d cards seen through the camera of its name; it draws nothing,
+            // and its \1c is its colour
+            sub->m_fLight = true;
+            sub->m_camHash = CamHash(p);
+        }
+        else if(cmd == L"ltype")
+        {
+            // \ltype(type): point (0), spot (1), parallel (2) or ambient (3), by name or number
+            if(!p.IsEmpty() && !fAnimate) sub->m_light.type = LightTypeByName(p);
+        }
+        else if(cmd == L"lpos" || cmd == L"ltarget")
+        {
+            // \lpos(x,y,z): where the light is; \ltarget(x,y,z): where a spot or parallel light shines
+            if(params.GetCount() >= 3)
+            {
+                Light3DParams& c = sub->m_light;
+                const bool isPos = cmd == L"lpos";
+                bool& has = isPos ? c.hasPos : c.hasTgt;
+                float* v = isPos ? c.pos : c.tgt;
+                if(!has)
+                {
+                    LightDefaults(c, isPos, m_dstScreenSize);
+                    has = true;
+                }
+                for(int k = 0; k < 3; k++)
+                    v[k] = (float)CalcAnimation(wcstod(params[k], NULL), v[k], fAnimate);
+            }
+        }
+        else if(cmd == L"lint")
+        {
+            // \lint<percent>: the light's intensity; below 0 it takes light away
+            if(!p.IsEmpty()) sub->m_light.intensity = (float)CalcAnimation(wcstod(p, NULL), sub->m_light.intensity, fAnimate);
+        }
+        else if(cmd == L"lfall")
+        {
+            // \lfall(type[,radius[,distance]]): none (0); smooth (1), full up to radius and none beyond radius +
+            // distance; inverse square (2), full up to radius and by the square of the distance beyond
+            Light3DParams& c = sub->m_light;
+            const size_t n = params.GetCount();
+            if(n >= 1 && !fAnimate) c.fall = max(0, min(2, (int)wcstol(params[0], NULL, 10)));
+            if(n >= 2) c.radius = (float)CalcAnimation(wcstod(params[1], NULL), c.radius, fAnimate);
+            if(n >= 3) c.distance = (float)CalcAnimation(wcstod(params[2], NULL), c.distance, fAnimate);
+        }
+        else if(cmd == L"lcone")
+        {
+            // \lcone(angle[,feather]): a spot light's cone, in degrees across, and how much of it fades to its edge, in
+            // percent
+            Light3DParams& c = sub->m_light;
+            const size_t n = params.GetCount();
+            if(n >= 1) c.cone = (float)CalcAnimation(wcstod(params[0], NULL), c.cone, fAnimate);
+            if(n >= 2) c.feather = (float)CalcAnimation(wcstod(params[1], NULL), c.feather, fAnimate);
+        }
+        else if(cmd == L"mat")
+        {
+            // \mat(ambient,diffuse,specular,shininess,metal[,transmission]): how a \3d card takes light, in percent, as
+            // After Effects' material options (100,50,50,5,100,0); any leading part
+            Mat3D& m = sub->m_mat;
+            float* v[6] = {&m.ambient, &m.diffuse, &m.specular, &m.shininess, &m.metal, &m.transmission};
+            for(size_t k = 0, n = min((size_t)6, params.GetCount()); k < n; k++)
+                *v[k] = (float)CalcAnimation(wcstod(params[k], NULL) / 100, *v[k], fAnimate);
+        }
+        else if(cmd == L"lit")
+        {
+            // \lit0: the card takes no light and is drawn as it is; \lit1 (or \lit): it takes light, as by default
+            if(!fAnimate) sub->m_mat.accepts = p.IsEmpty() || wcstol(p, NULL, 10) != 0;
         }
         else if(cmd == L"1noise" || cmd == L"2noise" || cmd == L"3noise" || cmd == L"4noise")
         {
@@ -4777,6 +4960,10 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         str = str.Mid(i);
     }
 
+#ifdef _VSMOD
+    if(sub->m_fLight) sub->m_light.color = stss.colors[0];
+#endif
+
     // just a "work-around" solution... in most cases nobody will want to use \org together with moving but without rotating the subs
     if(sub->m_effects[EF_ORG] && (sub->m_effects[EF_MOVE] || sub->m_effects[EF_BANNER] || sub->m_effects[EF_SCROLL]))
         sub->m_fAnimated = true;
@@ -4952,6 +5139,27 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         s_cams.push_back(MakeCam3D(s->m_cam, s->m_scalex, s->m_scaley, m_dstScreenSize));
         s_camHashes.push_back(s->m_camHash);
     }
+    // \light lines: the frame's lights, from their tags as they are now (the lines draw nothing)
+    g_lights3d.clear();
+    for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
+    {
+        const int entry = subs[i].idx;
+        if(isCam[i] || GetAt(entry).str.Find(L"\\light") < 0)
+            continue;
+        const int start = TranslateStart(entry, fps);
+        m_time = t - start;
+        m_absTime = t;
+        m_delay = TranslateEnd(entry, fps) - start;
+#ifdef _LUA
+        m_start = start;
+        m_end = start + m_delay;
+#endif
+        CSubtitle* s = GetSubtitle(entry);
+        if(!s || !s->m_fLight)
+            continue;
+        isCam[i] = 1;
+        g_lights3d.push_back(MakeLight3D(s->m_light, s->m_camHash, s->m_scalex, s->m_scaley, m_dstScreenSize));
+    }
     // the camera a \3d line is seen through: the last \camera line of its name, else one where the camera is when
     // nothing says
     auto camFor = [&](CSubtitle* s) -> int
@@ -5115,7 +5323,12 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
             {
                 CLine* l = s->GetNext(lp);
                 for(POSITION wp = l->GetHeadPosition(); wp; )
-                    l->GetNext(wp)->m_cam3d = cam;
+                {
+                    CWord* w = l->GetNext(wp);
+                    w->m_cam3d = cam;
+                    w->m_mat = s->m_mat;
+                    w->m_litSpace = s->m_camHash;
+                }
             }
         }
 #endif

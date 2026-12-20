@@ -87,6 +87,50 @@ public:
     RasterizerNfo();
 };
 
+#ifdef _VSMOD
+// \light: one of the frame's lights, in video pixels (made by CRenderedTextSubtitle::Render from its \light lines).
+// 4-byte members only: some headers leave #pragma pack(4) behind, so 8-byte ones would lay out differently per file.
+struct Light3D
+{
+    int space;              // the name of the camera whose \3d cards it lights (0: the unnamed one)
+    int type;               // 0 point, 1 spot, 2 parallel, 3 ambient
+    int fall;               // falloff: 0 none, 1 smooth, 2 inverse square clamped
+    float pos[3];           // where it is
+    float dir[3];           // spot and parallel: the way it shines, towards its target (unit length)
+    float rgb[3];           // its colour times its intensity (1 = 100%)
+    float radius, distance; // falloff: full light up to radius; smooth: none beyond radius + distance
+    float cosIn, cosOut;    // spot: full light inside the cone's feathered part, none outside the cone
+};
+extern std::vector<Light3D> g_lights3d; // the lights of the frame being drawn
+
+// \mat and \lit: how a \3d card takes light, as After Effects' material options (fractions, not percent)
+struct Mat3D
+{
+    float ambient, diffuse, specular, shininess, metal, transmission;
+    int accepts; // \lit: 0 drawn as it is, whatever lights there are
+
+    void clear()
+    {
+        ambient = 1;
+        diffuse = specular = 0.5f;
+        shininess = 0.05f;
+        metal = 1;
+        transmission = 0;
+        accepts = 1;
+    }
+};
+
+// a lit \3d word: its camera and its card's plane (video pixels), to find the point of the card under a pixel
+struct Lit3D
+{
+    int on, space, lens;
+    float c[3], r[3], d[3], f[3]; // the camera: where it is; its right, down and forward
+    float cx, cy, zoom, ortho;
+    float p0[3], n[3];            // a point of the card, and its normal
+    Mat3D mat;
+};
+#endif
+
 #if defined (_VSMOD) && defined(_LUA)
 class Rasterizer : public CMyLua
 #else
@@ -133,6 +177,8 @@ protected:
     // angle in degrees, and a gain on the blurred coverage
     float mLensR, mLensAngle, mLensGain;
     int mLensBlades;
+    // \light: set by a \3d word in a scene with lights (see CWord::Transform3D); Draw lights its colours
+    Lit3D mLit;
     void LensBlur();
     void SubdividePath(int step);
 #endif

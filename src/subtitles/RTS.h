@@ -92,6 +92,9 @@ public:
     // the word was first painted (1/8 pixels). The word is seen at its body's place; a shadow moves it on screen.
     int m_cam3d;
     CPoint m_anchor, m_tp;
+    // \light: how the word takes light, and the camera name of its scene (set with m_cam3d)
+    Mat3D m_mat;
+    int m_litSpace;
 private:
     void Transform3D(CPoint org);
 #endif
@@ -226,6 +229,30 @@ struct Cam3DParams
         hasPos = hasTgt = false;
     }
 };
+
+// what a \light line says, in script pixels, degrees and percent (see CRenderedTextSubtitle::Render)
+struct Light3DParams
+{
+    float pos[3], tgt[3];       // \lpos, \ltarget
+    float intensity;            // \lint
+    float radius, distance;     // \lfall
+    float cone, feather;        // \lcone
+    int type, fall;             // \ltype, \lfall
+    COLORREF color;             // the line's \1c
+    bool hasPos, hasTgt;
+
+    void clear()
+    {
+        for(int k = 0; k < 3; k++) pos[k] = tgt[k] = 0;
+        intensity = 100;
+        radius = distance = 500;
+        cone = 90;
+        feather = 50;
+        type = fall = 0;
+        color = 0xFFFFFF;
+        hasPos = hasTgt = false;
+    }
+};
 #endif
 
 #if defined (_VSMOD) && defined(_LUA)
@@ -264,6 +291,11 @@ public:
     bool m_f3d, m_fCamera;
     int m_camHash;
     Cam3DParams m_cam;
+    // \light: a light of the scene of the camera m_camHash names, which draws nothing; \mat \lit: how its \3d
+    // cards take light
+    bool m_fLight;
+    Light3DParams m_light;
+    Mat3D m_mat;
 #endif
 
 public:

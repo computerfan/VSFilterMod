@@ -933,3 +933,165 @@ void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const R
     }
 }
 #endif
+
+#ifdef _VSMOD
+// \light: a lit \3d card's colour at a pixel, as After Effects lights a 3D layer. The pixel's ray from the camera
+// meets the card's plane at P; every light of the card's scene adds to the ambient light, to the diffuse light by
+// N.L (from behind, through the card by its transmission) and to the specular by (N.H)^shine; falloff and a spot's
+// cone weaken it. colour = base x (ambient x ambient light + 2 x diffuse x diffuse light) + specular x specular light
+// x (the light's colour, or with metal the base's): a card facing a 100% light at the default diffuse of 50% looks
+// as it does unlit.
+COverlayLit::COverlayLit(COverlayGetter* inner, const Lit3D& l, const MOD_GRADIENT& m)
+{
+    in = inner;
+    lit = l;
+    for (size_t k = 0; k < g_lights3d.size(); k++)
+        if (g_lights3d[k].space == l.space)
+            lights.push_back(g_lights3d[k]);
+    // as in basecoords: column tx is at scrLeft + xoffset + tx, row ty at scrBottom - clipDiff - ty
+    left = m.scrLeft + m.xoffset + 0.5;
+    bottom = m.scrBottom - m.clipDiff + 0.5;
+    shine = pow(2.0, 1 + 9 * max(0.0, min(1.0, (double)l.mat.shininess)));
+}
+
+static double LightFalloff(const Light3D& l, double dist)
+{
+    switch (l.fall)
+    {
+    case 1:
+    {
+        if (dist <= l.radius) return 1;
+        if (l.distance <= 0 || dist >= l.radius + l.distance) return 0;
+        const double s = (dist - l.radius) / l.distance;
+        return 1 - s * s * (3 - 2 * s);
+    }
+    case 2:
+    {
+        const double r = max((double)l.radius, 1.0);
+        return dist <= r ? 1 : r * r / (dist * dist);
+    }
+    default:
+        return 1;
+    }
+}
+
+DWORD COverlayLit::light(DWORD c, int x, int y) const
+{
+    if (!(c >> 24)) return c;
+    const Lit3D& L = lit;
+    const double u = left + x, v = bottom - y;
+    // the ray through the pixel, as the lens bends it (\lens distortion left out)
+    double o[3], dir[3];
+    if (L.lens == 4)
+    {
+        const double a = (u - L.cx) / L.ortho, b = (v - L.cy) / L.ortho;
+        for (int k = 0; k < 3; k++)
+        {
+            o[k] = L.c[k] + L.r[k] * a + L.d[k] * b;
+            dir[k] = L.f[k];
+        }
+    }
+    else
+    {
+        const double a = (u - L.cx) / L.zoom, b = (v - L.cy) / L.zoom;
+        double ff = 1, ss = 1;
+        if (L.lens >= 1 && L.lens <= 3)
+        {
+            const double rho = sqrt(a * a + b * b);
+            const double th = L.lens == 1 ? rho : L.lens == 2 ? 2 * asin(min(1.0, rho / 2)) : 2 * atan(rho / 2);
+            ff = cos(th);
+            ss = rho > 1e-12 ? sin(th) / rho : 1;
+        }
+        for (int k = 0; k < 3; k++)
+        {
+            o[k] = L.c[k];
+            dir[k] = L.f[k] * ff + (L.r[k] * a + L.d[k] * b) * ss;
+        }
+    }
+    // where it meets the card
+    double P[3];
+    const double dn = dir[0] * L.n[0] + dir[1] * L.n[1] + dir[2] * L.n[2];
+    if (fabs(dn) < 1e-9)
+        for (int k = 0; k < 3; k++) P[k] = L.p0[k];
+    else
+    {
+        const double t = ((L.p0[0] - o[0]) * L.n[0] + (L.p0[1] - o[1]) * L.n[1] + (L.p0[2] - o[2]) * L.n[2]) / dn;
+        for (int k = 0; k < 3; k++) P[k] = o[k] + t * dir[k];
+    }
+    // towards the eye, and the normal of the side it sees
+    double V[3];
+    for (int k = 0; k < 3; k++) V[k] = L.lens == 4 ? -L.f[k] : o[k] - P[k];
+    double vl = sqrt(V[0] * V[0] + V[1] * V[1] + V[2] * V[2]);
+    if (vl < 1e-9) vl = 1;
+    for (int k = 0; k < 3; k++) V[k] /= vl;
+    double N[3] = {L.n[0], L.n[1], L.n[2]};
+    if (N[0] * V[0] + N[1] * V[1] + N[2] * V[2] < 0)
+        for (int k = 0; k < 3; k++) N[k] = -N[k];
+
+    double amb[3] = {0, 0, 0}, dif[3] = {0, 0, 0}, spe[3] = {0, 0, 0};
+    for (size_t i = 0; i < lights.size(); i++)
+    {
+        const Light3D& l = lights[i];
+        if (l.type == 3)
+        {
+            for (int k = 0; k < 3; k++) amb[k] += l.rgb[k];
+            continue;
+        }
+        double Ld[3], att = 1;
+        if (l.type == 2)
+            for (int k = 0; k < 3; k++) Ld[k] = -l.dir[k];
+        else
+        {
+            for (int k = 0; k < 3; k++) Ld[k] = l.pos[k] - P[k];
+            const double dist = sqrt(Ld[0] * Ld[0] + Ld[1] * Ld[1] + Ld[2] * Ld[2]);
+            if (dist < 1e-6) continue;
+            for (int k = 0; k < 3; k++) Ld[k] /= dist;
+            att = LightFalloff(l, dist);
+            if (l.type == 1)
+            {
+                const double cs = -(Ld[0] * l.dir[0] + Ld[1] * l.dir[1] + Ld[2] * l.dir[2]);
+                if (cs <= l.cosOut) continue;
+                if (cs < l.cosIn)
+                {
+                    const double s = (cs - l.cosOut) / (l.cosIn - l.cosOut);
+                    att *= s * s * (3 - 2 * s);
+                }
+            }
+            if (att <= 0) continue;
+        }
+        const double nl = N[0] * Ld[0] + N[1] * Ld[1] + N[2] * Ld[2];
+        if (nl <= 0)
+        {
+            if (L.mat.transmission > 0)
+                for (int k = 0; k < 3; k++) dif[k] += l.rgb[k] * -nl * att * L.mat.transmission;
+            continue;
+        }
+        for (int k = 0; k < 3; k++) dif[k] += l.rgb[k] * nl * att;
+        if (L.mat.specular > 0)
+        {
+            double H[3] = {Ld[0] + V[0], Ld[1] + V[1], Ld[2] + V[2]};
+            const double hl = sqrt(H[0] * H[0] + H[1] * H[1] + H[2] * H[2]);
+            if (hl > 1e-9)
+            {
+                const double nh = (N[0] * H[0] + N[1] * H[1] + N[2] * H[2]) / hl;
+                if (nh > 0)
+                {
+                    const double s = pow(nh, shine) * att;
+                    for (int k = 0; k < 3; k++) spe[k] += l.rgb[k] * s;
+                }
+            }
+        }
+    }
+    DWORD out = c & 0xFF000000;
+    for (int k = 0; k < 3; k++)
+    {
+        const int sh = 8 * (2 - k); // red, green, blue
+        const double base = ((c >> sh) & 0xFF) / 255.0;
+        double q = base * (L.mat.ambient * amb[k] + 2 * L.mat.diffuse * dif[k])
+                   + L.mat.specular * spe[k] * ((1 - L.mat.metal) + L.mat.metal * base);
+        const int qi = (int)(q * 255 + 0.5);
+        out |= (DWORD)(qi < 0 ? 0 : qi > 255 ? 255 : qi) << sh;
+    }
+    return out;
+}
+#endif

@@ -38,6 +38,10 @@
 #define _IMPL_MIN _MIN
 #endif
 
+#ifdef _VSMOD
+std::vector<Light3D> g_lights3d;
+#endif
+
 int Rasterizer::getOverlayWidth()
 {
     return mOverlayWidth * 8;
@@ -52,6 +56,8 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
     mLensR = mLensAngle = 0;
     mLensGain = 1;
     mLensBlades = 0;
+    mLit.on = 0;
+    mLit.mat.clear();
 #endif
 }
 
@@ -1262,6 +1268,8 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #ifdef _VSMOD
     if (mod_grad.maskOn)
         Color = new COverlayMasked(Color, rnfo.mod_grad);
+    if (mLit.on && typ != 3) // a shadow is not lit
+        Color = new COverlayLit(Color, mLit, rnfo.mod_grad);
     if (mod_blendMode == BLEND_BLOOM)
     {
         rnfo.fbits = (DWORD*)spd.bits;

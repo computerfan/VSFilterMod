@@ -60,6 +60,26 @@ public:
     bool costly() { return true; }
 };
 
+// \light: another getter's colours on a lit \3d card (owns the getter it wraps)
+class COverlayLit : public COverlayGetter
+{
+private:
+    COverlayGetter* in;
+    Lit3D lit;
+    std::vector<Light3D> lights; // the frame's lights of the card's scene
+    double left, bottom;         // screen position of the getter's column 0 and row 0
+    double shine;                // the specular exponent
+    DWORD light(DWORD c, int x, int y) const;
+
+public:
+    COverlayLit(COverlayGetter* inner, const Lit3D& l, const MOD_GRADIENT& m);
+    ~COverlayLit() { delete in; }
+
+    DWORD getcolor1(int x, int y) { return light(in->getcolor1(x, y), x, y); }
+    DWORD getcolor2(int x, int y) { return light(in->getcolor2(x, y), x, y); }
+    bool costly() { return true; }
+};
+
 // Clip mask
 class COverlayAlpha : public COverlayGetter
 {
