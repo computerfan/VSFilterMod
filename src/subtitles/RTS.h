@@ -214,7 +214,8 @@ struct Cam3DParams
     float focus, aperture;      // \dof
     float bladeAngle, gain;
     int lens, blades;
-    bool hasPos, hasTgt;
+    float shutter, phase;       // \shutter: degrees of a frame
+    bool hasPos, hasTgt, hasPhase;
 
     void clear()
     {
@@ -226,7 +227,8 @@ struct Cam3DParams
         bladeAngle = 0;
         gain = 1;
         lens = blades = 0;
-        hasPos = hasTgt = false;
+        shutter = phase = 0;
+        hasPos = hasTgt = hasPhase = false;
     }
 };
 

@@ -54,6 +54,7 @@ struct Cam3D
     double k1, k2, focus, aperture;
     float bladeAngle, gain;
     int lens, blades;
+    double sh0, sh1;               // \shutter: when it opens and closes, frames from the frame's time (equal: none)
 
     bool bends() const { return (lens >= 1 && lens <= 3) || k1 != 0 || k2 != 0; }
     void view(double x, double y, double z, double& xc, double& yc, double& zc) const
@@ -102,6 +103,9 @@ struct Cam3D
 };
 static std::vector<Cam3D> s_cams;
 static std::vector<int> s_camHashes;
+// \shutter: the frame's cameras as their lines put them one frame before (p) and one after (n), in s_cams' order
+struct CamMotion { int prev, next; Cam3D p, n; };
+static std::vector<CamMotion> s_camMotion;
 
 static int CamHash(CStringW name)
 {
@@ -247,6 +251,12 @@ static Cam3D MakeCam3D(const Cam3DParams& p, double sx, double sy, CSize playRes
     c.focus = q.focus > 0 ? q.focus * sz : dist;
     c.aperture = q.aperture * sx;
     c.blades = q.blades;
+    c.sh0 = c.sh1 = 0;
+    if(q.shutter > 0)
+    {
+        c.sh0 = (q.hasPhase ? q.phase : -q.shutter / 2) / 360.0;
+        c.sh1 = c.sh0 + q.shutter / 360.0;
+    }
     c.bladeAngle = q.bladeAngle;
     c.gain = q.gain;
     return c;
@@ -738,6 +748,35 @@ void CWord::CustomTransform(CPoint org, CString F, int Layer)
 #endif
 
 #ifdef _VSMOD
+// solves the 3 x 3 system A x = b; false when it is (nearly) singular
+static bool Solve3(const double A0[3][3], const double b0[3], double x[3])
+{
+    double A[3][4];
+    for(int i = 0; i < 3; i++)
+    {
+        for(int j = 0; j < 3; j++) A[i][j] = A0[i][j];
+        A[i][3] = b0[i];
+    }
+    double scale = 0;
+    for(int i = 0; i < 3; i++) for(int j = 0; j < 3; j++) scale = max(scale, fabs(A[i][j]));
+    if(scale <= 0) return false;
+    for(int c = 0; c < 3; c++)
+    {
+        int p = c;
+        for(int i = c + 1; i < 3; i++) if(fabs(A[i][c]) > fabs(A[p][c])) p = i;
+        if(fabs(A[p][c]) < 1e-12 * scale) return false;
+        if(p != c) for(int j = 0; j < 4; j++) std::swap(A[p][j], A[c][j]);
+        for(int i = 0; i < 3; i++)
+        {
+            if(i == c) continue;
+            const double f = A[i][c] / A[c][c];
+            for(int j = c; j < 4; j++) A[i][j] -= f * A[c][j];
+        }
+    }
+    for(int i = 0; i < 3; i++) x[i] = A[i][3] / A[i][i];
+    return true;
+}
+
 // \3d: the word is a flat card in the scene, turned by \frx \fry \frz about \org, at the depth \pos(x,y,z) or \z gives
 // it (script pixels), seen through the frame's camera s_cams[m_cam3d]. Its points end up relative to m_anchor, where
 // its line puts the word's body.
@@ -759,6 +798,7 @@ void CWord::Transform3D(CPoint org)
 
     const size_t n = mPathPoints;
     std::vector<double> pc(n * 3); // the points as the camera sees them
+    std::vector<double> wps(n * 3), un(n), vn(n); // \shutter: the points in the scene, and where they are seen
     double mx = 0, my = 0, mz = 0;
     double wlo[3] = {1e300, 1e300, 1e300}, whi[3] = {-1e300, -1e300, -1e300}; // the card's box in the scene
     for(size_t i = 0; i < n; i++)
@@ -774,6 +814,7 @@ void CWord::Transform3D(CPoint org)
         const double x3 = xx * cay + z2 * say, z3 = xx * say - z2 * cay;
         double* q = &pc[3 * i];
         const double wp[3] = {(x3 + ox) / 64, (y2 + oy) / 64, z3 / 64 + z0};
+        for(int k = 0; k < 3; k++) wps[3 * i + k] = wp[k];
         for(int k = 0; k < 3; k++)
         {
             wlo[k] = min(wlo[k], wp[k]);
@@ -785,6 +826,7 @@ void CWord::Transform3D(CPoint org)
         mz += q[2];
     }
     mLensR = 0;
+    mMotionOn = 0;
     mLit.on = mLit.geo = 0;
     mLit.castOnly = m_mat.cast == 2;
     if(n == 0) return;
@@ -801,6 +843,8 @@ void CWord::Transform3D(CPoint org)
         {
             double u, v;
             cam.project(pc[3 * i], pc[3 * i + 1], pc[3 * i + 2], u, v);
+            un[i] = u;
+            vn[i] = v;
             u = u * 64 - ax;
             v = v * 64 - ay;
             u = max(-1e8, min(1e8, u));
@@ -824,6 +868,66 @@ void CWord::Transform3D(CPoint org)
     mLensBlades = cam.blades;
     mLensAngle = cam.bladeAngle;
     mLensGain = cam.gain;
+
+    // \shutter: where the cameras of the frames before and after see the word's points, as moves on the frame fitted
+    // over the word as d = a + b x + c y (pixels; x, y its points as the rasterizer has them, relative to its anchor)
+    if(cam.sh1 > cam.sh0 && m_cam3d < (int)s_camMotion.size())
+    {
+        const CamMotion& mo = s_camMotion[m_cam3d];
+        double fit[2][6] = {{0}};
+        int got[2] = {0, 0};
+        for(int side = 0; side < 2; side++)
+        {
+            if(!(side ? mo.next : mo.prev)) continue;
+            const Cam3D& c2 = side ? mo.n : mo.p;
+            double S[3][3] = {{0}}, Bx[3] = {0}, By[3] = {0};
+            int cnt = 0;
+            for(size_t i = 0; i < n; i++)
+            {
+                double xc, yc, zc, u2, v2;
+                c2.view(wps[3 * i], wps[3 * i + 1], wps[3 * i + 2], xc, yc, zc);
+                if(c2.lens == 0 && zc < 1) continue;
+                c2.project(xc, yc, zc, u2, v2);
+                const double f[3] = {1, mpPathPoints[i].x / 64.0, mpPathPoints[i].y / 64.0};
+                const double dx = u2 - un[i], dy = v2 - vn[i];
+                for(int a = 0; a < 3; a++)
+                {
+                    for(int b = 0; b < 3; b++) S[a][b] += f[a] * f[b];
+                    Bx[a] += f[a] * dx;
+                    By[a] += f[a] * dy;
+                }
+                cnt++;
+            }
+            if(cnt == 0) continue;
+            double cx[3], cy[3];
+            if(!Solve3(S, Bx, cx) || !Solve3(S, By, cy))
+            {
+                // too few points apart: the mean move
+                cx[0] = Bx[0] / cnt;
+                cy[0] = By[0] / cnt;
+                cx[1] = cx[2] = cy[1] = cy[2] = 0;
+            }
+            for(int k = 0; k < 3; k++)
+            {
+                fit[side][k] = cx[k];
+                fit[side][3 + k] = cy[k];
+            }
+            got[side] = 1;
+        }
+        if(got[0] || got[1])
+        {
+            // a camera only on one side: it goes on as it went
+            for(int k = 0; k < 6; k++)
+            {
+                if(!got[0]) fit[0][k] = -fit[1][k];
+                if(!got[1]) fit[1][k] = -fit[0][k];
+            }
+            for(int s2 = 0; s2 < 2; s2++) for(int k = 0; k < 6; k++) mMo[s2][k] = (float)fit[s2][k];
+            mSh0 = (float)cam.sh0;
+            mSh1 = (float)cam.sh1;
+            mMotionOn = 1;
+        }
+    }
 
     // \light: a scene with lights lights the card, at the point of its plane under each pixel; the card's place
     // in the scene is kept for every seen card, as \cast needs it too
@@ -3184,6 +3288,11 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
         else if(StartsWith(cmd, L"lit"))
             params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
+        else if(StartsWith(cmd, L"shutter"))
+        {
+            if(cmd.GetLength() > 7) params.Add(cmd.Mid(7));
+            cmd = cmd.Left(7);
+        }
         else if(StartsWith(cmd, L"croll"))
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
         else if(StartsWith(cmd, L"fov"))
@@ -3609,6 +3718,20 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(cmd == L"fov")
         {
             if(!p.IsEmpty()) sub->m_cam.fov = (float)CalcAnimation(wcstod(p, NULL), sub->m_cam.fov, fAnimate);
+        }
+        else if(cmd == L"shutter")
+        {
+            // \shutter(angle[,phase]): motion blur of the \3d cards this camera sees, as After Effects' shutter: open
+            // for angle/360 of a frame from phase/360 of a frame on (phase by default -angle/2, about the frame's
+            // time). The camera's moves are read from its lines one frame before and one after.
+            Cam3DParams& c = sub->m_cam;
+            const size_t n = params.GetCount();
+            if(n >= 1) c.shutter = (float)max(0.0, min(720.0, CalcAnimation(wcstod(params[0], NULL), c.shutter, fAnimate)));
+            if(n >= 2)
+            {
+                c.phase = (float)CalcAnimation(wcstod(params[1], NULL), c.phase, fAnimate);
+                c.hasPhase = true;
+            }
         }
         else if(cmd == L"lens")
         {
@@ -5260,6 +5383,56 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         s_cams.push_back(MakeCam3D(s->m_cam, s->m_scalex, s->m_scaley, m_dstScreenSize));
         s_camHashes.push_back(s->m_camHash);
     }
+    // \shutter: the same cameras one frame before and one after, from their lines then (each line read afresh and
+    // put back as it was, as the frame's own lines may be among them)
+    s_camMotion.assign(s_cams.size(), CamMotion());
+    {
+        bool shutter = false;
+        for(size_t c = 0; c < s_cams.size(); c++) shutter = shutter || s_cams[c].sh1 > s_cams[c].sh0;
+        const int F = fps > 0 ? (int)(1000.0 / fps + 0.5) : 0;
+        for(int side = 0; shutter && F > 0 && side < 2; side++)
+        {
+            const int t2 = side ? t + F : t - F;
+            if(t2 < 0) continue;
+            int seg2 = 0;
+            const STSSegment* st2 = SearchSubs(t2, fps, &seg2);
+            if(!st2) continue;
+            for(size_t q = 0; q < st2->subs.GetCount(); q++)
+            {
+                const int entry = st2->subs[q];
+                if(GetAt(entry).str.Find(L"\\camera") < 0)
+                    continue;
+                CSubtitle* old = NULL;
+                const bool had = !!m_subtitleCache.Lookup(entry, old);
+                if(had) m_subtitleCache.RemoveKey(entry);
+                const int start = TranslateStart(entry, fps);
+                m_time = t2 - start;
+                m_absTime = t2;
+                m_delay = TranslateEnd(entry, fps) - start;
+#ifdef _LUA
+                m_start = start;
+                m_end = start + m_delay;
+#endif
+                CSubtitle* s = GetSubtitle(entry);
+                if(s && s->m_fCamera)
+                {
+                    const Cam3D cm = MakeCam3D(s->m_cam, s->m_scalex, s->m_scaley, m_dstScreenSize);
+                    for(size_t c = 0; c < s_cams.size(); c++)
+                    {
+                        if(s_camHashes[c] != s->m_camHash) continue;
+                        if(side) s_camMotion[c].next = 1, s_camMotion[c].n = cm;
+                        else s_camMotion[c].prev = 1, s_camMotion[c].p = cm;
+                    }
+                }
+                if(s)
+                {
+                    m_subtitleCache.RemoveKey(entry);
+                    delete s;
+                }
+                if(had) m_subtitleCache[entry] = old;
+            }
+        }
+    }
     // \light lines: the frame's lights, from their tags as they are now (the lines draw nothing)
     g_lights3d.clear();
     g_casters3d.clear();
@@ -5292,6 +5465,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         d.clear();
         s_cams.push_back(MakeCam3D(d, s->m_scalex, s->m_scaley, m_dstScreenSize));
         s_camHashes.push_back(s->m_camHash);
+        s_camMotion.push_back(CamMotion());
         return (int)s_cams.size() - 1;
     };
     // the \3d lines of a layer are drawn from the farthest to the nearest, in the places among the layer's lines that

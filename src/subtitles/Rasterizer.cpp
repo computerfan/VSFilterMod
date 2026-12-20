@@ -73,6 +73,8 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
 #ifdef _VSMOD
     mLensR = mLensAngle = 0;
     mLensGain = 1;
+    mMotionOn = 0;
+    mSh0 = mSh1 = 0;
     mLensBlades = 0;
     mLit.on = mLit.geo = mLit.castOnly = 0;
     mLit.mat.clear();
@@ -814,6 +816,93 @@ void Rasterizer::SubdividePath(int step)
     mPathPoints = t.size();
 }
 
+// \shutter: the word's move at time tau (frames from the frame's time) at a point x, y of its path, in pixels
+static inline void MoveAt(const float mo[2][6], double tau, double x, double y, double& dx, double& dy)
+{
+    const float* f = tau < 0 ? mo[0] : mo[1];
+    const double k = fabs(tau);
+    dx = k * (f[0] + f[1] * x + f[2] * y);
+    dy = k * (f[3] + f[4] * x + f[5] * y);
+}
+
+// \shutter: how far the word's coverage may move while the shutter is open, in pixels (to widen the overlay)
+double Rasterizer::MotionReach() const
+{
+    const double b = mWideBorder / 8.0;
+    const double xs[2] = {mPathOffsetX / 8.0 - b, (mPathOffsetX + mWidth) / 8.0 + b};
+    const double ys[2] = {mPathOffsetY / 8.0 - b, (mPathOffsetY + mHeight) / 8.0 + b};
+    double r = 0;
+    for(int i = 0; i < 2; i++)
+        for(int j = 0; j < 2; j++)
+            for(int e = 0; e < 2; e++)
+            {
+                double dx, dy;
+                MoveAt(mMo, e ? mSh1 : mSh0, xs[i], ys[j], dx, dy);
+                r = max(r, sqrt(dx * dx + dy * dy));
+            }
+    return min(r, 2000.0);
+}
+
+// \shutter: motion blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the
+// coverage that passes over it while the shutter is open (followed back along the move at the pixel), one sample per
+// pixel of the longest way
+void Rasterizer::MotionBlur()
+{
+    const int w = mOverlayWidth, h = mOverlayHeight;
+    if(w <= 0 || h <= 0 || !mMotionOn) return;
+    double way = 0;
+    for(int cy = 0; cy < 2; cy++)
+        for(int cx = 0; cx < 2; cx++)
+        {
+            const double x = (8.0 * (cx ? w - 1 : 0) + 4 + mOffsetX) / 8, y = (8.0 * (cy ? h - 1 : 0) + 4 + mOffsetY) / 8;
+            double ax, ay, bx, by;
+            MoveAt(mMo, mSh0, x, y, ax, ay);
+            MoveAt(mMo, mSh1, x, y, bx, by);
+            const double l = mSh0 < 0 && mSh1 > 0 ? sqrt(ax * ax + ay * ay) + sqrt(bx * bx + by * by)
+                                                  : sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+            way = max(way, l);
+        }
+    if(way < 0.25) return;
+    const int K = max(2, min(64, (int)ceil(way) + 1));
+    std::vector<double> taus(K);
+    for(int j = 0; j < K; j++) taus[j] = mSh0 + (mSh1 - mSh0) * (j + 0.5) / K;
+    std::vector<float> src((size_t)w * h);
+    std::vector<byte> out((size_t)w * h);
+    for(int plane = 0; plane < 2; plane++)
+    {
+        if(plane == 1 && mWideOutline.empty()) break;
+        byte* buf = mpOverlayBuffer + plane;
+        for(size_t i = 0; i < (size_t)w * h; i++) src[i] = buf[2 * i];
+        auto at = [&](int xx, int yy) -> float
+        {
+            return (xx < 0 || yy < 0 || xx >= w || yy >= h) ? 0.0f : src[(size_t)yy * w + xx];
+        };
+        for(int oy = 0; oy < h; oy++)
+        {
+            const double Y = (8.0 * oy + 4 + mOffsetY) / 8;
+            for(int ox = 0; ox < w; ox++)
+            {
+                const double X = (8.0 * ox + 4 + mOffsetX) / 8;
+                const double px = mMo[0][0] + mMo[0][1] * X + mMo[0][2] * Y, py = mMo[0][3] + mMo[0][4] * X + mMo[0][5] * Y;
+                const double nx = mMo[1][0] + mMo[1][1] * X + mMo[1][2] * Y, ny = mMo[1][3] + mMo[1][4] * X + mMo[1][5] * Y;
+                float sum = 0;
+                for(int j = 0; j < K; j++)
+                {
+                    const double tau = taus[j];
+                    const double sx = ox - (tau < 0 ? -tau * px : tau * nx), sy = oy - (tau < 0 ? -tau * py : tau * ny);
+                    const int x0 = (int)floor(sx), y0 = (int)floor(sy);
+                    const float fx = (float)(sx - x0), fy = (float)(sy - y0);
+                    sum += (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy)
+                           + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+                }
+                const int v = (int)(sum / K + 0.5f);
+                out[(size_t)oy * w + ox] = (byte)(v > 255 ? 255 : v);
+            }
+        }
+        for(size_t i = 0; i < (size_t)w * h; i++) buf[2 * i] = out[i];
+    }
+}
+
 // Lens blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the iris around it
 // (a disc, or a polygon of mLensBlades blades turned by mLensAngle), mLensR pixels in radius, times mLensGain. Each row
 // of the iris covers a span of a row of the overlay, summed from running sums, its two end pixels in part. A wide iris
@@ -979,10 +1068,12 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
 
 #ifdef _VSMOD
     const bool lens = mLensR >= 0.5f;
+    const int moveR = mMotionOn ? (int)ceil(MotionReach()) + 1 : 0;
 #else
     const bool lens = false;
+    const int moveR = 0;
 #endif
-    if(!mWideOutline.empty() || fBlur || fGaussianBlur > 0 || lens)
+    if(!mWideOutline.empty() || fBlur || fGaussianBlur > 0 || lens || moveR)
     {
         int bluradjust = 0;
         if(fGaussianBlur > 0)
@@ -992,6 +1083,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
 #ifdef _VSMOD
         if(lens)
             bluradjust += (int)(mLensR * 8) + 8;
+        bluradjust += moveR * 8;
 #endif
 
         // Expand the buffer a bit when we're blurring, since that can also widen the borders a bit
@@ -1054,6 +1146,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     }
 
 #ifdef _VSMOD
+    if(moveR) MotionBlur();
     if(lens) LensBlur();
 #endif
 

@@ -205,6 +205,14 @@ protected:
     int mLensBlades;
     void LensBlur();
     void SubdividePath(int step);
+    // \shutter, set by a \3d word (CWord::Transform3D): its move on the frame towards the frame before [0] and after [1],
+    // a + b x + c y for x then for y (pixels; x, y relative to its anchor), and when the shutter opens and closes, in
+    // frames
+    int mMotionOn;
+    float mMo[2][6];
+    float mSh0, mSh1;
+    double MotionReach() const;
+    void MotionBlur();
 #endif
 
 private:
