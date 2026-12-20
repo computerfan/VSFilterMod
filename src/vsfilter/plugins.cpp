@@ -252,6 +252,16 @@ protected:
     CRenderedTextSubtitle* m_rts; // the script, when it is one
 
 public:
+    // hdr above 1: the HDR pass (the \hdr lines' light beyond SDR white); below 0: the occluder pass; false when the
+    // subtitles are not a script
+    bool SetHdrPass(float hdr)
+    {
+        if(!(hdr > 1 || hdr < 0)) return true;
+        if(!m_rts) return false;
+        m_rts->m_hdrPass = hdr > 1 ? hdr : -1;
+        return true;
+    }
+
     CTextSubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET, float fps = -1)
         : m_CharSet(CharSet), m_rts(NULL)
     {
@@ -1106,13 +1116,8 @@ public:
 #else
             env->ThrowError("TextSub: Can't open \"%s\"", fn);
 #endif
-        // hdr above 1: the HDR pass (the \hdr lines' light beyond SDR white); below 0: the occluder pass
-        if(hdr > 1 || hdr < 0)
-        {
-            if(!m_rts)
-                env->ThrowError("TextSubMod: hdr needs an ASS/SSA/SRT script");
-            m_rts->m_hdrPass = hdr > 1 ? hdr : -1;
-        }
+        if(!SetHdrPass(hdr))
+            env->ThrowError("TextSubMod: hdr needs an ASS/SSA/SRT script");
     }
 };
 
@@ -1727,6 +1732,15 @@ namespace VapourSynth {
         d.blendVideo = filterName == "TextSubMod" && vsapi->propGetInt(in, "blend_video", 0, &err) != 0;
         if (err)
             d.blendVideo = false;
+        if (d.textsub) {
+            const float hdr = static_cast<float>(vsapi->propGetFloat(in, "hdr", 0, &err));
+            if (!err && !d.textsub->SetHdrPass(hdr)) {
+                vsapi->setError(out, (filterName + ": hdr needs an ASS/SSA/SRT script").c_str());
+                vsapi->freeNode(d.node);
+                delete d.textsub;
+                return;
+            }
+        }
         if (d.blendVideo && d.vi->format->colorFamily != cmRGB) {
             vsapi->setError(out, (filterName + ": blend_video needs an RGB clip").c_str());
             vsapi->freeNode(d.node);
@@ -1749,7 +1763,8 @@ namespace VapourSynth {
                      "fps:float:opt;"
                      "vfr:data:opt;"
                      "accurate:int:opt;"
-                     "blend_video:int:opt;",
+                     "blend_video:int:opt;"
+                     "hdr:float:opt;",
                      vsfilterCreate, const_cast<char *>("TextSubMod"), plugin);
         registerFunc("VobSub",
                      "clip:clip;"

@@ -5140,6 +5140,12 @@ static int lscomp(const void* ls1, const void* ls2)
 
 STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
 {
+    // one render at a time in the process: a frame's lights and the GDI context are kept in globals, and several
+    // scripts may be rendered at once (VapourSynth's threads, AviSynth's Prefetch, the HDR passes); each render
+    // paints on all cores anyway
+    static SRWLOCK s_renderLock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&s_renderLock);
+    struct Unlock { ~Unlock() { ReleaseSRWLockExclusive(&s_renderLock); } } unlockAtEnd;
     CRect bbox2(0, 0, 0, 0);
     struct HdrPass
     {
