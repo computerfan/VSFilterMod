@@ -941,17 +941,128 @@ void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const R
 // cone weaken it. colour = base x (ambient x ambient light + 2 x diffuse x diffuse light) + specular x specular light
 // x (the light's colour, or with metal the base's): a card facing a 100% light at the default diffuse of 50% looks
 // as it does unlit.
-COverlayLit::COverlayLit(COverlayGetter* inner, const Lit3D& l, const MOD_GRADIENT& m)
+COverlayLit::COverlayLit(COverlayGetter* inner, const Lit3D& l, const MOD_GRADIENT& m, const Rasterizer* self)
 {
     in = inner;
     lit = l;
     for (size_t k = 0; k < g_lights3d.size(); k++)
         if (g_lights3d[k].space == l.space)
             lights.push_back(g_lights3d[k]);
+    // \cast: for each light that casts shadows, the casting cards whose spheres come near the way from the light to
+    // this card's sphere
+    casters.resize(lights.size());
+    for (size_t i = 0; i < lights.size() && l.mat.catches; i++)
+    {
+        const Light3D& li = lights[i];
+        if (li.type == 3 || li.shadowDark <= 0) continue;
+        for (size_t k = 0; k < g_casters3d.size(); k++)
+        {
+            const Caster3D& c = g_casters3d[k];
+            if (c.w == self || c.space != l.space || c.opacity <= 0) continue;
+            // the segment from the light (far along -dir for a parallel one) to this card's centre
+            double A[3], B[3] = {l.sc[0], l.sc[1], l.sc[2]};
+            for (int q = 0; q < 3; q++) A[q] = li.type == 2 ? B[q] - li.dir[q] * 1e5 : li.pos[q];
+            double AB[3], AC[3], ab = 0, t = 0;
+            for (int q = 0; q < 3; q++)
+            {
+                AB[q] = B[q] - A[q];
+                AC[q] = c.sc[q] - A[q];
+                ab += AB[q] * AB[q];
+                t += AB[q] * AC[q];
+            }
+            t = ab > 0 ? max(0.0, min(1.0, t / ab)) : 0;
+            double d2 = 0;
+            for (int q = 0; q < 3; q++)
+            {
+                const double e = A[q] + t * AB[q] - c.sc[q];
+                d2 += e * e;
+            }
+            const double reach = c.sr + l.sr + li.shadowDiff * (li.type == 2 ? 5 : 1);
+            if (d2 < reach * reach)
+                casters[i].push_back(&c);
+        }
+    }
     // as in basecoords: column tx is at scrLeft + xoffset + tx, row ty at scrBottom - clipDiff - ty
     left = m.scrLeft + m.xoffset + 0.5;
     bottom = m.scrBottom - m.clipDiff + 0.5;
     shine = pow(2.0, 1 + 9 * max(0.0, min(1.0, (double)l.mat.shininess)));
+}
+
+// where a point of the scene is seen on the frame (\lens distortion left out); false behind the camera
+bool COverlayLit::project(const double Q[3], double& u, double& v, double& zc) const
+{
+    const Lit3D& L = lit;
+    double xc = 0, yc = 0;
+    zc = 0;
+    for (int k = 0; k < 3; k++)
+    {
+        const double e = Q[k] - L.c[k];
+        xc += e * L.r[k];
+        yc += e * L.d[k];
+        zc += e * L.f[k];
+    }
+    if (L.lens == 4)
+    {
+        u = L.cx + xc * L.ortho;
+        v = L.cy + yc * L.ortho;
+        return true;
+    }
+    if (L.lens == 0)
+    {
+        if (zc < 1) return false;
+        u = L.cx + L.zoom * xc / zc;
+        v = L.cy + L.zoom * yc / zc;
+        return true;
+    }
+    const double rho = sqrt(xc * xc + yc * yc), th = atan2(rho, zc);
+    const double rr = L.zoom * (L.lens == 1 ? th : L.lens == 2 ? 2 * sin(th / 2) : 2 * tan(min(th, 3.0) / 2));
+    u = L.cx + (rho > 0 ? rr * xc / rho : 0);
+    v = L.cy + (rho > 0 ? rr * yc / rho : 0);
+    return true;
+}
+
+// how much of light i reaches P past the casting cards: the way from P to the light Lp crosses a card's plane at Q,
+// and the card's coverage there hides it by the light's darkness. With diffusion, the coverage is averaged over the
+// disc of the card's plane that hides a light that size (its radius grows with the way from P to Q).
+double COverlayLit::shadow(size_t i, const double P[3], const double Lp[3]) const
+{
+    const std::vector<const Caster3D*>& cs = casters[i];
+    if (cs.empty()) return 1;
+    const Light3D& l = lights[i];
+    double D[3];
+    for (int k = 0; k < 3; k++) D[k] = Lp[k] - P[k];
+    static const double ring[12][2] = {
+        {0.4, 0}, {0, 0.4}, {-0.4, 0}, {0, -0.4},
+        {1, 0}, {0.707, 0.707}, {0, 1}, {-0.707, 0.707}, {-1, 0}, {-0.707, -0.707}, {0, -1}, {0.707, -0.707}};
+    double vis = 1;
+    for (size_t k = 0; k < cs.size(); k++)
+    {
+        const Caster3D& c = *cs[k];
+        const double den = D[0] * c.n[0] + D[1] * c.n[1] + D[2] * c.n[2];
+        if (fabs(den) < 1e-9) continue;
+        const double t = ((c.p0[0] - P[0]) * c.n[0] + (c.p0[1] - P[1]) * c.n[1] + (c.p0[2] - P[2]) * c.n[2]) / den;
+        if (t <= 1e-4 || t >= 1 - 1e-4) continue;
+        const double Q[3] = {P[0] + t * D[0], P[1] + t * D[1], P[2] + t * D[2]};
+        double u, v, zc;
+        if (!project(Q, u, v, zc)) continue;
+        double cov = c.w->CoverageAt(u, v, c.ax, c.ay, c.border != 0);
+        if (l.shadowDiff > 0)
+        {
+            // the light's size seen from P, on the card's plane; parallel light counts as 1000 pixels away
+            const double rw = l.shadowDiff * t * (l.type == 2 ? 100.0 : 1.0);
+            const double rp = rw * (lit.lens == 4 ? lit.ortho : lit.zoom / max(zc, 1.0));
+            if (rp > 0.75)
+            {
+                double sum = cov;
+                for (int q = 0; q < 12; q++)
+                    sum += c.w->CoverageAt(u + ring[q][0] * rp, v + ring[q][1] * rp, c.ax, c.ay, c.border != 0);
+                cov = sum / 13;
+            }
+        }
+        vis *= 1 - l.shadowDark * cov * c.opacity;
+        if (vis < 0.002) return 0;
+    }
+    return vis;
 }
 
 static double LightFalloff(const Light3D& l, double dist)
@@ -1060,6 +1171,13 @@ DWORD COverlayLit::light(DWORD c, int x, int y) const
             if (att <= 0) continue;
         }
         const double nl = N[0] * Ld[0] + N[1] * Ld[1] + N[2] * Ld[2];
+        if (!casters[i].empty() && (nl > 0 || L.mat.transmission > 0))
+        {
+            double Lp[3];
+            for (int k = 0; k < 3; k++) Lp[k] = l.type == 2 ? P[k] - l.dir[k] * 1e5 : l.pos[k];
+            att *= shadow(i, P, Lp);
+            if (att <= 0) continue;
+        }
         if (nl <= 0)
         {
             if (L.mat.transmission > 0)

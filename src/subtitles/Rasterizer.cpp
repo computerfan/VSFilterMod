@@ -40,6 +40,24 @@
 
 #ifdef _VSMOD
 std::vector<Light3D> g_lights3d;
+std::vector<Caster3D> g_casters3d;
+
+float Rasterizer::CoverageAt(double u, double v, int ax, int ay, bool border) const
+{
+    if(!mpOverlayBuffer || mOverlayWidth <= 0 || mOverlayHeight <= 0) return 0;
+    // as Draw places the overlay: its top left pixel at ((ax + mOffsetX + 4) >> 3, (ay + mOffsetY + 4) >> 3)
+    const double x = u - ((ax + mOffsetX + 4) >> 3) - 0.5, y = v - ((ay + mOffsetY + 4) >> 3) - 0.5;
+    if(x < -1 || y < -1 || x > mOverlayWidth || y > mOverlayHeight) return 0;
+    const int x0 = (int)floor(x), y0 = (int)floor(y), ch = border ? 1 : 0;
+    const double fx = x - x0, fy = y - y0;
+    auto at = [&](int xx, int yy) -> double
+    {
+        if(xx < 0 || yy < 0 || xx >= mOverlayWidth || yy >= mOverlayHeight) return 0;
+        return mpOverlayBuffer[2 * ((size_t)yy * mOverlayWidth + xx) + ch];
+    };
+    const double c = (1 - fy) * ((1 - fx) * at(x0, y0) + fx * at(x0 + 1, y0)) + fy * ((1 - fx) * at(x0, y0 + 1) + fx * at(x0 + 1, y0 + 1));
+    return (float)min(1.0, c / 64);
+}
 #endif
 
 int Rasterizer::getOverlayWidth()
@@ -56,7 +74,7 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
     mLensR = mLensAngle = 0;
     mLensGain = 1;
     mLensBlades = 0;
-    mLit.on = 0;
+    mLit.on = mLit.geo = mLit.castOnly = 0;
     mLit.mat.clear();
 #endif
 }
@@ -1160,6 +1178,9 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     CRect bbox(0, 0, 0, 0);
 
     if(!switchpts || !fBody && !fBorder || s_noting) return(bbox);
+#ifdef _VSMOD
+    if(mLit.castOnly) return(bbox); // \cast2: only its shadow is seen
+#endif
 
     // Limit drawn area to intersection of rendering surface and rectangular clip area
     CRect r(0, 0, spd.w, spd.h);
@@ -1269,7 +1290,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     if (mod_grad.maskOn)
         Color = new COverlayMasked(Color, rnfo.mod_grad);
     if (mLit.on && typ != 3) // a shadow is not lit
-        Color = new COverlayLit(Color, mLit, rnfo.mod_grad);
+        Color = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
     if (mod_blendMode == BLEND_BLOOM)
     {
         rnfo.fbits = (DWORD*)spd.bits;

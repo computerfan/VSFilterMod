@@ -67,12 +67,15 @@ private:
     COverlayGetter* in;
     Lit3D lit;
     std::vector<Light3D> lights; // the frame's lights of the card's scene
+    std::vector<std::vector<const Caster3D*> > casters; // for each light, the cards that may shade the card from it
     double left, bottom;         // screen position of the getter's column 0 and row 0
     double shine;                // the specular exponent
     DWORD light(DWORD c, int x, int y) const;
+    double shadow(size_t i, const double P[3], const double Lp[3]) const;
+    bool project(const double Q[3], double& u, double& v, double& zc) const;
 
 public:
-    COverlayLit(COverlayGetter* inner, const Lit3D& l, const MOD_GRADIENT& m);
+    COverlayLit(COverlayGetter* inner, const Lit3D& l, const MOD_GRADIENT& m, const Rasterizer* self);
     ~COverlayLit() { delete in; }
 
     DWORD getcolor1(int x, int y) { return light(in->getcolor1(x, y), x, y); }

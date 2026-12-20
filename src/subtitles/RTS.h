@@ -238,6 +238,7 @@ struct Light3DParams
     float radius, distance;     // \lfall
     float cone, feather;        // \lcone
     int type, fall;             // \ltype, \lfall
+    float shadowDark, shadowDiff; // \lshadow: percent (0: no shadows), pixels
     COLORREF color;             // the line's \1c
     bool hasPos, hasTgt;
 
@@ -249,6 +250,7 @@ struct Light3DParams
         cone = 90;
         feather = 50;
         type = fall = 0;
+        shadowDark = shadowDiff = 0;
         color = 0xFFFFFF;
         hasPos = hasTgt = false;
     }

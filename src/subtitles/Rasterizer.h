@@ -100,6 +100,8 @@ struct Light3D
     float rgb[3];           // its colour times its intensity (1 = 100%)
     float radius, distance; // falloff: full light up to radius; smooth: none beyond radius + distance
     float cosIn, cosOut;    // spot: full light inside the cone's feathered part, none outside the cone
+    float shadowDark;       // \lshadow: how much a casting card hides it (0: it casts no shadows)
+    float shadowDiff;       // \lshadow: its size in video pixels, for soft shadows
 };
 extern std::vector<Light3D> g_lights3d; // the lights of the frame being drawn
 
@@ -108,6 +110,8 @@ struct Mat3D
 {
     float ambient, diffuse, specular, shininess, metal, transmission;
     int accepts; // \lit: 0 drawn as it is, whatever lights there are
+    int cast;    // \cast: 0 casts no shadows, 1 casts them, 2 casts them and is not drawn
+    int catches; // \accept: 0 takes no shadows
 
     void clear()
     {
@@ -117,6 +121,8 @@ struct Mat3D
         metal = 1;
         transmission = 0;
         accepts = 1;
+        cast = 0;
+        catches = 1;
     }
 };
 
@@ -124,11 +130,30 @@ struct Mat3D
 struct Lit3D
 {
     int on, space, lens;
+    int geo;                      // the fields below are set: the card is in the scene and seen
+    int castOnly;                 // \cast2: not drawn
     float c[3], r[3], d[3], f[3]; // the camera: where it is; its right, down and forward
     float cx, cy, zoom, ortho;
     float p0[3], n[3];            // a point of the card, and its normal
+    float sc[3], sr;              // a sphere around what the card draws
     Mat3D mat;
 };
+
+// \cast: a card that casts shadows in the frame being drawn, and its painted coverage
+class Rasterizer;
+#pragma pack(push, 8)
+struct Caster3D
+{
+    const Rasterizer* w;
+    int ax, ay;     // where its body is drawn, 1/8 pixels
+    int space;      // the camera name of its scene
+    int border;     // its coverage with the border (else the body's)
+    float opacity;
+    float p0[3], n[3];
+    float sc[3], sr;
+};
+#pragma pack(pop)
+extern std::vector<Caster3D> g_casters3d;
 #endif
 
 #if defined (_VSMOD) && defined(_LUA)
@@ -177,8 +202,6 @@ protected:
     // angle in degrees, and a gain on the blurred coverage
     float mLensR, mLensAngle, mLensGain;
     int mLensBlades;
-    // \light: set by a \3d word in a scene with lights (see CWord::Transform3D); Draw lights its colours
-    Lit3D mLit;
     void LensBlur();
     void SubdividePath(int step);
 #endif
@@ -213,6 +236,12 @@ public:
     // set while a frame is only walked to note what its words are painted with (see CRenderedTextSubtitle::Render):
     // Draw draws nothing then
     static thread_local bool s_noting;
+#ifdef _VSMOD
+    // \light: set by a \3d word (see CWord::Transform3D); Draw lights its colours when it is on
+    Lit3D mLit;
+    // \cast: the painted coverage (0..1) at a point of the frame, for the body drawn at (ax, ay) in 1/8 pixels
+    float CoverageAt(double u, double v, int ax, int ay, bool border) const;
+#endif
 #ifdef _VSMOD // patch m004. gradient colors
     CRect Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode);
 #else

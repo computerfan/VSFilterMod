@@ -195,6 +195,8 @@ static Light3D MakeLight3D(const Light3DParams& p, int space, double sx, double 
     l.cosOut = (float)cos(half);
     l.cosIn = (float)cos(inner);
     if(l.cosIn <= l.cosOut) l.cosIn = l.cosOut + 1e-6f;
+    l.shadowDark = (float)(max(0.0f, min(100.0f, q.shadowDark)) / 100);
+    l.shadowDiff = (float)(max(0.0f, q.shadowDiff) * sz);
     return l;
 }
 
@@ -758,6 +760,7 @@ void CWord::Transform3D(CPoint org)
     const size_t n = mPathPoints;
     std::vector<double> pc(n * 3); // the points as the camera sees them
     double mx = 0, my = 0, mz = 0;
+    double wlo[3] = {1e300, 1e300, 1e300}, whi[3] = {-1e300, -1e300, -1e300}; // the card's box in the scene
     for(size_t i = 0; i < n; i++)
     {
         double x = mpPathPoints[i].x, y = mpPathPoints[i].y;
@@ -770,13 +773,20 @@ void CWord::Transform3D(CPoint org)
         const double y2 = yy * cax, z2 = yy * sax;
         const double x3 = xx * cay + z2 * say, z3 = xx * say - z2 * cay;
         double* q = &pc[3 * i];
-        cam.view((x3 + ox) / 64, (y2 + oy) / 64, z3 / 64 + z0, q[0], q[1], q[2]);
+        const double wp[3] = {(x3 + ox) / 64, (y2 + oy) / 64, z3 / 64 + z0};
+        for(int k = 0; k < 3; k++)
+        {
+            wlo[k] = min(wlo[k], wp[k]);
+            whi[k] = max(whi[k], wp[k]);
+        }
+        cam.view(wp[0], wp[1], wp[2], q[0], q[1], q[2]);
         mx += q[0];
         my += q[1];
         mz += q[2];
     }
     mLensR = 0;
-    mLit.on = 0;
+    mLit.on = mLit.geo = 0;
+    mLit.castOnly = m_mat.cast == 2;
     if(n == 0) return;
     mx /= n;
     my /= n;
@@ -815,14 +825,15 @@ void CWord::Transform3D(CPoint org)
     mLensAngle = cam.bladeAngle;
     mLensGain = cam.gain;
 
-    // \light: a scene with lights lights the card, at the point of its plane under each pixel
+    // \light: a scene with lights lights the card, at the point of its plane under each pixel; the card's place
+    // in the scene is kept for every seen card, as \cast needs it too
     bool lights = false;
     for(size_t k = 0; k < g_lights3d.size() && !lights; k++)
         lights = g_lights3d[k].space == m_litSpace;
-    if(lights && m_mat.accepts)
     {
         Lit3D& L = mLit;
-        L.on = 1;
+        L.on = lights && m_mat.accepts;
+        L.geo = 1;
         L.space = m_litSpace;
         L.lens = cam.lens;
         for(int k = 0; k < 3; k++)
@@ -846,6 +857,16 @@ void CWord::Transform3D(CPoint org)
         L.p0[1] = (float)(oy / 64);
         L.p0[2] = (float)z0;
         L.mat = m_mat;
+        // a sphere around the card's box, widened by what its border, blur and lens spread
+        const double grow = (m_style.outlineWidthX + m_style.outlineWidthY) / 16 + 3 * max(m_style.fGaussianBlurX, m_style.fGaussianBlurY)
+                            + m_style.fBlur * 2 + mLensR + 4;
+        double r2 = 0;
+        for(int k = 0; k < 3; k++)
+        {
+            L.sc[k] = (float)((wlo[k] + whi[k]) / 2);
+            r2 += (whi[k] - wlo[k]) * (whi[k] - wlo[k]) / 4;
+        }
+        L.sr = (float)(sqrt(r2) + grow);
     }
 }
 #endif
@@ -3146,8 +3167,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 || StartsWith(cmd, L"dof") || StartsWith(cmd, L"3d"))
             ;
         else if(StartsWith(cmd, L"light") || StartsWith(cmd, L"lpos") || StartsWith(cmd, L"ltarget") || StartsWith(cmd, L"ltype")
-                || StartsWith(cmd, L"lfall") || StartsWith(cmd, L"lcone") || StartsWith(cmd, L"mat"))
+                || StartsWith(cmd, L"lfall") || StartsWith(cmd, L"lcone") || StartsWith(cmd, L"lshadow") || StartsWith(cmd, L"mat"))
             ;
+        else if(StartsWith(cmd, L"cast"))
+            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
+        else if(StartsWith(cmd, L"accept"))
+            params.Add(cmd.Mid(6)), cmd = cmd.Left(6);
         else if(StartsWith(cmd, L"lint"))
             params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
         else if(StartsWith(cmd, L"lit"))
@@ -3609,6 +3634,25 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             float* v[6] = {&m.ambient, &m.diffuse, &m.specular, &m.shininess, &m.metal, &m.transmission};
             for(size_t k = 0, n = min((size_t)6, params.GetCount()); k < n; k++)
                 *v[k] = (float)CalcAnimation(wcstod(params[k], NULL) / 100, *v[k], fAnimate);
+        }
+        else if(cmd == L"lshadow")
+        {
+            // \lshadow(darkness[,diffusion]): the light casts shadows of \cast cards, darkness in percent (0: none), and
+            // is this many pixels across, softening them
+            Light3DParams& c = sub->m_light;
+            const size_t n = params.GetCount();
+            if(n >= 1) c.shadowDark = (float)CalcAnimation(wcstod(params[0], NULL), c.shadowDark, fAnimate);
+            if(n >= 2) c.shadowDiff = (float)CalcAnimation(wcstod(params[1], NULL), c.shadowDiff, fAnimate);
+        }
+        else if(cmd == L"cast")
+        {
+            // \cast1: the card casts shadows from lights that cast them; \cast2: only its shadows are seen; \cast0: none
+            if(!fAnimate) sub->m_mat.cast = p.IsEmpty() ? 1 : max(0, min(2, (int)wcstol(p, NULL, 10)));
+        }
+        else if(cmd == L"accept")
+        {
+            // \accept0: the card takes no shadows; \accept1 (or \accept): it does, as by default
+            if(!fAnimate) sub->m_mat.catches = p.IsEmpty() || wcstol(p, NULL, 10) != 0;
         }
         else if(cmd == L"lit")
         {
@@ -5141,6 +5185,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
     }
     // \light lines: the frame's lights, from their tags as they are now (the lines draw nothing)
     g_lights3d.clear();
+    g_casters3d.clear();
     for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
     {
         const int entry = subs[i].idx;
@@ -5283,13 +5328,61 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
     // words are then painted together on all cores. The second walk draws them, already painted.
     std::vector<WordPaint> notes;
     const ptrdiff_t nsubs = subs.GetCount();
-    for(ptrdiff_t ii = vsfm::CpuCount() > 1 ? 0 : nsubs; ii < 2 * nsubs; ii++)
+    // \cast needs the words painted before any is drawn, so the first walk is made for it on one core too
+    bool casting = false;
+    for(ptrdiff_t k = 0; k < nsubs && !g_lights3d.empty() && !casting; k++)
+        casting = GetAt(subs[k].idx).str.Find(L"\\cast") >= 0;
+    for(ptrdiff_t ii = vsfm::CpuCount() > 1 || casting ? 0 : nsubs; ii < 2 * nsubs; ii++)
     {
         const bool noting = ii < nsubs;
         const ptrdiff_t i = noting ? ii : ii - nsubs;
         s_paintNotes = NULL;
         Rasterizer::s_noting = false;
-        if(ii == nsubs) PaintNoted(notes);
+        if(ii == nsubs)
+        {
+            PaintNoted(notes);
+#ifdef _VSMOD
+            // \cast: the cards that cast shadows, painted by now, for lit cards to look through on the way to a light
+            g_casters3d.clear();
+            for(ptrdiff_t k = 0; k < nsubs && !g_lights3d.empty(); k++)
+            {
+                if(isCam[k] || GetAt(subs[k].idx).str.Find(L"\\cast") < 0)
+                    continue;
+                const int start = TranslateStart(subs[k].idx, fps);
+                m_time = t - start;
+                m_absTime = t;
+                m_delay = TranslateEnd(subs[k].idx, fps) - start;
+                CSubtitle* s = GetSubtitle(subs[k].idx);
+                if(!s || !s->m_f3d || !s->m_mat.cast)
+                    continue;
+                for(POSITION lp = s->GetHeadPosition(); lp; )
+                {
+                    CLine* l = s->GetNext(lp);
+                    for(POSITION wp = l->GetHeadPosition(); wp; )
+                    {
+                        CWord* w = l->GetNext(wp);
+                        if(w->m_cam3d < 0 || !w->mLit.geo)
+                            continue;
+                        Caster3D c;
+                        c.w = w;
+                        c.ax = w->m_anchor.x;
+                        c.ay = w->m_anchor.y;
+                        c.space = w->m_litSpace;
+                        c.border = w->m_style.borderStyle == 0 && w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0;
+                        c.opacity = (0xFF - w->m_style.alpha[0]) / 255.0f;
+                        for(int q = 0; q < 3; q++)
+                        {
+                            c.p0[q] = w->mLit.p0[q];
+                            c.n[q] = w->mLit.n[q];
+                            c.sc[q] = w->mLit.sc[q];
+                        }
+                        c.sr = w->mLit.sr;
+                        g_casters3d.push_back(c);
+                    }
+                }
+            }
+#endif
+        }
 #ifdef _VSMOD
         if(!noting) flushGroups(i);
 #endif
