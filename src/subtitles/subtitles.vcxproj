@@ -163,6 +163,7 @@
     <ClCompile Include="HdmvSub.cpp" />
     <ClCompile Include="OverlayMix.cpp" />
     <ClCompile Include="Smoke.cpp" />
+    <ClCompile Include="Liquid.cpp" />
     <ClCompile Include="Rasterizer.cpp">
       <AssemblerOutput Condition="'$(Configuration)|$(Platform)'=='Release (MOD)|Win32'">AssemblyAndSourceCode</AssemblerOutput>
       <AssemblerOutput Condition="'$(Configuration)|$(Platform)'=='Debug (MOD)|Win32'">AssemblyAndSourceCode</AssemblerOutput>
@@ -202,6 +203,7 @@
     <ClInclude Include="OverlayMix.h" />
     <ClInclude Include="Parallel.h" />
     <ClInclude Include="Smoke.h" />
+    <ClInclude Include="Liquid.h" />
     <ClInclude Include="Rasterizer.h" />
     <ClInclude Include="RealTextParser.h" />
     <ClInclude Include="RenderedHdmvSubtitle.h" />

@@ -25,6 +25,7 @@
 #include "Rasterizer.h"
 #include "..\SubPic\ISubPic.h"
 #include "Smoke.h"
+#include "Liquid.h"
 
 // a font for a style, borrowed from a cache of the fonts made so far (it is never deleted through this object)
 class CMyFont : public CFont
@@ -96,8 +97,15 @@ public:
     // \light: how the word takes light, and the camera name of its scene (set with m_cam3d)
     Mat3D m_mat;
     int m_litSpace;
+    // \liquid: an outline to take the place of the glyphs' when the word's outline is next made (64ths of a pixel
+    // from the frame's corner, see Liquid.h); Repath has it made again when next painted
+    bool m_fLiquidPath;
+    std::vector<POINT> m_liquidPts;
+    std::vector<BYTE> m_liquidTypes;
+    void Repath() { m_fDrawn = false; }
 private:
     void Transform3D(CPoint org);
+    void UseLiquidPath(CPoint p);
 #endif
 };
 
@@ -310,6 +318,9 @@ public:
     // tags in the order written, the \t ones as they animate, so that its values can be had for any moment of the line
     bool m_fSmoke;
     std::vector<SmokeOp> m_smoke;
+    // \liquid(melt[,firm[,gravity[,viscosity[,floor]]]]): the glyphs as a liquid; its tags as \smoke's are kept
+    bool m_fLiquid;
+    std::vector<LiquidOp> m_liquid;
 #endif
 
 public:
@@ -381,6 +392,8 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     // Render places it), onto spd
     CRect DrawSmoke(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2, CPoint org, CPoint org2,
                     int alpha);
+    // \liquid: the line's words given the outlines the liquid has now (placed as for DrawSmoke)
+    void ShapeLiquid(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2, CPoint org, CPoint org2);
 #endif
     bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org);
 
