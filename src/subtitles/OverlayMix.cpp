@@ -1036,11 +1036,36 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
 // \rays: light rays from the rim of the line's glyphs, as After Effects' Shine or CC Light Rays. From each source (a
 // light behind a lit \3d card, where it is seen on the frame, in its colour times how much of it reaches the rim from
 // behind; else the point \rays gives, or the line's middle, in the line's colour) the rim's light is drawn outward:
-// every pixel takes the light on its way back towards the source, over the last length/(1+length) of that way, by the
-// length of way (rays from a thin rim are as bright as from a thick one: divided by the rim's width), fading to 2%
-// at the rays' ends. It is a zoom blur about the source, as passes of 8 taps whose spans grow 8 times each (8, 64,
-// 512, 4096 steps), the weights of a pass multiplying with the next's. The glyphs hide the rays behind them; 1 -
-// exp(-strength x light) is screened onto the video, times HK (the HDR pass), with ordered dither.
+// every pixel at distance r from the source takes the light on its way back towards the source, from r / Z to r
+// (Z = 1 + length), each bit of it by (u / r)^K du / u, K = 1 + 4 / ln Z, so that the rays fade to 2% at their ends,
+// times r (rays from a thin rim are as bright as from a thick one: divided by the rim's width). It is worked out on a
+// polar grid about the source: along each ray, with the light taken as linear between the grid's points, the sum
+// from r / Z to r is one running sum exact for any length, and the rays are independent of each other. The glyphs
+// hide the rays behind them; 1 - exp(-strength x light) is screened onto the video, times HK (the HDR pass), with
+// ordered dither.
+namespace
+{
+    struct RaysScratch
+    {
+        std::vector<float> cov, rim, t1, A, B, G, co;
+        std::vector<int> ci;
+    };
+    thread_local RaysScratch s_rays;
+
+    // the integral of (u / rho)^(K-1) A(u) du / rho over [ua, ub], with A linear on the grid's segment that starts at
+    // ri: A(u) = a(i) + (a(i+1) - a(i)) (u - ri). Adds the weights of a(i) and a(i+1) to wi, wi1.
+    inline void RaysPiece(double ua, double ub, double ri, double rho, double K, double& wi, double& wi1)
+    {
+        if (!(ub > ua)) return;
+        const double va = ua / rho, vb = ub / rho;
+        const double pa = pow(va, K), pb = pow(vb, K);
+        const double J0 = (pb - pa) / K, J1 = (pb * vb - pa * va) / (K + 1);
+        const double up = rho * J1 - ri * J0; // the weight of the slope
+        wi += J0 - up;
+        wi1 += up;
+    }
+}
+
 void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim,
               const COverlayLit* Lit, float HK, RECT& out)
 {
@@ -1049,54 +1074,84 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     const double Lr = m.raysL, Kr = m.raysK;
     const int w = Info->w, h = Info->h;
     if (!(Lr > 0) || !(Kr > 0) || w <= 0 || h <= 0 || !Info->fbits || !(HK > 0)) return;
+    RaysScratch& sc = s_rays;
+    const double kPi = 3.14159265358979323846;
 
-    // the glyphs' coverage, 0..1
-    std::vector<float> cov((size_t)w * h, 0.0f);
+    // the glyphs' coverage, 0..1, and its box (bands of rows in parallel, each band its own box)
+    std::vector<float>& cov = sc.cov;
+    cov.resize((size_t)w * h);
     const byte* base = Body ? Info->s : Info->src;
-    int bx0 = w, by0 = h, bx1 = 0, by1 = 0;
-    for (int r = 0; r < h; r++)
+    struct Box { int x0, y0, x1, y1; };
+    const int BAND = 8;
+    std::vector<Box> boxes((h + BAND - 1) / BAND);
+    for (size_t i = 0; i < boxes.size(); i++) { boxes[i].x0 = w; boxes[i].y0 = h; boxes[i].x1 = 0; boxes[i].y1 = 0; }
+    vsfm::ParallelRows(h, Alpha ? w * 4 : w, [&](int r0, int r1)
     {
-        const byte* row = base + 2 * Info->overlayp * r;
-        for (int c = 0; c < w; c++)
+        Box& b = boxes[r0 / BAND];
+        for (int r = r0; r < r1; r++)
         {
-            int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
-            if (a && Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
-            if (!a) continue;
-            cov[(size_t)r * w + c] = min(1.0f, a / 64.0f);
-            bx0 = min(bx0, c); bx1 = max(bx1, c + 1); by0 = min(by0, r); by1 = max(by1, r + 1);
+            const byte* row = base + 2 * Info->overlayp * r;
+            float* o = &cov[(size_t)r * w];
+            for (int c = 0; c < w; c++)
+            {
+                int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
+                if (a && Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
+                if (!a) { o[c] = 0; continue; }
+                o[c] = min(1.0f, a / 64.0f);
+                if (c < b.x0) b.x0 = c;
+                if (c + 1 > b.x1) b.x1 = c + 1;
+                if (r < b.y0) b.y0 = r;
+                if (r + 1 > b.y1) b.y1 = r + 1;
+            }
         }
+    }, BAND);
+    int bx0 = w, by0 = h, bx1 = 0, by1 = 0;
+    for (size_t i = 0; i < boxes.size(); i++)
+    {
+        bx0 = min(bx0, boxes[i].x0); by0 = min(by0, boxes[i].y0);
+        bx1 = max(bx1, boxes[i].x1); by1 = max(by1, boxes[i].y1);
     }
     if (bx1 <= bx0) return;
 
     // the rim: the coverage less its erosion by the rim's width (a square, rows then columns)
     const int R = (int)(m.raysEdge + 0.5f);
-    std::vector<float> rim(cov);
+    const float* rim = cov.data();
     if (R >= 1)
     {
-        std::vector<float> t1((size_t)w * h), t2((size_t)w * h);
-        for (int r = 0; r < h; r++)
-            for (int c = 0; c < w; c++)
-            {
-                float mn = 1;
-                for (int k = -R; k <= R && mn > 0; k++)
+        std::vector<float>& t1 = sc.t1;
+        std::vector<float>& rm = sc.rim;
+        t1.resize((size_t)w * h);
+        rm.resize((size_t)w * h);
+        vsfm::ParallelRows(h, w * (2 * R + 1), [&](int r0, int r1)
+        {
+            for (int r = r0; r < r1; r++)
+                for (int c = 0; c < w; c++)
                 {
-                    const int cc = c + k;
-                    mn = min(mn, (cc < 0 || cc >= w) ? 0.0f : cov[(size_t)r * w + cc]);
+                    float mn = 1;
+                    for (int k = -R; k <= R && mn > 0; k++)
+                    {
+                        const int cc = c + k;
+                        mn = min(mn, (cc < 0 || cc >= w) ? 0.0f : cov[(size_t)r * w + cc]);
+                    }
+                    t1[(size_t)r * w + c] = mn;
                 }
-                t1[(size_t)r * w + c] = mn;
-            }
-        for (int r = 0; r < h; r++)
-            for (int c = 0; c < w; c++)
-            {
-                float mn = 1;
-                for (int k = -R; k <= R && mn > 0; k++)
+        });
+        vsfm::ParallelRows(h, w * (2 * R + 1), [&](int r0, int r1)
+        {
+            for (int r = r0; r < r1; r++)
+                for (int c = 0; c < w; c++)
                 {
-                    const int rr = r + k;
-                    mn = min(mn, (rr < 0 || rr >= h) ? 0.0f : t1[(size_t)rr * w + c]);
+                    float mn = 1;
+                    for (int k = -R; k <= R && mn > 0; k++)
+                    {
+                        const int rr = r + k;
+                        mn = min(mn, (rr < 0 || rr >= h) ? 0.0f : t1[(size_t)rr * w + c]);
+                    }
+                    const size_t i = (size_t)r * w + c;
+                    rm[i] = max(0.0f, cov[i] - mn);
                 }
-                t2[(size_t)r * w + c] = mn;
-            }
-        for (size_t i = 0; i < rim.size(); i++) rim[i] = max(0.0f, cov[i] - t2[i]);
+        });
+        rim = rm.data();
     }
     const float norm = (float)(Kr / (R >= 1 ? R : 4));
 
@@ -1127,7 +1182,10 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     const float* const tone = bloomToneTable();
     const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
     const double Z = 1 + Lr;
-    std::vector<float> A, B;
+    const double K = 1 + 4.0 / log(Z);
+    std::vector<float>& A = sc.A;
+    std::vector<float>& B = sc.B;
+    std::vector<float>& G = sc.G;
     for (size_t si = 0; si < srcs.size(); si++)
     {
         const Src& S = srcs[si];
@@ -1145,101 +1203,239 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         const int bw = X1 - X0, bh = Y1 - Y0;
         if (bw <= 0 || bh <= 0) continue;
 
-        // a wide box is blurred shrunk, f by f pixels to a cell (the rays are soft; the blur costs what its area is)
+        // a wide box is worked on shrunk, f by f pixels to a cell (the rays are soft)
         const int f = max(1, min(4, (int)ceil(sqrt((double)bw * bh / 250000.0))));
         const int cw = (bw + f - 1) / f, ch = (bh + f - 1) / f;
         const double U = (S.u - X0) / f, V = (S.v - Y0) / f;
         const float cell = 1.0f / (f * f);
 
-        // the rim's light for this source (blue, green, red, as the frame's bytes), each cell the mean of its pixels
+        // the rim's light for this source (blue, green, red, as the frame's bytes), each cell the mean of its pixels;
+        // the rim's rows and columns inside the box, cell rows in parallel
+        const int ry0i = max(by0, Y0 - Info->fy), ry1i = min(by1, Y0 - Info->fy + bh);
+        const int cx0i = max(bx0, X0 - Info->fx), cx1i = min(bx1, X0 - Info->fx + bw);
+        if (ry1i <= ry0i || cx1i <= cx0i) continue;
+        const int cr0 = (Info->fy + ry0i - Y0) / f, cr1 = (Info->fy + ry1i - 1 - Y0) / f + 1;
         A.assign((size_t)cw * ch * 3, 0.0f);
-        for (int r = by0; r < by1; r++)
+        vsfm::ParallelRows(cr1 - cr0, (cx1i - cx0i) * f * (S.light >= 0 ? 8 : 2), [&](int q0, int q1)
         {
-            const int Yf = Info->fy + r - Y0;
-            if (Yf < 0 || Yf >= bh) continue;
-            for (int c = bx0; c < bx1; c++)
+            for (int q = cr0 + q0; q < cr0 + q1; q++)
             {
-                const float e = rim[(size_t)r * w + c];
-                if (e <= 0) continue;
-                const int Xf = Info->fx + c - X0;
-                if (Xf < 0 || Xf >= bw) continue;
-                float* p = &A[((size_t)(Yf / f) * cw + Xf / f) * 3];
-                if (S.light >= 0)
+                float* p0 = &A[(size_t)q * cw * 3];
+                for (int Yf = q * f; Yf < q * f + f; Yf++)
                 {
-                    const float k = (float)Lit->rayLight((size_t)S.light, c, h - 1 - r) * e * cell;
-                    if (k <= 0) continue;
-                    p[0] += S.rgb[2] * k; p[1] += S.rgb[1] * k; p[2] += S.rgb[0] * k;
-                }
-                else
-                {
-                    const DWORD col = c < gran ? Color->getcolor1(c, h - 1 - r) : Color->getcolor2(c, h - 1 - r);
-                    const float op = e * cell * (float)(col >> 24) / (255.0f * 255.0f);
-                    p[0] += op * (col & 0xff); p[1] += op * ((col >> 8) & 0xff); p[2] += op * ((col >> 16) & 0xff);
-                }
-            }
-        }
-        float peak = 0;
-        for (size_t i = 0; i < A.size(); i++) peak = max(peak, A[i]);
-        if (peak < 1e-5f) continue;
-
-        // the zoom blur
-        double dmax = 0;
-        for (int k = 0; k < 4; k++)
-        {
-            const double cx = (k & 1) ? X1 : X0, cy = (k & 2) ? Y1 : Y0;
-            dmax = max(dmax, sqrt((cx - S.u) * (cx - S.u) + (cy - S.v) * (cy - S.v)));
-        }
-        const double span = dmax * Lr / Z / f;
-        const int P = span <= 8 ? 1 : span <= 64 ? 2 : span <= 512 ? 3 : 4;
-        int N = 1;
-        for (int p = 0; p < P; p++) N *= 8;
-        N -= 1;
-        const double lnc = log(Z) / N;           // each step shrinks the way to the source by exp(-lnc)
-        const double fall = 4.0 / N;             // and fades by exp(-fall)
-        B.resize(A.size());
-        for (int p = 0, step = 1; p < P; p++, step *= 8)
-        {
-            float sj[8], wj[8];
-            for (int j = 0; j < 8; j++)
-            {
-                sj[j] = (float)exp(-lnc * j * step);
-                wj[j] = (float)exp(-(lnc + fall) * j * step);
-            }
-            vsfm::ParallelRows(ch, cw * 8, [&](int r0, int r1)
-            {
-                for (int yy = r0; yy < r1; yy++)
-                {
-                    const double dy = yy + 0.5 - V;
-                    float* o = &B[(size_t)yy * cw * 3];
-                    for (int xx = 0; xx < cw; xx++)
+                    const int r = Yf - Info->fy + Y0;
+                    if (r < ry0i || r >= ry1i) continue;
+                    for (int c = cx0i; c < cx1i; c++)
                     {
-                        const double dx = xx + 0.5 - U;
-                        float acc[3] = {0, 0, 0};
-                        for (int j = 0; j < 8; j++)
+                        const float e = rim[(size_t)r * w + c];
+                        if (e <= 0) continue;
+                        float* p = p0 + (size_t)((Info->fx + c - X0) / f) * 3;
+                        if (S.light >= 0)
                         {
-                            const float qx = (float)(U + dx * sj[j] - 0.5), qy = (float)(V + dy * sj[j] - 0.5);
-                            const int ix = (int)floorf(qx), iy = (int)floorf(qy);
-                            if (ix < -1 || iy < -1 || ix >= cw || iy >= ch) continue;
-                            const float fx = qx - ix, fy = qy - iy;
-                            const float w00 = (1 - fx) * (1 - fy) * wj[j], w10 = fx * (1 - fy) * wj[j];
-                            const float w01 = (1 - fx) * fy * wj[j], w11 = fx * fy * wj[j];
-                            if (iy >= 0)
-                            {
-                                if (ix >= 0) { const float* q = &A[((size_t)iy * cw + ix) * 3]; acc[0] += q[0] * w00; acc[1] += q[1] * w00; acc[2] += q[2] * w00; }
-                                if (ix + 1 < cw) { const float* q = &A[((size_t)iy * cw + ix + 1) * 3]; acc[0] += q[0] * w10; acc[1] += q[1] * w10; acc[2] += q[2] * w10; }
-                            }
-                            if (iy + 1 < ch)
-                            {
-                                if (ix >= 0) { const float* q = &A[((size_t)(iy + 1) * cw + ix) * 3]; acc[0] += q[0] * w01; acc[1] += q[1] * w01; acc[2] += q[2] * w01; }
-                                if (ix + 1 < cw) { const float* q = &A[((size_t)(iy + 1) * cw + ix + 1) * 3]; acc[0] += q[0] * w11; acc[1] += q[1] * w11; acc[2] += q[2] * w11; }
-                            }
+                            const float k = (float)Lit->rayLight((size_t)S.light, c, h - 1 - r) * e * cell;
+                            if (k <= 0) continue;
+                            p[0] += S.rgb[2] * k; p[1] += S.rgb[1] * k; p[2] += S.rgb[0] * k;
                         }
-                        o[xx * 3] = acc[0]; o[xx * 3 + 1] = acc[1]; o[xx * 3 + 2] = acc[2];
+                        else
+                        {
+                            const DWORD col = c < gran ? Color->getcolor1(c, h - 1 - r) : Color->getcolor2(c, h - 1 - r);
+                            const float op = e * cell * (float)(col >> 24) / (255.0f * 255.0f);
+                            p[0] += op * (col & 0xff); p[1] += op * ((col >> 8) & 0xff); p[2] += op * ((col >> 16) & 0xff);
+                        }
                     }
                 }
-            });
-            A.swap(B);
+            }
+        }, 1);
+        float peak = 0;
+        for (size_t i = (size_t)cr0 * cw * 3; i < (size_t)cr1 * cw * 3; i++) peak = max(peak, A[i]);
+        if (peak < 1e-5f) continue;
+
+        // the polar grid: A's support (cell edges, a cell wider all round for the reads between centres), the
+        // distances from the source that reach the box, and the angles of the support (all round if the source is
+        // in it); a cell apart at the far end both ways
+        const int ax0 = max(0, (Info->fx + cx0i - X0) / f - 1), ax1 = min(cw, (Info->fx + cx1i - 1 - X0) / f + 2);
+        const int ay0 = max(0, cr0 - 1), ay1 = min(ch, cr1 + 1);
+        const bool inside = U >= ax0 && U <= ax1 && V >= ay0 && V <= ay1;
+        double rmin = 0;
+        if (!inside)
+        {
+            const double ddx = U < ax0 ? ax0 - U : (U > ax1 ? U - ax1 : 0);
+            const double ddy = V < ay0 ? ay0 - V : (V > ay1 ? V - ay1 : 0);
+            rmin = sqrt(ddx * ddx + ddy * ddy);
         }
+        double rmax = 0;
+        for (int k = 0; k < 4; k++)
+        {
+            const double cxk = (k & 1) ? cw : 0, cyk = (k & 2) ? ch : 0;
+            rmax = max(rmax, sqrt((cxk - U) * (cxk - U) + (cyk - V) * (cyk - V)));
+        }
+        if (!(rmax > rmin)) continue;
+        double th0 = -kPi, th1 = kPi;
+        if (!inside)
+        {
+            const double tc = atan2((ay0 + ay1) / 2.0 - V, (ax0 + ax1) / 2.0 - U);
+            double lo = 0, hi = 0;
+            for (int k = 0; k < 4; k++)
+            {
+                const double cxk = (k & 1) ? ax1 : ax0, cyk = (k & 2) ? ay1 : ay0;
+                double d = atan2(cyk - V, cxk - U) - tc;
+                while (d > kPi) d -= 2 * kPi;
+                while (d < -kPi) d += 2 * kPi;
+                lo = min(lo, d);
+                hi = max(hi, d);
+            }
+            th0 = tc + lo;
+            th1 = tc + hi;
+        }
+        const double R0 = floor(rmin);
+        const int nr = (int)ceil(rmax - R0) + 2;
+        const int nt = inside ? max(8, (int)ceil(2 * kPi * rmax)) : max(2, (int)ceil((th1 - th0) * rmax) + 2);
+        const double dth = inside ? 2 * kPi / nt : (th1 - th0) / (nt - 1);
+
+        // the steps along a ray, the same for every ray: from radius r(k) to r(k+1) = r(k) + 1 the sum is
+        // L(k+1) = E L(k) + T0 a(k) + T1 a(k+1) - (W0 a(i) + W1 a(i+1) + W2 a(i+2)): what it had, now seen from
+        // farther, plus the new step, less what passed below r / Z (i = I3(k))
+        sc.co.resize((size_t)nr * 6);
+        sc.ci.resize(nr);
+        float* E = &sc.co[0];
+        float* T0 = E + nr;
+        float* T1 = T0 + nr;
+        float* W0 = T1 + nr;
+        float* W1 = W0 + nr;
+        float* W2 = W1 + nr;
+        int* I3 = sc.ci.data();
+        for (int k = 0; k + 1 < nr; k++)
+        {
+            const double rk = R0 + k, rho = rk + 1;
+            E[k] = (float)pow(rk / rho, K);
+            double t0 = 0, t1 = 0;
+            RaysPiece(rk, rho, rk, rho, K, t0, t1);
+            T0[k] = (float)t0;
+            T1[k] = (float)t1;
+            double w3[3] = {0, 0, 0};
+            const double qa = max(rk / Z, R0), qb = rho / Z;
+            int i0 = 0;
+            if (qb > qa)
+            {
+                i0 = (int)floor(qa - R0);
+                for (int s = 0; s < 2; s++)
+                {
+                    const double ri = R0 + i0 + s;
+                    const double ua = max(qa, ri), ub = min(qb, ri + 1);
+                    double wi = 0, wi1 = 0;
+                    RaysPiece(ua, ub, ri, rho, K, wi, wi1);
+                    w3[s] += wi;
+                    w3[s + 1] += wi1;
+                }
+            }
+            I3[k] = i0;
+            W0[k] = (float)w3[0];
+            W1[k] = (float)w3[1];
+            W2[k] = (float)w3[2];
+        }
+        const float L0 = R0 == 0 ? (float)((1 - pow(Z, -K)) / K) : 0.0f;
+
+        G.resize((size_t)nt * nr * 3);
+        vsfm::ParallelRows(nt, nr * 4, [&](int j0, int j1)
+        {
+            std::vector<float> a((size_t)(nr + 2) * 3);
+            for (int j = j0; j < j1; j++)
+            {
+                const double th = th0 + j * dth;
+                const float ct = (float)cos(th), st = (float)sin(th);
+                // the rim's light along the ray, read between the cells' centres
+                for (int k = 0; k < nr; k++)
+                {
+                    float* o = &a[(size_t)k * 3];
+                    o[0] = o[1] = o[2] = 0;
+                    const float r = (float)(R0 + k);
+                    const float qx = (float)U + r * ct - 0.5f, qy = (float)V + r * st - 0.5f;
+                    if (qx <= ax0 - 1.0f || qy <= ay0 - 1.0f || qx >= ax1 || qy >= ay1) continue;
+                    const int ix = (int)floorf(qx), iy = (int)floorf(qy);
+                    const float fx = qx - ix, fy = qy - iy;
+                    const float w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+                    if (iy >= 0)
+                    {
+                        if (ix >= 0) { const float* q = &A[((size_t)iy * cw + ix) * 3]; o[0] += q[0] * w00; o[1] += q[1] * w00; o[2] += q[2] * w00; }
+                        if (ix + 1 < cw) { const float* q = &A[((size_t)iy * cw + ix + 1) * 3]; o[0] += q[0] * w10; o[1] += q[1] * w10; o[2] += q[2] * w10; }
+                    }
+                    if (iy + 1 < ch)
+                    {
+                        if (ix >= 0) { const float* q = &A[((size_t)(iy + 1) * cw + ix) * 3]; o[0] += q[0] * w01; o[1] += q[1] * w01; o[2] += q[2] * w01; }
+                        if (ix + 1 < cw) { const float* q = &A[((size_t)(iy + 1) * cw + ix + 1) * 3]; o[0] += q[0] * w11; o[1] += q[1] * w11; o[2] += q[2] * w11; }
+                    }
+                }
+                a[(size_t)nr * 3] = a[(size_t)nr * 3 + 1] = a[(size_t)nr * 3 + 2] = 0;
+                a[(size_t)nr * 3 + 3] = a[(size_t)nr * 3 + 4] = a[(size_t)nr * 3 + 5] = 0;
+                float* L = &G[(size_t)j * nr * 3];
+                L[0] = L0 * a[0]; L[1] = L0 * a[1]; L[2] = L0 * a[2];
+                for (int k = 0; k + 1 < nr; k++)
+                {
+                    const float* ak = &a[(size_t)k * 3];
+                    const float* ai = &a[(size_t)I3[k] * 3];
+                    for (int c = 0; c < 3; c++)
+                        L[(k + 1) * 3 + c] = E[k] * L[k * 3 + c] + T0[k] * ak[c] + T1[k] * ak[3 + c]
+                                             - (W0[k] * ai[c] + W1[k] * ai[3 + c] + W2[k] * ai[6 + c]);
+                }
+            }
+        }, 4);
+
+        // back onto the cells
+        B.resize((size_t)cw * ch * 3);
+        vsfm::ParallelRows(ch, cw * 6, [&](int y0, int y1)
+        {
+            for (int yy = y0; yy < y1; yy++)
+            {
+                const double dy = yy + 0.5 - V;
+                float* o = &B[(size_t)yy * cw * 3];
+                for (int xx = 0; xx < cw; xx++)
+                {
+                    float* p = o + (size_t)xx * 3;
+                    p[0] = p[1] = p[2] = 0;
+                    const double dx = xx + 0.5 - U;
+                    const double r = sqrt(dx * dx + dy * dy);
+                    const double tk = r - R0;
+                    if (tk < 0 || tk > nr - 1) continue;
+                    double d = atan2(dy, dx) - th0;
+                    int j, jn;
+                    float fj;
+                    if (inside)
+                    {
+                        if (d < 0) d += 2 * kPi;
+                        double tj = d / dth;
+                        if (tj >= nt) tj -= nt;
+                        j = (int)tj;
+                        if (j >= nt) j = nt - 1;
+                        fj = (float)(tj - j);
+                        jn = j + 1 < nt ? j + 1 : 0;
+                    }
+                    else
+                    {
+                        while (d >= kPi) d -= 2 * kPi;
+                        while (d < -kPi) d += 2 * kPi;
+                        const double tj = d / dth;
+                        if (tj < 0 || tj > nt - 1) continue;
+                        j = (int)tj;
+                        if (j > nt - 2) j = nt - 2;
+                        fj = (float)(tj - j);
+                        jn = j + 1;
+                    }
+                    int k = (int)tk;
+                    if (k > nr - 2) k = nr - 2;
+                    const float fk = (float)(tk - k);
+                    const float* g00 = &G[((size_t)j * nr + k) * 3];
+                    const float* g01 = &G[((size_t)j * nr + k + 1) * 3];
+                    const float* g10 = &G[((size_t)jn * nr + k) * 3];
+                    const float* g11 = &G[((size_t)jn * nr + k + 1) * 3];
+                    for (int c = 0; c < 3; c++)
+                    {
+                        const float v = (g00[c] * (1 - fk) + g01[c] * fk) * (1 - fj) + (g10[c] * (1 - fk) + g11[c] * fk) * fj;
+                        p[c] = v > 0 ? v : 0;
+                    }
+                }
+            }
+        });
+        A.swap(B);
 
         // screened onto the video, where the glyphs do not hide them
         std::vector<BloomBox> hit((bh + 7) / 8 + 1);
@@ -1281,20 +1477,20 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                     if (a[0] + a[1] + a[2] <= 0) continue;
                     const int Xfr = X0 + xx;
                     const double dx = Xfr + 0.5 - S.u;
-                    const float len = (float)(sqrt(dx * dx + dy * dy) * lnc) * norm;
+                    const float len = (float)sqrt(dx * dx + dy * dy) * norm;
                     const int ox = Xfr - Info->fx;
                     const float hide = (ox >= 0 && ox < w && oy >= 0 && oy < h) ? 1 - cov[(size_t)oy * w + ox] : 1.0f;
                     if (hide <= 0) continue;
                     const float d = s_bayer4[Yfr & 3][Xfr & 3];
                     DWORD o = dst[Xfr] & 0xff000000;
                     bool any = false;
-                    for (int ch = 0; ch < 3; ch++)
+                    for (int c = 0; c < 3; c++)
                     {
-                        const float g = HK * hide * bloomTone(tone, a[ch] * len);
-                        const int dv = (dst[Xfr] >> (8 * ch)) & 0xff;
+                        const float g = HK * hide * bloomTone(tone, a[c] * len);
+                        const int dv = (dst[Xfr] >> (8 * c)) & 0xff;
                         const int nv = dv + (int)(g * (255 - dv) + d);
                         any = any || nv != dv;
-                        o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
+                        o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * c);
                     }
                     if (!any) continue;
                     dst[Xfr] = o;
