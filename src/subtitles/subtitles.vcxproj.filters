@@ -139,6 +139,9 @@
     <ClInclude Include="OverlayMix.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="BigBlocks.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="Parallel.h">
       <Filter>Header Files</Filter>
     </ClInclude>

@@ -25,6 +25,7 @@
 #include <vector>
 #include <algorithm>
 #include "Parallel.h"
+#include "BigBlocks.h"
 #include "Rasterizer.h"
 #include "SeparableFilter.h"
 #include "OverlayMix.h"
@@ -171,7 +172,7 @@ void Rasterizer::_TrashPath()
 
 void Rasterizer::_TrashOverlay()
 {
-    delete [] mpOverlayBuffer;
+    vsfm::BigFree(mpOverlayBuffer);
     mpOverlayBuffer = NULL;
 }
 
@@ -924,6 +925,164 @@ double Rasterizer::MotionReach(int reach[4]) const
     return min(most, 2000.0);
 }
 
+// \shutter: the first pixel of an overlay row at or after x that is covered in a plane (pixels two bytes apart, the
+// plane's byte first or second), w if none; and the end of the last covered one before e, x if none
+static int FirstCovered(const byte* row, int plane, int x, int w)
+{
+    const __m128i m = _mm_set1_epi16(plane ? (short)0xff00 : 0x00ff), z = _mm_setzero_si128();
+    for(; x + 8 <= w; x += 8)
+    {
+        const int eq = _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_and_si128(_mm_loadu_si128((const __m128i*)(row + 2 * x)), m), z));
+        if(eq != 0xffff)
+        {
+            unsigned long b;
+            _BitScanForward(&b, (unsigned long)(~eq & 0xffff));
+            return x + (int)b / 2;
+        }
+    }
+    for(; x < w; x++) if(row[2 * x + plane]) return x;
+    return w;
+}
+
+static int EndCovered(const byte* row, int plane, int x, int e)
+{
+    const __m128i m = _mm_set1_epi16(plane ? (short)0xff00 : 0x00ff), z = _mm_setzero_si128();
+    for(; e - 8 >= x; e -= 8)
+    {
+        const int eq = _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_and_si128(_mm_loadu_si128((const __m128i*)(row + 2 * (e - 8))), m), z));
+        if(eq != 0xffff)
+        {
+            unsigned long b;
+            _BitScanReverse(&b, (unsigned long)(~eq & 0xffff));
+            return e - 8 + (int)b / 2 + 1;
+        }
+    }
+    for(; e > x; e--) if(row[2 * (e - 1) + plane]) return e;
+    return x;
+}
+
+// \shutter, with AVX2: a band of sums (rows d0..d1, columns from xb0, cwp a row; the columns are wide enough for
+// every step that lands in the band, those outside the overlay are let go)
+struct MotionBand
+{
+    float* acc;
+    int cwp, xb0, d0, d1;
+    float* row(int y) const { return y >= d0 && y < d1 ? acc + (size_t)(y - d0) * cwp - xb0 : nullptr; }
+};
+
+// What row sy of a plane's copy (covered from sx0 to sx1) puts into a band at one step, where the pixel at sx goes by
+// Ex0 + Ex1 * sx across and Ey0 + Ey1 * sx down. Eight pixels are taken at once: their moves differ by little, so
+// mostly they go to eight pixels in a row (and the row below), and each pixel's share for the pixel right of it is
+// added to that one's own share before the eight sums are read and written, once a step. When the eight do not go to
+// eight in a row they are taken one by one. (The sums are added up in another order than one pixel after another, so
+// they can differ in their last bits.)
+static void MotionRow_AVX2(const MotionBand& b, const byte* row, int sx0, int sx1, int sy,
+                           double Ex0, double Ex1, double Ey0, double Ey1, float wk)
+{
+    const __m256 iota = _mm256_setr_ps(0, 1, 2, 3, 4, 5, 6, 7);
+    const __m256i rot = _mm256_setr_epi32(7, 0, 1, 2, 3, 4, 5, 6);
+    const __m256 one = _mm256_set1_ps(1.0f), zero = _mm256_setzero_ps(), wkv = _mm256_set1_ps(wk);
+    const __m256 ex = _mm256_mul_ps(_mm256_set1_ps((float)Ex1), iota), ey = _mm256_mul_ps(_mm256_set1_ps((float)Ey1), iota);
+    // the share of the last eight's last pixel for the pixel right of it (lane 0), in the row they went to and the
+    // row below, and that pixel
+    int pendX = INT_MIN, pendY = 0;
+    __m256 pend0 = zero, pend1 = zero;
+    auto flush = [&]()
+    {
+        if(pendX == INT_MIN) return;
+        if(float* a = b.row(pendY)) a[pendX] += _mm256_cvtss_f32(pend0);
+        if(float* a = b.row(pendY + 1)) a[pendX] += _mm256_cvtss_f32(pend1);
+        pendX = INT_MIN;
+    };
+    for(int sx = sx0; sx < sx1; sx += 8)
+    {
+        const int n = sx1 - sx;
+        unsigned __int64 bytes;
+        memcpy(&bytes, row + sx, 8);
+        if(n < 8) bytes &= (1ull << (8 * n)) - 1;
+        if(!bytes) continue;
+        const __m256 e = _mm256_add_ps(_mm256_set1_ps((float)(Ex0 + Ex1 * sx)), ex);
+        const __m256 g = _mm256_add_ps(_mm256_set1_ps((float)(Ey0 + Ey1 * sx)), ey);
+        const __m256 fe = _mm256_floor_ps(e), fg = _mm256_floor_ps(g);
+        const __m256 v = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)&bytes))), wkv);
+        const __m256 fx = _mm256_sub_ps(e, fe), fy = _mm256_sub_ps(g, fg);
+        const __m256 same = _mm256_and_ps(_mm256_cmp_ps(fe, _mm256_broadcastss_ps(_mm256_castps256_ps128(fe)), _CMP_EQ_OQ),
+                                          _mm256_cmp_ps(fg, _mm256_broadcastss_ps(_mm256_castps256_ps128(fg)), _CMP_EQ_OQ));
+        if(_mm256_movemask_ps(same) != 0xff)
+        {
+            flush();
+            alignas(32) float va[8], fea[8], fga[8], fxa[8], fya[8];
+            _mm256_store_ps(va, v);
+            _mm256_store_ps(fea, fe);
+            _mm256_store_ps(fga, fg);
+            _mm256_store_ps(fxa, fx);
+            _mm256_store_ps(fya, fy);
+            for(int k = 0; k < 8 && k < n; k++)
+            {
+                if(va[k] == 0) continue;
+                const int x0 = sx + k + (int)fea[k], y0 = sy + (int)fga[k];
+                const float vv = va[k], fxk = fxa[k], fyk = fya[k];
+                if(float* a = b.row(y0)) { a[x0] += vv * (1 - fxk) * (1 - fyk); a[x0 + 1] += vv * fxk * (1 - fyk); }
+                if(float* a = b.row(y0 + 1)) { a[x0] += vv * (1 - fxk) * fyk; a[x0 + 1] += vv * fxk * fyk; }
+            }
+            continue;
+        }
+        const int x0 = sx + (int)_mm256_cvtss_f32(fe), y0 = sy + (int)_mm256_cvtss_f32(fg);
+        float* const a0 = b.row(y0);
+        float* const a1 = b.row(y0 + 1);
+        if(!a0 && !a1) continue;
+        const bool cont = pendX == x0 && pendY == y0;
+        if(!cont) flush();
+        const __m256 vl = _mm256_mul_ps(v, _mm256_sub_ps(one, fx)), vr = _mm256_mul_ps(v, fx);
+        if(a0)
+        {
+            const __m256 oy = _mm256_sub_ps(one, fy);
+            const __m256 r = _mm256_permutevar8x32_ps(_mm256_mul_ps(vr, oy), rot);
+            const __m256 t = _mm256_add_ps(_mm256_mul_ps(vl, oy), _mm256_blend_ps(r, cont ? pend0 : zero, 1));
+            _mm256_storeu_ps(a0 + x0, _mm256_add_ps(_mm256_loadu_ps(a0 + x0), t));
+            pend0 = r;
+        }
+        else pend0 = zero;
+        if(a1)
+        {
+            const __m256 r = _mm256_permutevar8x32_ps(_mm256_mul_ps(vr, fy), rot);
+            const __m256 t = _mm256_add_ps(_mm256_mul_ps(vl, fy), _mm256_blend_ps(r, cont ? pend1 : zero, 1));
+            _mm256_storeu_ps(a1 + x0, _mm256_add_ps(_mm256_loadu_ps(a1 + x0), t));
+            pend1 = r;
+        }
+        else pend1 = zero;
+        pendX = x0 + 8;
+        pendY = y0;
+    }
+    flush();
+}
+
+// \shutter, with AVX2: a band's sums into its rows of a plane (columns x0..x1), rounded, 255 at most
+static void MotionWrite_AVX2(const MotionBand& b, byte* overlay, int w, int plane, int x0, int x1)
+{
+    const __m256 half = _mm256_set1_ps(0.5f);
+    const __m128i keep = _mm_set1_epi16(plane ? (short)0x00ff : (short)0xff00), top = _mm_set1_epi16(255);
+    for(int y = b.d0; y < b.d1; y++)
+    {
+        const float* a = b.row(y);
+        byte* o = overlay + 2 * (size_t)y * w;
+        int x = x0;
+        for(; x + 8 <= x1; x += 8)
+        {
+            const __m256i iv = _mm256_cvttps_epi32(_mm256_add_ps(_mm256_loadu_ps(a + x), half));
+            __m128i p = _mm_min_epu16(_mm_packus_epi32(_mm256_castsi256_si128(iv), _mm256_extracti128_si256(iv, 1)), top);
+            if(plane) p = _mm_slli_epi16(p, 8);
+            __m128i* q = (__m128i*)(o + 2 * x);
+            _mm_storeu_si128(q, _mm_or_si128(_mm_and_si128(_mm_loadu_si128(q), keep), p));
+        }
+        for(; x < x1; x++)
+        {
+            const int v = (int)(a[x] + 0.5f);
+            o[2 * x + plane] = (byte)(v > 255 ? 255 : v);
+        }
+    }
+}
+
 // \shutter: motion blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the
 // coverage that passes over it while the shutter is open (followed back along the move at the pixel), one sample per
 // pixel of the longest way
@@ -950,7 +1109,8 @@ void Rasterizer::MotionBlur()
     // each covered pixel is spread along its way in K steps, a K-th of it onto the four pixels about each step: the
     // card's box, widened by the way, is mostly empty, and only what is covered costs anything. Bands of rows go to
     // several threads, each band taking what lands in its own rows from the rows that can reach it, in the same
-    // order as one thread would (so the sums are the same to the bit).
+    // order as one thread would (so the sums are the same to the bit); with AVX2 a step at a time, eight pixels at
+    // once (see MotionRow_AVX2), the sums in another order.
     // How far up or down a pixel can go: the move is affine in the pixel's place, so at most as far as at a corner
     double reach = 0;
     for(int cy = 0; cy < 2; cy++)
@@ -961,22 +1121,111 @@ void Rasterizer::MotionBlur()
             for(int j = 0; j < K; j++) reach = max(reach, fabs(taus[j] < 0 ? -taus[j] * py : taus[j] * ny));
         }
     const int R = (int)min(ceil(reach) + 2, (double)h);
-    std::vector<float> acc((size_t)w * h);
+    // and how far left or right, the same way (and a pixel more: a step's four pixels)
+    double reachX = 0;
+    for(int cy = 0; cy < 2; cy++)
+        for(int cx = 0; cx < 2; cx++)
+        {
+            const double X = (8.0 * (cx ? w - 1 : 0) + 4 + mOffsetX) / 8, Y = (8.0 * (cy ? h - 1 : 0) + 4 + mOffsetY) / 8;
+            const double px = mMo[0][0] + mMo[0][1] * X + mMo[0][2] * Y, nx = mMo[1][0] + mMo[1][1] * X + mMo[1][2] * Y;
+            for(int j = 0; j < K; j++) reachX = max(reachX, fabs(taus[j] < 0 ? -taus[j] * px : taus[j] * nx));
+        }
+    const int RX = (int)min(ceil(reachX) + 3, (double)w);
     const float wk = 1.0f / K;
+    // Each plane is read from a copy of its covered pixels (row y from first[y] to last[y]; the rest of the copy is
+    // never read), so that every band can write its own rows as soon as it is done. A band sums what lands in its rows
+    // in a buffer of its own, over the columns the covered pixels in reach can move to; the rows and columns nothing
+    // reaches stay as they are (0: nothing there is covered).
+    // (and eight bytes more: AVX2 reads a row eight bytes at a time)
+    byte* const src = (byte*)vsfm::BigAlloc((size_t)w * h + 8);
+    if(!src) return;
+    const bool avx2 = vsfm::HasAVX2();
+    // with AVX2 a step at a time: how far down or up it goes at the least and the most (at a corner, as above)
+    std::vector<double> dyLo(K, 1e30), dyHi(K, -1e30);
+    const double cx = (4.0 + mOffsetX) / 8, cy = (4.0 + mOffsetY) / 8;
+    for(int j = 0; j < K; j++)
+    {
+        const double tau = taus[j], t = tau < 0 ? -tau : tau;
+        const float* m = mMo[tau < 0 ? 0 : 1];
+        for(int qy = 0; qy < 2; qy++)
+            for(int qx = 0; qx < 2; qx++)
+            {
+                const double dy = t * (m[3] + m[4] * ((qx ? w - 1 : 0) + cx) + m[5] * ((qy ? h - 1 : 0) + cy));
+                dyLo[j] = min(dyLo[j], dy);
+                dyHi[j] = max(dyHi[j], dy);
+            }
+    }
+    std::vector<int> first(h), last(h);
     for(int plane = 0; plane < 2; plane++)
     {
         if(plane == 1 && mWideOutline.empty()) break;
         byte* buf = mpOverlayBuffer + plane;
+        vsfm::ParallelRows(h, w / 4 + 1, [&](int r0, int r1)
+        {
+            for(int y = r0; y < r1; y++)
+            {
+                const byte* row = mpOverlayBuffer + 2 * (size_t)y * w;
+                const int a = FirstCovered(row, plane, 0, w), b = a < w ? EndCovered(row, plane, a, w) : a;
+                first[y] = a;
+                last[y] = b;
+                byte* o = src + (size_t)y * w;
+                for(int x = a; x < b; x++) o[x] = row[2 * x + plane];
+            }
+        });
+        if(avx2)
+        {
+            vsfm::ParallelRows(h, w * K / 4 + 1, [&](int d0, int d1)
+            {
+                const int s0 = max(0, d0 - R), s1 = min(h, d1 + R);
+                int lo = w, hi = 0;
+                for(int sy = s0; sy < s1; sy++)
+                    if(first[sy] < last[sy]) { lo = min(lo, first[sy]); hi = max(hi, last[sy]); }
+                if(lo >= hi) return;
+                MotionBand b;
+                b.xb0 = lo - RX - 1;
+                b.cwp = hi + RX + 9 - b.xb0;
+                b.d0 = d0;
+                b.d1 = d1;
+                b.acc = (float*)vsfm::BigAlloc(sizeof(float) * (d1 - d0) * b.cwp);
+                if(!b.acc) return;
+                std::fill(b.acc, b.acc + (size_t)(d1 - d0) * b.cwp, 0.0f);
+                for(int j = 0; j < K; j++)
+                {
+                    const double tau = taus[j], t = tau < 0 ? -tau : tau;
+                    const float* m = mMo[tau < 0 ? 0 : 1];
+                    // the rows that can land in the band at this step: y + dy from d0 - 1 to d1
+                    const int ya = max(s0, (int)floor(d0 - 1 - dyHi[j]) - 1), yb = min(s1, (int)ceil(d1 - dyLo[j]) + 1);
+                    for(int sy = ya; sy < yb; sy++)
+                    {
+                        if(first[sy] >= last[sy]) continue;
+                        const double Y = sy + cy;
+                        MotionRow_AVX2(b, src + (size_t)sy * w, first[sy], last[sy], sy,
+                                       t * (m[0] + m[1] * cx + m[2] * Y), t * m[1], t * (m[3] + m[4] * cx + m[5] * Y), t * m[4], wk);
+                    }
+                }
+                MotionWrite_AVX2(b, mpOverlayBuffer, w, plane, max(0, b.xb0), min(w, b.xb0 + b.cwp));
+                vsfm::BigFree(b.acc);
+            }, max(32, 2 * R));
+            continue;
+        }
         vsfm::ParallelRows(h, w * K / 4 + 1, [&](int d0, int d1)
         {
-            std::fill(acc.begin() + (size_t)d0 * w, acc.begin() + (size_t)d1 * w, 0.0f);
-            for(int sy = max(0, d0 - R); sy < min(h, d1 + R); sy++)
+            const int s0 = max(0, d0 - R), s1 = min(h, d1 + R);
+            int lo = w, hi = 0;
+            for(int sy = s0; sy < s1; sy++)
+                if(first[sy] < last[sy]) { lo = min(lo, first[sy]); hi = max(hi, last[sy]); }
+            if(lo >= hi) return;
+            const int c0 = max(0, lo - RX), c1 = min(w, hi + RX), cw = c1 - c0;
+            float* const acc = (float*)vsfm::BigAlloc(sizeof(float) * (d1 - d0) * cw);
+            if(!acc) return;
+            std::fill(acc, acc + (size_t)(d1 - d0) * cw, 0.0f);
+            for(int sy = s0; sy < s1; sy++)
             {
                 const double Y = (8.0 * sy + 4 + mOffsetY) / 8;
-                const byte* row = buf + 2 * (size_t)sy * w;
-                for(int sx = 0; sx < w; sx++)
+                const byte* row = src + (size_t)sy * w;
+                for(int sx = first[sy], ex = last[sy]; sx < ex; sx++)
                 {
-                    const int c = row[2 * sx];
+                    const int c = row[sx];
                     if(!c) continue;
                     const double X = (8.0 * sx + 4 + mOffsetX) / 8;
                     const double px = mMo[0][0] + mMo[0][1] * X + mMo[0][2] * Y, py = mMo[0][3] + mMo[0][4] * X + mMo[0][5] * Y;
@@ -990,32 +1239,36 @@ void Rasterizer::MotionBlur()
                         if(x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) continue;
                         if(y0 + 1 < d0 || y0 >= d1) continue;
                         const float fx = (float)(ox - x0), fy = (float)(oy - y0);
+                        // x0 and x0 + 1 are within c0 .. c1 by RX
                         if(y0 >= d0)
                         {
-                            float* a = &acc[(size_t)y0 * w];
-                            if(x0 >= 0) a[x0] += v * (1 - fx) * (1 - fy);
-                            if(x0 + 1 < w) a[x0 + 1] += v * fx * (1 - fy);
+                            float* a = acc + (size_t)(y0 - d0) * cw;
+                            if(x0 >= 0) a[x0 - c0] += v * (1 - fx) * (1 - fy);
+                            if(x0 + 1 < w) a[x0 + 1 - c0] += v * fx * (1 - fy);
                         }
                         if(y0 + 1 < d1)
                         {
-                            float* a = &acc[(size_t)(y0 + 1) * w];
-                            if(x0 >= 0) a[x0] += v * (1 - fx) * fy;
-                            if(x0 + 1 < w) a[x0 + 1] += v * fx * fy;
+                            float* a = acc + (size_t)(y0 + 1 - d0) * cw;
+                            if(x0 >= 0) a[x0 - c0] += v * (1 - fx) * fy;
+                            if(x0 + 1 < w) a[x0 + 1 - c0] += v * fx * fy;
                         }
                     }
                 }
             }
-        }, max(16, 2 * R));
-        // written back once every band has read what it needs
-        vsfm::ParallelRows(h, w, [&](int d0, int d1)
-        {
-            for(size_t i = (size_t)d0 * w; i < (size_t)d1 * w; i++)
+            for(int y = d0; y < d1; y++)
             {
-                const int v = (int)(acc[i] + 0.5f);
-                buf[2 * i] = (byte)(v > 255 ? 255 : v);
+                const float* a = acc + (size_t)(y - d0) * cw;
+                byte* o = buf + 2 * ((size_t)y * w + c0);
+                for(int x = 0; x < cw; x++)
+                {
+                    const int v = (int)(a[x] + 0.5f);
+                    o[2 * x] = (byte)(v > 255 ? 255 : v);
+                }
             }
-        });
+            vsfm::BigFree(acc);
+        }, max(16, 2 * R));
     }
+    vsfm::BigFree(src);
 }
 
 // Lens blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the iris around it
@@ -1226,7 +1479,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     mOverlayWidth = ((width + 7) >> 3) + 1;
     mOverlayHeight = ((height + 14) >> 3) + 1;
 
-    mpOverlayBuffer = DNew byte[2 * mOverlayWidth * mOverlayHeight];
+    mpOverlayBuffer = (byte*)vsfm::BigAlloc(2 * mOverlayWidth * mOverlayHeight);
     memset(mpOverlayBuffer, 0, 2 * mOverlayWidth * mOverlayHeight);
 
     // Are we doing a border?
@@ -1282,7 +1535,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
         {
             size_t pitch = mOverlayWidth * 2;
 
-            byte *tmp = DNew byte[pitch*mOverlayHeight];
+            byte *tmp = (byte*)vsfm::BigAlloc(pitch*mOverlayHeight);
             if(!tmp) return(false);
 
             int border = !mWideOutline.empty() ? 1 : 0;
@@ -1294,7 +1547,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
             SeparableFilterX<2>(src, tmp, mOverlayWidth, mOverlayHeight, pitch, filter.kernel, filter.width, filter.divisor, direction);
             SeparableFilterY<2>(tmp, src, mOverlayWidth, mOverlayHeight, pitch, filter.kernel, filter.width, filter.divisor, direction);
 
-            delete[] tmp;
+            vsfm::BigFree(tmp);
         }
     }
 
@@ -1306,7 +1559,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
         {
             int pitch = mOverlayWidth * 2;
 
-            byte* tmp = DNew byte[pitch*mOverlayHeight];
+            byte* tmp = (byte*)vsfm::BigAlloc(pitch*mOverlayHeight);
             if(!tmp) return(false);
 
             memcpy(tmp, mpOverlayBuffer, pitch * mOverlayHeight);
@@ -1327,7 +1580,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
                 }
             }
 
-            delete [] tmp;
+            vsfm::BigFree(tmp);
         }
     }
 
