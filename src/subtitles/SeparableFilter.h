@@ -28,7 +28,125 @@
 #endif
 #include <math.h>
 #include <vector>
+#include <intrin.h>
+#include <immintrin.h>
 #include "Parallel.h"
+
+namespace vsfm
+{
+// whether the processor and the system run AVX2 (asked once)
+inline bool HasAVX2()
+{
+    static const bool has = []
+    {
+        int r[4];
+        __cpuid(r, 0);
+        if(r[0] < 7) return false;
+        __cpuid(r, 1);
+        if(!(r[2] & (1 << 27)) || !(r[2] & (1 << 28))) return false; // OSXSAVE, AVX
+        if((_xgetbv(0) & 6) != 6) return false;                      // the system saves the ymm registers
+        __cpuidex(r, 7, 0);
+        return (r[1] & (1 << 5)) != 0;
+    }();
+    return has;
+}
+
+// One plane of two interleaved (every other byte) filtered two taps at a time: the pixels of two taps go in 16-bit
+// pairs and are multiplied by the pair of weights and summed in one step, exactly as one by one, since the weights fit
+// in 16 bits. taps[k] + 2 x is tap k's pixel for output x (2 * npairs taps: an odd last one comes twice, the second
+// time with weight 0); pairs[j] holds the weights of taps 2j and 2j+1. Writes acc[x] for x0 <= x < x1, x1 - x0 a
+// multiple of 16; reads the 32 bytes from taps[k] + 2 x0 on, for each block of 16.
+inline void SumTapPairs_SSE2(const unsigned char* const* taps, const int* pairs, int npairs, int* acc, int x0, int x1)
+{
+    const __m128i m = _mm_set1_epi16(0x00ff);
+    for(int x = x0; x < x1; x += 16)
+    {
+        __m128i a0 = _mm_setzero_si128(), a1 = a0, a2 = a0, a3 = a0;
+        for(int j = 0; j < npairs; j++)
+        {
+            const __m128i kk = _mm_set1_epi32(pairs[j]);
+            const unsigned char* p = taps[2 * j] + 2 * x;
+            const unsigned char* q = taps[2 * j + 1] + 2 * x;
+            const __m128i p0 = _mm_and_si128(_mm_loadu_si128((const __m128i*)p), m);
+            const __m128i q0 = _mm_and_si128(_mm_loadu_si128((const __m128i*)q), m);
+            const __m128i p1 = _mm_and_si128(_mm_loadu_si128((const __m128i*)(p + 16)), m);
+            const __m128i q1 = _mm_and_si128(_mm_loadu_si128((const __m128i*)(q + 16)), m);
+            a0 = _mm_add_epi32(a0, _mm_madd_epi16(_mm_unpacklo_epi16(p0, q0), kk));
+            a1 = _mm_add_epi32(a1, _mm_madd_epi16(_mm_unpackhi_epi16(p0, q0), kk));
+            a2 = _mm_add_epi32(a2, _mm_madd_epi16(_mm_unpacklo_epi16(p1, q1), kk));
+            a3 = _mm_add_epi32(a3, _mm_madd_epi16(_mm_unpackhi_epi16(p1, q1), kk));
+        }
+        _mm_storeu_si128((__m128i*)(acc + x), a0);
+        _mm_storeu_si128((__m128i*)(acc + x + 4), a1);
+        _mm_storeu_si128((__m128i*)(acc + x + 8), a2);
+        _mm_storeu_si128((__m128i*)(acc + x + 12), a3);
+    }
+}
+
+inline void SumTapPairs_AVX2(const unsigned char* const* taps, const int* pairs, int npairs, int* acc, int x0, int x1)
+{
+    const __m256i m = _mm256_set1_epi16(0x00ff);
+    int x = x0;
+    // the 128-bit halves are paired separately: lo holds the sums of pixels 0-3 and 8-11, hi those of 4-7 and 12-15
+    for(; x + 32 <= x1; x += 32)
+    {
+        __m256i lo0 = _mm256_setzero_si256(), hi0 = lo0, lo1 = lo0, hi1 = lo0;
+        for(int j = 0; j < npairs; j++)
+        {
+            const __m256i kk = _mm256_set1_epi32(pairs[j]);
+            const unsigned char* p = taps[2 * j] + 2 * x;
+            const unsigned char* q = taps[2 * j + 1] + 2 * x;
+            const __m256i p0 = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)p), m);
+            const __m256i q0 = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)q), m);
+            const __m256i p1 = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)(p + 32)), m);
+            const __m256i q1 = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)(q + 32)), m);
+            lo0 = _mm256_add_epi32(lo0, _mm256_madd_epi16(_mm256_unpacklo_epi16(p0, q0), kk));
+            hi0 = _mm256_add_epi32(hi0, _mm256_madd_epi16(_mm256_unpackhi_epi16(p0, q0), kk));
+            lo1 = _mm256_add_epi32(lo1, _mm256_madd_epi16(_mm256_unpacklo_epi16(p1, q1), kk));
+            hi1 = _mm256_add_epi32(hi1, _mm256_madd_epi16(_mm256_unpackhi_epi16(p1, q1), kk));
+        }
+        _mm256_storeu_si256((__m256i*)(acc + x), _mm256_permute2x128_si256(lo0, hi0, 0x20));
+        _mm256_storeu_si256((__m256i*)(acc + x + 8), _mm256_permute2x128_si256(lo0, hi0, 0x31));
+        _mm256_storeu_si256((__m256i*)(acc + x + 16), _mm256_permute2x128_si256(lo1, hi1, 0x20));
+        _mm256_storeu_si256((__m256i*)(acc + x + 24), _mm256_permute2x128_si256(lo1, hi1, 0x31));
+    }
+    for(; x < x1; x += 16)
+    {
+        __m256i lo = _mm256_setzero_si256(), hi = lo;
+        for(int j = 0; j < npairs; j++)
+        {
+            const __m256i kk = _mm256_set1_epi32(pairs[j]);
+            const __m256i p = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)(taps[2 * j] + 2 * x)), m);
+            const __m256i q = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)(taps[2 * j + 1] + 2 * x)), m);
+            lo = _mm256_add_epi32(lo, _mm256_madd_epi16(_mm256_unpacklo_epi16(p, q), kk));
+            hi = _mm256_add_epi32(hi, _mm256_madd_epi16(_mm256_unpackhi_epi16(p, q), kk));
+        }
+        _mm256_storeu_si256((__m256i*)(acc + x), _mm256_permute2x128_si256(lo, hi, 0x20));
+        _mm256_storeu_si256((__m256i*)(acc + x + 8), _mm256_permute2x128_si256(lo, hi, 0x31));
+    }
+    _mm256_zeroupper();
+}
+
+inline void SumTapPairs(const unsigned char* const* taps, const int* pairs, int npairs, int* acc, int x0, int x1)
+{
+    if(HasAVX2()) SumTapPairs_AVX2(taps, pairs, npairs, acc, x0, x1);
+    else SumTapPairs_SSE2(taps, pairs, npairs, acc, x0, x1);
+}
+
+// the weights of the taps two by two for SumTapPairs; empty if one does not fit in 16 bits
+inline std::vector<int> TapPairs(const int* kernel, int kernel_size)
+{
+    std::vector<int> pairs((kernel_size + 1) / 2);
+    for(int k = 0; k < kernel_size; k++)
+        if(kernel[k] < 0 || kernel[k] > 32767) return std::vector<int>();
+    for(int j = 0; 2 * j < kernel_size; j++)
+    {
+        const int k0 = kernel[2 * j], k1 = 2 * j + 1 < kernel_size ? kernel[2 * j + 1] : 0;
+        pairs[j] = (k1 << 16) | k0;
+    }
+    return pairs;
+}
+}
 
 // accum / divisor for 0 <= accum < 2^31, exactly, without a division per pixel
 struct ExactDivider
@@ -53,9 +171,13 @@ void SeparableFilterX(unsigned char *src, unsigned char *dst, int width, int hei
 {
     const ExactDivider div(divisor);
     const int r = kernel_size / 2;
+    // the pixels whose taps all fall inside the row, but for the last pixel, go to SumTapPairs
+    const std::vector<int> pairs = PixelDist == 2 && direction != 2 ? vsfm::TapPairs(kernel, kernel_size) : std::vector<int>();
+    const int s0 = r, s1 = pairs.empty() ? r : r + max(0, (width - 1 - 2 * r) / 16 * 16);
     vsfm::ParallelRows(height, width * (direction == 2 ? 1 : kernel_size), [&](int y0, int y1)
     {
     std::vector<int> acc(width);
+    std::vector<const unsigned char*> taps(pairs.size() * 2);
     for(int y = y0; y < y1; y++)
     {
         const unsigned char *in = src + y * stride;
@@ -65,6 +187,23 @@ void SeparableFilterX(unsigned char *src, unsigned char *dst, int width, int hei
             int ksum = 0;
             for(int k = 0; k < kernel_size; k++) ksum += kernel[k];
             for(int x = 0; x < width; x++) acc[x] = in[x * PixelDist] * ksum;
+        }
+        else if (s1 > s0)
+        {
+            for(int k = 0; k < (int)taps.size(); k++) taps[k] = in + (min(k, kernel_size - 1) - r) * PixelDist;
+            vsfm::SumTapPairs(taps.data(), pairs.data(), (int)pairs.size(), acc.data(), s0, s1);
+            for(int x = 0; x < width; x = x + 1 == s0 ? s1 : x + 1)
+            {
+                int a = 0;
+                for(int k = 0; k < kernel_size; k++)
+                {
+                    int xx = x + k - r;
+                    if(xx < 0) xx += width;
+                    else if(xx >= width) xx -= width;
+                    a += in[xx * PixelDist] * kernel[k];
+                }
+                acc[x] = a;
+            }
         }
         else
         {
@@ -101,11 +240,34 @@ void SeparableFilterY(unsigned char *src, unsigned char *dst, int width, int hei
 {
     const ExactDivider div(divisor);
     const int r = kernel_size / 2;
+    // all pixels but the last few go to SumTapPairs
+    const std::vector<int> pairs = PixelDist == 2 && direction != 1 ? vsfm::TapPairs(kernel, kernel_size) : std::vector<int>();
+    const int s1 = pairs.empty() ? 0 : (width - 1) / 16 * 16;
     vsfm::ParallelRows(height, width * (direction == 1 ? 1 : kernel_size), [&](int y0, int y1)
     {
     std::vector<int> acc(width);
+    std::vector<const unsigned char*> taps(pairs.size() * 2);
     for(int y = y0; y < y1; y++)
     {
+        if(s1 > 0)
+        {
+            for(int k = 0; k < (int)taps.size(); k++)
+            {
+                int yy = y + min(k, kernel_size - 1) - r;
+                if (yy < 0) yy += height;
+                if (yy >= height) yy -= height;
+                taps[k] = src + yy * stride;
+            }
+            vsfm::SumTapPairs(taps.data(), pairs.data(), (int)pairs.size(), acc.data(), 0, s1);
+            for(int x = s1; x < width; x++)
+            {
+                int a = 0;
+                for(int k = 0; k < kernel_size; k++) a += taps[k][x * PixelDist] * kernel[k];
+                acc[x] = a;
+            }
+        }
+        else
+        {
         for(int x = 0; x < width; x++) acc[x] = 0;
         for(int k = 0; k < kernel_size; k++)
         {
@@ -119,6 +281,7 @@ void SeparableFilterY(unsigned char *src, unsigned char *dst, int width, int hei
             const unsigned char *p = src + yy * stride;
             const int kv = kernel[k];
             for(int x = 0; x < width; x++) acc[x] += p[x * PixelDist] * kv;
+        }
         }
         unsigned char *out = dst + y * stride;
         for(int x = 0; x < width; x++)
