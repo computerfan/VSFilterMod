@@ -4,6 +4,7 @@
 #include <math.h>
 #include <vector>
 #include "Parallel.h"
+#include "BigBlocks.h"
 #include "SeparableFilter.h"
 #include <climits>
 
@@ -676,7 +677,47 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
 // screen); the levels are summed with weights falloff^k and 1 - exp(-strength * sum) is screened onto the video,
 // so a strong core burns towards white and the wide levels leave a long soft tail. It draws outside the line's box,
 // within lim, and returns the area it touched.
-static void bloomBlur(std::vector<float>& img, std::vector<float>& tmp, int W, int H, const std::vector<float>& kw,
+// o[i] = the sum over k of rows[k][i] * w[k], k from 0 up, for i < n: 32 floats in registers through all the taps
+// (AVX2), then 8, then one by one; each product added in turn to a sum that starts at 0, as o[i] += did
+static void bloomSumRows(float* o, const float* const* rows, const float* w, int nk, int n, bool avx2)
+{
+    int i = 0;
+    if (avx2)
+    {
+        for (; i + 32 <= n; i += 32)
+        {
+            __m256 a0 = _mm256_setzero_ps(), a1 = a0, a2 = a0, a3 = a0;
+            for (int k = 0; k < nk; k++)
+            {
+                const __m256 wk = _mm256_set1_ps(w[k]);
+                const float* q = rows[k] + i;
+                a0 = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_loadu_ps(q), wk));
+                a1 = _mm256_add_ps(a1, _mm256_mul_ps(_mm256_loadu_ps(q + 8), wk));
+                a2 = _mm256_add_ps(a2, _mm256_mul_ps(_mm256_loadu_ps(q + 16), wk));
+                a3 = _mm256_add_ps(a3, _mm256_mul_ps(_mm256_loadu_ps(q + 24), wk));
+            }
+            _mm256_storeu_ps(o + i, a0);
+            _mm256_storeu_ps(o + i + 8, a1);
+            _mm256_storeu_ps(o + i + 16, a2);
+            _mm256_storeu_ps(o + i + 24, a3);
+        }
+        for (; i + 8 <= n; i += 8)
+        {
+            __m256 a0 = _mm256_setzero_ps();
+            for (int k = 0; k < nk; k++) a0 = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_loadu_ps(rows[k] + i), _mm256_set1_ps(w[k])));
+            _mm256_storeu_ps(o + i, a0);
+        }
+        _mm256_zeroupper();
+    }
+    for (; i < n; i++)
+    {
+        float a = 0;
+        for (int k = 0; k < nk; k++) a += rows[k][i] * w[k];
+        o[i] = a;
+    }
+}
+
+static void bloomBlur(float* img, float* tmp, int W, int H, const std::vector<float>& kw,
                       int kr, int& bx0, int& by0, int& bx1, int& by1)
 {
     // the data lies in [bx0,bx1) x [by0,by1); outside is zero, so only that box widened by kr is worked on.
@@ -703,19 +744,16 @@ static void bloomBlur(std::vector<float>& img, std::vector<float>& tmp, int W, i
             }
         }
     });
+    const bool avx2 = vsfm::HasAVX2();
     vsfm::ParallelRows(cy1 - cy0, cx1 - cx0, [&](int r0, int r1)
     {
+        std::vector<const float*> rows(2 * kr + 1);
         for (int y = cy0 + r0; y < cy0 + r1; y++)
         {
             float* o = &img[((size_t)y * W + cx0) * 3];
-            for (int i = 0; i < n; i++) o[i] = 0;
             const int k0 = max(-kr, ry0 - y), k1 = min(kr, ry1 - 1 - y);
-            for (int k = k0; k <= k1; k++)
-            {
-                const float wgt = kw[k + kr];
-                const float* p = &tmp[((size_t)(y + k) * W + cx0) * 3];
-                for (int i = 0; i < n; i++) o[i] += p[i] * wgt;
-            }
+            for (int k = k0; k <= k1; k++) rows[k - k0] = &tmp[((size_t)(y + k) * W + cx0) * 3];
+            bloomSumRows(o, rows.data(), &kw[0] + (k0 + kr), max(0, k1 - k0 + 1), n, avx2);
         }
     });
     bx0 = cx0; bx1 = cx1; by0 = cy0; by1 = cy1;
@@ -807,7 +845,8 @@ static inline void maskSpan(int m, int x, int& lo, int& hi)
 static int BloomScreenRow_AVX2(DWORD* dst, const float* a, int x0, int x1, int X0, float K, float HK, const float* tone,
                                const float* bay, int& lo, int& hi)
 {
-    const __m256i idx = _mm256_setr_epi32(0, 3, 6, 9, 12, 15, 18, 21);
+    const __m256i p0 = _mm256_setr_epi32(0, 3, 6, 1, 4, 7, 2, 5), p1 = _mm256_setr_epi32(1, 4, 7, 2, 5, 0, 3, 6);
+    const __m256i p2 = _mm256_setr_epi32(2, 5, 0, 3, 6, 1, 4, 7);
     const __m256 vK = _mm256_set1_ps(K), vHK = _mm256_set1_ps(HK), least = _mm256_set1_ps(0.0005f);
     const int ph = X0 + x0;
     const __m256 d = _mm256_setr_ps(bay[ph & 3], bay[(ph + 1) & 3], bay[(ph + 2) & 3], bay[(ph + 3) & 3],
@@ -815,8 +854,12 @@ static int BloomScreenRow_AVX2(DWORD* dst, const float* a, int x0, int x1, int X
     int x = x0;
     for (; x + 8 <= x1; x += 8)
     {
+        // eight pixels of three floats: c0 the first of each, c1 the second, c2 the third
         const float* p = a + (size_t)x * 3;
-        const __m256 c0 = _mm256_i32gather_ps(p, idx, 4), c1 = _mm256_i32gather_ps(p + 1, idx, 4), c2 = _mm256_i32gather_ps(p + 2, idx, 4);
+        const __m256 v0 = _mm256_loadu_ps(p), v1 = _mm256_loadu_ps(p + 8), v2 = _mm256_loadu_ps(p + 16);
+        const __m256 c0 = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(v0, v1, 0x92), v2, 0x24), p0);
+        const __m256 c1 = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(v0, v1, 0x24), v2, 0x49), p1);
+        const __m256 c2 = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(v0, v1, 0x49), v2, 0x92), p2);
         const __m256 act = _mm256_cmp_ps(_mm256_add_ps(_mm256_add_ps(c0, c1), c2), least, _CMP_NLT_UQ);
         const int am = _mm256_movemask_ps(act);
         if (!am) continue;
@@ -893,24 +936,101 @@ static int RaysScreenRow_AVX2(DWORD* dst, const float* a, int X0, int n, double 
     return x;
 }
 
-// the buffers of DrawBloom, kept between calls (one set per thread): a fresh buffer of a megabyte or more comes
-// straight from the system and faults in page by page on every call
+// DrawBloom's stretch across, eight fine pixels at a time (AVX2) from fine pixel i (column x0 + i, even) while
+// x0 + i + 8 <= xe, into o (three floats a pixel) from the coarse row src: fine 2m is coarse m - 1 times a quarter plus
+// m times three quarters, 2m + 1 is m times three quarters plus m + 1 times a quarter (a * (1 - fx) + b * fx with fx
+// 0.75 and 0.25: what the bilinear weights are there). Coarse m - 1 .. m + 4 are read. Returns where it stopped.
+static int BloomStretch8_AVX2(const float* src, float* o, int x0, int i, int xe)
+{
+    // the left and right coarse values of 24 fine floats, as lanes of loads at P - 3 | P, P + 2 | P + 5, P + 4 | P + 7
+    const __m256i pa = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 3, 4), pb = _mm256_setr_epi32(0, 1, 2, 3, 1, 2, 3, 4);
+    const __m256i pc = _mm256_setr_epi32(3, 4, 2, 3, 4, 5, 6, 7);
+    const __m256 la = _mm256_setr_ps(0.25f, 0.25f, 0.25f, 0.75f, 0.75f, 0.75f, 0.25f, 0.25f);
+    const __m256 lb = _mm256_setr_ps(0.25f, 0.75f, 0.75f, 0.75f, 0.25f, 0.25f, 0.25f, 0.75f);
+    const __m256 lc = _mm256_setr_ps(0.75f, 0.75f, 0.25f, 0.25f, 0.25f, 0.75f, 0.75f, 0.75f);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 ra = _mm256_sub_ps(one, la), rb = _mm256_sub_ps(one, lb), rc = _mm256_sub_ps(one, lc);
+    for (int x = x0 + i; x + 8 <= xe; x += 8, i += 8)
+    {
+        const float* P = src + (size_t)(x >> 1) * 3;
+        float* q = o + (size_t)i * 3;
+        _mm256_storeu_ps(q, _mm256_add_ps(_mm256_mul_ps(_mm256_permutevar8x32_ps(_mm256_loadu_ps(P - 3), pa), la),
+                                          _mm256_mul_ps(_mm256_permutevar8x32_ps(_mm256_loadu_ps(P), pa), ra)));
+        _mm256_storeu_ps(q + 8, _mm256_add_ps(_mm256_mul_ps(_mm256_permutevar8x32_ps(_mm256_loadu_ps(P + 2), pb), lb),
+                                              _mm256_mul_ps(_mm256_permutevar8x32_ps(_mm256_loadu_ps(P + 5), pb), rb)));
+        _mm256_storeu_ps(q + 16, _mm256_add_ps(_mm256_mul_ps(_mm256_permutevar8x32_ps(_mm256_loadu_ps(P + 4), pc), lc),
+                                               _mm256_mul_ps(_mm256_permutevar8x32_ps(_mm256_loadu_ps(P + 7), pc), rc)));
+    }
+    _mm256_zeroupper();
+    return i;
+}
+
+// DrawBloom's fine row: o[i] = t[i] gy + b[i] fy, plus s[i] wk for i0 <= i < i1, for i < n (AVX2, then one by one)
+static void BloomMixRow_AVX2(float* o, const float* t, const float* b, const float* s, int i0, int i1, int n,
+                             float gy, float fy, float wk)
+{
+    const __m256 vgy = _mm256_set1_ps(gy), vfy = _mm256_set1_ps(fy), vwk = _mm256_set1_ps(wk);
+    auto two = [&](int a, int e)
+    {
+        int i = a;
+        for (; i + 8 <= e; i += 8)
+            _mm256_storeu_ps(o + i, _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(t + i), vgy), _mm256_mul_ps(_mm256_loadu_ps(b + i), vfy)));
+        for (; i < e; i++) o[i] = t[i] * gy + b[i] * fy;
+    };
+    two(0, i0);
+    int i = i0;
+    for (; i + 8 <= i1; i += 8)
+        _mm256_storeu_ps(o + i, _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(t + i), vgy), _mm256_mul_ps(_mm256_loadu_ps(b + i), vfy)),
+                                              _mm256_mul_ps(_mm256_loadu_ps(s + i), vwk)));
+    for (; i < i1; i++) o[i] = t[i] * gy + b[i] * fy + s[i] * wk;
+    two(i1, n);
+    _mm256_zeroupper();
+}
+
+// a buffer of floats that only grows, its old contents let go (nothing in it is read before it is written), from
+// the big-block pool: a fresh buffer of a megabyte or more from the system faults in page by page
+struct BloomBuf
+{
+    float* p;
+    size_t cap;
+    BloomBuf() : p(nullptr), cap(0) {}
+    ~BloomBuf() { drop(); }
+    float* need(size_t n)
+    {
+        if (n > cap)
+        {
+            vsfm::BigFree(p);
+            p = (float*)vsfm::BigAlloc(n * sizeof(float));
+            cap = p ? n : 0;
+        }
+        return p;
+    }
+    void drop() { vsfm::BigFree(p); p = nullptr; cap = 0; }
+    void swap(BloomBuf& o) { std::swap(p, o.p); std::swap(cap, o.cap); }
+    float& operator[](size_t i) { return p[i]; }
+    const float& operator[](size_t i) const { return p[i]; }
+private:
+    BloomBuf(const BloomBuf&);
+    BloomBuf& operator=(const BloomBuf&);
+};
+
+// the buffers of DrawBloom, kept between calls (one set per thread)
 struct BloomScratch
 {
-    std::vector<std::vector<float> > lv;
-    std::vector<float> tmp, acc, up, hr;
+    BloomBuf lv[8], tmp, acc, up;
     void trim()
     {
-        // a very large bloom (most of the frame) does not keep its buffers
+        // a very large bloom (most of a big frame) gives its buffers back to the pool
         const size_t big = (size_t)1 << 23;
-        for (size_t i = 0; i < lv.size(); i++) if (lv[i].capacity() > big) std::vector<float>().swap(lv[i]);
-        if (tmp.capacity() > big) std::vector<float>().swap(tmp);
-        if (acc.capacity() > big) std::vector<float>().swap(acc);
-        if (up.capacity() > big) std::vector<float>().swap(up);
-        if (hr.capacity() > big) std::vector<float>().swap(hr);
+        for (int i = 0; i < 8; i++) if (lv[i].cap > big) lv[i].drop();
+        if (tmp.cap > big) tmp.drop();
+        if (acc.cap > big) acc.drop();
+        if (up.cap > big) up.drop();
     }
 };
 static thread_local BloomScratch s_bloom;
+// on each thread that sums the levels: two coarse rows stretched across, and a row of the finest level's sum
+static thread_local std::vector<float> s_bloomRows;
 
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out)
 {
@@ -933,14 +1053,13 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     const float* const tone = bloomToneTable(); // made now, before the threads share it
 
     BloomScratch& S = s_bloom;
-    if ((int)S.lv.size() < N) S.lv.resize(N);
     struct Trim { BloomScratch& s; ~Trim() { s.trim(); } } trimAtEnd = { S };
 
     // the light: premultiplied colour of every covered pixel. Of each level's buffer only what is read is ever
     // made zero: here the line's own box; the blur, the halving and the sums write all of what they read after
     // it, and take what lies outside a level's box as zero
-    std::vector<float>& L0 = S.lv[0];
-    if (L0.size() < (size_t)bw * bh * 3) L0.resize((size_t)bw * bh * 3);
+    BloomBuf& L0 = S.lv[0];
+    if (!L0.need((size_t)bw * bh * 3)) return;
     const byte* base = Body ? Info->s : Info->src;
     const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
     const int zx0 = max(0, Info->fx - X0), zx1 = min(bw, Info->fx + w - X0);
@@ -983,12 +1102,12 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
 
     // pyramid: each level halves the one above it (2x2 average), then gets its own blur.
     // box[k] is where level k is not zero.
-    std::vector<std::vector<float> >& lv = S.lv;
+    BloomBuf* const lv = S.lv;
     std::vector<int> LW(N), LH(N);
     std::vector<RECT> box(N);
     LW[0] = bw; LH[0] = bh;
-    std::vector<float>& tmp = S.tmp;
-    if (tmp.size() < (size_t)bw * bh * 3) tmp.resize((size_t)bw * bh * 3);
+    BloomBuf& tmp = S.tmp;
+    if (!tmp.need((size_t)bw * bh * 3)) return;
     int ex0 = litBox.x0, ey0 = litBox.y0, ex1 = litBox.x1, ey1 = litBox.y1;
     for (int k = 0; k < N; k++)
     {
@@ -996,12 +1115,12 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         {
             const int pw = LW[k - 1], ph = LH[k - 1];
             const int W = LW[k] = (pw + 1) / 2, H = LH[k] = (ph + 1) / 2;
-            if (lv[k].size() < (size_t)W * H * 3) lv[k].resize((size_t)W * H * 3);
-            const std::vector<float>& P = lv[k - 1];
+            if (!lv[k].need((size_t)W * H * 3)) return;
+            const BloomBuf& P = lv[k - 1];
             const int px0 = ex0, py0 = ey0, px1 = ex1, py1 = ey1; // where the level above is not zero
             ex0 = ex0 / 2; ey0 = ey0 / 2; ex1 = min(W, (ex1 + 1) / 2); ey1 = min(H, (ey1 + 1) / 2);
             const int hx0 = ex0, hx1 = ex1, hy0 = ey0;
-            std::vector<float>& L = lv[k];
+            BloomBuf& L = lv[k];
             vsfm::ParallelRows(ey1 - ey0, ex1 - ex0, [&](int r0, int r1)
             {
                 static const float zero[3] = {0, 0, 0};
@@ -1023,7 +1142,7 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 }
             });
         }
-        bloomBlur(lv[k], tmp, LW[k], LH[k], kw, kr, ex0, ey0, ex1, ey1);
+        bloomBlur(lv[k].p, tmp.p, LW[k], LH[k], kw, kr, ex0, ey0, ex1, ey1);
         box[k].left = ex0; box[k].top = ey0; box[k].right = ex1; box[k].bottom = ey1;
     }
 
@@ -1031,11 +1150,11 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     // upsampled into it can be non-zero
     float tot = 0;
     for (int k = 0; k < N; k++) tot += powf(F, (float)k);
-    std::vector<float>& acc = S.acc;
+    BloomBuf& acc = S.acc;
     RECT ab = box[N - 1];
     {
         const int W = LW[N - 1];
-        if (acc.size() < (size_t)W * LH[N - 1] * 3) acc.resize((size_t)W * LH[N - 1] * 3);
+        if (!acc.need((size_t)W * LH[N - 1] * 3)) return;
         const float wN = powf(F, (float)(N - 1)) / tot;
         for (int y = ab.top; y < ab.bottom; y++)
         {
@@ -1044,6 +1163,38 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             for (int i = 0, n = (ab.right - ab.left) * 3; i < n; i++) o[i] = a[i] * wN;
         }
     }
+    // the screen of row y of the finest level: a + x * 3 is its pixel x
+    const bool avx2 = vsfm::HasAVX2();
+    auto screenRow = [&](int y, const float* a, int xa, int xb, BloomBox& bb)
+    {
+        DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)(Y0 + y) * Info->pitch) + X0;
+        int x = xa;
+        if (avx2)
+        {
+            int lo = INT_MAX, hi = INT_MIN;
+            x = BloomScreenRow_AVX2(dst, a, xa, xb, X0, K, HK, tone, s_bayer4[(Y0 + y) & 3], lo, hi);
+            if (lo < hi) { bb.add(lo, y); bb.add(hi - 1, y); }
+        }
+        for (; x < xb; x++)
+        {
+            const float* p = a + x * 3;
+            if (p[0] + p[1] + p[2] < 0.0005f) continue;
+            DWORD o = dst[x] & 0xff000000;
+            for (int ch = 0; ch < 3; ch++)
+            {
+                const float g = HK * bloomTone(tone, K * p[ch]);
+                const int dv = (dst[x] >> (8 * ch)) & 0xff;
+                // ordered dither, not rounding: the HDR pass multiplies the glow, and its steps with it
+                const int nv = dv + (int)(g * (255 - dv) + s_bayer4[(Y0 + y) & 3][(X0 + x) & 3]);
+                o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
+            }
+            dst[x] = o;
+            bb.add(x, y);
+        }
+    };
+    std::vector<BloomBox> hit;
+    bool screened = false;
+
     for (int k = N - 2; k >= 0; k--)
     {
         const int W = LW[k], H = LH[k], cw = LW[k + 1], chh = LH[k + 1];
@@ -1053,8 +1204,8 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         ub.top = max(0L, min(2 * ab.top - 2, box[k].top));
         ub.right = min((LONG)W, max(2 * ab.right + 2, box[k].right));
         ub.bottom = min((LONG)H, max(2 * ab.bottom + 2, box[k].bottom));
-        std::vector<float>& up = S.up;
-        if (up.size() < (size_t)W * H * 3) up.resize((size_t)W * H * 3);
+        BloomBuf& up = S.up;
+        if (k > 0 && !up.need((size_t)W * H * 3)) return;
         // bilinear: each coarse row is first stretched across once (hr), then pairs of those rows are mixed
         // for every fine row; the same sums as mixing four samples per pixel
         const int x0 = ub.left, nx = ub.right - ub.left;
@@ -1073,48 +1224,72 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             if (sy < 0) sy = 0; else if (sy > chh - 1) sy = (float)(chh - 1);
             iy = (int)sy; jy = min(chh - 1, iy + 1); fy = sy - iy;
         };
-        int ry0 = chh, ry1 = 0;
-        for (int y = ub.top; y < ub.bottom; y++)
-        {
-            int iy, jy; float fy;
-            rowOf(y, iy, jy, fy);
-            ry0 = min(ry0, iy); ry1 = max(ry1, jy + 1);
-        }
-        std::vector<float>& hr = S.hr;
-        if (hr.size() < (size_t)max(0, ry1 - ry0) * nx * 3) hr.resize((size_t)max(0, ry1 - ry0) * nx * 3);
         const RECT cb = ab; // where acc is not zero
-        vsfm::ParallelRows(ry1 - ry0, nx, [&](int r0, int r1)
+        // eight fine pixels at a time from even columns x = 2m where coarse m - 1 .. m + 4 lie in cb (so inside the
+        // level and away from its clamped ends), while x + 8 <= xvEnd
+        int xv0 = max(x0, 2 * ((int)cb.left + 1));
+        if (xv0 & 1) xv0++;
+        const int xvEnd = avx2 ? min(x0 + nx, 2 * (int)cb.right - 2) : 0;
+        // coarse row j stretched across into o
+        auto stretch = [&](int j, float* o)
         {
             static const float zero[3] = {0, 0, 0};
-            for (int j = ry0 + r0; j < ry0 + r1; j++)
+            if (j < cb.top || j >= cb.bottom)
             {
-                const float* src = &acc[(size_t)j * cw * 3];
-                float* o = &hr[(size_t)(j - ry0) * nx * 3];
-                if (j < cb.top || j >= cb.bottom)
-                {
-                    for (int i = 0; i < nx * 3; i++) o[i] = 0;
-                    continue;
-                }
-                for (int i = 0; i < nx; i++)
-                {
-                    const float fx = fxs[i];
-                    const float* a = ixs[i] >= cb.left && ixs[i] < cb.right ? src + ixs[i] * 3 : zero;
-                    const float* bb = jxs[i] >= cb.left && jxs[i] < cb.right ? src + jxs[i] * 3 : zero;
-                    for (int ch = 0; ch < 3; ch++)
-                        o[i * 3 + ch] = a[ch] * (1 - fx) + bb[ch] * fx;
-                }
+                for (int i = 0; i < nx * 3; i++) o[i] = 0;
+                return;
             }
-        });
+            const float* src = &acc[(size_t)j * cw * 3];
+            auto one = [&](int i)
+            {
+                const float fx = fxs[i];
+                const float* a = ixs[i] >= cb.left && ixs[i] < cb.right ? src + ixs[i] * 3 : zero;
+                const float* bb = jxs[i] >= cb.left && jxs[i] < cb.right ? src + jxs[i] * 3 : zero;
+                for (int ch = 0; ch < 3; ch++)
+                    o[i * 3 + ch] = a[ch] * (1 - fx) + bb[ch] * fx;
+            };
+            int i = 0;
+            if (xv0 + 8 <= xvEnd)
+            {
+                for (; i < xv0 - x0; i++) one(i);
+                i = BloomStretch8_AVX2(src, o, x0, i, xvEnd);
+            }
+            for (; i < nx; i++) one(i);
+        };
+        // the finest level is not kept: each row of it is screened as soon as it is summed
+        const bool last = k == 0;
+        if (last)
+        {
+            hit.resize((ub.bottom - ub.top + BAND - 1) / BAND + 1);
+            screened = true;
+        }
         vsfm::ParallelRows(ub.bottom - ub.top, nx, [&](int r0, int r1)
         {
+            // the fine rows go down in order and each needs coarse rows iy and iy + 1 (or iy alone): two kept, by
+            // parity, each stretched once in the band
+            std::vector<float>& rows = s_bloomRows;
+            const size_t rn = (size_t)nx * 3;
+            if (rows.size() < rn * 3) rows.resize(rn * 3);
+            float* const slot[2] = {rows.data(), rows.data() + rn};
+            int have[2] = {INT_MIN, INT_MIN};
+            auto coarse = [&](int j) -> const float*
+            {
+                const int q = j & 1;
+                if (have[q] != j)
+                {
+                    stretch(j, slot[q]);
+                    have[q] = j;
+                }
+                return slot[q];
+            };
             for (int y = ub.top + r0; y < ub.top + r1; y++)
             {
                 int iy, jy; float fy;
                 rowOf(y, iy, jy, fy);
-                const float* t = &hr[(size_t)(iy - ry0) * nx * 3];
-                const float* b2 = &hr[(size_t)(jy - ry0) * nx * 3];
+                const float* t = coarse(iy);
+                const float* b2 = coarse(jy);
                 const float* s0 = &lv[k][((size_t)y * W + x0) * 3];
-                float* o = &up[((size_t)y * W + x0) * 3];
+                float* o = last ? rows.data() + 2 * rn : &up[((size_t)y * W + x0) * 3];
                 const float gy = 1 - fy;
                 // level k is not zero only inside box[k]
                 const RECT& lb = box[k];
@@ -1124,50 +1299,31 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                     i0 = (max((int)lb.left, x0) - x0) * 3;
                     i1 = max(i0, (min((int)lb.right, x0 + nx) - x0) * 3);
                 }
-                for (int i = 0; i < i0; i++) o[i] = t[i] * gy + b2[i] * fy;
-                for (int i = i0; i < i1; i++) o[i] = t[i] * gy + b2[i] * fy + s0[i] * wk;
-                for (int i = i1, n = nx * 3; i < n; i++) o[i] = t[i] * gy + b2[i] * fy;
+                if (avx2)
+                    BloomMixRow_AVX2(o, t, b2, s0, i0, i1, nx * 3, gy, fy, wk);
+                else
+                {
+                    for (int i = 0; i < i0; i++) o[i] = t[i] * gy + b2[i] * fy;
+                    for (int i = i0; i < i1; i++) o[i] = t[i] * gy + b2[i] * fy + s0[i] * wk;
+                    for (int i = i1, n = nx * 3; i < n; i++) o[i] = t[i] * gy + b2[i] * fy;
+                }
+                if (last) screenRow(y, o - (ptrdiff_t)x0 * 3, x0, x0 + nx, hit[r0 / BAND]);
             }
-        });
-        acc.swap(up);
+        }, last ? BAND : 8);
+        if (!last) acc.swap(up);
         ab = ub;
     }
 
-    // screen it onto the video
-    const bool avx2 = vsfm::HasAVX2();
-    std::vector<BloomBox> hit((ab.bottom - ab.top + BAND - 1) / BAND + 1);
-    vsfm::ParallelRows(ab.bottom - ab.top, ab.right - ab.left, [&](int r0, int r1)
+    // a single level: screen it onto the video
+    if (!screened)
     {
-        BloomBox& bb = hit[r0 / BAND];
-        for (int y = ab.top + r0; y < ab.top + r1; y++)
+        hit.resize((ab.bottom - ab.top + BAND - 1) / BAND + 1);
+        vsfm::ParallelRows(ab.bottom - ab.top, ab.right - ab.left, [&](int r0, int r1)
         {
-            DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)(Y0 + y) * Info->pitch) + X0;
-            const float* a = &acc[(size_t)y * bw * 3];
-            int x = ab.left;
-            if (avx2)
-            {
-                int lo = INT_MAX, hi = INT_MIN;
-                x = BloomScreenRow_AVX2(dst, a, ab.left, ab.right, X0, K, HK, tone, s_bayer4[(Y0 + y) & 3], lo, hi);
-                if (lo < hi) { bb.add(lo, y); bb.add(hi - 1, y); }
-            }
-            for (; x < ab.right; x++)
-            {
-                const float* p = a + x * 3;
-                if (p[0] + p[1] + p[2] < 0.0005f) continue;
-                DWORD o = dst[x] & 0xff000000;
-                for (int ch = 0; ch < 3; ch++)
-                {
-                    const float g = HK * bloomTone(tone, K * p[ch]);
-                    const int dv = (dst[x] >> (8 * ch)) & 0xff;
-                    // ordered dither, not rounding: the HDR pass multiplies the glow, and its steps with it
-                    const int nv = dv + (int)(g * (255 - dv) + s_bayer4[(Y0 + y) & 3][(X0 + x) & 3]);
-                    o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
-                }
-                dst[x] = o;
-                bb.add(x, y);
-            }
-        }
-    }, BAND);
+            for (int y = ab.top + r0; y < ab.top + r1; y++)
+                screenRow(y, &acc[(size_t)y * bw * 3], ab.left, ab.right, hit[r0 / BAND]);
+        }, BAND);
+    }
     BloomBox hitBox;
     for (size_t i = 0; i < hit.size(); i++) hitBox.add(hit[i]);
     if (!hitBox.empty())
