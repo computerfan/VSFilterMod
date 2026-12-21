@@ -801,11 +801,14 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     if ((int)S.lv.size() < N) S.lv.resize(N);
     struct Trim { BloomScratch& s; ~Trim() { s.trim(); } } trimAtEnd = { S };
 
-    // the light: premultiplied colour of every covered pixel
+    // the light: premultiplied colour of every covered pixel. Of each level's buffer only what is read is ever
+    // made zero: here the line's own box; the blur, the halving and the sums write all of what they read after
+    // it, and take what lies outside a level's box as zero
     std::vector<float>& L0 = S.lv[0];
-    L0.assign((size_t)bw * bh * 3, 0.0f);
+    if (L0.size() < (size_t)bw * bh * 3) L0.resize((size_t)bw * bh * 3);
     const byte* base = Body ? Info->s : Info->src;
     const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
+    const int zx0 = max(0, Info->fx - X0), zx1 = min(bw, Info->fx + w - X0);
     std::vector<BloomBox> lit((h + BAND - 1) / BAND);
     vsfm::ParallelRows(h, Color->costly() ? w * 8 : w, [&](int r0, int r1)
     {
@@ -815,6 +818,7 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             const byte* row = base + 2 * Info->overlayp * r;
             const int Y = Info->fy + r - Y0;
             if (Y < 0 || Y >= bh) continue;
+            if (zx1 > zx0) memset(&L0[((size_t)Y * bw + zx0) * 3], 0, (size_t)(zx1 - zx0) * 3 * sizeof(float));
             for (int c = 0; c < w; c++)
             {
                 int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
@@ -857,18 +861,32 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         {
             const int pw = LW[k - 1], ph = LH[k - 1];
             const int W = LW[k] = (pw + 1) / 2, H = LH[k] = (ph + 1) / 2;
-            lv[k].assign((size_t)W * H * 3, 0.0f);
+            if (lv[k].size() < (size_t)W * H * 3) lv[k].resize((size_t)W * H * 3);
             const std::vector<float>& P = lv[k - 1];
+            const int px0 = ex0, py0 = ey0, px1 = ex1, py1 = ey1; // where the level above is not zero
             ex0 = ex0 / 2; ey0 = ey0 / 2; ex1 = min(W, (ex1 + 1) / 2); ey1 = min(H, (ey1 + 1) / 2);
-            for (int y = ey0; y < ey1; y++)
-                for (int x = ex0; x < ex1; x++)
+            const int hx0 = ex0, hx1 = ex1, hy0 = ey0;
+            std::vector<float>& L = lv[k];
+            vsfm::ParallelRows(ey1 - ey0, ex1 - ex0, [&](int r0, int r1)
+            {
+                static const float zero[3] = {0, 0, 0};
+                for (int y = hy0 + r0; y < hy0 + r1; y++)
                 {
-                    const int xa = 2 * x, ya = 2 * y, xb = min(pw - 1, xa + 1), yb = min(ph - 1, ya + 1);
-                    float* o = &lv[k][((size_t)y * W + x) * 3];
-                    for (int ch = 0; ch < 3; ch++)
-                        o[ch] = 0.25f * (P[((size_t)ya * pw + xa) * 3 + ch] + P[((size_t)ya * pw + xb) * 3 + ch]
-                                         + P[((size_t)yb * pw + xa) * 3 + ch] + P[((size_t)yb * pw + xb) * 3 + ch]);
+                    const int ya = 2 * y, yb = min(ph - 1, ya + 1);
+                    const bool ina = ya >= py0 && ya < py1, inb = yb >= py0 && yb < py1;
+                    for (int x = hx0; x < hx1; x++)
+                    {
+                        const int xa = 2 * x, xb = min(pw - 1, xa + 1);
+                        const bool xia = xa >= px0 && xa < px1, xib = xb >= px0 && xb < px1;
+                        const float* aa = ina && xia ? &P[((size_t)ya * pw + xa) * 3] : zero;
+                        const float* ab2 = ina && xib ? &P[((size_t)ya * pw + xb) * 3] : zero;
+                        const float* ba = inb && xia ? &P[((size_t)yb * pw + xa) * 3] : zero;
+                        const float* bb2 = inb && xib ? &P[((size_t)yb * pw + xb) * 3] : zero;
+                        float* o = &L[((size_t)y * W + x) * 3];
+                        for (int ch = 0; ch < 3; ch++) o[ch] = 0.25f * (aa[ch] + ab2[ch] + ba[ch] + bb2[ch]);
+                    }
                 }
+            });
         }
         bloomBlur(lv[k], tmp, LW[k], LH[k], kw, kr, ex0, ey0, ex1, ey1);
         box[k].left = ex0; box[k].top = ey0; box[k].right = ex1; box[k].bottom = ey1;
@@ -879,9 +897,18 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     float tot = 0;
     for (int k = 0; k < N; k++) tot += powf(F, (float)k);
     std::vector<float>& acc = S.acc;
-    acc.assign(lv[N - 1].begin(), lv[N - 1].end());
-    for (size_t i = 0; i < acc.size(); i++) acc[i] *= powf(F, (float)(N - 1)) / tot;
     RECT ab = box[N - 1];
+    {
+        const int W = LW[N - 1];
+        if (acc.size() < (size_t)W * LH[N - 1] * 3) acc.resize((size_t)W * LH[N - 1] * 3);
+        const float wN = powf(F, (float)(N - 1)) / tot;
+        for (int y = ab.top; y < ab.bottom; y++)
+        {
+            const float* a = &lv[N - 1][((size_t)y * W + ab.left) * 3];
+            float* o = &acc[((size_t)y * W + ab.left) * 3];
+            for (int i = 0, n = (ab.right - ab.left) * 3; i < n; i++) o[i] = a[i] * wN;
+        }
+    }
     for (int k = N - 2; k >= 0; k--)
     {
         const int W = LW[k], H = LH[k], cw = LW[k + 1], chh = LH[k + 1];
@@ -892,7 +919,7 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         ub.right = min((LONG)W, max(2 * ab.right + 2, box[k].right));
         ub.bottom = min((LONG)H, max(2 * ab.bottom + 2, box[k].bottom));
         std::vector<float>& up = S.up;
-        up.assign((size_t)W * H * 3, 0.0f);
+        if (up.size() < (size_t)W * H * 3) up.resize((size_t)W * H * 3);
         // bilinear: each coarse row is first stretched across once (hr), then pairs of those rows are mixed
         // for every fine row; the same sums as mixing four samples per pixel
         const int x0 = ub.left, nx = ub.right - ub.left;
@@ -920,17 +947,24 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         }
         std::vector<float>& hr = S.hr;
         if (hr.size() < (size_t)max(0, ry1 - ry0) * nx * 3) hr.resize((size_t)max(0, ry1 - ry0) * nx * 3);
+        const RECT cb = ab; // where acc is not zero
         vsfm::ParallelRows(ry1 - ry0, nx, [&](int r0, int r1)
         {
+            static const float zero[3] = {0, 0, 0};
             for (int j = ry0 + r0; j < ry0 + r1; j++)
             {
                 const float* src = &acc[(size_t)j * cw * 3];
                 float* o = &hr[(size_t)(j - ry0) * nx * 3];
+                if (j < cb.top || j >= cb.bottom)
+                {
+                    for (int i = 0; i < nx * 3; i++) o[i] = 0;
+                    continue;
+                }
                 for (int i = 0; i < nx; i++)
                 {
                     const float fx = fxs[i];
-                    const float* a = src + ixs[i] * 3;
-                    const float* bb = src + jxs[i] * 3;
+                    const float* a = ixs[i] >= cb.left && ixs[i] < cb.right ? src + ixs[i] * 3 : zero;
+                    const float* bb = jxs[i] >= cb.left && jxs[i] < cb.right ? src + jxs[i] * 3 : zero;
                     for (int ch = 0; ch < 3; ch++)
                         o[i * 3 + ch] = a[ch] * (1 - fx) + bb[ch] * fx;
                 }
@@ -947,8 +981,17 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 const float* s0 = &lv[k][((size_t)y * W + x0) * 3];
                 float* o = &up[((size_t)y * W + x0) * 3];
                 const float gy = 1 - fy;
-                for (int i = 0, n = nx * 3; i < n; i++)
-                    o[i] = t[i] * gy + b2[i] * fy + s0[i] * wk;
+                // level k is not zero only inside box[k]
+                const RECT& lb = box[k];
+                int i0 = 0, i1 = 0;
+                if (y >= lb.top && y < lb.bottom)
+                {
+                    i0 = (max((int)lb.left, x0) - x0) * 3;
+                    i1 = max(i0, (min((int)lb.right, x0 + nx) - x0) * 3);
+                }
+                for (int i = 0; i < i0; i++) o[i] = t[i] * gy + b2[i] * fy;
+                for (int i = i0; i < i1; i++) o[i] = t[i] * gy + b2[i] * fy + s0[i] * wk;
+                for (int i = i1, n = nx * 3; i < n; i++) o[i] = t[i] * gy + b2[i] * fy;
             }
         });
         acc.swap(up);
