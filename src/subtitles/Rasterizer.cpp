@@ -961,6 +961,113 @@ static int EndCovered(const byte* row, int plane, int x, int e)
     return x;
 }
 
+// The Gaussian blur of one plane of the overlay as SeparableFilterX<2> then SeparableFilterY<2> give it, worked out
+// only where it can be more than 0, for big overlays where little is covered (a long thin trail, a few glyphs far
+// apart). Across, each row is summed over its covered span widened by the taps on either side and by as much again as
+// the rows within reach below and above need; down, each row over the spans of the rows within reach. Everywhere else
+// the blur is 0, which is what the plane holds there already. Nothing is done (false) when taps would wrap around an
+// edge, when the blur goes one way only or when a weight is too big for SumTapPairs.
+static bool SparseGaussian(byte* buf, int plane, int w, int h, const GaussianKernel& f, int direction)
+{
+    const int r = f.width / 2;
+    if(direction != 0 || w < 4 * r + 1 || h < 4 * r + 1) return false;
+    const std::vector<int> pairs = vsfm::TapPairs(f.kernel, f.width);
+    if(pairs.empty()) return false;
+    const int npairs = (int)pairs.size();
+    const size_t pitch = 2 * (size_t)w;
+
+    // the covered span of each row
+    std::vector<int> c0(h), c1(h);
+    vsfm::ParallelRows(h, w, [&](int y0, int y1)
+    {
+        for(int y = y0; y < y1; y++)
+        {
+            const byte* row = buf + pitch * y;
+            const int a = FirstCovered(row, plane, 0, w);
+            c0[y] = a;
+            c1[y] = a < w ? EndCovered(row, plane, a, w) : a;
+        }
+    }, 64, 1 << 18);
+    int top = h, bottom = -1;
+    for(int y = 0; y < h; y++)
+    {
+        if(c0[y] >= c1[y]) continue;
+        if(c0[y] < 2 * r || c1[y] > w - 2 * r) return false;
+        if(top == h) top = y;
+        bottom = y;
+    }
+    if(bottom < 0) return true; // nothing covered: the blur is 0 all over
+    if(top < 2 * r || bottom >= h - 2 * r) return false;
+
+    // u: the columns row y's blur down can cover (the spans across of the rows within reach);
+    // v: the columns of row y the pass across must work out (as the rows within reach read them)
+    std::vector<int> u0(h, INT_MAX), u1(h, INT_MIN), v0(h, INT_MAX), v1(h, INT_MIN);
+    for(int y = top - r; y <= bottom + r; y++)
+        for(int j = max(y - r, top); j <= min(y + r, bottom); j++)
+            if(c0[j] < c1[j]) u0[y] = min(u0[y], c0[j] - r), u1[y] = max(u1[y], c1[j] + r);
+    for(int y = top - 2 * r; y <= bottom + 2 * r; y++)
+        for(int j = max(y - r, top - r); j <= min(y + r, bottom + r); j++)
+            if(u0[j] < u1[j]) v0[y] = min(v0[y], u0[j]), v1[y] = max(v1[y], u1[j]);
+
+    byte* tmp = (byte*)vsfm::BigAlloc(pitch * h);
+    if(!tmp) return false;
+    const ExactDivider div(f.divisor);
+    const int* kernel = f.kernel;
+    const int kw = f.width;
+
+    // across, into the plane of tmp
+    vsfm::ParallelRows(h, w / 4, [&](int y0, int y1)
+    {
+        std::vector<int> acc(w);
+        std::vector<const unsigned char*> taps(npairs * 2);
+        for(int y = y0; y < y1; y++)
+        {
+            const int a = v0[y], b = v1[y];
+            if(a >= b) continue;
+            const byte* in = buf + pitch * y + plane;
+            byte* out = tmp + pitch * y;
+            for(int k = 0; k < npairs * 2; k++) taps[k] = in + 2 * (min(k, kw - 1) - r);
+            const int xs = a + (b - a) / 16 * 16;
+            if(xs > a) vsfm::SumTapPairs(taps.data(), pairs.data(), npairs, acc.data(), a, xs);
+            for(int x = xs; x < b; x++)
+            {
+                int sum = 0;
+                for(int k = 0; k < kw; k++) sum += in[2 * (x + k - r)] * kernel[k];
+                acc[x] = sum;
+            }
+            for(int x = a + vsfm::DivideRow(acc.data() + a, out + 2 * a, b - a, f.divisor, false); x < b; x++)
+                out[2 * x] = (byte)max(0, min(255, div(acc[x])));
+        }
+    }, 32);
+
+    // down, back into the plane
+    vsfm::ParallelRows(h, w / 4, [&](int y0, int y1)
+    {
+        std::vector<int> acc(w);
+        std::vector<const unsigned char*> taps(npairs * 2);
+        for(int y = y0; y < y1; y++)
+        {
+            const int a = u0[y], b = u1[y];
+            if(a >= b) continue;
+            for(int k = 0; k < npairs * 2; k++) taps[k] = tmp + pitch * (y + min(k, kw - 1) - r);
+            const int xs = a + (b - a) / 16 * 16;
+            if(xs > a) vsfm::SumTapPairs(taps.data(), pairs.data(), npairs, acc.data(), a, xs);
+            for(int x = xs; x < b; x++)
+            {
+                int sum = 0;
+                for(int k = 0; k < kw; k++) sum += taps[k][2 * x] * kernel[k];
+                acc[x] = sum;
+            }
+            byte* out = buf + pitch * y + plane;
+            for(int x = a + vsfm::DivideRow(acc.data() + a, out + 2 * a, b - a, f.divisor, true); x < b; x++)
+                out[2 * x] = (byte)max(0, min(255, div(acc[x])));
+        }
+    }, 32);
+
+    vsfm::BigFree(tmp);
+    return true;
+}
+
 // \shutter, with AVX2: a band of sums (rows d0..d1, columns from xb0, cwp a row; the columns are wide enough for
 // every step that lands in the band, those outside the overlay are let go)
 struct MotionBand
@@ -1531,7 +1638,9 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     if(fGaussianBlur > 0)
     {
         GaussianKernel filter(fGaussianBlur);
-        if(mOverlayWidth >= filter.width && mOverlayHeight >= filter.width)
+        if(mOverlayWidth >= filter.width && mOverlayHeight >= filter.width
+           && !((size_t)mOverlayWidth * mOverlayHeight >= 65536
+                && SparseGaussian(mpOverlayBuffer, !mWideOutline.empty() ? 1 : 0, mOverlayWidth, mOverlayHeight, filter, direction)))
         {
             size_t pitch = mOverlayWidth * 2;
 
