@@ -4,6 +4,7 @@
 #include <math.h>
 #include <vector>
 #include "Parallel.h"
+#include "SeparableFilter.h"
 #include <climits>
 
 // \group: set while the lines of a group are drawn into the group's own buffer (see groupAtop)
@@ -758,6 +759,140 @@ struct BloomBox
     bool empty() const { return x1 <= x0 || y1 <= y0; }
 };
 
+// bloomTone eight at a time (AVX2): the table read by gathers, past its end 1 - exp(-u) one by one
+static inline __m256 bloomTone8(const float* t, __m256 u)
+{
+    const __m256 pos = _mm256_cmp_ps(u, _mm256_setzero_ps(), _CMP_GT_OQ);
+    const __m256 big = _mm256_cmp_ps(u, _mm256_set1_ps(BLOOM_TMAX), _CMP_GE_OQ);
+    const __m256 f = _mm256_mul_ps(u, _mm256_set1_ps(BLOOM_TN / BLOOM_TMAX));
+    const __m256i i = _mm256_and_si256(_mm256_min_epi32(_mm256_cvttps_epi32(f), _mm256_set1_epi32(BLOOM_TN)),
+                                       _mm256_castps_si256(_mm256_andnot_ps(big, pos)));
+    const __m256 t0 = _mm256_i32gather_ps(t, i, 4), t1 = _mm256_i32gather_ps(t + 1, i, 4);
+    __m256 r = _mm256_and_ps(_mm256_add_ps(t0, _mm256_mul_ps(_mm256_sub_ps(t1, t0), _mm256_sub_ps(f, _mm256_cvtepi32_ps(i)))), pos);
+    if (_mm256_movemask_ps(big))
+    {
+        float rr[8], uu[8];
+        _mm256_storeu_ps(rr, r);
+        _mm256_storeu_ps(uu, u);
+        for (int l = 0; l < 8; l++) if (uu[l] >= BLOOM_TMAX) rr[l] = 1.0f - expf(-uu[l]);
+        r = _mm256_loadu_ps(rr);
+    }
+    return r;
+}
+
+// one colour of eight pixels screened by g with the dither d: dv + (int)(g (255 - dv) + d), at most 255, in place;
+// marks in any the pixels it changes
+template<int SH> static inline __m256i screenCh8(__m256i px, __m256 g, __m256 d, __m256i& any)
+{
+    const __m256i dv = _mm256_and_si256(_mm256_srli_epi32(px, SH), _mm256_set1_epi32(0xff));
+    const __m256 room = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_set1_epi32(255), dv));
+    __m256i nv = _mm256_add_epi32(dv, _mm256_cvttps_epi32(_mm256_add_ps(_mm256_mul_ps(g, room), d)));
+    nv = _mm256_min_epi32(nv, _mm256_set1_epi32(255));
+    any = _mm256_or_si256(any, _mm256_andnot_si256(_mm256_cmpeq_epi32(nv, dv), _mm256_set1_epi32(-1)));
+    return _mm256_slli_epi32(nv, SH);
+}
+
+// the lanes of a mask as the columns x .. x + 7: widens [lo, hi)
+static inline void maskSpan(int m, int x, int& lo, int& hi)
+{
+    unsigned long b0, b1;
+    _BitScanForward(&b0, (unsigned long)m);
+    _BitScanReverse(&b1, (unsigned long)m);
+    if (x + (int)b0 < lo) lo = x + (int)b0;
+    if (x + (int)b1 + 1 > hi) hi = x + (int)b1 + 1;
+}
+
+// DrawBloom's screen, eight pixels at a time (AVX2) from x0 while eight are left: dst[x] and the glow a[x * 3 ..];
+// returns where it stopped, and widens [lo, hi) by what it wrote
+static int BloomScreenRow_AVX2(DWORD* dst, const float* a, int x0, int x1, int X0, float K, float HK, const float* tone,
+                               const float* bay, int& lo, int& hi)
+{
+    const __m256i idx = _mm256_setr_epi32(0, 3, 6, 9, 12, 15, 18, 21);
+    const __m256 vK = _mm256_set1_ps(K), vHK = _mm256_set1_ps(HK), least = _mm256_set1_ps(0.0005f);
+    const int ph = X0 + x0;
+    const __m256 d = _mm256_setr_ps(bay[ph & 3], bay[(ph + 1) & 3], bay[(ph + 2) & 3], bay[(ph + 3) & 3],
+                                    bay[ph & 3], bay[(ph + 1) & 3], bay[(ph + 2) & 3], bay[(ph + 3) & 3]);
+    int x = x0;
+    for (; x + 8 <= x1; x += 8)
+    {
+        const float* p = a + (size_t)x * 3;
+        const __m256 c0 = _mm256_i32gather_ps(p, idx, 4), c1 = _mm256_i32gather_ps(p + 1, idx, 4), c2 = _mm256_i32gather_ps(p + 2, idx, 4);
+        const __m256 act = _mm256_cmp_ps(_mm256_add_ps(_mm256_add_ps(c0, c1), c2), least, _CMP_NLT_UQ);
+        const int am = _mm256_movemask_ps(act);
+        if (!am) continue;
+        DWORD* q = dst + x;
+        const __m256i px = _mm256_loadu_si256((const __m256i*)q);
+        __m256i any = _mm256_setzero_si256();
+        __m256i o = _mm256_and_si256(px, _mm256_set1_epi32((int)0xff000000));
+        o = _mm256_or_si256(o, screenCh8<0>(px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c0))), d, any));
+        o = _mm256_or_si256(o, screenCh8<8>(px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c1))), d, any));
+        o = _mm256_or_si256(o, screenCh8<16>(px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c2))), d, any));
+        _mm256_maskstore_epi32((int*)q, _mm256_castps_si256(act), o);
+        maskSpan(am, x, lo, hi);
+    }
+    _mm256_zeroupper();
+    return x;
+}
+
+// DrawRays' screen, eight pixels at a time (AVX2) while eight are left: the frame row dst from the column X0, the
+// rays' light a (four floats a pixel), each pixel's distance from the source (su, the row dy below it) times norm,
+// hidden by the glyphs' coverage covRow at X - ox0 within [0, w) (no row: nothing hides); writes only the pixels it
+// changes, returns where it stopped and widens [lo, hi) (frame columns) by what it wrote
+static int RaysScreenRow_AVX2(DWORD* dst, const float* a, int X0, int n, double su, double dy, float norm,
+                              const float* covRow, int ox0, int w, float HK, const float* tone, const float* bay, int& lo, int& hi)
+{
+    const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7), lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f), vHK = _mm256_set1_ps(HK), vnorm = _mm256_set1_ps(norm);
+    const __m256d dy2 = _mm256_set1_pd(dy * dy), half = _mm256_set1_pd(0.5), vsu = _mm256_set1_pd(su);
+    const __m256 d = _mm256_setr_ps(bay[X0 & 3], bay[(X0 + 1) & 3], bay[(X0 + 2) & 3], bay[(X0 + 3) & 3],
+                                    bay[X0 & 3], bay[(X0 + 1) & 3], bay[(X0 + 2) & 3], bay[(X0 + 3) & 3]);
+    const __m256i vw = _mm256_set1_epi32(w);
+    int x = 0;
+    for (; x + 8 <= n; x += 8)
+    {
+        // eight pixels of four floats to three rows of eight
+        const float* p = a + (size_t)x * 4;
+        const __m256 v0 = _mm256_loadu_ps(p), v1 = _mm256_loadu_ps(p + 8), v2 = _mm256_loadu_ps(p + 16), v3 = _mm256_loadu_ps(p + 24);
+        const __m256 t0 = _mm256_unpacklo_ps(v0, v1), t1 = _mm256_unpackhi_ps(v0, v1);
+        const __m256 t2 = _mm256_unpacklo_ps(v2, v3), t3 = _mm256_unpackhi_ps(v2, v3);
+        const __m256 c0 = _mm256_permutevar8x32_ps(_mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(1, 0, 1, 0)), perm);
+        const __m256 c1 = _mm256_permutevar8x32_ps(_mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(3, 2, 3, 2)), perm);
+        const __m256 c2 = _mm256_permutevar8x32_ps(_mm256_shuffle_ps(t1, t3, _MM_SHUFFLE(1, 0, 1, 0)), perm);
+        __m256 act = _mm256_cmp_ps(_mm256_add_ps(_mm256_add_ps(c0, c1), c2), zero, _CMP_NLE_UQ);
+        if (!_mm256_movemask_ps(act)) continue;
+        const int X = X0 + x;
+        const __m256d dxa = _mm256_sub_pd(_mm256_add_pd(_mm256_cvtepi32_pd(_mm_add_epi32(_mm_set1_epi32(X), _mm_setr_epi32(0, 1, 2, 3))), half), vsu);
+        const __m256d dxb = _mm256_sub_pd(_mm256_add_pd(_mm256_cvtepi32_pd(_mm_add_epi32(_mm_set1_epi32(X), _mm_setr_epi32(4, 5, 6, 7))), half), vsu);
+        const __m128 la = _mm256_cvtpd_ps(_mm256_sqrt_pd(_mm256_add_pd(_mm256_mul_pd(dxa, dxa), dy2)));
+        const __m128 lb = _mm256_cvtpd_ps(_mm256_sqrt_pd(_mm256_add_pd(_mm256_mul_pd(dxb, dxb), dy2)));
+        const __m256 len = _mm256_mul_ps(_mm256_insertf128_ps(_mm256_castps128_ps256(la), lb, 1), vnorm);
+        __m256 hide = one;
+        if (covRow)
+        {
+            const __m256i ox = _mm256_add_epi32(_mm256_set1_epi32(X - ox0), lane);
+            const __m256i in = _mm256_andnot_si256(_mm256_cmpgt_epi32(_mm256_setzero_si256(), ox), _mm256_cmpgt_epi32(vw, ox));
+            hide = _mm256_sub_ps(one, _mm256_mask_i32gather_ps(zero, covRow, ox, _mm256_castsi256_ps(in), 4));
+        }
+        act = _mm256_and_ps(act, _mm256_cmp_ps(hide, zero, _CMP_NLE_UQ));
+        if (!_mm256_movemask_ps(act)) continue;
+        const __m256 m = _mm256_mul_ps(vHK, hide);
+        DWORD* q = dst + X;
+        const __m256i px = _mm256_loadu_si256((const __m256i*)q);
+        __m256i any = _mm256_setzero_si256();
+        __m256i o = _mm256_and_si256(px, _mm256_set1_epi32((int)0xff000000));
+        o = _mm256_or_si256(o, screenCh8<0>(px, _mm256_mul_ps(m, bloomTone8(tone, _mm256_mul_ps(c0, len))), d, any));
+        o = _mm256_or_si256(o, screenCh8<8>(px, _mm256_mul_ps(m, bloomTone8(tone, _mm256_mul_ps(c1, len))), d, any));
+        o = _mm256_or_si256(o, screenCh8<16>(px, _mm256_mul_ps(m, bloomTone8(tone, _mm256_mul_ps(c2, len))), d, any));
+        const __m256i wr = _mm256_and_si256(_mm256_castps_si256(act), any);
+        const int wm = _mm256_movemask_ps(_mm256_castsi256_ps(wr));
+        if (!wm) continue;
+        _mm256_maskstore_epi32((int*)q, wr, o);
+        maskSpan(wm, X, lo, hi);
+    }
+    _mm256_zeroupper();
+    return x;
+}
+
 // the buffers of DrawBloom, kept between calls (one set per thread): a fresh buffer of a megabyte or more comes
 // straight from the system and faults in page by page on every call
 struct BloomScratch
@@ -999,6 +1134,7 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     }
 
     // screen it onto the video
+    const bool avx2 = vsfm::HasAVX2();
     std::vector<BloomBox> hit((ab.bottom - ab.top + BAND - 1) / BAND + 1);
     vsfm::ParallelRows(ab.bottom - ab.top, ab.right - ab.left, [&](int r0, int r1)
     {
@@ -1007,7 +1143,14 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         {
             DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)(Y0 + y) * Info->pitch) + X0;
             const float* a = &acc[(size_t)y * bw * 3];
-            for (int x = ab.left; x < ab.right; x++)
+            int x = ab.left;
+            if (avx2)
+            {
+                int lo = INT_MAX, hi = INT_MIN;
+                x = BloomScreenRow_AVX2(dst, a, ab.left, ab.right, X0, K, HK, tone, s_bayer4[(Y0 + y) & 3], lo, hi);
+                if (lo < hi) { bb.add(lo, y); bb.add(hi - 1, y); }
+            }
+            for (; x < ab.right; x++)
             {
                 const float* p = a + x * 3;
                 if (p[0] + p[1] + p[2] < 0.0005f) continue;
@@ -1063,6 +1206,203 @@ namespace
         const double up = rho * J1 - ri * J0; // the weight of the slope
         wi += J0 - up;
         wi1 += up;
+    }
+
+    // The rays' fields hold four floats to a cell or step: blue, green, red and a fourth kept at 0, so that the three
+    // colours are summed together in one SSE register.
+
+    // atan2(y, x) four at a time: Cephes' atan (a rational function) of min(|x|, |y|) / max(|x|, |y|), the angle then
+    // taken from the larger side and put in its quadrant; within 2 units in the last place of the CRT's atan2, and 0
+    // at (0, 0) as it is
+    const double kAtP[5] = {-8.750608600031904122785E-1, -1.615753718733365076637E1, -7.500855792314704667340E1,
+                            -1.228866684490136173410E2, -6.485021904942025371773E1};
+    const double kAtQ[5] = {2.485846490142306297962E1, 1.650270098316988542046E2, 4.328810604912902668951E2,
+                            4.853903996359136964868E2, 1.945506571482613964425E2};
+    const double kAtMore = 6.123233995736765886130E-17; // pi / 4 less its double
+
+    inline __m256d RaysAtan2_AVX2(__m256d y, __m256d x)
+    {
+        const __m256d sgn = _mm256_set1_pd(-0.0), zero = _mm256_setzero_pd();
+        const __m256d ax = _mm256_andnot_pd(sgn, x), ay = _mm256_andnot_pd(sgn, y);
+        const __m256d mx = _mm256_max_pd(ax, ay), mn = _mm256_min_pd(ax, ay);
+        // past 0.66, atan(t) = pi / 4 + atan((t - 1) / (t + 1))
+        const __m256d big = _mm256_cmp_pd(mn, _mm256_mul_pd(_mm256_set1_pd(0.66), mx), _CMP_GT_OQ);
+        __m256d t = _mm256_div_pd(_mm256_blendv_pd(mn, _mm256_sub_pd(mn, mx), big), _mm256_blendv_pd(mx, _mm256_add_pd(mn, mx), big));
+        t = _mm256_andnot_pd(_mm256_cmp_pd(mx, zero, _CMP_EQ_OQ), t);
+        const __m256d z = _mm256_mul_pd(t, t);
+        __m256d pp = _mm256_set1_pd(kAtP[0]);
+        for (int i = 1; i < 5; i++) pp = _mm256_add_pd(_mm256_mul_pd(pp, z), _mm256_set1_pd(kAtP[i]));
+        __m256d qq = _mm256_add_pd(z, _mm256_set1_pd(kAtQ[0]));
+        for (int i = 1; i < 5; i++) qq = _mm256_add_pd(_mm256_mul_pd(qq, z), _mm256_set1_pd(kAtQ[i]));
+        __m256d r = _mm256_div_pd(_mm256_mul_pd(z, pp), qq);
+        r = _mm256_add_pd(_mm256_mul_pd(t, r), t);
+        r = _mm256_blendv_pd(r, _mm256_add_pd(_mm256_set1_pd(7.85398163397448309616E-1), _mm256_add_pd(r, _mm256_set1_pd(0.5 * kAtMore))), big);
+        r = _mm256_blendv_pd(r, _mm256_add_pd(_mm256_sub_pd(_mm256_set1_pd(1.57079632679489661923), r), _mm256_set1_pd(kAtMore)),
+                             _mm256_cmp_pd(ay, ax, _CMP_GT_OQ));
+        r = _mm256_blendv_pd(r, _mm256_add_pd(_mm256_sub_pd(_mm256_set1_pd(3.14159265358979323846), r), _mm256_set1_pd(2 * kAtMore)),
+                             _mm256_cmp_pd(x, zero, _CMP_LT_OQ));
+        return _mm256_xor_pd(r, _mm256_and_pd(_mm256_cmp_pd(y, zero, _CMP_LT_OQ), sgn));
+    }
+
+    // the polar grid of one source, in cells: the source at (U, V), steps from R0, nr steps and nt rays from th0 dth
+    // apart (all round if inside)
+    struct RaysGrid
+    {
+        double U, R0, th0, dth;
+        int nr, nt;
+        bool inside;
+    };
+
+    // where the cells of a row dy below the source read the grid: i0 / i1 the offsets in G of the rays j and j + 1 at
+    // the step k (i0 = -1: off the grid), fj / fk how far between them; room for cw rounded up to 4
+    void RaysRowMap(const RaysGrid& g, int cw, double dy, int* i0, int* i1, float* fj, float* fk)
+    {
+        const double kPi = 3.14159265358979323846;
+        for (int xx = 0; xx < cw; xx++)
+        {
+            i0[xx] = -1;
+            const double dx = xx + 0.5 - g.U;
+            const double r = sqrt(dx * dx + dy * dy);
+            const double tk = r - g.R0;
+            if (tk < 0 || tk > g.nr - 1) continue;
+            double d = atan2(dy, dx) - g.th0;
+            int j, jn;
+            float f;
+            if (g.inside)
+            {
+                if (d < 0) d += 2 * kPi;
+                double tj = d / g.dth;
+                if (tj >= g.nt) tj -= g.nt;
+                j = (int)tj;
+                if (j >= g.nt) j = g.nt - 1;
+                f = (float)(tj - j);
+                jn = j + 1 < g.nt ? j + 1 : 0;
+            }
+            else
+            {
+                while (d >= kPi) d -= 2 * kPi;
+                while (d < -kPi) d += 2 * kPi;
+                const double tj = d / g.dth;
+                if (tj < 0 || tj > g.nt - 1) continue;
+                j = (int)tj;
+                if (j > g.nt - 2) j = g.nt - 2;
+                f = (float)(tj - j);
+                jn = j + 1;
+            }
+            int k = (int)tk;
+            if (k > g.nr - 2) k = g.nr - 2;
+            i0[xx] = (j * g.nr + k) * 4;
+            i1[xx] = (jn * g.nr + k) * 4;
+            fj[xx] = f;
+            fk[xx] = (float)(tk - k);
+        }
+    }
+
+    void RaysRowMap_AVX2(const RaysGrid& g, int cw, double dy, int* i0, int* i1, float* fj, float* fk)
+    {
+        const double kPi = 3.14159265358979323846;
+        const __m256d vU = _mm256_set1_pd(g.U), vdy = _mm256_set1_pd(dy), vR0 = _mm256_set1_pd(g.R0), half = _mm256_set1_pd(0.5);
+        const __m256d vth0 = _mm256_set1_pd(g.th0), vdth = _mm256_set1_pd(g.dth), zero = _mm256_setzero_pd();
+        const __m256d kmax = _mm256_set1_pd(g.nr - 1), vnt = _mm256_set1_pd(g.nt), jmax = _mm256_set1_pd(g.nt - 1);
+        const __m256d pi = _mm256_set1_pd(kPi), mpi = _mm256_set1_pd(-kPi), twopi = _mm256_set1_pd(2 * kPi);
+        const __m256d dy2 = _mm256_mul_pd(vdy, vdy);
+        const __m128i nr = _mm_set1_epi32(g.nr), nt = _mm_set1_epi32(g.nt), one = _mm_set1_epi32(1), none = _mm_set1_epi32(-1);
+        const __m128i kcap = _mm_set1_epi32(g.nr - 2), jcap = _mm_set1_epi32(g.inside ? g.nt - 1 : g.nt - 2);
+        const __m256i low = _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6);
+        for (int xx = 0; xx < cw; xx += 4)
+        {
+            const __m256d xc = _mm256_cvtepi32_pd(_mm_add_epi32(_mm_set1_epi32(xx), _mm_setr_epi32(0, 1, 2, 3)));
+            const __m256d dx = _mm256_sub_pd(_mm256_add_pd(xc, half), vU);
+            const __m256d tk = _mm256_sub_pd(_mm256_sqrt_pd(_mm256_add_pd(_mm256_mul_pd(dx, dx), dy2)), vR0);
+            __m256d ok = _mm256_and_pd(_mm256_cmp_pd(tk, zero, _CMP_GE_OQ), _mm256_cmp_pd(tk, kmax, _CMP_LE_OQ));
+            if (_mm256_movemask_pd(ok) == 0)
+            {
+                _mm_storeu_si128((__m128i*)(i0 + xx), none);
+                continue;
+            }
+            __m256d d = _mm256_sub_pd(RaysAtan2_AVX2(vdy, dx), vth0), tj;
+            if (g.inside)
+            {
+                d = _mm256_blendv_pd(d, _mm256_add_pd(d, twopi), _mm256_cmp_pd(d, zero, _CMP_LT_OQ));
+                tj = _mm256_div_pd(d, vdth);
+                tj = _mm256_blendv_pd(tj, _mm256_sub_pd(tj, vnt), _mm256_cmp_pd(tj, vnt, _CMP_GE_OQ));
+            }
+            else
+            {
+                // d is within -2 pi .. 3 pi
+                for (int i = 0; i < 2; i++) d = _mm256_blendv_pd(d, _mm256_sub_pd(d, twopi), _mm256_cmp_pd(d, pi, _CMP_GE_OQ));
+                for (int i = 0; i < 2; i++) d = _mm256_blendv_pd(d, _mm256_add_pd(d, twopi), _mm256_cmp_pd(d, mpi, _CMP_LT_OQ));
+                tj = _mm256_div_pd(d, vdth);
+                ok = _mm256_and_pd(ok, _mm256_and_pd(_mm256_cmp_pd(tj, zero, _CMP_GE_OQ), _mm256_cmp_pd(tj, jmax, _CMP_LE_OQ)));
+            }
+            // off the grid, tj and tk may be anything: those lanes are dropped below
+            const __m128i j = _mm_min_epi32(_mm256_cvttpd_epi32(tj), jcap), k = _mm_min_epi32(_mm256_cvttpd_epi32(tk), kcap);
+            __m128i jn = _mm_add_epi32(j, one);
+            if (g.inside) jn = _mm_andnot_si128(_mm_cmpeq_epi32(jn, nt), jn);
+            const __m128i okm = _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(_mm256_castpd_si256(ok), low));
+            const __m128i a = _mm_slli_epi32(_mm_add_epi32(_mm_mullo_epi32(j, nr), k), 2);
+            const __m128i b = _mm_slli_epi32(_mm_add_epi32(_mm_mullo_epi32(jn, nr), k), 2);
+            _mm_storeu_si128((__m128i*)(i0 + xx), _mm_or_si128(a, _mm_andnot_si128(okm, none)));
+            _mm_storeu_si128((__m128i*)(i1 + xx), b);
+            _mm_storeu_ps(fj + xx, _mm256_cvtpd_ps(_mm256_sub_pd(tj, _mm256_cvtepi32_pd(j))));
+            _mm_storeu_ps(fk + xx, _mm256_cvtpd_ps(_mm256_sub_pd(tk, _mm256_cvtepi32_pd(k))));
+        }
+        _mm256_zeroupper();
+    }
+
+    // one ray of a source: where its steps read A (a cell of zeros all round, rows of cwp cells): the offset of the top
+    // left of each step's four cells and their weights (w: four arrays of n), all 0 where the step is off A's support
+    struct RaysRay
+    {
+        float U, V, ct, st, xlo, ylo, xhi, yhi;
+        int R0, cwp;
+    };
+
+    void RaysSamples(const RaysRay& g, int nr, int n, int* at, float* w)
+    {
+        for (int k = 0; k < nr; k++)
+        {
+            at[k] = 0;
+            w[k] = w[n + k] = w[2 * n + k] = w[3 * n + k] = 0;
+            const float r = (float)(g.R0 + k);
+            const float qx = g.U + r * g.ct - 0.5f, qy = g.V + r * g.st - 0.5f;
+            if (qx <= g.xlo || qy <= g.ylo || qx >= g.xhi || qy >= g.yhi) continue;
+            const int ix = (int)floorf(qx), iy = (int)floorf(qy);
+            const float fx = qx - ix, fy = qy - iy;
+            w[k] = (1 - fx) * (1 - fy);
+            w[n + k] = fx * (1 - fy);
+            w[2 * n + k] = (1 - fx) * fy;
+            w[3 * n + k] = fx * fy;
+            at[k] = ((iy + 1) * g.cwp + ix + 1) * 4;
+        }
+    }
+
+    // the same eight steps at a time (n a multiple of 8)
+    void RaysSamples_AVX2(const RaysRay& g, int nr, int n, int* at, float* w)
+    {
+        const __m256 U = _mm256_set1_ps(g.U), V = _mm256_set1_ps(g.V), ct = _mm256_set1_ps(g.ct), st = _mm256_set1_ps(g.st);
+        const __m256 xlo = _mm256_set1_ps(g.xlo), ylo = _mm256_set1_ps(g.ylo), xhi = _mm256_set1_ps(g.xhi), yhi = _mm256_set1_ps(g.yhi);
+        const __m256 half = _mm256_set1_ps(0.5f), one = _mm256_set1_ps(1.0f);
+        const __m256i step = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), cwp = _mm256_set1_epi32(g.cwp), onei = _mm256_set1_epi32(1);
+        for (int k = 0; k < nr; k += 8)
+        {
+            const __m256 r = _mm256_cvtepi32_ps(_mm256_add_epi32(_mm256_set1_epi32(g.R0 + k), step));
+            const __m256 qx = _mm256_sub_ps(_mm256_add_ps(U, _mm256_mul_ps(r, ct)), half);
+            const __m256 qy = _mm256_sub_ps(_mm256_add_ps(V, _mm256_mul_ps(r, st)), half);
+            const __m256 ok = _mm256_and_ps(_mm256_and_ps(_mm256_cmp_ps(qx, xlo, _CMP_GT_OQ), _mm256_cmp_ps(qy, ylo, _CMP_GT_OQ)),
+                                            _mm256_and_ps(_mm256_cmp_ps(qx, xhi, _CMP_LT_OQ), _mm256_cmp_ps(qy, yhi, _CMP_LT_OQ)));
+            const __m256 x0 = _mm256_floor_ps(qx), y0 = _mm256_floor_ps(qy);
+            const __m256 fx = _mm256_sub_ps(qx, x0), fy = _mm256_sub_ps(qy, y0);
+            const __m256 gx = _mm256_sub_ps(one, fx), gy = _mm256_sub_ps(one, fy);
+            _mm256_storeu_ps(w + k, _mm256_and_ps(_mm256_mul_ps(gx, gy), ok));
+            _mm256_storeu_ps(w + n + k, _mm256_and_ps(_mm256_mul_ps(fx, gy), ok));
+            _mm256_storeu_ps(w + 2 * n + k, _mm256_and_ps(_mm256_mul_ps(gx, fy), ok));
+            _mm256_storeu_ps(w + 3 * n + k, _mm256_and_ps(_mm256_mul_ps(fx, fy), ok));
+            const __m256i cell = _mm256_add_epi32(_mm256_mullo_epi32(_mm256_add_epi32(_mm256_cvttps_epi32(y0), onei), cwp),
+                                                  _mm256_add_epi32(_mm256_cvttps_epi32(x0), onei));
+            _mm256_storeu_si256((__m256i*)(at + k), _mm256_and_si256(_mm256_slli_epi32(cell, 2), _mm256_castps_si256(ok)));
+        }
+        _mm256_zeroupper();
     }
 }
 
@@ -1215,12 +1555,14 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         const int cx0i = max(bx0, X0 - Info->fx), cx1i = min(bx1, X0 - Info->fx + bw);
         if (ry1i <= ry0i || cx1i <= cx0i) continue;
         const int cr0 = (Info->fy + ry0i - Y0) / f, cr1 = (Info->fy + ry1i - 1 - Y0) / f + 1;
-        A.assign((size_t)cw * ch * 3, 0.0f);
+        // A has a cell of zeros all round, for the reads between centres at its edges
+        const int cwp = cw + 2;
+        A.assign((size_t)cwp * (ch + 2) * 4, 0.0f);
         vsfm::ParallelRows(cr1 - cr0, (cx1i - cx0i) * f * (S.light >= 0 ? 8 : 2), [&](int q0, int q1)
         {
             for (int q = cr0 + q0; q < cr0 + q1; q++)
             {
-                float* p0 = &A[(size_t)q * cw * 3];
+                float* p0 = &A[((size_t)(q + 1) * cwp + 1) * 4];
                 for (int Yf = q * f; Yf < q * f + f; Yf++)
                 {
                     const int r = Yf - Info->fy + Y0;
@@ -1229,7 +1571,7 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                     {
                         const float e = rim[(size_t)r * w + c];
                         if (e <= 0) continue;
-                        float* p = p0 + (size_t)((Info->fx + c - X0) / f) * 3;
+                        float* p = p0 + (size_t)((Info->fx + c - X0) / f) * 4;
                         if (S.light >= 0)
                         {
                             const float k = (float)Lit->rayLight((size_t)S.light, c, h - 1 - r) * e * cell;
@@ -1247,7 +1589,7 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
             }
         }, 1);
         float peak = 0;
-        for (size_t i = (size_t)cr0 * cw * 3; i < (size_t)cr1 * cw * 3; i++) peak = max(peak, A[i]);
+        for (size_t i = (size_t)(cr0 + 1) * cwp * 4; i < (size_t)(cr1 + 1) * cwp * 4; i++) peak = max(peak, A[i]);
         if (peak < 1e-5f) continue;
 
         // the polar grid: A's support (cell edges, a cell wider all round for the reads between centres), the
@@ -1335,103 +1677,83 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         }
         const float L0 = R0 == 0 ? (float)((1 - pow(Z, -K)) / K) : 0.0f;
 
-        G.resize((size_t)nt * nr * 3);
+        const bool avx2 = vsfm::HasAVX2();
+        G.resize((size_t)nt * nr * 4);
+        const RaysRay ray = { (float)U, (float)V, 0, 0, ax0 - 1.0f, ay0 - 1.0f, (float)ax1, (float)ay1, (int)R0, cwp };
+        const float* const Ap = A.data();
+        const size_t down = (size_t)cwp * 4;
         vsfm::ParallelRows(nt, nr * 4, [&](int j0, int j1)
         {
-            std::vector<float> a((size_t)(nr + 2) * 3);
+            const int n8 = (nr + 7) & ~7;
+            std::vector<float> a((size_t)(nr + 2) * 4), ws((size_t)n8 * 4);
+            std::vector<int> at(n8);
+            const float* const w00 = ws.data(), * const w10 = w00 + n8, * const w01 = w10 + n8, * const w11 = w01 + n8;
+            RaysRay g = ray;
             for (int j = j0; j < j1; j++)
             {
                 const double th = th0 + j * dth;
-                const float ct = (float)cos(th), st = (float)sin(th);
+                g.ct = (float)cos(th);
+                g.st = (float)sin(th);
                 // the rim's light along the ray, read between the cells' centres
+                if (avx2) RaysSamples_AVX2(g, nr, n8, at.data(), ws.data());
+                else RaysSamples(g, nr, n8, at.data(), ws.data());
                 for (int k = 0; k < nr; k++)
                 {
-                    float* o = &a[(size_t)k * 3];
-                    o[0] = o[1] = o[2] = 0;
-                    const float r = (float)(R0 + k);
-                    const float qx = (float)U + r * ct - 0.5f, qy = (float)V + r * st - 0.5f;
-                    if (qx <= ax0 - 1.0f || qy <= ay0 - 1.0f || qx >= ax1 || qy >= ay1) continue;
-                    const int ix = (int)floorf(qx), iy = (int)floorf(qy);
-                    const float fx = qx - ix, fy = qy - iy;
-                    const float w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
-                    if (iy >= 0)
-                    {
-                        if (ix >= 0) { const float* q = &A[((size_t)iy * cw + ix) * 3]; o[0] += q[0] * w00; o[1] += q[1] * w00; o[2] += q[2] * w00; }
-                        if (ix + 1 < cw) { const float* q = &A[((size_t)iy * cw + ix + 1) * 3]; o[0] += q[0] * w10; o[1] += q[1] * w10; o[2] += q[2] * w10; }
-                    }
-                    if (iy + 1 < ch)
-                    {
-                        if (ix >= 0) { const float* q = &A[((size_t)(iy + 1) * cw + ix) * 3]; o[0] += q[0] * w01; o[1] += q[1] * w01; o[2] += q[2] * w01; }
-                        if (ix + 1 < cw) { const float* q = &A[((size_t)(iy + 1) * cw + ix + 1) * 3]; o[0] += q[0] * w11; o[1] += q[1] * w11; o[2] += q[2] * w11; }
-                    }
+                    const float* q = Ap + at[k];
+                    __m128 o = _mm_mul_ps(_mm_loadu_ps(q), _mm_set1_ps(w00[k]));
+                    o = _mm_add_ps(o, _mm_mul_ps(_mm_loadu_ps(q + 4), _mm_set1_ps(w10[k])));
+                    o = _mm_add_ps(o, _mm_mul_ps(_mm_loadu_ps(q + down), _mm_set1_ps(w01[k])));
+                    o = _mm_add_ps(o, _mm_mul_ps(_mm_loadu_ps(q + down + 4), _mm_set1_ps(w11[k])));
+                    _mm_storeu_ps(&a[(size_t)k * 4], o);
                 }
-                a[(size_t)nr * 3] = a[(size_t)nr * 3 + 1] = a[(size_t)nr * 3 + 2] = 0;
-                a[(size_t)nr * 3 + 3] = a[(size_t)nr * 3 + 4] = a[(size_t)nr * 3 + 5] = 0;
-                float* L = &G[(size_t)j * nr * 3];
-                L[0] = L0 * a[0]; L[1] = L0 * a[1]; L[2] = L0 * a[2];
+                for (size_t i = (size_t)nr * 4; i < a.size(); i++) a[i] = 0;
+                float* L = &G[(size_t)j * nr * 4];
+                __m128 l = _mm_mul_ps(_mm_set1_ps(L0), _mm_loadu_ps(&a[0]));
+                _mm_storeu_ps(L, l);
                 for (int k = 0; k + 1 < nr; k++)
                 {
-                    const float* ak = &a[(size_t)k * 3];
-                    const float* ai = &a[(size_t)I3[k] * 3];
-                    for (int c = 0; c < 3; c++)
-                        L[(k + 1) * 3 + c] = E[k] * L[k * 3 + c] + T0[k] * ak[c] + T1[k] * ak[3 + c]
-                                             - (W0[k] * ai[c] + W1[k] * ai[3 + c] + W2[k] * ai[6 + c]);
+                    const float* ak = &a[(size_t)k * 4];
+                    const float* ai = &a[(size_t)I3[k] * 4];
+                    const __m128 up = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_set1_ps(E[k]), l), _mm_mul_ps(_mm_set1_ps(T0[k]), _mm_loadu_ps(ak))),
+                                                 _mm_mul_ps(_mm_set1_ps(T1[k]), _mm_loadu_ps(ak + 4)));
+                    const __m128 dn = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_set1_ps(W0[k]), _mm_loadu_ps(ai)), _mm_mul_ps(_mm_set1_ps(W1[k]), _mm_loadu_ps(ai + 4))),
+                                                 _mm_mul_ps(_mm_set1_ps(W2[k]), _mm_loadu_ps(ai + 8)));
+                    l = _mm_sub_ps(up, dn);
+                    _mm_storeu_ps(L + (size_t)(k + 1) * 4, l);
                 }
             }
         }, 4);
 
         // back onto the cells
-        B.resize((size_t)cw * ch * 3);
+        B.resize((size_t)cw * ch * 4);
+        const RaysGrid grid = { U, R0, th0, dth, nr, nt, inside };
         vsfm::ParallelRows(ch, cw * 6, [&](int y0, int y1)
         {
+            const int n4 = (cw + 3) & ~3;
+            std::vector<int> ii((size_t)n4 * 2);
+            std::vector<float> ff((size_t)n4 * 2);
+            int* const i0 = ii.data(), * const i1 = i0 + n4;
+            float* const fj = ff.data(), * const fk = fj + n4;
             for (int yy = y0; yy < y1; yy++)
             {
                 const double dy = yy + 0.5 - V;
-                float* o = &B[(size_t)yy * cw * 3];
+                if (avx2) RaysRowMap_AVX2(grid, cw, dy, i0, i1, fj, fk);
+                else RaysRowMap(grid, cw, dy, i0, i1, fj, fk);
+                float* o = &B[(size_t)yy * cw * 4];
                 for (int xx = 0; xx < cw; xx++)
                 {
-                    float* p = o + (size_t)xx * 3;
-                    p[0] = p[1] = p[2] = 0;
-                    const double dx = xx + 0.5 - U;
-                    const double r = sqrt(dx * dx + dy * dy);
-                    const double tk = r - R0;
-                    if (tk < 0 || tk > nr - 1) continue;
-                    double d = atan2(dy, dx) - th0;
-                    int j, jn;
-                    float fj;
-                    if (inside)
+                    if (i0[xx] < 0)
                     {
-                        if (d < 0) d += 2 * kPi;
-                        double tj = d / dth;
-                        if (tj >= nt) tj -= nt;
-                        j = (int)tj;
-                        if (j >= nt) j = nt - 1;
-                        fj = (float)(tj - j);
-                        jn = j + 1 < nt ? j + 1 : 0;
+                        _mm_storeu_ps(o + (size_t)xx * 4, _mm_setzero_ps());
+                        continue;
                     }
-                    else
-                    {
-                        while (d >= kPi) d -= 2 * kPi;
-                        while (d < -kPi) d += 2 * kPi;
-                        const double tj = d / dth;
-                        if (tj < 0 || tj > nt - 1) continue;
-                        j = (int)tj;
-                        if (j > nt - 2) j = nt - 2;
-                        fj = (float)(tj - j);
-                        jn = j + 1;
-                    }
-                    int k = (int)tk;
-                    if (k > nr - 2) k = nr - 2;
-                    const float fk = (float)(tk - k);
-                    const float* g00 = &G[((size_t)j * nr + k) * 3];
-                    const float* g01 = &G[((size_t)j * nr + k + 1) * 3];
-                    const float* g10 = &G[((size_t)jn * nr + k) * 3];
-                    const float* g11 = &G[((size_t)jn * nr + k + 1) * 3];
-                    for (int c = 0; c < 3; c++)
-                    {
-                        const float v = (g00[c] * (1 - fk) + g01[c] * fk) * (1 - fj) + (g10[c] * (1 - fk) + g11[c] * fk) * fj;
-                        p[c] = v > 0 ? v : 0;
-                    }
+                    const float* g0 = &G[i0[xx]];
+                    const float* g1 = &G[i1[xx]];
+                    const __m128 vk = _mm_set1_ps(fk[xx]), uk = _mm_set1_ps(1 - fk[xx]);
+                    const __m128 vj = _mm_set1_ps(fj[xx]), uj = _mm_set1_ps(1 - fj[xx]);
+                    const __m128 v = _mm_add_ps(_mm_mul_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(g0), uk), _mm_mul_ps(_mm_loadu_ps(g0 + 4), vk)), uj),
+                                                _mm_mul_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(g1), uk), _mm_mul_ps(_mm_loadu_ps(g1 + 4), vk)), vj));
+                    _mm_storeu_ps(o + (size_t)xx * 4, _mm_max_ps(v, _mm_setzero_ps()));
                 }
             }
         });
@@ -1442,44 +1764,55 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         vsfm::ParallelRows(bh, bw, [&](int r0, int r1)
         {
             BloomBox& bb = hit[r0 / 8];
+            std::vector<float> row(f == 1 ? 0 : (size_t)bw * 4);
             for (int yy = r0; yy < r1; yy++)
             {
                 const int Yfr = Y0 + yy;
                 DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)Yfr * Info->pitch);
                 const double dy = Yfr + 0.5 - S.v;
                 const int oy = Yfr - Info->fy;
-                // the shrunk box read back between its cells' centres
-                const float gy = (yy + 0.5f) / f - 0.5f;
-                const int gy0 = (int)floorf(gy);
-                const float ty = gy - gy0;
-                const int ya = max(0, min(ch - 1, gy0)), yb = max(0, min(ch - 1, gy0 + 1));
-                for (int xx = 0; xx < bw; xx++)
+                const float* covRow = oy >= 0 && oy < h ? &cov[(size_t)oy * w] : NULL;
+                // the light of the row's pixels: the shrunk box read back between its cells' centres
+                const float* ar = &A[(size_t)yy * cw * 4];
+                if (f > 1)
                 {
-                    float a[3];
-                    if (f == 1)
-                    {
-                        const float* q = &A[((size_t)yy * cw + xx) * 3];
-                        a[0] = q[0]; a[1] = q[1]; a[2] = q[2];
-                    }
-                    else
+                    const float gy = (yy + 0.5f) / f - 0.5f;
+                    const int gy0 = (int)floorf(gy);
+                    const float ty = gy - gy0;
+                    const int ya = max(0, min(ch - 1, gy0)), yb = max(0, min(ch - 1, gy0 + 1));
+                    const __m128 vy = _mm_set1_ps(ty), uy = _mm_set1_ps(1 - ty);
+                    for (int xx = 0; xx < bw; xx++)
                     {
                         const float gx = (xx + 0.5f) / f - 0.5f;
                         const int gx0 = (int)floorf(gx);
                         const float tx = gx - gx0;
                         const int xa = max(0, min(cw - 1, gx0)), xb = max(0, min(cw - 1, gx0 + 1));
-                        const float* q00 = &A[((size_t)ya * cw + xa) * 3];
-                        const float* q10 = &A[((size_t)ya * cw + xb) * 3];
-                        const float* q01 = &A[((size_t)yb * cw + xa) * 3];
-                        const float* q11 = &A[((size_t)yb * cw + xb) * 3];
-                        for (int k = 0; k < 3; k++)
-                            a[k] = (q00[k] * (1 - tx) + q10[k] * tx) * (1 - ty) + (q01[k] * (1 - tx) + q11[k] * tx) * ty;
+                        const __m128 q00 = _mm_loadu_ps(&A[((size_t)ya * cw + xa) * 4]);
+                        const __m128 q10 = _mm_loadu_ps(&A[((size_t)ya * cw + xb) * 4]);
+                        const __m128 q01 = _mm_loadu_ps(&A[((size_t)yb * cw + xa) * 4]);
+                        const __m128 q11 = _mm_loadu_ps(&A[((size_t)yb * cw + xb) * 4]);
+                        const __m128 vx = _mm_set1_ps(tx), ux = _mm_set1_ps(1 - tx);
+                        _mm_storeu_ps(&row[(size_t)xx * 4], _mm_add_ps(_mm_mul_ps(_mm_add_ps(_mm_mul_ps(q00, ux), _mm_mul_ps(q10, vx)), uy),
+                                                                       _mm_mul_ps(_mm_add_ps(_mm_mul_ps(q01, ux), _mm_mul_ps(q11, vx)), vy)));
                     }
+                    ar = row.data();
+                }
+                int xx = 0;
+                if (avx2)
+                {
+                    int lo = INT_MAX, hi = INT_MIN;
+                    xx = RaysScreenRow_AVX2(dst, ar, X0, bw, S.u, dy, norm, covRow, Info->fx, w, HK, tone, s_bayer4[Yfr & 3], lo, hi);
+                    if (lo < hi) { bb.add(lo, Yfr); bb.add(hi - 1, Yfr); }
+                }
+                for (; xx < bw; xx++)
+                {
+                    const float* a = ar + (size_t)xx * 4;
                     if (a[0] + a[1] + a[2] <= 0) continue;
                     const int Xfr = X0 + xx;
                     const double dx = Xfr + 0.5 - S.u;
                     const float len = (float)sqrt(dx * dx + dy * dy) * norm;
                     const int ox = Xfr - Info->fx;
-                    const float hide = (ox >= 0 && ox < w && oy >= 0 && oy < h) ? 1 - cov[(size_t)oy * w + ox] : 1.0f;
+                    const float hide = (covRow && ox >= 0 && ox < w) ? 1 - covRow[ox] : 1.0f;
                     if (hide <= 0) continue;
                     const float d = s_bayer4[Yfr & 3][Xfr & 3];
                     DWORD o = dst[Xfr] & 0xff000000;
