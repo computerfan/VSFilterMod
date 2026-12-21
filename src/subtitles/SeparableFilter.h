@@ -133,6 +133,34 @@ inline void SumTapPairs(const unsigned char* const* taps, const int* pairs, int 
     else SumTapPairs_SSE2(taps, pairs, npairs, acc, x0, x1);
 }
 
+// One plane of two interleaved: out[2 x] = acc[x] / d rounded down, 0 to 255, eight at a time with AVX2, for x from 0
+// to where it returns (the rest is left to the caller). The quotient is first had from a float reciprocal, which is
+// within one of it (acc[x] is held to 256 d at most), then put right by one step, as ExactDivider does. The other
+// plane's bytes stay if keep, else they become 0. Reads and writes nothing past out[2 width - 3].
+inline int DivideRow(const int* acc, unsigned char* out, int width, int d, bool keep)
+{
+    if(!HasAVX2() || d <= 0 || d > 0x7fffffff / 258) return 0;
+    const __m256i dv = _mm256_set1_epi32(d), zero = _mm256_setzero_si256(), capv = _mm256_set1_epi32(256 * d);
+    const __m256i one = _mm256_set1_epi32(1);
+    const __m256 inv = _mm256_set1_ps(1.0f / d);
+    const __m128i other = _mm_set1_epi16((short)0xff00), top = _mm_set1_epi16(255);
+    int x = 0;
+    for(; x + 8 < width; x += 8)
+    {
+        const __m256i a = _mm256_min_epi32(_mm256_max_epi32(_mm256_loadu_si256((const __m256i*)(acc + x)), zero), capv);
+        __m256i q = _mm256_cvttps_epi32(_mm256_mul_ps(_mm256_cvtepi32_ps(a), inv));
+        const __m256i qd = _mm256_mullo_epi32(q, dv);
+        // one less where q d > a, one more where (q + 1) d <= a
+        q = _mm256_add_epi32(q, _mm256_cmpgt_epi32(qd, a));
+        q = _mm256_add_epi32(q, _mm256_add_epi32(one, _mm256_cmpgt_epi32(_mm256_add_epi32(qd, dv), a)));
+        const __m128i v = _mm_min_epu16(_mm_packus_epi32(_mm256_castsi256_si128(q), _mm256_extracti128_si256(q, 1)), top);
+        __m128i* o = (__m128i*)(out + 2 * x);
+        _mm_storeu_si128(o, keep ? _mm_or_si128(_mm_and_si128(_mm_loadu_si128(o), other), v) : v);
+    }
+    _mm256_zeroupper();
+    return x;
+}
+
 // the weights of the taps two by two for SumTapPairs; empty if one does not fit in 16 bits
 inline std::vector<int> TapPairs(const int* kernel, int kernel_size)
 {
@@ -218,7 +246,7 @@ void SeparableFilterX(unsigned char *src, unsigned char *dst, int width, int hei
                 for(int x = xb; x < width; x++) acc[x] += in[(x + off - width) * PixelDist] * kv;
             }
         }
-        for(int x = 0; x < width; x++)
+        for(int x = PixelDist == 2 ? vsfm::DivideRow(acc.data(), out, width, divisor, false) : 0; x < width; x++)
         {
             int v = div(acc[x]);
             if(v > 255) v = 255;
@@ -284,7 +312,7 @@ void SeparableFilterY(unsigned char *src, unsigned char *dst, int width, int hei
         }
         }
         unsigned char *out = dst + y * stride;
-        for(int x = 0; x < width; x++)
+        for(int x = PixelDist == 2 ? vsfm::DivideRow(acc.data(), out, width, divisor, true) : 0; x < width; x++)
         {
             int v = div(acc[x]);
             if(v > 255) v = 255;
