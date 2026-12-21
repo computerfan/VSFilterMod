@@ -43,6 +43,18 @@ std::unique_ptr<wchar_t[]> Utf8ToWideChar(const char* s_ansi)
     return w_string;
 }
 
+// A file name from an AviSynth script, in the system's ANSI code page as AviSynth and the file functions read it (not
+// the thread's, which a process started with another locale has)
+CString AnsiFileName(const char* fn)
+{
+    const int n = MultiByteToWideChar(CP_ACP, 0, fn, -1, NULL, 0);
+    if(n <= 1) return CString();
+    CString s;
+    MultiByteToWideChar(CP_ACP, 0, fn, -1, s.GetBuffer(n), n);
+    s.ReleaseBuffer();
+    return s;
+}
+
 //
 // Generic interface
 //
@@ -628,7 +640,7 @@ class CVobSubAvisynthFilter : public CVobSubFilter, public CAvisynthFilter
 {
 public:
     CVobSubAvisynthFilter(PClip c, const char* fn, IScriptEnvironment* env)
-        : CVobSubFilter(CString(fn))
+        : CVobSubFilter(AnsiFileName(fn))
         , CAvisynthFilter(c, env)
     {
         if(!m_pSubPicProvider)
@@ -645,7 +657,7 @@ class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
 {
 public:
     CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1)
-        : CTextSubFilter(CString(fn), CharSet, fps)
+        : CTextSubFilter(AnsiFileName(fn), CharSet, fps)
         , CAvisynthFilter(c, env)
     {
         if(!m_pSubPicProvider)
@@ -1087,7 +1099,7 @@ class CVobSubAvisynthFilter : public CVobSubFilter, public CAvisynthFilter
 {
 public:
     CVobSubAvisynthFilter(PClip c, const char* fn, IScriptEnvironment* env, bool utf8, bool accurate)
-        : CVobSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : CString(fn))
+        : CVobSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : AnsiFileName(fn))
         , CAvisynthFilter(c, env, nullptr, accurate)
     {
         if(!m_pSubPicProvider)
@@ -1107,7 +1119,7 @@ class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
 {
 public:
     CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false, bool blend_video = false, float hdr = 0) //vfr patch
-        : CTextSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : CString(fn), CharSet, fps)
+        : CTextSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : AnsiFileName(fn), CharSet, fps)
         , CAvisynthFilter(c, env, vfr, accurate, blend_video)
     {
         if(!m_pSubPicProvider)
