@@ -204,6 +204,7 @@
     <ClCompile Include="DirectVobSubFilter.cpp" />
     <ClCompile Include="DirectVobSubPropPage.cpp" />
     <ClCompile Include="plugins.cpp" />
+    <ClCompile Include="RenderAhead.cpp" />
     <ClCompile Include="StdAfx.cpp" />
     <ClCompile Include="StyleEditorDialog.cpp" />
     <ClCompile Include="systray.cpp" />
@@ -218,6 +219,7 @@
     <ClInclude Include="DirectVobSubFilter.h" />
     <ClInclude Include="DirectVobSubPropPage.h" />
     <ClInclude Include="IDirectVobSub.h" />
+    <ClInclude Include="RenderAhead.h" />
     <ClInclude Include="StyleEditorDialog.h" />
     <ClInclude Include="systray.h" />
     <ClInclude Include="TextInputPin.h" />

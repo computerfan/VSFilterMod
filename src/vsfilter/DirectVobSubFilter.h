@@ -27,6 +27,7 @@
 #include "..\subtitles\VobSubFile.h"
 #include "..\subtitles\RTS.h"
 #include "..\subtitles\SSF.h"
+#include "RenderAhead.h"
 
 typedef struct
 {
@@ -45,8 +46,21 @@ class CDirectVobSubFilter
     , public ISpecifyPropertyPages
     , public IAMStreamSelect
     , public CAMThread
+    , public CRenderAhead::Sink
 {
     friend class CTextInputPin;
+
+    // subtitles drawn onto RGB32 frames by several threads at once (RenderAhead.h): made at StartStreaming and used
+    // by Transform; SetSubtitle names the script, which Transform takes up once what is queued has been delivered
+    CCritSec m_csAhead; // over m_pAhead, for the calls from outside the streaming thread
+    CRenderAhead* m_pAhead;
+    CString m_aheadPath;
+    bool m_aheadApplyDefStyle, m_aheadDirty;
+    int m_aheadW, m_aheadH;
+    CRect m_aheadVid;
+    void StopAhead();
+    bool TransformAhead(IMediaSample* pIn, CRenderAhead* ra, bool fHasTime, REFERENCE_TIME rtStart, REFERENCE_TIME rtStop);
+    void ApplyTextSettings(CRenderedTextSubtitle* pRTS, bool fApplyDefStyle);
 
     CCritSec m_csQueueLock;
     CComPtr<ISubPicQueue> m_pSubPicQueue;
@@ -81,7 +95,15 @@ public:
             BreakConnect(PIN_DIRECTION dir),
             StartStreaming(),
             StopStreaming(),
-            NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
+            NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate),
+            CheckInputType(const CMediaType* mtIn),
+            BeginFlush(),
+            EndFlush(),
+            EndOfStream();
+
+    // CRenderAhead::Sink
+    void PrepareCopy(CRenderedTextSubtitle* pRTS);
+    HRESULT DeliverAhead(CRenderAhead::Frame& f);
 
     CAtlArray<CTextInputPin*> m_pTextInput;
 

@@ -48,6 +48,11 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
     , m_nSubtitleId(-1)
     , m_fMSMpeg4Fix(false)
     , m_fps(25)
+    , m_pAhead(NULL)
+    , m_aheadApplyDefStyle(false)
+    , m_aheadDirty(false)
+    , m_aheadW(0)
+    , m_aheadH(0)
 {
     AFX_MANAGE_STATE(AfxGetStaticModuleState());
 
@@ -96,6 +101,8 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
 
 CDirectVobSubFilter::~CDirectVobSubFilter()
 {
+    StopAhead();
+
     CAutoLock cAutoLock(&m_csQueueLock);
     if(m_pSubPicQueue) m_pSubPicQueue->Invalidate();
     m_pSubPicQueue = NULL;
@@ -163,8 +170,9 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
     HRESULT hr;
 
 
-    REFERENCE_TIME rtStart, rtStop;
-    if(SUCCEEDED(pIn->GetTime(&rtStart, &rtStop)))
+    REFERENCE_TIME rtStart = 0, rtStop = 0;
+    const bool fHasTime = SUCCEEDED(pIn->GetTime(&rtStart, &rtStop));
+    if(fHasTime)
     {
         double dRate = m_pInput->CurrentRate();
 
@@ -180,6 +188,9 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 
         m_fps = 10000000.0 / rtAvgTimePerFrame / dRate;
     }
+
+    if(m_pAhead && TransformAhead(pIn, m_pAhead, fHasTime, rtStart, rtStop))
+        return S_OK;
 
     //
 
@@ -290,6 +301,159 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
     return m_pOutput->Deliver(pOut);
 }
 
+// render-ahead
+
+// Transform's way for render-ahead: the picture is copied into a frame of the engine's and queued, and is delivered
+// once a worker has drawn the subtitles onto it. False if this frame goes the usual way (not RGB32, or the copies of
+// the script are not open yet).
+bool CDirectVobSubFilter::TransformAhead(IMediaSample* pIn, CRenderAhead* ra, bool fHasTime, REFERENCE_TIME rtStart, REFERENCE_TIME rtStop)
+{
+    const CMediaType& mt = m_pInput->CurrentMediaType();
+    if(mt.subtype != MEDIASUBTYPE_RGB32) return false;
+
+    // a new script, or none, is taken up once all that is queued has been delivered
+    CString path;
+    bool dirty;
+    {
+        CAutoLock cAutoLock(&m_csQueueLock);
+        dirty = m_aheadDirty;
+        path = m_aheadPath;
+        m_aheadDirty = false;
+    }
+    if(dirty)
+    {
+        ra->Drain();
+        ra->SetScript(path, DEFAULT_CHARSET);
+    }
+
+    BITMAPINFOHEADER bihIn;
+    ExtractBIH(&mt, &bihIn);
+    CSize video(bihIn.biWidth, abs(bihIn.biHeight)), window = video;
+    if(AdjustFrameSize(window)) video += video;
+    const CRect vid(CPoint((window.cx - video.cx) / 2, (window.cy - video.cy) / 2), video);
+    if(m_aheadW != m_w || m_aheadH != m_h || m_aheadVid != vid)
+    {
+        ra->Drain();
+        ra->SetFormat(m_w, m_h, m_w * 4, vid);
+        m_aheadW = m_w;
+        m_aheadH = m_h;
+        m_aheadVid = vid;
+    }
+
+    if(!ra->Ready()) return false;
+
+    BYTE* pDataIn = NULL;
+    if(FAILED(pIn->GetPointer(&pDataIn)) || !pDataIn) return true;
+
+    CRenderAhead::Frame* f = ra->Acquire();
+    if(!f) return true; // flushing or stopping: dropped
+
+    CSize sub(m_w, m_h), in(bihIn.biWidth, bihIn.biHeight);
+    const bool fCopied = SUCCEEDED(Copy(f->bits, pDataIn, sub, in, 32, mt.subtype, 0));
+
+    BITMAPINFOHEADER bihOut;
+    ExtractBIH(&m_pOutput->CurrentMediaType(), &bihOut);
+    bool fInputFlipped = bihIn.biHeight >= 0 && bihIn.biCompression <= 3;
+    bool fOutputFlipped = bihOut.biHeight >= 0 && bihOut.biCompression <= 3;
+    bool fFlip = fInputFlipped != fOutputFlipped;
+    if(m_fFlipPicture) fFlip = !fFlip;
+    if(m_fMSMpeg4Fix) fFlip = !fFlip;
+    bool fFlipSub = fOutputFlipped;
+    if(m_fFlipSubtitles) fFlipSub = !fFlipSub;
+
+    f->hasTime = fHasTime;
+    f->rtStart = rtStart;
+    f->rtStop = rtStop;
+    f->disc = pIn->IsDiscontinuity() == S_OK;
+    f->sync = pIn->IsSyncPoint() == S_OK;
+    f->preroll = pIn->IsPreroll() == S_OK;
+    f->rtSub = CalcCurrentTime();
+    f->fps = m_fps;
+    f->subUp = fFlip ^ fFlipSub;
+    f->flipOut = fFlip;
+    if(!fCopied) f->gen--; // dropped by Queue
+    ra->Queue(f);
+    return true;
+}
+
+HRESULT CDirectVobSubFilter::DeliverAhead(CRenderAhead::Frame& f)
+{
+    HRESULT hr;
+    CComPtr<IMediaSample> pOut;
+    BYTE* pDataOut = NULL;
+    if(FAILED(hr = GetDeliveryBuffer(m_spd.w, m_spd.h, &pOut))
+       || FAILED(hr = pOut->GetPointer(&pDataOut)))
+        return hr;
+
+    if(f.hasTime) pOut->SetTime(&f.rtStart, &f.rtStop);
+    else pOut->SetTime(NULL, NULL);
+    pOut->SetMediaTime(NULL, NULL);
+    pOut->SetDiscontinuity(f.disc);
+    pOut->SetSyncPoint(f.sync);
+    pOut->SetPreroll(f.preroll);
+
+    CopyBuffer(pDataOut, f.bits, m_spd.w, abs(m_spd.h) * (f.flipOut ? -1 : 1), m_spd.pitch, MEDIASUBTYPE_RGB32);
+
+    PrintMessages(pDataOut);
+
+    return m_pOutput->Deliver(pOut);
+}
+
+void CDirectVobSubFilter::PrepareCopy(CRenderedTextSubtitle* pRTS)
+{
+    CAutoLock cAutoLock(&m_csQueueLock);
+    ApplyTextSettings(pRTS, m_aheadApplyDefStyle);
+}
+
+void CDirectVobSubFilter::StopAhead()
+{
+    CRenderAhead* ra = m_pAhead;
+    if(!ra) return;
+    ra->Stop(); // a Transform waiting for a frame returns
+    {
+        CAutoLock cAutoLock(&m_csReceive); // no Transform uses it after this
+        CAutoLock cAutoLock2(&m_csAhead);
+        m_pAhead = NULL;
+    }
+    delete ra;
+}
+
+HRESULT CDirectVobSubFilter::CheckInputType(const CMediaType* mtIn)
+{
+    HRESULT hr = __super::CheckInputType(mtIn);
+    // render-ahead draws onto RGB32 pictures: others are converted upstream
+    if(SUCCEEDED(hr) && m_nRenderAhead > 0 && mtIn->subtype != MEDIASUBTYPE_RGB32)
+        hr = VFW_E_TYPE_NOT_ACCEPTED;
+    return hr;
+}
+
+HRESULT CDirectVobSubFilter::BeginFlush()
+{
+    {
+        CAutoLock cAutoLock(&m_csAhead);
+        if(m_pAhead) m_pAhead->BeginFlush();
+    }
+    return __super::BeginFlush();
+}
+
+HRESULT CDirectVobSubFilter::EndFlush()
+{
+    {
+        CAutoLock cAutoLock(&m_csAhead);
+        if(m_pAhead) m_pAhead->EndFlush();
+    }
+    return __super::EndFlush();
+}
+
+HRESULT CDirectVobSubFilter::EndOfStream()
+{
+    {
+        CAutoLock cAutoLock(&m_csAhead);
+        if(m_pAhead) m_pAhead->Drain();
+    }
+    return __super::EndOfStream();
+}
+
 // CBaseFilter
 
 CBasePin* CDirectVobSubFilter::GetPin(int n)
@@ -379,6 +543,13 @@ STDMETHODIMP CDirectVobSubFilter::QueryFilterInfo(FILTER_INFO* pInfo)
 
 HRESULT CDirectVobSubFilter::SetMediaType(PIN_DIRECTION dir, const CMediaType* pmt)
 {
+    if(dir == PINDIR_INPUT)
+    {
+        // what is queued goes out in the format it came in
+        CAutoLock cAutoLock(&m_csAhead);
+        if(m_pAhead) m_pAhead->Drain();
+    }
+
     HRESULT hr = __super::SetMediaType(dir, pmt);
     if(FAILED(hr)) return hr;
 
@@ -485,11 +656,24 @@ HRESULT CDirectVobSubFilter::StartStreaming()
 
     put_MediaFPS(m_fMediaFPSEnabled, m_MediaFPS);
 
+    StopAhead();
+    if(m_nRenderAhead > 0)
+    {
+        CRenderAhead* ra = new CRenderAhead(this, m_nRenderAhead);
+        CAutoLock cAutoLock(&m_csQueueLock);
+        m_aheadDirty = true;
+        m_aheadW = m_aheadH = 0;
+        CAutoLock cAutoLock2(&m_csAhead);
+        m_pAhead = ra;
+    }
+
     return __super::StartStreaming();
 }
 
 HRESULT CDirectVobSubFilter::StopStreaming()
 {
+    StopAhead();
+
     InvalidateSubtitle();
 
     return __super::StopStreaming();
@@ -497,6 +681,10 @@ HRESULT CDirectVobSubFilter::StopStreaming()
 
 HRESULT CDirectVobSubFilter::NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate)
 {
+    {
+        CAutoLock cAutoLock(&m_csAhead);
+        if(m_pAhead) m_pAhead->Drain(); // the old segment's frames first
+    }
     m_tPrev = tStart;
     return __super::NewSegment(tStart, tStop, dRate);
 }
@@ -1525,38 +1713,25 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
         {
             CRenderedTextSubtitle* pRTS = (CRenderedTextSubtitle*)(ISubStream*)pSubStream;
 
-            if(fApplyDefStyle || pRTS->m_fUsingAutoGeneratedDefaultStyle)
-            {
-                STSStyle s = m_defStyle;
-
-                if(m_fOverridePlacement)
-                {
-                    s.scrAlignment = 2;
-                    int w = pRTS->m_dstScreenSize.cx;
-                    int h = pRTS->m_dstScreenSize.cy;
-                    int mw = w - s.marginRect.left - s.marginRect.right;
-                    s.marginRect.bottom = h - MulDiv(h, m_PlacementYperc, 100);
-                    s.marginRect.left = MulDiv(w, m_PlacementXperc, 100) - mw / 2;
-                    s.marginRect.right = w - (s.marginRect.left + mw);
-                }
-
-                pRTS->SetDefaultStyle(s);
-            }
-
-            pRTS->m_ePARCompensationType = m_ePARCompensationType;
-            if(m_CurrentVIH2.dwPictAspectRatioX != 0 && m_CurrentVIH2.dwPictAspectRatioY != 0 && m_CurrentVIH2.bmiHeader.biWidth != 0 && m_CurrentVIH2.bmiHeader.biHeight != 0)
-            {
-                pRTS->m_dPARCompensation = ((double)abs(m_CurrentVIH2.bmiHeader.biWidth) / (double)abs(m_CurrentVIH2.bmiHeader.biHeight)) /
-                                           ((double)abs((long)m_CurrentVIH2.dwPictAspectRatioX) / (double)abs((long)m_CurrentVIH2.dwPictAspectRatioY));
-
-            }
-            else
-            {
-                pRTS->m_dPARCompensation = 1.00;
-            }
+            ApplyTextSettings(pRTS, fApplyDefStyle);
 
             pRTS->Deinit();
         }
+    }
+
+    // render-ahead draws a text script opened from a file, from copies of its own
+    {
+        CString path;
+        CLSID clsid;
+        if(pSubStream && SUCCEEDED(pSubStream->GetClassID(&clsid)) && clsid == __uuidof(CRenderedTextSubtitle))
+        {
+            CRenderedTextSubtitle* pRTS = (CRenderedTextSubtitle*)(ISubStream*)pSubStream;
+            if(!pRTS->m_path.IsEmpty() && GetFileAttributes(pRTS->m_path) != INVALID_FILE_ATTRIBUTES)
+                path = pRTS->m_path;
+        }
+        m_aheadPath = path;
+        m_aheadApplyDefStyle = fApplyDefStyle;
+        m_aheadDirty = true;
     }
 
     if(!fApplyDefStyle)
@@ -1582,6 +1757,40 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
 
     if(m_pSubPicQueue)
         m_pSubPicQueue->SetSubPicProvider(CComQIPtr<ISubPicProvider>(pSubStream));
+}
+
+// the filter's text settings on a script: the default style, and the pixel aspect ratio compensation
+void CDirectVobSubFilter::ApplyTextSettings(CRenderedTextSubtitle* pRTS, bool fApplyDefStyle)
+{
+    if(fApplyDefStyle || pRTS->m_fUsingAutoGeneratedDefaultStyle)
+    {
+        STSStyle s = m_defStyle;
+
+        if(m_fOverridePlacement)
+        {
+            s.scrAlignment = 2;
+            int w = pRTS->m_dstScreenSize.cx;
+            int h = pRTS->m_dstScreenSize.cy;
+            int mw = w - s.marginRect.left - s.marginRect.right;
+            s.marginRect.bottom = h - MulDiv(h, m_PlacementYperc, 100);
+            s.marginRect.left = MulDiv(w, m_PlacementXperc, 100) - mw / 2;
+            s.marginRect.right = w - (s.marginRect.left + mw);
+        }
+
+        pRTS->SetDefaultStyle(s);
+    }
+
+    pRTS->m_ePARCompensationType = m_ePARCompensationType;
+    if(m_CurrentVIH2.dwPictAspectRatioX != 0 && m_CurrentVIH2.dwPictAspectRatioY != 0 && m_CurrentVIH2.bmiHeader.biWidth != 0 && m_CurrentVIH2.bmiHeader.biHeight != 0)
+    {
+        pRTS->m_dPARCompensation = ((double)abs(m_CurrentVIH2.bmiHeader.biWidth) / (double)abs(m_CurrentVIH2.bmiHeader.biHeight)) /
+                                   ((double)abs((long)m_CurrentVIH2.dwPictAspectRatioX) / (double)abs((long)m_CurrentVIH2.dwPictAspectRatioY));
+
+    }
+    else
+    {
+        pRTS->m_dPARCompensation = 1.00;
+    }
 }
 
 void CDirectVobSubFilter::InvalidateSubtitle(REFERENCE_TIME rtInvalidate, DWORD_PTR nSubtitleId)

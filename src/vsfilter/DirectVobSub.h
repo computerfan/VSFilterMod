@@ -37,6 +37,7 @@ protected:
     int m_iSelectedLanguage;
     bool m_fHideSubtitles;
     bool m_fDoPreBuffering;
+    int m_nRenderAhead; // frames rendered at once onto RGB32 video (RenderAhead.h); 0: off
     bool m_fOverridePlacement;
     int	m_PlacementXperc, m_PlacementYperc;
     bool m_fBufferVobSub, m_fOnlyShowForcedVobSubs, m_fPolygonize;
