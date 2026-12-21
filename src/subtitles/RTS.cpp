@@ -1795,34 +1795,82 @@ bool CPolygon::ParseStr()
     CPoint p;
     int i, j, lastsplinestart = -1, firstmoveto = -1, lastmoveto = -1;
 
-    CStringW str = m_str;
-    str.SpanIncluding(L"mnlbspc 0123456789");
-    str.Replace(L"m", L"*m");
-    str.Replace(L"n", L"*n");
-    str.Replace(L"l", L"*l");
-    str.Replace(L"b", L"*b");
-    str.Replace(L"s", L"*s");
-    str.Replace(L"p", L"*p");
-    str.Replace(L"c", L"*c");
-
-    int k = 0;
-    for(CStringW s = str.Tokenize(L"*", k); !s.IsEmpty(); s = str.Tokenize(L"*", k))
+    // The drawing is read in parts: each command letter (m n l b s p c) starts one, and a '*' ends one and is left
+    // out. A part's letter and the spaces after it are passed over, and its numbers read with wcstod from a copy of the
+    // rest that ends in a 0, each where the last one stopped: the same parts, and the same numbers, as putting a '*'
+    // before every letter, splitting at the '*'s and reading each number off the front of the part did.
+    static thread_local std::vector<WCHAR> part;
+    const int len = m_str.GetLength();
+    LPCWSTR const all = m_str;
+    auto isCmd = [](WCHAR ch) { return ch == 'm' || ch == 'n' || ch == 'l' || ch == 'b' || ch == 's' || ch == 'p' || ch == 'c'; };
+    // a number as wcstod reads it. A plain one (spaces or tabs, a sign, at most 15 digits with a point among them, and
+    // no exponent or hex after) is made here: its digits as a whole number (exact in a double) divided by a power of
+    // ten (exact too), one rounding to nearest, which is the double wcstod gives. Anything else goes to wcstod.
+    auto readNum = [](LPCWSTR p, LPCWSTR& e) -> double
     {
-        WCHAR c = s[0];
-        s.TrimLeft(L"mnlbspc ");
+        static const double tens[16] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+        LPCWSTR q = p;
+        while(*q == ' ' || *q == '\t') q++;
+        const bool neg = *q == '-';
+        if(*q == '-' || *q == '+') q++;
+        unsigned long long m = 0;
+        int nd = 0, frac = 0;
+        while(*q >= '0' && *q <= '9' && nd <= 15) { m = m * 10 + (unsigned)(*q - '0'); q++; nd++; }
+        if(*q == '.' && nd <= 15)
+        {
+            q++;
+            while(*q >= '0' && *q <= '9' && nd <= 15) { m = m * 10 + (unsigned)(*q - '0'); q++; nd++; frac++; }
+        }
+        const WCHAR c = *q;
+        if(nd == 0 || nd > 15 || (c >= '0' && c <= '9') || c == 'e' || c == 'E' || c == 'x' || c == 'X' || c == '.')
+        {
+            LPWSTR ee = (LPWSTR)p;
+            const double v = wcstod(p, &ee);
+            e = ee;
+            return v;
+        }
+        double v = (double)m;
+        if(frac) v = v / tens[frac];
+        e = q;
+        return neg ? -v : v;
+    };
+    // a number times 64 (the part's 6-bit fixed point), as Get6BitFixedPoint
+    auto get6 = [&](LPCWSTR& cur, LONG& ret) -> bool
+    {
+        LPCWSTR e = cur;
+        ret = readNum(cur, e) * 64;
+        const bool ok = e > cur;
+        cur = e;
+        return ok;
+    };
+    auto getPoint = [&](LPCWSTR& cur, POINT& ret) { return get6(cur, ret.x) && get6(cur, ret.y); };
+    int pos = 0;
+    while(true)
+    {
+        while(pos < len && all[pos] == '*') pos++;
+        if(pos >= len || all[pos] == 0) break;
+        int end = pos + 1;
+        while(end < len && all[end] != '*' && all[end] != 0 && !isCmd(all[end])) end++;
+        WCHAR c = all[pos];
+        int q = pos;
+        while(q < end && (isCmd(all[q]) || all[q] == ' ')) q++;
+        part.assign(all + q, all + end);
+        part.push_back(0);
+        pos = end < len && all[end] == 0 ? end + 1 : end; // (a 0 ends a part and is passed over, as Tokenize did)
+        LPCWSTR s = part.data();
         switch(c)
         {
         case 'm':
             lastmoveto = m_pathTypesOrg.GetCount();
             if(firstmoveto == -1) firstmoveto = lastmoveto;
-            while(GetPOINT(s, p))
+            while(getPoint(s, p))
             {
                 m_pathTypesOrg.Add(PT_MOVETO);
                 m_pathPointsOrg.Add(p);
             }
             break;
         case 'n':
-            while(GetPOINT(s, p))
+            while(getPoint(s, p))
             {
                 m_pathTypesOrg.Add(PT_MOVETONC);
                 m_pathPointsOrg.Add(p);
@@ -1830,7 +1878,7 @@ bool CPolygon::ParseStr()
             break;
         case 'l':
             if (m_pathPointsOrg.GetCount() < 1) break;
-            while(GetPOINT(s, p))
+            while(getPoint(s, p))
             {
                 m_pathTypesOrg.Add(PT_LINETO);
                 m_pathPointsOrg.Add(p);
@@ -1839,7 +1887,7 @@ bool CPolygon::ParseStr()
         case 'b':
             j = m_pathTypesOrg.GetCount();
             if (j < 1) break;
-            while(GetPOINT(s, p))
+            while(getPoint(s, p))
             {
                 m_pathTypesOrg.Add(PT_BEZIERTO);
                 m_pathPointsOrg.Add(p);
@@ -1853,7 +1901,7 @@ bool CPolygon::ParseStr()
             if (m_pathPointsOrg.GetCount() < 1) break;
             j = lastsplinestart = m_pathTypesOrg.GetCount();
             i = 3;
-            while(i-- && GetPOINT(s, p))
+            while(i-- && getPoint(s, p))
             {
                 m_pathTypesOrg.Add(PT_BSPLINETO);
                 m_pathPointsOrg.Add(p);
@@ -1868,7 +1916,7 @@ bool CPolygon::ParseStr()
             // no break here
         case 'p':
             if (m_pathPointsOrg.GetCount() < 3) break;
-            while(GetPOINT(s, p))
+            while(getPoint(s, p))
             {
                 m_pathTypesOrg.Add(PT_BSPLINEPATCHTO);
                 m_pathPointsOrg.Add(p);
@@ -3653,7 +3701,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 
         CStringW p = params.GetCount() > 0 ? params[0] : L"";
 
-        if(cmd == "1c" || cmd == L"2c" || cmd == L"3c" || cmd == L"4c")
+        if(cmd == L"1c" || cmd == L"2c" || cmd == L"3c" || cmd == L"4c")
         {
             int i = cmd[0] - '1';
 
