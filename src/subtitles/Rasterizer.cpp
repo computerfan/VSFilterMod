@@ -176,6 +176,23 @@ void Rasterizer::_TrashOverlay()
     mpOverlayBuffer = NULL;
 }
 
+// ScanConvert's edge and scan-line buffers, kept by each thread between calls: a glyph's are tens or hundreds of
+// kilobytes, which the heap hands out under one lock for every thread. Taken while in use (a call within a call
+// would make its own), given back after; one of more than 16 MB is let go.
+namespace
+{
+    struct ScanKept
+    {
+        void* edges;
+        size_t edgeCap;
+        size_t* scan;
+        size_t scanCap;
+        ScanKept() : edges(nullptr), edgeCap(0), scan(nullptr), scanCap(0) {}
+        ~ScanKept() { free(edges); free(scan); }
+    };
+    thread_local ScanKept s_scanKept;
+}
+
 void Rasterizer::_ReallocEdgeBuffer(int edges)
 {
     mEdgeHeapSize = edges;
@@ -533,12 +550,35 @@ bool Rasterizer::ScanConvert()
     // Initialize edge buffer.  We use edge 0 as a sentinel.
 
     mEdgeNext = 1;
-    mEdgeHeapSize = 2048;
-    mpEdgeBuffer = (Edge*)malloc(sizeof(Edge) * mEdgeHeapSize);
+    ScanKept& kept = s_scanKept;
+    if(kept.edges)
+    {
+        mpEdgeBuffer = (Edge*)kept.edges;
+        mEdgeHeapSize = kept.edgeCap;
+        kept.edges = nullptr;
+        kept.edgeCap = 0;
+    }
+    else
+    {
+        mEdgeHeapSize = 2048;
+        mpEdgeBuffer = (Edge*)malloc(sizeof(Edge) * mEdgeHeapSize);
+    }
 
     // Initialize scanline list.
 
-    mpScanBuffer = DNew size_t[mHeight];
+    size_t scanCap = 0;
+    if(kept.scan && kept.scanCap >= (size_t)mHeight)
+    {
+        mpScanBuffer = kept.scan;
+        scanCap = kept.scanCap;
+        kept.scan = nullptr;
+        kept.scanCap = 0;
+    }
+    else
+    {
+        scanCap = max((size_t)mHeight, (size_t)256);
+        mpScanBuffer = (size_t*)malloc(scanCap * sizeof(size_t));
+    }
     memset(mpScanBuffer, 0, mHeight * sizeof(size_t));
 
     // Scan convert the outline.  Yuck, Bezier curves....
@@ -653,8 +693,26 @@ bool Rasterizer::ScanConvert()
 
     // Dump the edge and scan buffers, since we no longer need them.
 
-    free(mpEdgeBuffer);
-    delete [] mpScanBuffer;
+    // (kept by the thread: the bigger of what it holds and these)
+    const size_t keepMax = (size_t)16 << 20;
+    if(mEdgeHeapSize * sizeof(Edge) <= keepMax && mEdgeHeapSize > kept.edgeCap)
+    {
+        free(kept.edges);
+        kept.edges = mpEdgeBuffer;
+        kept.edgeCap = mEdgeHeapSize;
+    }
+    else
+        free(mpEdgeBuffer);
+    if(scanCap * sizeof(size_t) <= keepMax && scanCap > kept.scanCap)
+    {
+        free(kept.scan);
+        kept.scan = mpScanBuffer;
+        kept.scanCap = scanCap;
+    }
+    else
+        free(mpScanBuffer);
+    mpEdgeBuffer = NULL;
+    mpScanBuffer = NULL;
 
     // All done!
 
