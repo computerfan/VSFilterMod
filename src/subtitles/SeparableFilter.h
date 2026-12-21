@@ -28,6 +28,7 @@
 #endif
 #include <math.h>
 #include <vector>
+#include "Parallel.h"
 
 // accum / divisor for 0 <= accum < 2^31, exactly, without a division per pixel
 struct ExactDivider
@@ -45,14 +46,17 @@ struct ExactDivider
 
 // Filter an image in horizontal direction with a one-dimensional filter
 // PixelDist is the distance in bytes between pixels. Taps that fall off a row wrap around to its other end.
-// Each row is summed tap by tap into a buffer of integer sums (the same sums as tap by tap per pixel).
+// Each row is summed tap by tap into a buffer of integer sums (the same sums as tap by tap per pixel); bands of rows
+// go to several threads.
 template<ptrdiff_t PixelDist>
 void SeparableFilterX(unsigned char *src, unsigned char *dst, int width, int height, ptrdiff_t stride, int *kernel, int kernel_size, int divisor, int direction)
 {
     const ExactDivider div(divisor);
     const int r = kernel_size / 2;
+    vsfm::ParallelRows(height, width * (direction == 2 ? 1 : kernel_size), [&](int y0, int y1)
+    {
     std::vector<int> acc(width);
-    for(int y = 0; y < height; y++)
+    for(int y = y0; y < y1; y++)
     {
         const unsigned char *in = src + y * stride;
         unsigned char *out = dst + y * stride;
@@ -83,6 +87,7 @@ void SeparableFilterX(unsigned char *src, unsigned char *dst, int width, int hei
             out[x * PixelDist] = (unsigned char)v;
         }
     }
+    });
 }
 
 
@@ -90,14 +95,16 @@ void SeparableFilterX(unsigned char *src, unsigned char *dst, int width, int hei
 // This one templated with PixelWidth since the channel interlacing is horizontal only,
 // filtering once vertically will automatically catch all channels.
 // (Width must be multiplied by pixel width for that to happen though.)
-// Rows are summed whole, tap by tap, so memory is read along rows.
+// Rows are summed whole, tap by tap, so memory is read along rows; bands of rows go to several threads.
 template<ptrdiff_t PixelDist>
 void SeparableFilterY(unsigned char *src, unsigned char *dst, int width, int height, ptrdiff_t stride, int *kernel, int kernel_size, int divisor, int direction)
 {
     const ExactDivider div(divisor);
     const int r = kernel_size / 2;
+    vsfm::ParallelRows(height, width * (direction == 1 ? 1 : kernel_size), [&](int y0, int y1)
+    {
     std::vector<int> acc(width);
-    for(int y = 0; y < height; y++)
+    for(int y = y0; y < y1; y++)
     {
         for(int x = 0; x < width; x++) acc[x] = 0;
         for(int k = 0; k < kernel_size; k++)
@@ -122,6 +129,7 @@ void SeparableFilterY(unsigned char *src, unsigned char *dst, int width, int hei
             out[x * PixelDist] = (unsigned char)v;
         }
     }
+    });
 }
 
 

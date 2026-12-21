@@ -24,6 +24,7 @@
 #include <math.h>
 #include <vector>
 #include <algorithm>
+#include "Parallel.h"
 #include "Rasterizer.h"
 #include "SeparableFilter.h"
 #include "OverlayMix.h"
@@ -947,53 +948,73 @@ void Rasterizer::MotionBlur()
     std::vector<double> taus(K);
     for(int j = 0; j < K; j++) taus[j] = mSh0 + (mSh1 - mSh0) * (j + 0.5) / K;
     // each covered pixel is spread along its way in K steps, a K-th of it onto the four pixels about each step: the
-    // card's box, widened by the way, is mostly empty, and only what is covered costs anything
+    // card's box, widened by the way, is mostly empty, and only what is covered costs anything. Bands of rows go to
+    // several threads, each band taking what lands in its own rows from the rows that can reach it, in the same
+    // order as one thread would (so the sums are the same to the bit).
+    // How far up or down a pixel can go: the move is affine in the pixel's place, so at most as far as at a corner
+    double reach = 0;
+    for(int cy = 0; cy < 2; cy++)
+        for(int cx = 0; cx < 2; cx++)
+        {
+            const double X = (8.0 * (cx ? w - 1 : 0) + 4 + mOffsetX) / 8, Y = (8.0 * (cy ? h - 1 : 0) + 4 + mOffsetY) / 8;
+            const double py = mMo[0][3] + mMo[0][4] * X + mMo[0][5] * Y, ny = mMo[1][3] + mMo[1][4] * X + mMo[1][5] * Y;
+            for(int j = 0; j < K; j++) reach = max(reach, fabs(taus[j] < 0 ? -taus[j] * py : taus[j] * ny));
+        }
+    const int R = (int)min(ceil(reach) + 2, (double)h);
     std::vector<float> acc((size_t)w * h);
     const float wk = 1.0f / K;
     for(int plane = 0; plane < 2; plane++)
     {
         if(plane == 1 && mWideOutline.empty()) break;
         byte* buf = mpOverlayBuffer + plane;
-        std::fill(acc.begin(), acc.end(), 0.0f);
-        for(int sy = 0; sy < h; sy++)
+        vsfm::ParallelRows(h, w * K / 4 + 1, [&](int d0, int d1)
         {
-            const double Y = (8.0 * sy + 4 + mOffsetY) / 8;
-            const byte* row = buf + 2 * (size_t)sy * w;
-            for(int sx = 0; sx < w; sx++)
+            std::fill(acc.begin() + (size_t)d0 * w, acc.begin() + (size_t)d1 * w, 0.0f);
+            for(int sy = max(0, d0 - R); sy < min(h, d1 + R); sy++)
             {
-                const int c = row[2 * sx];
-                if(!c) continue;
-                const double X = (8.0 * sx + 4 + mOffsetX) / 8;
-                const double px = mMo[0][0] + mMo[0][1] * X + mMo[0][2] * Y, py = mMo[0][3] + mMo[0][4] * X + mMo[0][5] * Y;
-                const double nx = mMo[1][0] + mMo[1][1] * X + mMo[1][2] * Y, ny = mMo[1][3] + mMo[1][4] * X + mMo[1][5] * Y;
-                const float v = c * wk;
-                for(int j = 0; j < K; j++)
+                const double Y = (8.0 * sy + 4 + mOffsetY) / 8;
+                const byte* row = buf + 2 * (size_t)sy * w;
+                for(int sx = 0; sx < w; sx++)
                 {
-                    const double tau = taus[j];
-                    const double ox = sx + (tau < 0 ? -tau * px : tau * nx), oy = sy + (tau < 0 ? -tau * py : tau * ny);
-                    const int x0 = (int)floor(ox), y0 = (int)floor(oy);
-                    if(x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) continue;
-                    const float fx = (float)(ox - x0), fy = (float)(oy - y0);
-                    if(y0 >= 0)
+                    const int c = row[2 * sx];
+                    if(!c) continue;
+                    const double X = (8.0 * sx + 4 + mOffsetX) / 8;
+                    const double px = mMo[0][0] + mMo[0][1] * X + mMo[0][2] * Y, py = mMo[0][3] + mMo[0][4] * X + mMo[0][5] * Y;
+                    const double nx = mMo[1][0] + mMo[1][1] * X + mMo[1][2] * Y, ny = mMo[1][3] + mMo[1][4] * X + mMo[1][5] * Y;
+                    const float v = c * wk;
+                    for(int j = 0; j < K; j++)
                     {
-                        float* a = &acc[(size_t)y0 * w];
-                        if(x0 >= 0) a[x0] += v * (1 - fx) * (1 - fy);
-                        if(x0 + 1 < w) a[x0 + 1] += v * fx * (1 - fy);
-                    }
-                    if(y0 + 1 < h)
-                    {
-                        float* a = &acc[(size_t)(y0 + 1) * w];
-                        if(x0 >= 0) a[x0] += v * (1 - fx) * fy;
-                        if(x0 + 1 < w) a[x0 + 1] += v * fx * fy;
+                        const double tau = taus[j];
+                        const double ox = sx + (tau < 0 ? -tau * px : tau * nx), oy = sy + (tau < 0 ? -tau * py : tau * ny);
+                        const int x0 = (int)floor(ox), y0 = (int)floor(oy);
+                        if(x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) continue;
+                        if(y0 + 1 < d0 || y0 >= d1) continue;
+                        const float fx = (float)(ox - x0), fy = (float)(oy - y0);
+                        if(y0 >= d0)
+                        {
+                            float* a = &acc[(size_t)y0 * w];
+                            if(x0 >= 0) a[x0] += v * (1 - fx) * (1 - fy);
+                            if(x0 + 1 < w) a[x0 + 1] += v * fx * (1 - fy);
+                        }
+                        if(y0 + 1 < d1)
+                        {
+                            float* a = &acc[(size_t)(y0 + 1) * w];
+                            if(x0 >= 0) a[x0] += v * (1 - fx) * fy;
+                            if(x0 + 1 < w) a[x0 + 1] += v * fx * fy;
+                        }
                     }
                 }
             }
-        }
-        for(size_t i = 0; i < (size_t)w * h; i++)
+        }, max(16, 2 * R));
+        // written back once every band has read what it needs
+        vsfm::ParallelRows(h, w, [&](int d0, int d1)
         {
-            const int v = (int)(acc[i] + 0.5f);
-            buf[2 * i] = (byte)(v > 255 ? 255 : v);
-        }
+            for(size_t i = (size_t)d0 * w; i < (size_t)d1 * w; i++)
+            {
+                const int v = (int)(acc[i] + 0.5f);
+                buf[2 * i] = (byte)(v > 255 ? 255 : v);
+            }
+        });
     }
 }
 
