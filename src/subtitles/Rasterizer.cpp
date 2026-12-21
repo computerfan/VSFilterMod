@@ -1436,6 +1436,23 @@ void Rasterizer::MotionBlur()
     vsfm::BigFree(src);
 }
 
+// LensBlur's buffers, kept by each thread between calls (a big one, of more than 16 MB, is let go after)
+namespace
+{
+    struct LensKept
+    {
+        std::vector<float> src, pre, out;
+        void trim()
+        {
+            const size_t big = (size_t)4 << 20;
+            if(src.capacity() > big) std::vector<float>().swap(src);
+            if(pre.capacity() > big) std::vector<float>().swap(pre);
+            if(out.capacity() > big) std::vector<float>().swap(out);
+        }
+    };
+    thread_local LensKept s_lens;
+}
+
 // Lens blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the iris around it
 // (a disc, or a polygon of mLensBlades blades turned by mLensAngle), mLensR pixels in radius, times mLensGain. Each row
 // of the iris covers a span of a row of the overlay, summed from running sums, its two end pixels in part. A wide iris
@@ -1498,13 +1515,41 @@ void Rasterizer::LensBlur()
     if(area <= 0) return;
     const float k = (float)(mLensGain / area);
     const int P = rr + 2, pw = lw + 2 * P; // rows with nothing P pixels on either side
-    std::vector<float> src((size_t)pw * lh), pre((size_t)(pw + 1) * lh), out((size_t)lw * lh), acc(lw);
+    LensKept& kept = s_lens;
+    struct Trim { LensKept& k; ~Trim() { k.trim(); } } trimAtEnd = { kept };
+    std::vector<float>& src = kept.src;
+    std::vector<float>& pre = kept.pre;
+    std::vector<float>& out = kept.out;
+    // (and 32 floats more: the last eight pixels of a row are read whole)
+    if(src.size() < (size_t)pw * lh + 32) src.resize((size_t)pw * lh + 32);
+    if(pre.size() < (size_t)(pw + 1) * lh + 32) pre.resize((size_t)(pw + 1) * lh + 32);
+    if(out.size() < (size_t)lw * lh) out.resize((size_t)lw * lh);
+    const bool avx2 = vsfm::HasAVX2();
+    // an iris row's share of an output row: its span of a source row and the running sums of that row
+    struct Term { const float* s; const float* p; int a, b; float wa, wb; };
+    std::vector<Term> terms;
+    terms.reserve(2 * rr + 1);
+    // where each column of the overlay is taken from when the result is stretched back by f
+    std::vector<int> sx0, sx1;
+    std::vector<float> stx;
+    const float invf = 1.0f / f; // times 1 / f, as the compiler made it of the division before
+    if(f > 1)
+    {
+        sx0.resize(w); sx1.resize(w); stx.resize(w);
+        for(int x = 0; x < w; x++)
+        {
+            const float fx = max(0.0f, min((float)(lw - 1), (x + 0.5f) * invf - 0.5f));
+            sx0[x] = (int)fx;
+            sx1[x] = min(sx0[x] + 1, lw - 1);
+            stx[x] = fx - sx0[x];
+        }
+    }
     for(int plane = 0; plane < 2; plane++)
     {
         if(plane == 1 && mWideOutline.empty()) break;
         byte* buf = mpOverlayBuffer + plane;
         // shrunk by f: each pixel the mean of its f x f block
-        std::fill(src.begin(), src.end(), 0.0f);
+        std::fill(src.begin(), src.begin() + (size_t)pw * lh, 0.0f);
         const float inv = 1.0f / (f * f);
         for(int y = 0; y < h; y++)
         {
@@ -1513,7 +1558,11 @@ void Rasterizer::LensBlur()
             if(f == 1)
                 for(int x = 0; x < w; x++) d[x] = row[2 * x];
             else
-                for(int x = 0; x < w; x++) d[x / f] += row[2 * x] * inv;
+                for(int x = 0, q = 0, c = 0; x < w; x++)
+                {
+                    d[q] += row[2 * x] * inv;
+                    if(++c == f) { c = 0; q++; }
+                }
         }
         for(int y = 0; y < lh; y++)
         {
@@ -1524,23 +1573,61 @@ void Rasterizer::LensBlur()
         }
         for(int y = 0; y < lh; y++)
         {
-            std::fill(acc.begin(), acc.end(), 0.0f);
+            terms.clear();
             for(int dy = max(-rr, -y), dyEnd = min(rr, lh - 1 - y); dy <= dyEnd; dy++)
             {
                 const Span& sp = spans[dy + rr];
                 if(!sp.on) continue;
-                const float* s = &src[(size_t)(y + dy) * pw + P];
-                const float* p = &pre[(size_t)(y + dy) * (pw + 1) + P]; // p[j]: the row's sum left of pixel j
-                const float wa = sp.wa, wb = sp.wb;
-                const int a = sp.a, b = sp.b;
-                float* ac = acc.data();
-                if(a == b)
-                    for(int x = 0; x < lw; x++) ac[x] += s[x + a] * wa;
-                else
-                    for(int x = 0; x < lw; x++) ac[x] += s[x + a] * wa + (p[x + b] - p[x + a + 1]) + s[x + b] * wb;
+                // p[j]: the row's sum left of pixel j
+                const Term t = { &src[(size_t)(y + dy) * pw + P], &pre[(size_t)(y + dy) * (pw + 1) + P], sp.a, sp.b, sp.wa, sp.wb };
+                terms.push_back(t);
             }
+            // each pixel's sum over the iris rows in order, each row's share added to it in turn: s[x + a] wa, or
+            // ((p[x + b] - p[x + a + 1]) + s[x + a] wa) + (s[x + b] wb + sum) (the whole pixels between from the
+            // running sums), grouped so as the compiler grouped the loop this replaces
             float* o = &out[(size_t)y * lw];
-            for(int x = 0; x < lw; x++) o[x] = min(64.0f, acc[x] * k);
+            if(avx2)
+            {
+                const __m256 vk = _mm256_set1_ps(k), cap = _mm256_set1_ps(64.0f);
+                const __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+                for(int x = 0; x < lw; x += 8)
+                {
+                    __m256 ac = _mm256_setzero_ps();
+                    for(const Term& t : terms)
+                    {
+                        const __m256 sa = _mm256_mul_ps(_mm256_loadu_ps(t.s + x + t.a), _mm256_set1_ps(t.wa));
+                        if(t.a == t.b)
+                            ac = _mm256_add_ps(ac, sa);
+                        else
+                        {
+                            const __m256 d = _mm256_sub_ps(_mm256_loadu_ps(t.p + x + t.b), _mm256_loadu_ps(t.p + x + t.a + 1));
+                            const __m256 sb = _mm256_mul_ps(_mm256_loadu_ps(t.s + x + t.b), _mm256_set1_ps(t.wb));
+                            ac = _mm256_add_ps(_mm256_add_ps(d, sa), _mm256_add_ps(sb, ac));
+                        }
+                    }
+                    const __m256 v = _mm256_min_ps(_mm256_mul_ps(ac, vk), cap);
+                    if(x + 8 <= lw)
+                        _mm256_storeu_ps(o + x, v);
+                    else
+                        _mm256_maskstore_ps(o + x, _mm256_cmpgt_epi32(_mm256_set1_epi32(lw - x), lane), v);
+                }
+                _mm256_zeroupper();
+            }
+            else
+            {
+                for(int x = 0; x < lw; x++)
+                {
+                    float ac = 0;
+                    for(const Term& t : terms)
+                    {
+                        if(t.a == t.b)
+                            ac += t.s[x + t.a] * t.wa;
+                        else
+                            ac += t.s[x + t.a] * t.wa + (t.p[x + t.b] - t.p[x + t.a + 1]) + t.s[x + t.b] * t.wb;
+                    }
+                    o[x] = min(64.0f, ac * k);
+                }
+            }
         }
         // back onto the overlay, stretched by f
         for(int y = 0; y < h; y++)
@@ -1552,16 +1639,15 @@ void Rasterizer::LensBlur()
                 for(int x = 0; x < w; x++) row[2 * x] = (byte)(o[x] + 0.5f);
                 continue;
             }
-            const float fy = max(0.0f, min((float)(lh - 1), (y + 0.5f) / f - 0.5f));
+            const float fy = max(0.0f, min((float)(lh - 1), (y + 0.5f) * invf - 0.5f));
             const int y0 = (int)fy, y1 = min(y0 + 1, lh - 1);
             const float ty = fy - y0;
             const float* o0 = &out[(size_t)y0 * lw];
             const float* o1 = &out[(size_t)y1 * lw];
             for(int x = 0; x < w; x++)
             {
-                const float fx = max(0.0f, min((float)(lw - 1), (x + 0.5f) / f - 0.5f));
-                const int x0 = (int)fx, x1 = min(x0 + 1, lw - 1);
-                const float tx = fx - x0;
+                const int x0 = sx0[x], x1 = sx1[x];
+                const float tx = stx[x];
                 const float v = (o0[x0] + (o0[x1] - o0[x0]) * tx) * (1 - ty) + (o1[x0] + (o1[x1] - o1[x0]) * tx) * ty;
                 row[2 * x] = (byte)(v + 0.5f);
             }
