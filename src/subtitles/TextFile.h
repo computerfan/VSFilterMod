@@ -22,6 +22,7 @@
 #pragma once
 
 #include <afx.h>
+#include <vector>
 
 class CTextFile : protected CStdioFile
 {
@@ -31,6 +32,13 @@ public:
 private:
     enc m_encoding, m_defaultencoding;
     int m_offset;
+
+    // what ReadString reads a byte or a word at a time comes from here, filled 64 KB at a time
+    std::vector<BYTE> m_rbuf;
+    int m_rpos, m_rlen;
+    std::vector<WCHAR> m_line; // the line ReadString(CStringW&) is reading
+    bool ReadByte(BYTE& b);
+    bool ReadWord(WORD& w);
 
 public:
     CTextFile(enc e = ASCII);

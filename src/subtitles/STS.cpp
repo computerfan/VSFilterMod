@@ -1238,9 +1238,32 @@ CStringW GetStr(CStringW& buff, char sep = ',') //throw(...)
     }
 
     CStringW ret = buff.Left(pos);
-    if(pos < buff.GetLength()) buff = buff.Mid(pos + 1);
+    if(pos < buff.GetLength()) buff.Delete(0, pos + 1);
 
     return(ret);
+}
+
+// what swscanf's %d (%x) makes of a sign and at most 9 decimal (7 hex) digits, which cannot overflow, followed by
+// nothing or by a character that is no digit in any script; false for anything else, which is left to swscanf
+static bool PlainInt(const wchar_t* s, bool hex, int& ret)
+{
+    bool neg = false;
+    if(*s == L'+' || *s == L'-') neg = *s++ == L'-';
+    if(hex && s[0] == L'0' && (s[1] == L'x' || s[1] == L'X')) return false;
+    int v = 0, n = 0;
+    for(;; s++, n++)
+    {
+        int d;
+        if(*s >= L'0' && *s <= L'9') d = *s - L'0';
+        else if(hex && *s >= L'a' && *s <= L'f') d = *s - L'a' + 10;
+        else if(hex && *s >= L'A' && *s <= L'F') d = *s - L'A' + 10;
+        else break;
+        if(n == (hex ? 7 : 9)) return false;
+        v = v * (hex ? 16 : 10) + d;
+    }
+    if(n == 0 || *s >= 0x80) return false;
+    ret = neg ? -v : v;
+    return true;
 }
 
 int GetInt(CStringW& buff, char sep = ',') //throw(...)
@@ -1248,6 +1271,15 @@ int GetInt(CStringW& buff, char sep = ',') //throw(...)
     CStringW str;
 
     str = GetStr(buff, sep);
+
+    {
+        const wchar_t* s = str;
+        const bool hex = str.GetLength() > 2 && ((s[0] == L'&' && (s[1] == L'h' || s[1] == L'H'))
+                                                 || (s[0] == L'0' && (s[1] == L'x' || s[1] == L'X')));
+        int ret;
+        if(PlainInt(hex ? s + 2 : s, hex, ret)) return ret;
+    }
+
     str.MakeLower();
 
     CStringW fmtstr = str.GetLength() > 2 && (str.Left(2) == L"&h" || str.Left(2) == L"0x")
@@ -3124,11 +3156,19 @@ void CSimpleTextSubtitle::CreateSegments()
         }
     }
 
+    const int nseg = (int)m_segments.GetCount();
     for(i = 0; i < GetCount(); i++)
     {
         STSEntry& stse = GetAt(i);
-        for(j = 0; j < m_segments.GetCount() && m_segments[j].start < stse.start; j++);
-        for(; j < m_segments.GetCount() && m_segments[j].end <= stse.end; j++)
+        // the first segment that starts at or after the entry (the segments are in order)
+        int lo = 0, hi = nseg;
+        while(lo < hi)
+        {
+            const int mid = (lo + hi) >> 1;
+            if(m_segments[mid].start < stse.start) lo = mid + 1;
+            else hi = mid;
+        }
+        for(j = lo; j < nseg && m_segments[j].end <= stse.end; j++)
             m_segments[j].subs.Add(i);
     }
 

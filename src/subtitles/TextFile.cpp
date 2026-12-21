@@ -29,6 +29,32 @@ CTextFile::CTextFile(enc e)
 {
     m_encoding = m_defaultencoding = e;
     m_offset = 0;
+    m_rpos = m_rlen = 0;
+}
+
+bool CTextFile::ReadByte(BYTE& b)
+{
+    if(m_rpos == m_rlen)
+    {
+        if(m_rbuf.empty()) m_rbuf.resize(65536);
+        m_rpos = 0;
+        m_rlen = (int)__super::Read(m_rbuf.data(), (UINT)m_rbuf.size());
+        if(m_rlen <= 0)
+        {
+            m_rlen = 0;
+            return false;
+        }
+    }
+    b = m_rbuf[m_rpos++];
+    return true;
+}
+
+bool CTextFile::ReadWord(WORD& w)
+{
+    BYTE lo, hi;
+    if(!ReadByte(lo) || !ReadByte(hi)) return false;
+    w = (WORD)(lo | (hi << 8));
+    return true;
 }
 
 bool CTextFile::Open(LPCTSTR lpszFileName)
@@ -38,6 +64,7 @@ bool CTextFile::Open(LPCTSTR lpszFileName)
 
     m_encoding = m_defaultencoding;
     m_offset = 0;
+    m_rpos = m_rlen = 0;
 
     if(__super::GetLength() >= 2)
     {
@@ -132,7 +159,7 @@ CString CTextFile::GetFilePath() const
 
 ULONGLONG CTextFile::GetPosition() const
 {
-    return(CStdioFile::GetPosition() - m_offset);
+    return(CStdioFile::GetPosition() - (m_rlen - m_rpos) - m_offset);
 }
 
 ULONGLONG CTextFile::GetLength() const
@@ -161,6 +188,7 @@ ULONGLONG CTextFile::Seek(LONGLONG lOff, UINT nFrom)
 
     lOff = max(min(lOff, len), 0) + m_offset;
 
+    m_rpos = m_rlen = 0;
     pos = CStdioFile::Seek(lOff, begin) - m_offset;
 
     return(pos);
@@ -283,7 +311,7 @@ BOOL CTextFile::ReadString(CStringA& str)
     else if(m_encoding == ANSI)
     {
         char c;
-        while(Read(&c, sizeof(c)) == sizeof(c))
+        while(ReadByte((BYTE&)c))
         {
             fEOF = false;
             if(c == '\r') continue;
@@ -294,7 +322,7 @@ BOOL CTextFile::ReadString(CStringA& str)
     else if(m_encoding == UTF8)
     {
         BYTE b;
-        while(Read(&b, sizeof(b)) == sizeof(b))
+        while(ReadByte(b))
         {
             fEOF = false;
             char c = '?';
@@ -304,18 +332,18 @@ BOOL CTextFile::ReadString(CStringA& str)
             }
             else if((b & 0xe0) == 0xc0) // 110xxxxx 10xxxxxx
             {
-                if(Read(&b, sizeof(b)) != sizeof(b)) break;
+                if(!ReadByte(b)) break;
             }
             else if((b & 0xf0) == 0xe0) // 1110xxxx 10xxxxxx 10xxxxxx
             {
-                if(Read(&b, sizeof(b)) != sizeof(b)) break;
-                if(Read(&b, sizeof(b)) != sizeof(b)) break;
+                if(!ReadByte(b)) break;
+                if(!ReadByte(b)) break;
             }
             else if ((b & 0xf8) == 0xf0) // 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
             {
-                if (Read(&b, sizeof(b)) != sizeof(b)) break;
-                if (Read(&b, sizeof(b)) != sizeof(b)) break;
-                if (Read(&b, sizeof(b)) != sizeof(b)) break;
+                if (!ReadByte(b)) break;
+                if (!ReadByte(b)) break;
+                if (!ReadByte(b)) break;
             }
             if(c == '\r') continue;
             if(c == '\n') break;
@@ -325,7 +353,7 @@ BOOL CTextFile::ReadString(CStringA& str)
     else if(m_encoding == LE16)
     {
         WORD w;
-        while(Read(&w, sizeof(w)) == sizeof(w))
+        while(ReadWord(w))
         {
             fEOF = false;
             char c = '?';
@@ -338,7 +366,7 @@ BOOL CTextFile::ReadString(CStringA& str)
     else if(m_encoding == BE16)
     {
         WORD w;
-        while(Read(&w, sizeof(w)) == sizeof(w))
+        while(ReadWord(w))
         {
             fEOF = false;
             char c = '?';
@@ -368,7 +396,7 @@ BOOL CTextFile::ReadString(CStringW& str)
     {
         CStringA stra;
         char c;
-        while(Read(&c, sizeof(c)) == sizeof(c))
+        while(ReadByte((BYTE&)c))
         {
             fEOF = false;
             if(c == '\r') continue;
@@ -379,8 +407,9 @@ BOOL CTextFile::ReadString(CStringW& str)
     }
     else if(m_encoding == UTF8)
     {
+        m_line.clear();
         BYTE b;
-        while(Read(&b, sizeof(b)) == sizeof(b))
+        while(ReadByte(b))
         {
             fEOF = false;
             WCHAR c;
@@ -389,77 +418,82 @@ BOOL CTextFile::ReadString(CStringW& str)
                 c = b & 0x7f;
                 if(c == '\r') continue;
                 if(c == '\n') break;
-                str += c;
+                m_line.push_back(c);
             }
             else if((b & 0xe0) == 0xc0) // 110xxxxx 10xxxxxx
             {
                 c = (b & 0x1f) << 6;
-                if(Read(&b, sizeof(b)) != sizeof(b)) break;
+                if(!ReadByte(b)) break;
                 if ((b & 0xc0) != 0x80) break;
                 c |= (b & 0x3f);
-                str += c;
+                m_line.push_back(c);
             }
             else if((b & 0xf0) == 0xe0) // 1110xxxx 10xxxxxx 10xxxxxx
             {
                 c = (b & 0x0f) << 12;
-                if(Read(&b, sizeof(b)) != sizeof(b)) break;
+                if(!ReadByte(b)) break;
                 if ((b & 0xc0) != 0x80) break;
                 c |= (b & 0x3f) << 6;
-                if(Read(&b, sizeof(b)) != sizeof(b)) break;
+                if(!ReadByte(b)) break;
                 if ((b & 0xc0) != 0x80) break;
                 c |= (b & 0x3f);
-                str += c;
+                m_line.push_back(c);
             }
             else if ((b & 0xf8) == 0xf0) // 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
             {
                 uint32_t utf32;
                 utf32 = (b & 0x07) << 18;
-                if (Read(&b, sizeof(b)) != sizeof(b)) break;
+                if (!ReadByte(b)) break;
                 if ((b & 0xc0) != 0x80) break;
                 utf32 |= (b & 0x3f) << 12;
-                if (Read(&b, sizeof(b)) != sizeof(b)) break;
+                if (!ReadByte(b)) break;
                 if ((b & 0xc0) != 0x80) break;
                 utf32 |= (b & 0x3f) << 6;
-                if (Read(&b, sizeof(b)) != sizeof(b)) break;
+                if (!ReadByte(b)) break;
                 if ((b & 0xc0) != 0x80) break;
                 utf32 |= (b & 0x3f);
                 c = utf32;
-                if (c == utf32) str += c;
+                if (c == utf32) m_line.push_back(c);
                 else if (sizeof c == sizeof uint16_t) {
                     // Use UTF-16 encoding as fallback
                     utf32 -= 0x10000;
                     c = 0xd800 | ((utf32 >> 10) & 0x03ff);
-                    str += c;
+                    m_line.push_back(c);
                     c = 0xdc00 | (utf32 & 0x03ff);
-                    str += c;
+                    m_line.push_back(c);
                 }
-                else str += WCHAR('?');
+                else m_line.push_back(WCHAR('?'));
             }
-            else str += WCHAR('?');
+            else m_line.push_back(WCHAR('?'));
         }
+        str.SetString(m_line.data(), (int)m_line.size());
     }
     else if(m_encoding == LE16)
     {
+        m_line.clear();
         WCHAR wc;
-        while(Read(&wc, sizeof(wc)) == sizeof(wc))
+        while(ReadWord((WORD&)wc))
         {
             fEOF = false;
             if(wc == '\r') continue;
             if(wc == '\n') break;
-            str += wc;
+            m_line.push_back(wc);
         }
+        str.SetString(m_line.data(), (int)m_line.size());
     }
     else if(m_encoding == BE16)
     {
+        m_line.clear();
         WCHAR wc;
-        while(Read(&wc, sizeof(wc)) == sizeof(wc))
+        while(ReadWord((WORD&)wc))
         {
             fEOF = false;
             wc = ((wc >> 8) & 0x00ff) | ((wc << 8) & 0xff00);
             if(wc == '\r') continue;
             if(wc == '\n') break;
-            str += wc;
+            m_line.push_back(wc);
         }
+        str.SetString(m_line.data(), (int)m_line.size());
     }
 
     return(!fEOF);
