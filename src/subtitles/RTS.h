@@ -27,10 +27,14 @@
 #include "Smoke.h"
 
 // a font for a style, borrowed from a cache of the fonts made so far (it is never deleted through this object)
+struct RenderScene;
+
 class CMyFont : public CFont
 {
 public:
     int m_ascent, m_descent;
+    LOGFONT m_lf; // as the font was made: the key of the text cache
+    void* m_gen;  // the cache's generation of fonts it belongs to
 
     CMyFont(STSStyle& style);
     ~CMyFont();
@@ -399,6 +403,11 @@ public:
     // the HDR pass (TextSubMod's hdr): above 1, Render draws only the light beyond SDR white of the \hdr lines,
     // (g-1)/(this-1) of it, and every other line as an occluder; below 0, every line as an occluder
     float m_hdrPass;
+
+    // what a render puts together for its frame and its helpers read (RTS.cpp), and the lock that lets one render
+    // of this script run at a time (renders of other scripts run alongside)
+    RenderScene* m_scene;
+    SRWLOCK m_renderLock;
 
     CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOverride = NULL, bool doOverride = false);
     virtual ~CRenderedTextSubtitle();

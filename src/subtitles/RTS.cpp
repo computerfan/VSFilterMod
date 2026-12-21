@@ -28,6 +28,8 @@
 #include "Parallel.h"
 #include <vector>
 #include <algorithm>
+#include <string>
+#include <unordered_map>
 
 #ifdef _VSMOD
 // \camera and \3d: the frame's cameras, in video pixels, made by Render from the \camera lines on screen
@@ -101,11 +103,31 @@ struct Cam3D
         return aperture > 0 ? 0.5 * aperture * fabs(zc - focus) / max(zc, 1.0) : 0;
     }
 };
-static std::vector<Cam3D> s_cams;
-static std::vector<int> s_camHashes;
-// \shutter: the frame's cameras as their lines put them one frame before (p) and one after (n), in s_cams' order
+// \shutter: the frame's cameras as their lines put them one frame before (p) and one after (n), in cams' order
 struct CamMotion { int prev, next; Cam3D p, n; };
-static std::vector<CamMotion> s_camMotion;
+
+// what a render puts together for its frame, which the words read as they are painted (on several threads): the
+// cameras, their moves, the lights and the shadow casters. Each script has its own, made the thread's scene while
+// it renders (vsfm::CurrentScene, which ParallelFor hands on to its helpers), so several scripts render at once.
+struct RenderScene
+{
+    std::vector<Cam3D> cams;
+    std::vector<int> camHashes;
+    std::vector<CamMotion> camMotion;
+    std::vector<Light3D> lights;
+    std::vector<Caster3D> casters;
+};
+
+static RenderScene& Scene()
+{
+    RenderScene* s = (RenderScene*)vsfm::CurrentScene();
+    if(s) return *s;
+    static thread_local RenderScene none; // outside a render: empty
+    return none;
+}
+
+std::vector<Light3D>& SceneLights() { return Scene().lights; }
+std::vector<Caster3D>& SceneCasters() { return Scene().casters; }
 
 static int CamHash(CStringW name)
 {
@@ -332,8 +354,26 @@ static bool FindGroupTag(const CStringW& s, CStringW& name, MOD_BLEND& mode)
 }
 #endif
 
-static HDC g_hDC;
-static int g_hDC_refcnt = 0;
+// the GDI context text is measured and drawn into: one per thread, as renders of several scripts may run at once
+static HDC TextDC()
+{
+    struct DC
+    {
+        HDC h;
+        DC() : h(CreateCompatibleDC(NULL))
+        {
+#ifdef _VSMOD // patch m007. symbol rotating
+            SetGraphicsMode(h, GM_ADVANCED); // patch for lfOrientation
+#endif
+            SetBkMode(h, TRANSPARENT);
+            SetTextColor(h, 0xffffff);
+            SetMapMode(h, MM_TEXT);
+        }
+        ~DC() { if(h) DeleteDC(h); }
+    };
+    static thread_local DC dc;
+    return dc.h;
+}
 
 static long revcolor(long c)
 {
@@ -346,7 +386,8 @@ static long revcolor(long c)
 
 // Making a font (the system maps it to a face) costs far more than finding it again, and every word makes its
 // font at least twice a frame, so fonts are kept once made, keyed by their whole LOGFONT. When there are too many,
-// all are let go; no CMyFont is alive then, since none is made while another is in use.
+// all are let go as a generation: its fonts are deleted when no CMyFont holds one of them any more (renders of
+// other scripts may be using them on other threads).
 namespace
 {
     struct CachedFont
@@ -357,14 +398,24 @@ namespace
         int ascent, descent;
     };
 
+    struct FontGen
+    {
+        std::vector<HFONT> fonts;
+        LONG users; // CMyFonts holding one of them
+        bool retired;
+        FontGen() : users(0), retired(false) {}
+        ~FontGen() { for(size_t i = 0; i < fonts.size(); i++) DeleteObject(fonts[i]); }
+    };
+
     struct FontCache
     {
         CRITICAL_SECTION cs;
         std::vector<CachedFont> fonts;
-        FontCache() { InitializeCriticalSection(&cs); }
+        FontGen* gen; // the generation of the fonts in `fonts`
+        FontCache() : gen(new FontGen()) { InitializeCriticalSection(&cs); }
         ~FontCache()
         {
-            for(size_t i = 0; i < fonts.size(); i++) DeleteObject(fonts[i].h);
+            delete gen;
             DeleteCriticalSection(&cs);
         }
     };
@@ -398,6 +449,7 @@ CMyFont::CMyFont(STSStyle& style)
     lf.lfOrientation = (LONG)style.mod_fontOrient;
 #endif
 
+    m_lf = lf;
     FontCache& cache = GetFontCache();
     const DWORD hash = HashLogFont(lf);
     EnterCriticalSection(&cache.cs);
@@ -409,6 +461,8 @@ CMyFont::CMyFont(STSStyle& style)
             m_hObject = f.h;
             m_ascent = f.ascent;
             m_descent = f.descent;
+            m_gen = cache.gen;
+            cache.gen->users++;
             LeaveCriticalSection(&cache.cs);
             return;
         }
@@ -424,22 +478,28 @@ CMyFont::CMyFont(STSStyle& style)
         f.h = ::CreateFontIndirect(&lf);
     }
 
-    HFONT hOldFont = SelectFont(g_hDC, f.h);
+    HFONT hOldFont = SelectFont(TextDC(), f.h);
     TEXTMETRIC tm;
-    GetTextMetrics(g_hDC, &tm);
+    GetTextMetrics(TextDC(), &tm);
     f.ascent = m_ascent = ((tm.tmAscent + 4) >> 3);
     f.descent = m_descent = ((tm.tmDescent + 4) >> 3);
-    SelectFont(g_hDC, hOldFont);
+    SelectFont(TextDC(), hOldFont);
 
     m_hObject = f.h;
+    m_gen = NULL;
     if(f.h)
     {
         if(cache.fonts.size() >= 256)
         {
-            for(size_t i = 0; i < cache.fonts.size(); i++) ::DeleteObject(cache.fonts[i].h);
+            cache.gen->retired = true;
+            if(cache.gen->users == 0) delete cache.gen;
+            cache.gen = new FontGen();
             cache.fonts.clear();
         }
         cache.fonts.push_back(f);
+        cache.gen->fonts.push_back(f.h);
+        m_gen = cache.gen;
+        cache.gen->users++;
     }
     LeaveCriticalSection(&cache.cs);
 }
@@ -447,6 +507,124 @@ CMyFont::CMyFont(STSStyle& style)
 CMyFont::~CMyFont()
 {
     m_hObject = NULL; // the cache's
+    if(m_gen)
+    {
+        FontCache& cache = GetFontCache();
+        EnterCriticalSection(&cache.cs);
+        FontGen* g = (FontGen*)m_gen;
+        if(--g->users == 0 && g->retired) delete g;
+        LeaveCriticalSection(&cache.cs);
+    }
+}
+
+// the widths and outlines GDI gives text, by font, spacing and text: animated lines make their words afresh every
+// frame, and GDI is slow to measure and draw the same text again. Shared by every script being rendered.
+namespace
+{
+    struct TextKey
+    {
+        LOGFONT lf;
+        double spacing;
+        std::wstring str;
+        bool operator==(const TextKey& o) const
+        {
+            return spacing == o.spacing && str == o.str && !memcmp(&lf, &o.lf, sizeof(lf));
+        }
+    };
+
+    struct TextKeyHash
+    {
+        size_t operator()(const TextKey& k) const
+        {
+            unsigned long long h = 14695981039346656037ull;
+            const BYTE* p = (const BYTE*)&k.lf;
+            for(size_t i = 0; i < sizeof(k.lf); i++) h = (h ^ p[i]) * 1099511628211ull;
+            p = (const BYTE*)&k.spacing;
+            for(size_t i = 0; i < sizeof(k.spacing); i++) h = (h ^ p[i]) * 1099511628211ull;
+            for(size_t i = 0; i < k.str.size(); i++) h = (h ^ k.str[i]) * 1099511628211ull;
+            return (size_t)(h ^ (h >> 32));
+        }
+    };
+
+    struct TextShape
+    {
+        bool hasWidth, hasPath;
+        int width;
+        std::vector<BYTE> types;
+        std::vector<POINT> points;
+        TextShape() : hasWidth(false), hasPath(false), width(0) {}
+    };
+
+    struct TextCache
+    {
+        SRWLOCK lock;
+        std::unordered_map<TextKey, TextShape, TextKeyHash> map;
+        size_t bytes;
+        TextCache() : bytes(0) { InitializeSRWLock(&lock); }
+    };
+
+    TextCache& GetTextCache()
+    {
+        static TextCache cache;
+        return cache;
+    }
+
+#ifdef _WIN64
+    const size_t kTextCacheBytes = 256u << 20;
+#else
+    const size_t kTextCacheBytes = 64u << 20;
+#endif
+
+    bool TextCacheWidth(const TextKey& key, int& width)
+    {
+        TextCache& c = GetTextCache();
+        AcquireSRWLockShared(&c.lock);
+        auto it = c.map.find(key);
+        const bool ok = it != c.map.end() && it->second.hasWidth;
+        if(ok) width = it->second.width;
+        ReleaseSRWLockShared(&c.lock);
+        return ok;
+    }
+
+    // calls f(types, points, n) with the cached outline, if there is one
+    template<class F> bool TextCachePath(const TextKey& key, F f)
+    {
+        TextCache& c = GetTextCache();
+        AcquireSRWLockShared(&c.lock);
+        auto it = c.map.find(key);
+        const bool ok = it != c.map.end() && it->second.hasPath;
+        if(ok) f(it->second.types.data(), it->second.points.data(), it->second.points.size());
+        ReleaseSRWLockShared(&c.lock);
+        return ok;
+    }
+
+    // adds a width (types == NULL) or an outline; starts afresh when the cache is full
+    void TextCachePut(const TextKey& key, int width, const BYTE* types, const POINT* points, size_t n)
+    {
+        TextCache& c = GetTextCache();
+        AcquireSRWLockExclusive(&c.lock);
+        if(c.bytes > kTextCacheBytes)
+        {
+            c.map.clear();
+            c.bytes = 0;
+        }
+        auto ins = c.map.emplace(key, TextShape());
+        TextShape& t = ins.first->second;
+        if(ins.second) c.bytes += sizeof(TextKey) + key.str.size() * 2 + sizeof(TextShape) + 64;
+        if(!types)
+        {
+            t.hasWidth = true;
+            t.width = width;
+        }
+        else if(!t.hasPath)
+        {
+            t.hasPath = true;
+            t.types.assign(types, types + n);
+            t.points.assign(points, points + n);
+            c.bytes += n * (sizeof(BYTE) + sizeof(POINT));
+        }
+        ReleaseSRWLockExclusive(&c.lock);
+    }
 }
 
 // a word's first paint in a frame, noted while the frame is walked (see CRenderedTextSubtitle::Render)
@@ -780,11 +958,11 @@ static bool Solve3(const double A0[3][3], const double b0[3], double x[3])
 }
 
 // \3d: the word is a flat card in the scene, turned by \frx \fry \frz about \org, at the depth \pos(x,y,z) or \z gives
-// it (script pixels), seen through the frame's camera s_cams[m_cam3d]. Its points end up relative to m_anchor, where
+// it (script pixels), seen through the frame's camera Scene().cams[m_cam3d]. Its points end up relative to m_anchor, where
 // its line puts the word's body.
 void CWord::Transform3D(CPoint org)
 {
-    const Cam3D& cam = s_cams[m_cam3d];
+    const Cam3D& cam = Scene().cams[m_cam3d];
     if(cam.bends())
         SubdividePath(64 * 6); // straight edges get a point every 6 pixels to bend at
 
@@ -873,9 +1051,9 @@ void CWord::Transform3D(CPoint org)
 
     // \shutter: where the cameras of the frames before and after see the word's points, as moves on the frame fitted
     // over the word as d = a + b x + c y (pixels; x, y its points as the rasterizer has them, relative to its anchor)
-    if(cam.sh1 > cam.sh0 && m_cam3d < (int)s_camMotion.size())
+    if(cam.sh1 > cam.sh0 && m_cam3d < (int)Scene().camMotion.size())
     {
-        const CamMotion& mo = s_camMotion[m_cam3d];
+        const CamMotion& mo = Scene().camMotion[m_cam3d];
         double fit[2][6] = {{0}};
         int got[2] = {0, 0};
         for(int side = 0; side < 2; side++)
@@ -934,8 +1112,8 @@ void CWord::Transform3D(CPoint org)
     // \light: a scene with lights lights the card, at the point of its plane under each pixel; the card's place
     // in the scene is kept for every seen card, as \cast needs it too
     bool lights = false;
-    for(size_t k = 0; k < g_lights3d.size() && !lights; k++)
-        lights = g_lights3d[k].space == m_litSpace;
+    for(size_t k = 0; k < SceneLights().size() && !lights; k++)
+        lights = SceneLights()[k].space == m_litSpace;
     {
         Lit3D& L = mLit;
         L.on = lights && m_mat.accepts;
@@ -980,7 +1158,7 @@ void CWord::Transform3D(CPoint org)
 void CWord::Transform(CPoint org)
 {
 #ifdef _VSMOD
-    if(m_cam3d >= 0 && m_cam3d < (int)s_cams.size())
+    if(m_cam3d >= 0 && m_cam3d < (int)Scene().cams.size())
     {
         Transform3D(org);
         return;
@@ -1400,7 +1578,15 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
 
     CMyFont font(m_style);
 
-    HFONT hOldFont = SelectFont(g_hDC, font);
+    const TextKey key = { font.m_lf, m_style.fontSpacing, std::wstring((LPCWSTR)m_str) };
+    int cachedWidth;
+    if(TextCacheWidth(key, cachedWidth))
+    {
+        m_width = (int)(m_style.fontScaleX / 100 * cachedWidth + 4) >> 3;
+        return;
+    }
+
+    HFONT hOldFont = SelectFont(TextDC(), font);
 
 #ifdef _VSMOD // patch m007. symbol rotating
     double t = (double)m_style.mod_fontOrient * 3.1415926 / 1800;
@@ -1412,9 +1598,9 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
         for(LPCWSTR s = m_str; *s; s++)
         {
             CSize extent;
-            if(!GetTextExtentPoint32W(g_hDC, s, 1, &extent))
+            if(!GetTextExtentPoint32W(TextDC(), s, 1, &extent))
             {
-                SelectFont(g_hDC, hOldFont);
+                SelectFont(TextDC(), hOldFont);
                 ASSERT(0);
                 return;
             }
@@ -1429,9 +1615,9 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     else
     {
         CSize extent;
-        if(!GetTextExtentPoint32W(g_hDC, m_str, wcslen(str), &extent))
+        if(!GetTextExtentPoint32W(TextDC(), m_str, wcslen(str), &extent))
         {
-            SelectFont(g_hDC, hOldFont);
+            SelectFont(TextDC(), hOldFont);
             ASSERT(0);
             return;
         }
@@ -1442,9 +1628,10 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
 #endif
     }
 
+    TextCachePut(key, m_width, NULL, NULL, 0);
     m_width = (int)(m_style.fontScaleX / 100 * m_width + 4) >> 3;
 
-    SelectFont(g_hDC, hOldFont);
+    SelectFont(TextDC(), hOldFont);
 }
 
 CWord* CText::Copy()
@@ -1468,7 +1655,32 @@ bool CText::CreatePath()
 {
     CMyFont font(m_style);
 
-    HFONT hOldFont = SelectFont(g_hDC, font);
+    const TextKey key = { font.m_lf, m_style.fontSpacing, std::wstring((LPCWSTR)m_str) };
+    if(TextCachePath(key, [&](const BYTE* types, const POINT* points, size_t n)
+    {
+        free(mpPathTypes);
+        free(mpPathPoints);
+        mpPathTypes = NULL;
+        mpPathPoints = NULL;
+        mPathPoints = 0;
+        if(!n) return;
+        mpPathTypes = (BYTE*)malloc(n * sizeof(BYTE));
+        mpPathPoints = (POINT*)malloc(n * sizeof(POINT));
+        if(!mpPathTypes || !mpPathPoints)
+        {
+            free(mpPathTypes);
+            free(mpPathPoints);
+            mpPathTypes = NULL;
+            mpPathPoints = NULL;
+            return;
+        }
+        memcpy(mpPathTypes, types, n * sizeof(BYTE));
+        memcpy(mpPathPoints, points, n * sizeof(POINT));
+        mPathPoints = n;
+    }))
+        return true;
+
+    HFONT hOldFont = SelectFont(TextDC(), font);
 
     int width = 0;
 
@@ -1479,17 +1691,17 @@ bool CText::CreatePath()
         for(LPCWSTR s = m_str; *s; s++)
         {
             CSize extent;
-            if(!GetTextExtentPoint32W(g_hDC, s, 1, &extent))
+            if(!GetTextExtentPoint32W(TextDC(), s, 1, &extent))
             {
-                SelectFont(g_hDC, hOldFont);
+                SelectFont(TextDC(), hOldFont);
                 ASSERT(0);
                 return(false);
             }
 
-            PartialBeginPath(g_hDC, bFirstPath);
+            PartialBeginPath(TextDC(), bFirstPath);
             bFirstPath = false;
-            TextOutW(g_hDC, 0, 0, s, 1);
-            PartialEndPath(g_hDC, width, 0);
+            TextOutW(TextDC(), 0, 0, s, 1);
+            PartialEndPath(TextDC(), width, 0);
 
             width += extent.cx + (int)m_style.fontSpacing;
         }
@@ -1497,19 +1709,21 @@ bool CText::CreatePath()
     else
     {
         CSize extent;
-        if(!GetTextExtentPoint32W(g_hDC, m_str, m_str.GetLength(), &extent))
+        if(!GetTextExtentPoint32W(TextDC(), m_str, m_str.GetLength(), &extent))
         {
-            SelectFont(g_hDC, hOldFont);
+            SelectFont(TextDC(), hOldFont);
             ASSERT(0);
             return(false);
         }
 
-        BeginPath(g_hDC);
-        TextOutW(g_hDC, 0, 0, m_str, m_str.GetLength());
-        EndPath(g_hDC);
+        BeginPath(TextDC());
+        TextOutW(TextDC(), 0, 0, m_str, m_str.GetLength());
+        EndPath(TextDC());
     }
 
-    SelectFont(g_hDC, hOldFont);
+    SelectFont(TextDC(), hOldFont);
+
+    TextCachePut(key, 0, mpPathTypes ? mpPathTypes : (const BYTE*)"", mpPathPoints, mPathPoints);
 
     return(true);
 }
@@ -2756,26 +2970,15 @@ CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOve
     m_hdrPass = 0;
     m_frames = 0;
 
-    if(g_hDC_refcnt == 0)
-    {
-        g_hDC = CreateCompatibleDC(NULL);
-#ifdef _VSMOD // patch m007. symbol rotating
-        SetGraphicsMode(g_hDC, GM_ADVANCED); // patch for lfOrientation
-#endif
-        SetBkMode(g_hDC, TRANSPARENT);
-        SetTextColor(g_hDC, 0xffffff);
-        SetMapMode(g_hDC, MM_TEXT);
-    }
-
-    g_hDC_refcnt++;
+    m_scene = new RenderScene();
+    InitializeSRWLock(&m_renderLock);
 }
 
 CRenderedTextSubtitle::~CRenderedTextSubtitle()
 {
     Deinit();
 
-    g_hDC_refcnt--;
-    if(g_hDC_refcnt == 0) DeleteDC(g_hDC);
+    delete m_scene;
 }
 
 void CRenderedTextSubtitle::Copy(CSimpleTextSubtitle& sts)
@@ -5477,12 +5680,15 @@ static int lscomp(const void* ls1, const void* ls2)
 
 STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
 {
-    // one render at a time in the process: a frame's lights and the GDI context are kept in globals, and several
-    // scripts may be rendered at once (VapourSynth's threads, AviSynth's Prefetch, the HDR passes); each render
-    // paints on all cores anyway
-    static SRWLOCK s_renderLock = SRWLOCK_INIT;
-    AcquireSRWLockExclusive(&s_renderLock);
-    struct Unlock { ~Unlock() { ReleaseSRWLockExclusive(&s_renderLock); } } unlockAtEnd;
+    // one render of this script at a time (what it parses and paints is kept in it); renders of other scripts run
+    // alongside, each in its own scene
+    AcquireSRWLockExclusive(&m_renderLock);
+    struct Unlock { SRWLOCK& l; ~Unlock() { ReleaseSRWLockExclusive(&l); } } unlockAtEnd = { m_renderLock };
+    void*& sceneSlot = vsfm::CurrentScene();
+    struct SceneAt { void*& slot; void* was; ~SceneAt() { slot = was; } } sceneAtEnd = { sceneSlot, sceneSlot };
+    sceneSlot = m_scene;
+    InterlockedIncrement(&vsfm::ActiveRenders());
+    struct Active { ~Active() { InterlockedDecrement(&vsfm::ActiveRenders()); } } activeAtEnd;
     CRect bbox2(0, 0, 0, 0);
     struct HdrPass
     {
@@ -5540,8 +5746,8 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 #ifdef _VSMOD
     // \camera lines: the frame's cameras, from their tags as they are now (the lines draw nothing). \3d lines are seen
     // through them.
-    s_cams.clear();
-    s_camHashes.clear();
+    Scene().cams.clear();
+    Scene().camHashes.clear();
     std::vector<char> isCam(subs.GetCount(), 0);
     for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
     {
@@ -5560,15 +5766,15 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         if(!s || !s->m_fCamera)
             continue;
         isCam[i] = 1;
-        s_cams.push_back(MakeCam3D(s->m_cam, s->m_scalex, s->m_scaley, m_dstScreenSize));
-        s_camHashes.push_back(s->m_camHash);
+        Scene().cams.push_back(MakeCam3D(s->m_cam, s->m_scalex, s->m_scaley, m_dstScreenSize));
+        Scene().camHashes.push_back(s->m_camHash);
     }
     // \shutter: the same cameras one frame before and one after, from their lines then (each line read afresh and
     // put back as it was, as the frame's own lines may be among them)
-    s_camMotion.assign(s_cams.size(), CamMotion());
+    Scene().camMotion.assign(Scene().cams.size(), CamMotion());
     {
         bool shutter = false;
-        for(size_t c = 0; c < s_cams.size(); c++) shutter = shutter || s_cams[c].sh1 > s_cams[c].sh0;
+        for(size_t c = 0; c < Scene().cams.size(); c++) shutter = shutter || Scene().cams[c].sh1 > Scene().cams[c].sh0;
         const int F = fps > 0 ? (int)(1000.0 / fps + 0.5) : 0;
         for(int side = 0; shutter && F > 0 && side < 2; side++)
         {
@@ -5597,11 +5803,11 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
                 if(s && s->m_fCamera)
                 {
                     const Cam3D cm = MakeCam3D(s->m_cam, s->m_scalex, s->m_scaley, m_dstScreenSize);
-                    for(size_t c = 0; c < s_cams.size(); c++)
+                    for(size_t c = 0; c < Scene().cams.size(); c++)
                     {
-                        if(s_camHashes[c] != s->m_camHash) continue;
-                        if(side) s_camMotion[c].next = 1, s_camMotion[c].n = cm;
-                        else s_camMotion[c].prev = 1, s_camMotion[c].p = cm;
+                        if(Scene().camHashes[c] != s->m_camHash) continue;
+                        if(side) Scene().camMotion[c].next = 1, Scene().camMotion[c].n = cm;
+                        else Scene().camMotion[c].prev = 1, Scene().camMotion[c].p = cm;
                     }
                 }
                 if(s)
@@ -5614,8 +5820,8 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         }
     }
     // \light lines: the frame's lights, from their tags as they are now (the lines draw nothing)
-    g_lights3d.clear();
-    g_casters3d.clear();
+    SceneLights().clear();
+    SceneCasters().clear();
     for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
     {
         const int entry = subs[i].idx;
@@ -5633,20 +5839,20 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         if(!s || !s->m_fLight)
             continue;
         isCam[i] = 1;
-        g_lights3d.push_back(MakeLight3D(s->m_light, s->m_camHash, s->m_scalex, s->m_scaley, m_dstScreenSize));
+        SceneLights().push_back(MakeLight3D(s->m_light, s->m_camHash, s->m_scalex, s->m_scaley, m_dstScreenSize));
     }
     // the camera a \3d line is seen through: the last \camera line of its name, else one where the camera is when
     // nothing says
     auto camFor = [&](CSubtitle* s) -> int
     {
-        for(int c = (int)s_cams.size() - 1; c >= 0; c--)
-            if(s_camHashes[c] == s->m_camHash) return c;
+        for(int c = (int)Scene().cams.size() - 1; c >= 0; c--)
+            if(Scene().camHashes[c] == s->m_camHash) return c;
         Cam3DParams d;
         d.clear();
-        s_cams.push_back(MakeCam3D(d, s->m_scalex, s->m_scaley, m_dstScreenSize));
-        s_camHashes.push_back(s->m_camHash);
-        s_camMotion.push_back(CamMotion());
-        return (int)s_cams.size() - 1;
+        Scene().cams.push_back(MakeCam3D(d, s->m_scalex, s->m_scaley, m_dstScreenSize));
+        Scene().camHashes.push_back(s->m_camHash);
+        Scene().camMotion.push_back(CamMotion());
+        return (int)Scene().cams.size() - 1;
     };
     // the \3d lines of a layer are drawn from the farthest to the nearest, in the places among the layer's lines that
     // they hold; how far is told by where the line is placed (\pos, \move) and its depth
@@ -5672,7 +5878,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
             CSubtitle* s = GetSubtitle(entry);
             if(!s || !s->m_f3d || s->IsEmpty() || s->GetHead()->IsEmpty())
                 continue;
-            const Cam3D& cam = s_cams[camFor(s)];
+            const Cam3D& cam = Scene().cams[camFor(s)];
             double x = cam.cx, y = cam.cy; // video pixels
             if(const Effect* e = s->m_effects[EF_MOVE])
             {
@@ -5765,7 +5971,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
     for(ptrdiff_t k = 0; k < nsubs && !occluding; k++)
         occluding = GetAt(subs[k].idx).str.Find(L"\\occl") >= 0;
     bool casting = false;
-    for(ptrdiff_t k = 0; k < nsubs && (!g_lights3d.empty() || occluding) && !casting; k++)
+    for(ptrdiff_t k = 0; k < nsubs && (!SceneLights().empty() || occluding) && !casting; k++)
         casting = GetAt(subs[k].idx).str.Find(L"\\cast") >= 0;
     for(ptrdiff_t ii = vsfm::CpuCount() > 1 || casting ? 0 : nsubs; ii < 2 * nsubs; ii++)
     {
@@ -5778,8 +5984,8 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
             PaintNoted(notes);
 #ifdef _VSMOD
             // \cast: the cards that cast shadows, painted by now, for lit cards to look through on the way to a light
-            g_casters3d.clear();
-            for(ptrdiff_t k = 0; k < nsubs && (!g_lights3d.empty() || occluding); k++)
+            SceneCasters().clear();
+            for(ptrdiff_t k = 0; k < nsubs && (!SceneLights().empty() || occluding); k++)
             {
                 if(isCam[k] || GetAt(subs[k].idx).str.Find(L"\\cast") < 0)
                     continue;
@@ -5812,7 +6018,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
                             c.sc[q] = w->mLit.sc[q];
                         }
                         c.sr = w->mLit.sr;
-                        g_casters3d.push_back(c);
+                        SceneCasters().push_back(c);
                     }
                 }
             }

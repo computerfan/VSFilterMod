@@ -12,29 +12,52 @@ namespace vsfm
         return n;
     }
 
+    // renders running now in the process: a job takes its share of the cores, so that frames rendered at once do
+    // not crowd the thread pool
+    inline volatile LONG& ActiveRenders()
+    {
+        static volatile LONG n = 0;
+        return n;
+    }
+
+    // the scene of the render running on this thread (its frame's cameras and lights, see RTS.cpp): a job's
+    // helpers work in the scene of the thread that started it
+    inline void*& CurrentScene()
+    {
+        static thread_local void* scene = nullptr;
+        return scene;
+    }
+
     template<class F> struct ParallelJob
     {
         F* f;
         volatile LONG next;
         LONG n;
+        void* scene;
     };
 
     template<class F> VOID CALLBACK ParallelWork(PTP_CALLBACK_INSTANCE, PVOID p, PTP_WORK)
     {
         ParallelJob<F>* job = (ParallelJob<F>*)p;
+        void*& scene = CurrentScene();
+        void* const was = scene;
+        scene = job->scene;
         for (;;)
         {
             const LONG i = InterlockedIncrement(&job->next) - 1;
             if (i >= job->n) break;
             (*job->f)((int)i);
         }
+        scene = was;
     }
 
     template<class F> void ParallelFor(int n, F f)
     {
         if (n <= 0) return;
-        const int helpers = (n < CpuCount() ? n : CpuCount()) - 1;
-        ParallelJob<F> job = { &f, 0, n };
+        const LONG active = ActiveRenders();
+        const int share = active > 1 ? (CpuCount() + active - 1) / active : CpuCount();
+        const int helpers = (n < share ? n : share) - 1;
+        ParallelJob<F> job = { &f, 0, n, CurrentScene() };
         PTP_WORK w = helpers > 0 ? CreateThreadpoolWork(ParallelWork<F>, &job, nullptr) : nullptr;
         if (!w)
         {
@@ -43,7 +66,8 @@ namespace vsfm
         }
         for (int k = 0; k < helpers; k++) SubmitThreadpoolWork(w);
         ParallelWork<F>(nullptr, &job, w);
-        WaitForThreadpoolWorkCallbacks(w, FALSE);
+        // every i is taken by now: the helpers that have not started have nothing to do and are dropped
+        WaitForThreadpoolWorkCallbacks(w, TRUE);
         CloseThreadpoolWork(w);
     }
 

@@ -39,8 +39,6 @@
 #endif
 
 #ifdef _VSMOD
-std::vector<Light3D> g_lights3d;
-std::vector<Caster3D> g_casters3d;
 
 float Rasterizer::CoverageAt(double u, double v, int ax, int ay, bool border) const
 {
@@ -77,9 +75,9 @@ double Rasterizer::OcclusionAt(double u, double v, double z, double r, double k)
         {1, 0}, {0.707, 0.707}, {0, 1}, {-0.707, 0.707}, {-1, 0}, {-0.707, -0.707}, {0, -1}, {0.707, -0.707}};
     const double PI_ = 3.14159265358979323846;
     double vis = 1;
-    for(size_t i = 0; i < g_casters3d.size(); i++)
+    for(size_t i = 0; i < SceneCasters().size(); i++)
     {
-        const Caster3D& c = g_casters3d[i];
+        const Caster3D& c = SceneCasters()[i];
         if(c.opacity <= 0) continue;
         const Lit3D& L = c.w->mLit;
         // the ray of the card's camera through (u, v): from O along D, whose forward part is 1, so that t below is

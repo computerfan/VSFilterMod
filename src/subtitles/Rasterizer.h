@@ -105,7 +105,7 @@ struct Light3D
     float shadowDark;       // \lshadow: how much a casting card hides it (0: it casts no shadows)
     float shadowDiff;       // \lshadow: its size in video pixels, for soft shadows
 };
-extern std::vector<Light3D> g_lights3d; // the lights of the frame being drawn
+std::vector<Light3D>& SceneLights(); // the lights of the frame being drawn (by the render on this thread)
 
 // \mat and \lit: how a \3d card takes light, as After Effects' material options (fractions, not percent)
 struct Mat3D
@@ -155,7 +155,7 @@ struct Caster3D
     float sc[3], sr;
 };
 #pragma pack(pop)
-extern std::vector<Caster3D> g_casters3d;
+std::vector<Caster3D>& SceneCasters();
 #endif
 
 #if defined (_VSMOD) && defined(_LUA)

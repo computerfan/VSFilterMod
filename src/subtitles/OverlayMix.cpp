@@ -1323,9 +1323,9 @@ COverlayLit::COverlayLit(COverlayGetter* inner, const Lit3D& l, const MOD_GRADIE
 {
     in = inner;
     lit = l;
-    for (size_t k = 0; k < g_lights3d.size(); k++)
-        if (g_lights3d[k].space == l.space)
-            lights.push_back(g_lights3d[k]);
+    for (size_t k = 0; k < SceneLights().size(); k++)
+        if (SceneLights()[k].space == l.space)
+            lights.push_back(SceneLights()[k]);
     // \cast: for each light that casts shadows, the casting cards whose spheres come near the way from the light to
     // this card's sphere
     casters.resize(lights.size());
@@ -1333,9 +1333,9 @@ COverlayLit::COverlayLit(COverlayGetter* inner, const Lit3D& l, const MOD_GRADIE
     {
         const Light3D& li = lights[i];
         if (li.type == 3 || li.shadowDark <= 0) continue;
-        for (size_t k = 0; k < g_casters3d.size(); k++)
+        for (size_t k = 0; k < SceneCasters().size(); k++)
         {
-            const Caster3D& c = g_casters3d[k];
+            const Caster3D& c = SceneCasters()[k];
             if (c.w == self || c.space != l.space || c.opacity <= 0) continue;
             // the segment from the light (far along -dir for a parallel one) to this card's centre
             double A[3], B[3] = {l.sc[0], l.sc[1], l.sc[2]};
