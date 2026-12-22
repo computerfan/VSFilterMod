@@ -8,12 +8,79 @@
 #include "VSFilter.h"
 #include "..\SubPic\MemSubPic.h"
 #include <moreuuids.h>
+#include <dxgi1_6.h>
 #include "systray.h"
 #include "..\DSUtil\DSUtil.h"
+#include "..\subtitles\Parallel.h"
 #include <vector>
 #include <algorithm>
 
 static const char s_osdName[] = "VSFilterMod.Subtitles";
+
+//
+// madVR sending HDR (BT.2020, PQ) to the display
+//
+// Scripts are written for SDR: 8 bits, BT.709, gamma 2.4. So the picture is split as for HDR footage in AviSynth: its
+// light up to SDR white (203 nits, ITU-R BT.2408), which the script is drawn on as usual, and the light beyond that up
+// to kHdrTop whites, which it is drawn on in the HDR pass (CRenderedTextSubtitle::m_hdrPass): there lines cover what is
+// below them and give the light of their \hdr. The sum of the two goes back, in PQ, where the script changed the
+// picture. Light is counted in SDR whites.
+
+static const double kHdrWhite = 203, kHdrTop = 12;
+
+struct HdrTables
+{
+    float light[1024];          // of a 10-bit PQ code
+    float fromGamma[256];       // of an 8-bit gamma 2.4 code
+    BYTE toGamma[4097];         // the 8-bit gamma 2.4 code of light 0..1, by its square root
+    float toPQ[4098];           // the 10-bit PQ code of light 0..10000 nits, by its fourth root
+
+    HdrTables()
+    {
+        const double m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+        for(int i = 0; i < 1024; i++)
+        {
+            const double e = pow(i / 1023.0, 1 / m2);
+            light[i] = (float)(pow(std::max<double>(0, e - c1) / (c2 - c3 * e), 1 / m1) * 10000 / kHdrWhite);
+        }
+        for(int i = 0; i < 256; i++) fromGamma[i] = (float)pow(i / 255.0, 2.4);
+        for(int i = 0; i < 4097; i++) toGamma[i] = (BYTE)(255 * pow(i / 4096.0, 2 / 2.4) + 0.5);
+        for(int i = 0; i < 4098; i++)
+        {
+            const double y = pow(std::min<double>(1, pow(i / 4096.0, 4)), m1);
+            toPQ[i] = (float)(1023 * pow((c1 + c2 * y) / (1 + c3 * y), m2));
+        }
+    }
+
+    DWORD Gamma(float l) const { return toGamma[(int)(sqrtf(l < 0 ? 0 : l > 1 ? 1 : l) * 4096 + 0.5f)]; }
+    DWORD PQ(float l) const
+    {
+        l *= (float)(kHdrWhite / 10000);
+        const float q = sqrtf(sqrtf(l < 0 ? 0 : l > 1 ? 1 : l)) * 4096;
+        const int i = (int)q;
+        return (DWORD)(toPQ[i] + (toPQ[i + 1] - toPQ[i]) * (q - i) + 0.5f);
+    }
+    // a pixel's light (r, g, b) in BT.709, below 0 where it lies outside that; p: A2R10G10B10, BT.2020
+    void Light(DWORD p, float c[3]) const
+    {
+        const float r = light[(p >> 20) & 1023], g = light[(p >> 10) & 1023], b = light[p & 1023];
+        c[0] = 1.6605f * r - 0.5876f * g - 0.0728f * b;
+        c[1] = -0.1246f * r + 1.1329f * g - 0.0083f * b;
+        c[2] = -0.0182f * r - 0.1006f * g + 1.1187f * b;
+    }
+    DWORD Code(const float c[3]) const
+    {
+        return PQ(0.6274f * c[0] + 0.3293f * c[1] + 0.0433f * c[2]) << 20
+            | PQ(0.0691f * c[0] + 0.9195f * c[1] + 0.0114f * c[2]) << 10
+            | PQ(0.0164f * c[0] + 0.0880f * c[1] + 0.8956f * c[2]);
+    }
+};
+
+static const HdrTables& Hdr()
+{
+    static const HdrTables t;
+    return t;
+}
 
 //
 // CMadVROsd: the callback madVR calls once it is done with a frame
@@ -32,12 +99,20 @@ class CMadVROsd : public IOsdRenderCallback
     CComPtr<IDirect3DSurface9> m_rt8, m_sys, m_texSurf;
     CComPtr<IDirect3DTexture9> m_tex;
     int m_w, m_h;
+    D3DFORMAT m_fmt;
     std::vector<DWORD> m_orig;
+
+    CComPtr<IMadVRInfo> m_info;
+    CComPtr<IMadVRSettings> m_settings;
+    bool m_pq;          // madVR is set to send this display PQ, as asked at m_pqAsked
+    DWORD m_pqAsked;
+    std::vector<DWORD> m_drawn, m_over, m_overDrawn; // HDR: the picture up to white as drawn on; the light beyond it
+    struct { ISubPicProvider* provider; unsigned gen; bool has; } m_hdrTag; // whether the script has \hdr
 
     // the last frame drawn, which madVR may ask for again (it renders a frame more than once): m_tex holds it
     struct Last
     {
-        bool valid, changed;
+        bool valid, changed, hdr;
         REFERENCE_TIME rt;
         ISubPicProvider* provider; // compared only
         unsigned gen;
@@ -55,13 +130,14 @@ class CMadVROsd : public IOsdRenderCallback
         m_w = m_h = 0;
     }
 
-    bool Alloc(int w, int h)
+    bool Alloc(int w, int h, bool hdr)
     {
-        if(w == m_w && h == m_h && m_rt8) return true;
+        const D3DFORMAT fmt = hdr ? D3DFMT_A2R10G10B10 : D3DFMT_A8R8G8B8;
+        if(w == m_w && h == m_h && fmt == m_fmt && m_rt8) return true;
         Release3D();
-        if(FAILED(m_dev->CreateRenderTarget(w, h, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &m_rt8, NULL))
-           || FAILED(m_dev->CreateOffscreenPlainSurface(w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &m_sys, NULL))
-           || FAILED(m_dev->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &m_tex, NULL))
+        if(FAILED(m_dev->CreateRenderTarget(w, h, fmt, D3DMULTISAMPLE_NONE, 0, FALSE, &m_rt8, NULL))
+           || FAILED(m_dev->CreateOffscreenPlainSurface(w, h, fmt, D3DPOOL_SYSTEMMEM, &m_sys, NULL))
+           || FAILED(m_dev->CreateTexture(w, h, 1, 0, fmt, D3DPOOL_DEFAULT, &m_tex, NULL))
            || FAILED(m_tex->GetSurfaceLevel(0, &m_texSurf)))
         {
             Release3D();
@@ -69,8 +145,284 @@ class CMadVROsd : public IOsdRenderCallback
         }
         m_w = w;
         m_h = h;
+        m_fmt = fmt;
         m_orig.resize((size_t)w * h);
         return true;
+    }
+
+    // The script onto the picture at bits (A8R8G8B8): what it changed has alpha set after, clear elsewhere; returns the
+    // number of pixels changed and their bounds.
+    int DrawSdr(ISubPicProvider* p, REFERENCE_TIME rt, double fps, const RECT& vid, BYTE* bits, int pitch, RECT& box)
+    {
+        const int w = m_w, h = m_h;
+        int changed = 0;
+        for(int y = 0; y < h; y++)
+            memcpy(&m_orig[(size_t)y * w], bits + (size_t)y * pitch, (size_t)w * 4);
+
+        // the script drawn onto it
+        SubPicDesc spd;
+        spd.type = MSP_RGB32;
+        spd.w = w;
+        spd.h = h;
+        spd.bpp = 32;
+        spd.pitch = pitch;
+        spd.bits = bits;
+        spd.vidrect = vid;
+        RECT bbox = {0, 0, 0, 0};
+        p->Lock();
+        p->Render(spd, rt, fps, bbox);
+        p->Unlock();
+
+        // what it changed, within the box Render tells (and a pixel around it): alpha set there and clear elsewhere,
+        // and the bounds of it
+        CRect b(bbox);
+        b.InflateRect(1, 1);
+        b &= CRect(0, 0, w, h);
+        for(int y = b.top; y < b.bottom; y++)
+        {
+            DWORD* row = (DWORD*)(bits + (size_t)y * pitch);
+            const DWORD* o = &m_orig[(size_t)y * w];
+            int x0 = -1, x1 = -1;
+            for(int x = b.left; x < b.right; x++)
+            {
+                if((row[x] ^ o[x]) & 0xFFFFFF)
+                {
+                    row[x] |= 0xFF000000;
+                    if(x0 < 0) x0 = x;
+                    x1 = x;
+                    changed++;
+                }
+                else
+                    row[x] &= 0xFFFFFF;
+            }
+            if(x0 >= 0)
+            {
+                box.left = std::min<LONG>(box.left, x0);
+                box.right = std::max<LONG>(box.right, x1 + 1);
+                box.top = std::min<LONG>(box.top, y);
+                box.bottom = y + 1;
+            }
+        }
+        return changed;
+    }
+
+    // Windows has the display madVR draws on in HDR mode (Windows 10 on; DXGI tells)
+    bool DisplayInHdr()
+    {
+        typedef HRESULT (WINAPI* CreateFactory)(REFIID, void**);
+        static const CreateFactory create = (CreateFactory)GetProcAddress(LoadLibraryW(L"dxgi.dll"), "CreateDXGIFactory1");
+        D3DDEVICE_CREATION_PARAMETERS cp;
+        CComPtr<IDirect3D9> d3d;
+        CComPtr<IDXGIFactory1> factory;
+        if(!create || FAILED(m_dev->GetCreationParameters(&cp)) || FAILED(m_dev->GetDirect3D(&d3d))
+           || FAILED(create(__uuidof(IDXGIFactory1), (void**)&factory)))
+            return false;
+        const HMONITOR monitor = d3d->GetAdapterMonitor(cp.AdapterOrdinal);
+        CComPtr<IDXGIAdapter1> adapter;
+        for(UINT a = 0; SUCCEEDED(factory->EnumAdapters1(a, &adapter)); a++, adapter.Release())
+        {
+            CComPtr<IDXGIOutput> output;
+            for(UINT o = 0; SUCCEEDED(adapter->EnumOutputs(o, &output)); o++, output.Release())
+            {
+                CComQIPtr<IDXGIOutput6> output6 = output;
+                DXGI_OUTPUT_DESC1 d;
+                if(output6 && SUCCEEDED(output6->GetDesc1(&d)) && d.Monitor == monitor)
+                    return d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+            }
+        }
+        return false;
+    }
+
+    // The picture madVR has finished is PQ. Its "hdrOutput" says so of any HDR video, also where it has turned it into
+    // SDR for the display, so what it is set to do on this display is asked too (once a second).
+    bool PictureInPQ()
+    {
+        bool hdr = false;
+        if(!m_info || !m_settings || FAILED(m_info->GetBool("hdrOutput", &hdr)) || !hdr) return false;
+        const DWORD now = GetTickCount();
+        if(!m_pqAsked || now - m_pqAsked > 1000)
+        {
+            WCHAR mode[64] = L"";
+            int len = _countof(mode);
+            BOOL out = FALSE;
+            if(!m_settings->SettingsGetString(L"hdrMode", mode, &len)) mode[0] = 0;
+            if(!m_settings->SettingsGetBoolean(L"hdrOutputHdr", &out)) out = FALSE;
+            if(!_wcsicmp(mode, L"passthrough")) m_pq = true;
+            else if(!_wcsicmp(mode, L"auto")) m_pq = DisplayInHdr();
+            else m_pq = !!out; // it maps the tones itself: to SDR, or to HDR
+            m_pqAsked = now | 1;
+        }
+        return m_pq;
+    }
+
+    // The script onto the PQ picture at bits (A2R10G10B10): what it changed is written there with alpha set, clear
+    // elsewhere; returns the number of pixels changed and their bounds.
+    int DrawHdr(ISubPicProvider* p, unsigned gen, REFERENCE_TIME rt, double fps, const RECT& vid, BYTE* bits, int pitch,
+                RECT& box)
+    {
+        const HdrTables& T = Hdr();
+        const int w = m_w, h = m_h;
+        const float top = (float)(kHdrTop - 1);
+
+        // the picture up to white, in the script's terms
+        volatile LONG beyond = 0;
+        vsfm::ParallelRows(h, w, [&](int y0, int y1)
+        {
+            bool any = false;
+            for(int y = y0; y < y1; y++)
+            {
+                const DWORD* s = (const DWORD*)(bits + (size_t)y * pitch);
+                DWORD* d = &m_orig[(size_t)y * w];
+                DWORD last = 0, code = 0xFF000000;
+                for(int x = 0; x < w; x++)
+                {
+                    const DWORD v = s[x] & 0x3FFFFFFF;
+                    if(v != last)
+                    {
+                        float c[3];
+                        T.Light(v, c);
+                        any = any || c[0] > 1 || c[1] > 1 || c[2] > 1;
+                        code = 0xFF000000 | T.Gamma(c[0]) << 16 | T.Gamma(c[1]) << 8 | T.Gamma(c[2]);
+                        last = v;
+                    }
+                    d[x] = code;
+                }
+            }
+            if(any) InterlockedExchange(&beyond, 1);
+        });
+        m_drawn = m_orig;
+
+        SubPicDesc spd;
+        spd.type = MSP_RGB32;
+        spd.w = w;
+        spd.h = h;
+        spd.bpp = 32;
+        spd.pitch = w * 4;
+        spd.bits = m_drawn.data();
+        spd.vidrect = vid;
+
+        CRenderedTextSubtitle* rts = NULL;
+        {
+            CComQIPtr<ISubStream> ss = p;
+            CLSID clsid;
+            if(ss && SUCCEEDED(ss->GetClassID(&clsid)) && clsid == __uuidof(CRenderedTextSubtitle))
+                rts = static_cast<CRenderedTextSubtitle*>(static_cast<ISubStream*>(ss));
+        }
+
+        p->Lock();
+        if(rts && (m_hdrTag.provider != p || m_hdrTag.gen != gen))
+        {
+            m_hdrTag.provider = p;
+            m_hdrTag.gen = gen;
+            m_hdrTag.has = false;
+            for(size_t i = 0; i < rts->GetCount() && !m_hdrTag.has; i++)
+                m_hdrTag.has = rts->GetAt(i).str.Find(L"\\hdr") >= 0;
+        }
+        RECT bbox = {0, 0, 0, 0};
+        p->Render(spd, rt, fps, bbox);
+        CRect b(bbox);
+        b.InflateRect(1, 1);
+        b &= CRect(0, 0, w, h);
+
+        // the light beyond white, where there is some or the script gives some
+        const bool second = !b.IsRectEmpty() && rts && (beyond || m_hdrTag.has);
+        if(second)
+        {
+            m_over.assign((size_t)w * h, 0xFF000000);
+            if(beyond)
+            {
+                CRect r(b);
+                r.InflateRect(64, 64); // glass and lenses show what lies beside them
+                r &= CRect(0, 0, w, h);
+                vsfm::ParallelRows(r.Height(), r.Width(), [&](int y0, int y1)
+                {
+                    for(int y = r.top + y0; y < r.top + y1; y++)
+                    {
+                        const DWORD* s = (const DWORD*)(bits + (size_t)y * pitch);
+                        DWORD* d = &m_over[(size_t)y * w];
+                        for(int x = r.left; x < r.right; x++)
+                        {
+                            float c[3];
+                            T.Light(s[x], c);
+                            if(c[0] > 1 || c[1] > 1 || c[2] > 1)
+                                d[x] = 0xFF000000 | T.Gamma((c[0] - 1) / top) << 16 | T.Gamma((c[1] - 1) / top) << 8
+                                    | T.Gamma((c[2] - 1) / top);
+                        }
+                    }
+                });
+            }
+            m_overDrawn = m_over;
+            spd.bits = m_overDrawn.data();
+            RECT bbox2 = {0, 0, 0, 0};
+            rts->m_hdrPass = (float)kHdrTop;
+            p->Render(spd, rt, fps, bbox2);
+            rts->m_hdrPass = 0;
+            CRect b2(bbox2);
+            b2.InflateRect(1, 1);
+            b |= b2 & CRect(0, 0, w, h);
+        }
+        p->Unlock();
+
+        // The sum, where either changed. What the two parts lost of the picture (their 8 bits, colours outside BT.709,
+        // light beyond the top) is added back as far as the picture still shows: whole at the faint edge of a glow, so
+        // that no outline shows, and none from a change of 24 codes on.
+        CCritSec cs;
+        int changed = 0;
+        RECT all = {w, h, 0, 0};
+        vsfm::ParallelRows(b.Height(), b.Width(), [&](int y0, int y1)
+        {
+            int n = 0;
+            RECT bb = {w, h, 0, 0};
+            for(int y = b.top + y0; y < b.top + y1; y++)
+            {
+                DWORD* s = (DWORD*)(bits + (size_t)y * pitch);
+                const size_t at = (size_t)y * w;
+                for(int x = b.left; x < b.right; x++)
+                {
+                    const DWORD o = m_orig[at + x], c = m_drawn[at + x];
+                    const DWORD xo = second ? m_over[at + x] : 0, xc = second ? m_overDrawn[at + x] : 0;
+                    if(!(((o ^ c) | (xo ^ xc)) & 0xFFFFFF))
+                    {
+                        s[x] &= 0x3FFFFFFF;
+                        continue;
+                    }
+                    float src[3], out[3];
+                    T.Light(s[x], src);
+                    int most = 0;
+                    for(int k = 0; k < 3; k++)
+                    {
+                        const int sh = 16 - 8 * k;
+                        const int o8 = (o >> sh) & 0xff, c8 = (c >> sh) & 0xff;
+                        const int xo8 = (xo >> sh) & 0xff, xc8 = (xc >> sh) & 0xff;
+                        most = std::max<int>(most, std::max<int>(abs(o8 - c8), abs(xo8 - xc8)));
+                        out[k] = T.fromGamma[c8] + top * T.fromGamma[xc8];
+                        src[k] -= T.fromGamma[o8] + top * T.fromGamma[xo8];
+                    }
+                    if(most < 24)
+                    {
+                        const float keep = 1 - most / 24.0f;
+                        for(int k = 0; k < 3; k++) out[k] += src[k] * keep;
+                    }
+                    s[x] = 0xC0000000 | T.Code(out);
+                    n++;
+                    bb.left = std::min<LONG>(bb.left, x);
+                    bb.right = std::max<LONG>(bb.right, x + 1);
+                    bb.top = std::min<LONG>(bb.top, y);
+                    bb.bottom = y + 1;
+                }
+            }
+            if(n)
+            {
+                CAutoLock lock(&cs);
+                changed += n;
+                all.left = std::min<LONG>(all.left, bb.left);
+                all.right = std::max<LONG>(all.right, bb.right);
+                all.top = std::min<LONG>(all.top, bb.top);
+                all.bottom = std::max<LONG>(all.bottom, bb.bottom);
+            }
+        });
+        box = all;
+        return changed;
     }
 
     // m_tex's `box` onto the same place in rt, only the texels whose alpha is set; madVR's state is put back after
@@ -133,12 +485,23 @@ class CMadVROsd : public IOsdRenderCallback
     }
 
 public:
-    CMadVROsd(CMadVRSubFilter* filter) : m_ref(1), m_filter(filter), m_w(0), m_h(0) { m_last.valid = false; }
+    CMadVROsd(CMadVRSubFilter* filter, IUnknown* mvr)
+        : m_ref(1), m_filter(filter), m_w(0), m_h(0), m_fmt(D3DFMT_UNKNOWN), m_pq(false), m_pqAsked(0)
+    {
+        m_last.valid = false;
+        m_hdrTag.provider = NULL;
+        m_hdrTag.gen = 0;
+        m_hdrTag.has = false;
+        mvr->QueryInterface(__uuidof(IMadVRInfo), (void**)&m_info);
+        mvr->QueryInterface(__uuidof(IMadVRSettings), (void**)&m_settings);
+    }
 
     void Detach()
     {
         CAutoLock cAutoLock(&m_cs);
         m_filter = NULL;
+        m_info = NULL;
+        m_settings = NULL;
         Release3D();
         m_dev = NULL;
     }
@@ -192,75 +555,33 @@ public:
 
         CComPtr<IDirect3DSurface9> target;
         D3DSURFACE_DESC d;
-        if(FAILED(m_dev->GetRenderTarget(0, &target)) || FAILED(target->GetDesc(&d)) || !Alloc(d.Width, d.Height))
+        const bool hdr = PictureInPQ();
+        if(FAILED(m_dev->GetRenderTarget(0, &target)) || FAILED(target->GetDesc(&d)) || !Alloc(d.Width, d.Height, hdr))
             return CALLBACK_INFO_DISPLAY;
         const int w = m_w, h = m_h;
 
         // the same frame again: what was drawn on it last time
         if(m_last.valid && m_last.rt == rt && m_last.provider == p && m_last.gen == gen && m_last.w == w && m_last.h == h
-           && EqualRect(&m_last.vid, activeVideoRect))
+           && m_last.hdr == hdr && EqualRect(&m_last.vid, activeVideoRect))
         {
             if(m_last.changed) DrawBack(target, d, m_last.box);
             return CALLBACK_INFO_DISPLAY;
         }
         m_last.valid = false;
 
-        // the picture, read back in 8 bits
+        // the picture, read back in 8 bits (10 in HDR)
         D3DLOCKED_RECT lr;
         if(FAILED(m_dev->StretchRect(target, NULL, m_rt8, NULL, D3DTEXF_NONE))
            || FAILED(m_dev->GetRenderTargetData(m_rt8, m_sys))
            || FAILED(m_sys->LockRect(&lr, NULL, 0)))
             return CALLBACK_INFO_DISPLAY;
         BYTE* bits = (BYTE*)lr.pBits;
-        for(int y = 0; y < h; y++)
-            memcpy(&m_orig[(size_t)y * w], bits + (size_t)y * lr.Pitch, (size_t)w * 4);
-
-        // the script drawn onto it
-        SubPicDesc spd;
-        spd.type = MSP_RGB32;
-        spd.w = w;
-        spd.h = h;
-        spd.bpp = 32;
-        spd.pitch = lr.Pitch;
-        spd.bits = bits;
-        spd.vidrect = *activeVideoRect;
-        RECT bbox = {0, 0, 0, 0};
-        p->Lock();
-        p->Render(spd, rt, fps, bbox);
-        p->Unlock();
-
-        // what it changed, within the box Render tells (and a pixel around it): alpha set there and clear elsewhere,
-        // and the bounds of it
-        CRect b(bbox);
-        b.InflateRect(1, 1);
-        b &= CRect(0, 0, w, h);
         RECT box = {w, h, 0, 0};
         int changed = 0;
-        for(int y = b.top; y < b.bottom; y++)
-        {
-            DWORD* row = (DWORD*)(bits + (size_t)y * lr.Pitch);
-            const DWORD* o = &m_orig[(size_t)y * w];
-            int x0 = -1, x1 = -1;
-            for(int x = b.left; x < b.right; x++)
-            {
-                if((row[x] ^ o[x]) & 0xFFFFFF)
-                {
-                    row[x] |= 0xFF000000;
-                    if(x0 < 0) x0 = x;
-                    x1 = x;
-                    changed++;
-                }
-                else
-                    row[x] &= 0xFFFFFF;
-            }
-            if(x0 >= 0)
-            {
-                box.left = std::min<LONG>(box.left, x0);
-                box.right = std::max<LONG>(box.right, x1 + 1);
-                box.top = std::min<LONG>(box.top, y);
-                box.bottom = y + 1;
-            }
-        }
+        if(hdr)
+            changed = DrawHdr(p, gen, rt, fps, *activeVideoRect, bits, lr.Pitch, box);
+        else
+            changed = DrawSdr(p, rt, fps, *activeVideoRect, bits, lr.Pitch, box);
         m_sys->UnlockRect();
 
         bool ok = true;
@@ -481,7 +802,7 @@ void CMadVRSubFilter::Attach()
         }
     }
 
-    CMadVROsd* osd = new CMadVROsd(this);
+    CMadVROsd* osd = new CMadVROsd(this, mvr);
     if(FAILED(mvr->OsdSetRenderCallback(s_osdName, osd, NULL)))
     {
         osd->Detach();

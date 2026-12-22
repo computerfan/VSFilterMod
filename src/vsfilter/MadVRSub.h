@@ -35,6 +35,32 @@ struct __declspec(uuid("3AE03A88-F613-4BBA-AD3E-EE236976BF9A")) __declspec(novta
     STDMETHOD(OsdRedrawFrame)() PURE;
 };
 
+struct __declspec(uuid("8FAB7F31-06EF-444C-A798-10314E185532")) __declspec(novtable) IMadVRInfo : public IUnknown
+{
+    STDMETHOD(GetBool)(LPCSTR field, bool* value) PURE;
+    STDMETHOD(GetInt)(LPCSTR field, int* value) PURE;
+    STDMETHOD(GetSize)(LPCSTR field, SIZE* value) PURE;
+    STDMETHOD(GetRect)(LPCSTR field, RECT* value) PURE;
+    STDMETHOD(GetUlonglong)(LPCSTR field, ULONGLONG* value) PURE;
+    STDMETHOD(GetDouble)(LPCSTR field, double* value) PURE;
+    STDMETHOD(GetString)(LPCSTR field, LPWSTR* value, int* chars) PURE;
+    STDMETHOD(GetBin)(LPCSTR field, LPVOID* value, int* size) PURE;
+};
+
+struct __declspec(uuid("6F8A566C-4E19-439E-8F07-20E46ED06DEE")) __declspec(novtable) IMadVRSettings : public IUnknown
+{
+    STDMETHOD_(BOOL, SettingsGetRevision)(LONGLONG* revision) PURE;
+    STDMETHOD_(BOOL, SettingsExport)(LPVOID* buf, int* size) PURE;
+    STDMETHOD_(BOOL, SettingsImport)(LPVOID buf, int size) PURE;
+    STDMETHOD_(BOOL, SettingsSetString)(LPCWSTR path, LPCWSTR value) PURE;
+    STDMETHOD_(BOOL, SettingsSetInteger)(LPCWSTR path, int value) PURE;
+    STDMETHOD_(BOOL, SettingsSetBoolean)(LPCWSTR path, BOOL value) PURE;
+    STDMETHOD_(BOOL, SettingsGetString)(LPCWSTR path, LPWSTR value, int* bufLenInChars) PURE;
+    STDMETHOD_(BOOL, SettingsGetInteger)(LPCWSTR path, int* value) PURE;
+    STDMETHOD_(BOOL, SettingsGetBoolean)(LPCWSTR path, BOOL* value) PURE;
+    STDMETHOD_(BOOL, SettingsGetBinary)(LPCWSTR path, LPVOID* value, int* bufLenInBytes) PURE;
+};
+
 class CMadVROsd;
 
 // The filter: DirectVobSub without its video pins. Its text pins, scripts, settings and menus are DirectVobSub's.
