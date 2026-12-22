@@ -103,13 +103,9 @@ Global
 		{FC8080D1-603C-45EC-BCFA-7172E2F3D989}.Release (MOD)|x64.ActiveCfg = Release|x64
 		{FC8080D1-603C-45EC-BCFA-7172E2F3D989}.Release (MOD)|x64.Build.0 = Release|x64
 		{7D8B3C09-A91E-4C14-93AF-059F314C601F}.Debug (MOD)|Win32.ActiveCfg = Debug|Win32
-		{7D8B3C09-A91E-4C14-93AF-059F314C601F}.Debug (MOD)|Win32.Build.0 = Debug|Win32
 		{7D8B3C09-A91E-4C14-93AF-059F314C601F}.Debug (MOD)|x64.ActiveCfg = Debug|x64
-		{7D8B3C09-A91E-4C14-93AF-059F314C601F}.Debug (MOD)|x64.Build.0 = Debug|x64
 		{7D8B3C09-A91E-4C14-93AF-059F314C601F}.Release (MOD)|Win32.ActiveCfg = Release|Win32
-		{7D8B3C09-A91E-4C14-93AF-059F314C601F}.Release (MOD)|Win32.Build.0 = Release|Win32
 		{7D8B3C09-A91E-4C14-93AF-059F314C601F}.Release (MOD)|x64.ActiveCfg = Release|x64
-		{7D8B3C09-A91E-4C14-93AF-059F314C601F}.Release (MOD)|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

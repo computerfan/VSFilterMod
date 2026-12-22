@@ -29,12 +29,14 @@
 #include "GFN.h"
 
 #ifdef _VSMOD // path m012. Lua animation
+#ifdef _LUA
 extern "C"
 {
 #include <lua.h>
 #include <lualib.h>
 #include <lauxlib.h>
 }
+#endif
 
 #include <iostream>
 #include <fstream>
