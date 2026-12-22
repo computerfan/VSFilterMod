@@ -846,6 +846,132 @@ void Rasterizer::_OverlapRegion(tSpanBuffer& dst, tSpanBuffer& src, int dx, int 
     }
 }
 
+// The outline widened by the pen: row R of it is the union, over d = -ry..ry, of the outline's row R - d with each
+// span made w[|d|] longer at both ends. (It was made by merging the outline, so moved and lengthened, into the whole
+// widened outline once for every d.) Here each span of the outline is put into the rows it reaches, one at a time,
+// among the few spans each of them has so far; and only into those where it shows: a span is left out of the rows
+// beyond the one where a span of the row next to it, nearer them (so one step of d less, its pen as wide or wider),
+// covers it, as inside a glyph most are. The spans are the same, but merged wherever they touch, which the coverage
+// drawn from them does not see. (After xy-VSFilter's xy_widen_region, which widens in one pass too, but not exactly
+// as the merges did.)
+typedef std::pair<unsigned __int64, unsigned __int64> WidenSpan;
+
+// puts c among a row's spans, which are kept in order and apart
+static void WidenAdd(std::vector<WidenSpan>& u, const WidenSpan& c)
+{
+    // the first span that ends where c starts or after it
+    size_t lo = 0, hi = u.size();
+    while(lo < hi)
+    {
+        const size_t m = (lo + hi) >> 1;
+        if(u[m].second < c.first) lo = m + 1;
+        else hi = m;
+    }
+    if(lo == u.size() || u[lo].first > c.second)
+    {
+        u.insert(u.begin() + lo, c);
+        return;
+    }
+    WidenSpan& s = u[lo];
+    if(c.first < s.first) s.first = c.first;
+    if(c.second <= s.second) return;
+    s.second = c.second;
+    size_t e = lo + 1;
+    while(e < u.size() && u[e].first <= s.second)
+    {
+        if(u[e].second > s.second) s.second = u[e].second;
+        e++;
+    }
+    u.erase(u.begin() + lo + 1, u.begin() + e);
+}
+
+static void WidenRows(std::vector<WidenSpan>& dst, const std::vector<WidenSpan>& src, const int* w, int ry)
+{
+    if(src.empty()) return;
+    struct Kept
+    {
+        std::vector<size_t> at;                   // where each row's spans start in src
+        std::vector<int> reachDown, reachUp;      // each span: the farthest d it shows at, below its row and above
+        std::vector<int> below;                   // the farthest d with a pen step less than each need
+        std::vector<std::vector<WidenSpan>> rows; // the rows being made, 2 ry + 1 of them at a time, in turn
+    };
+    static thread_local Kept k;
+    const __int64 r0 = (__int64)(src.front().first >> 32), r1 = (__int64)(src.back().first >> 32);
+    const int nr = (int)(r1 - r0 + 1);
+    const size_t n = src.size();
+    k.at.resize(nr + 1);
+    for(size_t i = 0, r = 0; r <= (size_t)nr; r++)
+    {
+        while(i < n && (__int64)(src[i].first >> 32) < r0 + (__int64)r) i++;
+        k.at[r] = i;
+    }
+    // step[d] = w[d - 1] - w[d]: how much wider the pen is a row nearer its middle
+    int most = 0;
+    for(int d = 1; d <= ry; d++) most = max(most, w[d - 1] - w[d]);
+    k.below.assign(most + 2, 0);
+    for(int v = 1; v <= most + 1; v++)
+        for(int d = ry; d >= 1; d--)
+            if(w[d - 1] - w[d] < v) { k.below[v] = d; break; }
+    auto reach = [&](__int64 need) { return need <= 0 ? 0 : need > most ? ry : k.below[(size_t)need]; };
+    // a span s at d from its row is covered there by a span s' of the next row nearer at d - 1 when s' starts no more
+    // than the step after s and ends no less than the step before it: need = min over s' of max(a' - a, b - b'), least
+    // at the s' where a' + b' passes a + b, as a' - a grows from one s' to the next and b - b' falls
+    k.reachDown.resize(n);
+    k.reachUp.resize(n);
+    for(int r = 0; r < nr; r++)
+        for(int side = 0; side < 2; side++)
+        {
+            const int q = side ? r - 1 : r + 1;
+            std::vector<int>& out = side ? k.reachUp : k.reachDown;
+            const size_t j0 = q >= 0 && q < nr ? k.at[q] : 0, je = q >= 0 && q < nr ? k.at[q + 1] : 0;
+            size_t j = j0;
+            for(size_t i = k.at[r]; i < k.at[r + 1]; i++)
+            {
+                const __int64 a = (__int64)(src[i].first & 0xffffffff), b = (__int64)(src[i].second & 0xffffffff);
+                while(j < je && (__int64)(src[j].first & 0xffffffff) + (__int64)(src[j].second & 0xffffffff) < a + b) j++;
+                __int64 need = INT_MAX;
+                if(j < je)
+                    need = min(need, max((__int64)(src[j].first & 0xffffffff) - a, b - (__int64)(src[j].second & 0xffffffff)));
+                if(j > j0)
+                    need = min(need, max((__int64)(src[j - 1].first & 0xffffffff) - a, b - (__int64)(src[j - 1].second & 0xffffffff)));
+                out[i] = reach(need);
+            }
+        }
+    // row r (from r0) of the widened outline, r from -ry, is made in k.rows[(r + ry) % P]
+    const int P = 2 * ry + 1;
+    if(k.rows.size() < (size_t)P) k.rows.resize(P);
+    for(int i = 0; i < P; i++) k.rows[i].clear();
+    auto row = [&](int r) -> std::vector<WidenSpan>& { return k.rows[(size_t)((r + ry) % P)]; };
+    auto done = [&](int r)
+    {
+        std::vector<WidenSpan>& u = row(r);
+        dst.insert(dst.end(), u.begin(), u.end());
+        u.clear();
+    };
+    dst.reserve(dst.size() + n + 2 * (size_t)ry);
+    for(int r = 0; r < nr; r++)
+    {
+        for(size_t i = k.at[r]; i < k.at[r + 1]; i++)
+        {
+            const WidenSpan& s = src[i];
+            WidenAdd(row(r), WidenSpan(s.first - w[0], s.second + w[0]));
+            for(int d = 1; d <= k.reachDown[i]; d++)
+            {
+                const unsigned __int64 o = (unsigned __int64)d << 32;
+                WidenAdd(row(r + d), WidenSpan(s.first + o - w[d], s.second + o + w[d]));
+            }
+            for(int d = 1; d <= k.reachUp[i]; d++)
+            {
+                const unsigned __int64 o = (unsigned __int64)d << 32;
+                WidenAdd(row(r - d), WidenSpan(s.first - o - w[d], s.second - o + w[d]));
+            }
+        }
+        // no row after this one reaches row r - ry
+        done(r - ry);
+    }
+    for(int r = nr - ry; r < nr + ry; r++) done(r);
+}
+
 bool Rasterizer::CreateWidenedRegion(int rx, int ry)
 {
     if(rx < 0) rx = 0;
@@ -855,14 +981,16 @@ bool Rasterizer::CreateWidenedRegion(int rx, int ry)
 
     if(ry > 0)
     {
-        // Do a half circle.
-        // _OverlapRegion mirrors this so both halves are done.
-        for(ptrdiff_t y = -ry; y <= ry; ++y)
+        // the pen's half width d rows from its middle, as the merges one row at a time had it
+        static thread_local std::vector<int> w;
+        w.resize(ry + 1);
+        for(ptrdiff_t y = 0; y <= ry; ++y)
         {
             int x = (int)(0.5 + sqrt(float(ry * ry - y * y)) * float(rx) / float(ry));
 
-            _OverlapRegion(mWideOutline, mOutline, x, y);
+            w[y] = x;
         }
+        WidenRows(mWideOutline, mOutline, w.data(), ry);
     }
     else if(ry == 0 && rx > 0)
     {
