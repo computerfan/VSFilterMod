@@ -215,10 +215,12 @@ void COverlayMixer::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_bl
 {
     if (mod_blendMode != BLEND_NORMAL && s_isolated)
     {
-        groupAtop(dst, color, ((alpha * (color >> 24)) >> 6) & 0xff, mod_blendMode);
+        groupAtop(dst, color, ((alpha * (color >> 24) + (1 << 5)) >> 6) & 0xff, mod_blendMode);
         return;
     }
-    DWORD a = ((alpha * (color >> 24)) >> 6) & 0xff;
+    // coverage alpha is 6-bit (0..64): rounded to nearest on the >> 6, not truncated, which darkened mid tones (as in
+    // Masaiki's fork of VSFilterMod, 1d0fc536); so is the coverage times the clip mask below
+    DWORD a = ((alpha * (color >> 24) + (1 << 5)) >> 6) & 0xff;
     DWORD ia = 256 - a;
     a += 1;
 
@@ -277,7 +279,7 @@ void COverlayMixer::Draw(bool Body)
 
 void COverlayMixerSSE2::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_blendMode = BLEND_NORMAL)
 {
-    BYTE palpha = ((alpha * (color >> 24)) >> 6) & 0xff;
+    BYTE palpha = ((alpha * (color >> 24) + (1 << 5)) >> 6) & 0xff;
     color &= 0xffffff;
     if (mod_blendMode != BLEND_NORMAL && s_isolated)
     {
@@ -330,7 +332,7 @@ template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
                 const DWORD c = Body ? s[wt * 2] : (s[wt * 2 + 1] > s[wt * 2] ? s[wt * 2 + 1] - s[wt * 2] : 0);
                 if (!c)
                     continue;
-                const BYTE a = c * (wt < gran ? Alpha->getcolor1(wt, h) : Alpha->getcolor2(wt, h)) >> 6;
+                const BYTE a = (c * (wt < gran ? Alpha->getcolor1(wt, h) : Alpha->getcolor2(wt, h)) + (1 << 5)) >> 6;
                 if (a)
                     PixMix(&dst[wt], wt < gran ? Color->getcolor1(wt, h) : Color->getcolor2(wt, h), a, Info->mod_blendMode);
             }
@@ -422,7 +424,7 @@ template<class T> int lua_RendererMix(lua_State* L)
         byte* src = &Mix->Info->s[2 * Mix->Info->overlayp * (Mix->Info->h - y - 1)];
         byte A = (Mix->m_body) ? src[x * 2] : Mix->SafeSubstract(src[x * 2 + 1], src[x * 2]);
 
-        if (Mix->Alpha) A = (A * Mix->Alpha->getcolor1(x, y)) >> 6;
+        if (Mix->Alpha) A = (A * Mix->Alpha->getcolor1(x, y) + (1 << 5)) >> 6;
 
         if (Mix->m_body)
             Mix->PixMix(&dst[x], color, A, Mix->Info->mod_blendMode);

@@ -1972,7 +1972,9 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
 
 static __forceinline void pixmix(DWORD *dst, DWORD color, DWORD alpha, MOD_BLEND mod_blendMode = BLEND_NORMAL)
 {
-    DWORD a = (((alpha) * (color >> 24)) >> 6) & 0xff;
+    // coverage alpha is 6-bit (0..64): rounded to nearest on the >> 6, not truncated, which darkened mid tones (as in
+    // Masaiki's fork of VSFilterMod, 1d0fc536)
+    DWORD a = (((alpha) * (color >> 24) + (1 << 5)) >> 6) & 0xff;
     DWORD ia = 256 - a;
     a += 1;
 
@@ -1987,7 +1989,7 @@ static __forceinline void pixmix(DWORD *dst, DWORD color, DWORD alpha, MOD_BLEND
 
 static __forceinline void pixmix_sse2(DWORD* dst, DWORD color, DWORD alpha, MOD_BLEND mod_blendMode = BLEND_NORMAL)
 {
-    alpha = (((alpha) * (color >> 24)) >> 6) & 0xff;
+    alpha = (((alpha) * (color >> 24) + (1 << 5)) >> 6) & 0xff;
     color &= 0xffffff;
 
     __m128i zero = _mm_setzero_si128();
