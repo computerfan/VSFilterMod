@@ -291,6 +291,8 @@ public:
 // CMadVRSubFilter
 //
 
+thread_local bool CMadVRSubFilter::s_quietJoin = false;
+
 CMadVRSubFilter::CMadVRSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUID& clsid)
     : CDirectVobSubFilter(punk, phr, clsid)
     , m_osd(NULL)
@@ -368,8 +370,10 @@ STDMETHODIMP CMadVRSubFilter::JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pNam
     HRESULT hr = __super::JoinFilterGraph(pGraph, pName);
     if(FAILED(hr)) return hr;
 
-    // DirectVobSub in the video chain would draw the same subtitles and turn the video into RGB32 before madVR
-    GetRidOfVSFilter();
+    // DirectVobSub in the video chain would draw the same subtitles and turn the video into RGB32 before madVR (unless
+    // it is the one adding this filter: it steps aside by itself)
+    if(!s_quietJoin)
+        GetRidOfVSFilter();
 
     // the subtitles beside the video, found as DirectVobSub finds them
     CStringW fn;

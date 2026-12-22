@@ -181,6 +181,10 @@ protected:
     CComPtr<ISubPicProvider> m_pProvider; // the script SetSubtitle chose, NULL for none
     bool m_fNoQueue; // subtitles are chosen without a queue of pictures (MadVRSub.h draws them itself)
     unsigned m_subGen; // InvalidateSubtitle calls so far, under m_csQueueLock: what was drawn before is stale
+
+    // madVR below: the subtitles are drawn beside it instead (MadVRSub.h), and this filter takes no more video
+    bool m_fSteppedAside;
+    bool StepAsideForMadVR(IPin* pPin);
     void UpdateSubtitle(bool fApplyDefStyle = true);
     void SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyle = true);
     void InvalidateSubtitle(REFERENCE_TIME rtInvalidate = -1, DWORD_PTR nSubtitleId = -1);

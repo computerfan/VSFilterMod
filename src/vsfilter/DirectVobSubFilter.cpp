@@ -23,6 +23,7 @@
 #include <math.h>
 #include <time.h>
 #include "DirectVobSubFilter.h"
+#include "MadVRSub.h"
 #include "TextInputPin.h"
 #include "DirectVobSubPropPage.h"
 #include "VSFilter.h"
@@ -55,6 +56,7 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
     , m_aheadH(0)
     , m_fNoQueue(false)
     , m_subGen(0)
+    , m_fSteppedAside(false)
 {
     AFX_MANAGE_STATE(AfxGetStaticModuleState());
 
@@ -422,6 +424,7 @@ void CDirectVobSubFilter::StopAhead()
 
 HRESULT CDirectVobSubFilter::CheckInputType(const CMediaType* mtIn)
 {
+    if(m_fSteppedAside) return VFW_E_TYPE_NOT_ACCEPTED;
     HRESULT hr = __super::CheckInputType(mtIn);
     // render-ahead draws onto RGB32 pictures: others are converted upstream
     if(SUCCEEDED(hr) && m_nRenderAhead > 0 && mtIn->subtype != MEDIASUBTYPE_RGB32)
@@ -586,9 +589,68 @@ HRESULT CDirectVobSubFilter::CheckConnect(PIN_DIRECTION dir, IPin* pPin)
     }
     else if(dir == PINDIR_OUTPUT)
     {
+        if(m_fSteppedAside || StepAsideForMadVR(pPin))
+            return VFW_E_NO_ACCEPTABLE_TYPES;
     }
 
     return __super::CheckConnect(dir, pPin);
+}
+
+// With madVR below, the subtitles are better drawn beside it (MadVRSub.h): the video reaches madVR in the decoder's own
+// format instead of RGB32. So this filter refuses madVR, puts the madVR filter in the graph (once), hands it the subtitle
+// streams connected here, and from then on takes no video and connects to nothing: a graph builder takes a filter whose
+// output goes nowhere back out, and joins the decoder to madVR itself. The madVR filter is added quietly, as this
+// filter is still in the middle of a connection. General\MadVR = 0 keeps the filter in the chain.
+bool CDirectVobSubFilter::StepAsideForMadVR(IPin* pPin)
+{
+    if(!m_pGraph || !pPin || !CMadVRSubFilter::Enabled()) return false;
+
+    CComPtr<IBaseFilter> pDown;
+    {
+        PIN_INFO pi;
+        if(FAILED(pPin->QueryPinInfo(&pi)) || !pi.pFilter) return false;
+        pDown.Attach(pi.pFilter);
+    }
+    CComPtr<IMadVROsdServices> mvr;
+    if(FAILED(pDown->QueryInterface(__uuidof(IMadVROsdServices), (void**)&mvr)) || !mvr) return false;
+
+    CComPtr<IBaseFilter> pSub = FindFilter(__uuidof(CMadVRSubFilter), m_pGraph);
+    if(!pSub)
+    {
+        HRESULT hr = S_OK;
+        pSub = new CMadVRSubFilter(NULL, &hr);
+        if(FAILED(hr)) return false;
+        CMadVRSubFilter::s_quietJoin = true;
+        hr = m_pGraph->AddFilter(pSub, L"VSFilterMod (madVR)");
+        CMadVRSubFilter::s_quietJoin = false;
+        if(FAILED(hr)) return false;
+    }
+    m_fSteppedAside = true;
+
+    // the subtitle streams connected here go over to it, each to a free input of its
+    for(size_t i = 0; i < m_pTextInput.GetCount(); i++)
+    {
+        CComPtr<IPin> pUp;
+        if(!m_pTextInput[i]->IsConnected() || FAILED(m_pTextInput[i]->ConnectedTo(&pUp)))
+            continue;
+        m_pGraph->Disconnect(pUp);
+        m_pGraph->Disconnect(m_pTextInput[i]);
+        CComPtr<IPin> pFree;
+        BeginEnumPins(pSub, pEP, pPin2)
+        {
+            PIN_DIRECTION d;
+            CComPtr<IPin> pTo;
+            if(SUCCEEDED(pPin2->QueryDirection(&d)) && d == PINDIR_INPUT && FAILED(pPin2->ConnectedTo(&pTo)))
+            {
+                pFree = pPin2;
+                break;
+            }
+        }
+        EndEnumPins
+        if(pFree)
+            m_pGraph->ConnectDirect(pUp, pFree, NULL);
+    }
+    return true;
 }
 
 HRESULT CDirectVobSubFilter::CompleteConnect(PIN_DIRECTION dir, IPin* pReceivePin)

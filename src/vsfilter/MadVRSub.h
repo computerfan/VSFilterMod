@@ -62,6 +62,7 @@ public:
     virtual ~CMadVRSubFilter();
 
     static bool Enabled(); // General\MadVR, 1 if not set
+    static thread_local bool s_quietJoin; // set while DirectVobSub adds it as it steps aside: it is not taken out now
     static IMadVROsdServices* FindMadVR(IFilterGraph* pGraph); // AddRef'd
 
     CBasePin* GetPin(int n);
