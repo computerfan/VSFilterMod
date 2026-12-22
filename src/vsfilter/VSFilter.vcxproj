@@ -203,6 +203,7 @@
     <ClCompile Include="DirectVobSub.cpp" />
     <ClCompile Include="DirectVobSubFilter.cpp" />
     <ClCompile Include="DirectVobSubPropPage.cpp" />
+    <ClCompile Include="MadVRSub.cpp" />
     <ClCompile Include="plugins.cpp" />
     <ClCompile Include="RenderAhead.cpp" />
     <ClCompile Include="StdAfx.cpp" />
@@ -219,6 +220,7 @@
     <ClInclude Include="DirectVobSubFilter.h" />
     <ClInclude Include="DirectVobSubPropPage.h" />
     <ClInclude Include="IDirectVobSub.h" />
+    <ClInclude Include="MadVRSub.h" />
     <ClInclude Include="RenderAhead.h" />
     <ClInclude Include="StyleEditorDialog.h" />
     <ClInclude Include="systray.h" />

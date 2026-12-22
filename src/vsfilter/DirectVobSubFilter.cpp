@@ -53,6 +53,8 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
     , m_aheadDirty(false)
     , m_aheadW(0)
     , m_aheadH(0)
+    , m_fNoQueue(false)
+    , m_subGen(0)
 {
     AFX_MANAGE_STATE(AfxGetStaticModuleState());
 
@@ -1662,7 +1664,7 @@ void CDirectVobSubFilter::UpdateSubtitle(bool fApplyDefStyle)
 {
     CAutoLock cAutolock(&m_csQueueLock);
 
-    if(!m_pSubPicQueue) return;
+    if(!m_pSubPicQueue && !m_fNoQueue) return;
 
     InvalidateSubtitle();
 
@@ -1773,9 +1775,10 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
     }
 
     m_nSubtitleId = (DWORD_PTR)pSubStream;
+    m_pProvider = CComQIPtr<ISubPicProvider>(pSubStream);
 
     if(m_pSubPicQueue)
-        m_pSubPicQueue->SetSubPicProvider(CComQIPtr<ISubPicProvider>(pSubStream));
+        m_pSubPicQueue->SetSubPicProvider(m_pProvider);
 }
 
 // the filter's text settings on a script: the default style, and the pixel aspect ratio compensation
@@ -1815,6 +1818,9 @@ void CDirectVobSubFilter::ApplyTextSettings(CRenderedTextSubtitle* pRTS, bool fA
 void CDirectVobSubFilter::InvalidateSubtitle(REFERENCE_TIME rtInvalidate, DWORD_PTR nSubtitleId)
 {
     CAutoLock cAutolock(&m_csQueueLock);
+
+    if(nSubtitleId == -1 || nSubtitleId == m_nSubtitleId)
+        m_subGen++;
 
     if(m_pSubPicQueue)
     {

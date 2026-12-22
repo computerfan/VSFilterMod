@@ -22,6 +22,7 @@
 #include "stdafx.h"
 #include "DirectVobSubFilter.h"
 #include "DirectVobSubPropPage.h"
+#include "MadVRSub.h"
 #include "VSFilter.h"
 #include "..\DSUtil\MediaTypes.h"
 
@@ -110,17 +111,36 @@ const AMOVIESETUP_PIN sudpPins[] =
     {L"Input2", TRUE, FALSE, FALSE, TRUE, &CLSID_NULL, NULL, countof(sudPinTypesIn2), sudPinTypesIn2}
 };
 
+const AMOVIESETUP_MEDIATYPE sudPinTypesAny[] =
+{
+    {&MEDIATYPE_NULL, &MEDIASUBTYPE_NULL},
+};
+
+const AMOVIESETUP_PIN sudpPinsMadVR[] =
+{
+    {L"Input", TRUE, FALSE, FALSE, TRUE, &CLSID_NULL, NULL, countof(sudPinTypesIn2), sudPinTypesIn2}
+};
+
+const AMOVIESETUP_PIN sudpPinsLoader[] =
+{
+    {L"Input", FALSE, FALSE, FALSE, FALSE, &CLSID_NULL, NULL, countof(sudPinTypesAny), sudPinTypesAny}
+};
+
 /*const*/
 AMOVIESETUP_FILTER sudFilter[] =
 {
     {&__uuidof(CDirectVobSubFilter), L"DirectVobSub", MERIT_DO_NOT_USE, countof(sudpPins), sudpPins, CLSID_LegacyAmFilterCategory},
     {&__uuidof(CDirectVobSubFilter2), L"DirectVobSub (auto-loading version)", MERIT_PREFERRED + 2, countof(sudpPins), sudpPins, CLSID_LegacyAmFilterCategory},
+    {&__uuidof(CMadVRSubFilter), L"VSFilterMod (madVR)", MERIT_DO_NOT_USE, countof(sudpPinsMadVR), sudpPinsMadVR, CLSID_LegacyAmFilterCategory},
+    {&__uuidof(CMadVRSubAutoLoader), L"VSFilterMod (madVR) auto-loader", 0xffffffff, countof(sudpPinsLoader), sudpPinsLoader, CLSID_LegacyAmFilterCategory},
 };
 
 CFactoryTemplate g_Templates[] =
 {
     {sudFilter[0].strName, sudFilter[0].clsID, CreateInstance<CDirectVobSubFilter>, NULL, &sudFilter[0]},
     {sudFilter[1].strName, sudFilter[1].clsID, CreateInstance<CDirectVobSubFilter2>, NULL, &sudFilter[1]},
+    {sudFilter[2].strName, sudFilter[2].clsID, CreateInstance<CMadVRSubFilter>, NULL, &sudFilter[2]},
+    {sudFilter[3].strName, sudFilter[3].clsID, CreateInstance<CMadVRSubAutoLoader>, NULL, &sudFilter[3]},
     {L"DVSMainPPage", &__uuidof(CDVSMainPPage), CreateInstance<CDVSMainPPage>},
     {L"DVSGeneralPPage", &__uuidof(CDVSGeneralPPage), CreateInstance<CDVSGeneralPPage>},
     {L"DVSMiscPPage", &__uuidof(CDVSMiscPPage), CreateInstance<CDVSMiscPPage>},

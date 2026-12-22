@@ -53,6 +53,7 @@ class CDirectVobSubFilter
     , public CRenderAhead::Sink
 {
     friend class CTextInputPin;
+    friend class CMadVRSubFilter;
 
     // subtitles drawn onto RGB32 frames by several threads at once (RenderAhead.h): made at StartStreaming and used
     // by Transform; SetSubtitle names the script, which Transform takes up once what is queued has been delivered
@@ -177,6 +178,9 @@ protected:
     CCritSec m_csSubLock;
     CInterfaceList<ISubStream> m_pSubStreams;
     DWORD_PTR m_nSubtitleId;
+    CComPtr<ISubPicProvider> m_pProvider; // the script SetSubtitle chose, NULL for none
+    bool m_fNoQueue; // subtitles are chosen without a queue of pictures (MadVRSub.h draws them itself)
+    unsigned m_subGen; // InvalidateSubtitle calls so far, under m_csQueueLock: what was drawn before is stale
     void UpdateSubtitle(bool fApplyDefStyle = true);
     void SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyle = true);
     void InvalidateSubtitle(REFERENCE_TIME rtInvalidate = -1, DWORD_PTR nSubtitleId = -1);

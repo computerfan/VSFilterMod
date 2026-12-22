@@ -1,0 +1,102 @@
+/*
+ *  Subtitles drawn in madVR's render callback, over the picture it has finished.
+ */
+
+#pragma once
+
+// Subtitles drawn by madVR's side: the filter stays out of the video chain (the decoder's pictures go to madVR as they
+// are, 10-bit and HDR included) and draws in madVR's own render callback, over the picture madVR has finished, at the
+// size it is shown. The picture is read back there, so tags that read the video (glass, the blend modes, ...) see it.
+// The idea of a subtitle filter beside madVR, and of a loader that brings it into the graph, is XySubFilter's.
+
+#include "DirectVobSubFilter.h"
+#include <d3d9.h>
+
+// madVR's interfaces for drawing over the picture it has rendered (as its developer headers, mvrInterfaces.h, give them)
+// what a render callback returns: nothing drawn, an info display, a user interface (madVR keeps latency low for it)
+const static HRESULT CALLBACK_EMPTY = 4306;
+const static HRESULT CALLBACK_INFO_DISPLAY = 0;
+const static HRESULT CALLBACK_USER_INTERFACE = 77001;
+
+struct __declspec(uuid("57FBF6DC-3E5F-4641-935A-CB62F00C9958")) __declspec(novtable) IOsdRenderCallback : public IUnknown
+{
+    STDMETHOD(SetDevice)(IDirect3DDevice9* dev) PURE;
+    STDMETHOD(ClearBackground)(LPCSTR name, REFERENCE_TIME frameStart, RECT* fullOutputRect, RECT* activeVideoRect) PURE;
+    STDMETHOD(RenderOsd)(LPCSTR name, REFERENCE_TIME frameStart, RECT* fullOutputRect, RECT* activeVideoRect) PURE;
+};
+
+struct __declspec(uuid("3AE03A88-F613-4BBA-AD3E-EE236976BF9A")) __declspec(novtable) IMadVROsdServices : public IUnknown
+{
+    STDMETHOD(OsdSetBitmap)(LPCSTR name, HBITMAP leftEye, HBITMAP rightEye, COLORREF colorKey, int posX, int posY,
+                            bool posRelativeToVideoRect, int zOrder, DWORD duration, DWORD flags, void* callback,
+                            LPVOID callbackContext, LPVOID reserved) PURE;
+    STDMETHOD(OsdGetVideoRects)(RECT* fullOutputRect, RECT* activeVideoRect) PURE;
+    STDMETHOD(OsdSetRenderCallback)(LPCSTR name, IOsdRenderCallback* callback, LPVOID reserved) PURE;
+    STDMETHOD(OsdRedrawFrame)() PURE;
+};
+
+class CMadVROsd;
+
+// The filter: DirectVobSub without its video pins. Its text pins, scripts, settings and menus are DirectVobSub's.
+[uuid("8FD9B1A4-921A-4376-A5A3-7864B39CDBE8")]
+class CMadVRSubFilter : public CDirectVobSubFilter
+{
+    friend class CMadVROsd;
+
+    CCritSec m_csOsd; // over m_osd and m_mvr
+    CMadVROsd* m_osd;
+    CComPtr<IMadVROsdServices> m_mvr;
+
+    bool m_fStarted; // the first pause has taken up the streams, as DirectVobSub's StartStreaming does
+
+    void Attach(); // finds madVR in the graph and gives it the callback
+    void Detach();
+    void GetRidOfVSFilter();
+
+    // what the callback draws for a frame of madVR's: the script, the time in it and the frame rate
+    bool FrameSubs(REFERENCE_TIME frameStart, CComPtr<ISubPicProvider>& provider, REFERENCE_TIME& rt, double& fps,
+                   unsigned& gen);
+
+public:
+    CMadVRSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUID& clsid = __uuidof(CMadVRSubFilter));
+    virtual ~CMadVRSubFilter();
+
+    static bool Enabled(); // General\MadVR, 1 if not set
+    static IMadVROsdServices* FindMadVR(IFilterGraph* pGraph); // AddRef'd
+
+    CBasePin* GetPin(int n);
+    int GetPinCount();
+    STDMETHODIMP JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pName);
+    STDMETHODIMP QueryFilterInfo(FILTER_INFO* pInfo);
+    STDMETHODIMP Pause();
+    STDMETHODIMP Stop();
+    HRESULT CheckInputType(const CMediaType* mtIn);
+};
+
+// Offered every pin while a graph is built (it has the highest merit) and connects to none: once madVR is in the
+// graph and there are subtitles to show, it adds CMadVRSubFilter. As XySubFilter's auto-loader does.
+[uuid("9127D6CB-664B-4945-8B68-5D926A45E5D8")]
+class CMadVRSubAutoLoader : public CBaseFilter
+{
+    class CPin : public CBaseInputPin
+    {
+        CMadVRSubAutoLoader* m_loader;
+    public:
+        CPin(CMadVRSubAutoLoader* pFilter, CCritSec* pLock, HRESULT* phr);
+        HRESULT CheckMediaType(const CMediaType* pmt);
+    };
+
+    CCritSec m_lock;
+    CPin* m_pin;
+
+    HRESULT Check(const CMediaType* pmt);
+    bool HasSubtitles(IFilterGraph* pGraph);
+
+public:
+    CMadVRSubAutoLoader(LPUNKNOWN punk, HRESULT* phr);
+    virtual ~CMadVRSubAutoLoader();
+
+    CBasePin* GetPin(int n);
+    int GetPinCount();
+    STDMETHODIMP JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pName);
+};
