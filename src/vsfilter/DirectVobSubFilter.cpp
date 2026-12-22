@@ -538,7 +538,7 @@ STDMETHODIMP CDirectVobSubFilter::QueryFilterInfo(FILTER_INFO* pInfo)
     if(!get_Forced())
         return __super::QueryFilterInfo(pInfo);
 
-    wcscpy(pInfo->achName, L"DirectVobSub (forced auto-loading version)");
+    wcscpy(pInfo->achName, L"VSFilterMod (forced auto-loading version)");
     if(pInfo->pGraph = m_pGraph) m_pGraph->AddRef();
 
     return S_OK;

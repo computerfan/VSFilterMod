@@ -129,8 +129,8 @@ const AMOVIESETUP_PIN sudpPinsLoader[] =
 /*const*/
 AMOVIESETUP_FILTER sudFilter[] =
 {
-    {&__uuidof(CDirectVobSubFilter), L"DirectVobSub", MERIT_DO_NOT_USE, countof(sudpPins), sudpPins, CLSID_LegacyAmFilterCategory},
-    {&__uuidof(CDirectVobSubFilter2), L"DirectVobSub (auto-loading version)", MERIT_PREFERRED + 2, countof(sudpPins), sudpPins, CLSID_LegacyAmFilterCategory},
+    {&__uuidof(CDirectVobSubFilter), L"VSFilterMod", MERIT_DO_NOT_USE, countof(sudpPins), sudpPins, CLSID_LegacyAmFilterCategory},
+    {&__uuidof(CDirectVobSubFilter2), L"VSFilterMod (auto-loading version)", MERIT_PREFERRED + 2, countof(sudpPins), sudpPins, CLSID_LegacyAmFilterCategory},
     {&__uuidof(CMadVRSubFilter), L"VSFilterMod (madVR)", MERIT_DO_NOT_USE, countof(sudpPinsMadVR), sudpPinsMadVR, CLSID_LegacyAmFilterCategory},
     {&__uuidof(CMadVRSubAutoLoader), L"VSFilterMod (madVR) auto-loader", 0xffffffff, countof(sudpPinsLoader), sudpPinsLoader, CLSID_LegacyAmFilterCategory},
 };
