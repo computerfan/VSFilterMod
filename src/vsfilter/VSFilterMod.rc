@@ -117,6 +117,7 @@ BEGIN
     LTEXT           "Credits:\n- SAMI format support by Sanger && Wilowisp of SPKOR\n- Handling of some basic html style modifier tags in SAMI done by [maven]",IDC_STATIC,14,40,218,34
     LTEXT           "- Advanced Text Renderer is using the 'Rasterizer' class \nof Avery Lee's subtitler plugin\n- Command line ppage launcher by @livier",IDC_STATIC,14,74,219,26
     LTEXT           "- Adding hotkeys, Chinese (Taiwan) && Chinese (P.R.C.) localized, Kii Ali <kiiali@cpatch.org>",IDC_STATIC,14,100,206,20
+    LTEXT           "- Coverage rounding, subtitle file reading, style, VapourSynth RGB\n&& YCbCr Matrix fixes by Masaiki",IDC_STATIC,14,122,218,20
 END
 
 IDD_DVSCOLORPAGE DIALOGEX 0, 0, 247, 188
