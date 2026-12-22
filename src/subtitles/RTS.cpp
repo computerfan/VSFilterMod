@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <string>
 #include <unordered_map>
+#include <memory>
 
 #ifdef _VSMOD
 // \camera and \3d: the frame's cameras, in video pixels, made by Render from the \camera lines on screen
@@ -3461,11 +3462,42 @@ static inline bool StartsWith(LPCWSTR s, LPCWSTR p)
     return true;
 }
 
-bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate)
+// ---- an override block's tags, split once. ParseSSATag used to split the block's text into its tags (names and
+// parameters, as strings) every time a line was made, and an animated line is made again for every frame; the split
+// depends on the text alone, so it is kept, looked up by the text itself: a line edited (as in Aegisub, which opens
+// the script again) is another text and is split afresh. What the tags do (their values, \t, Lua) is worked out
+// each time as before. (The idea is from the parse caching in bLightZP's fork of xy-VSFilter.)
+namespace
 {
-    if(!sub) return(false);
+struct SSATagSplit
+{
+    CStringW name;                // as written, up to its bracket: a Lua function of this name is called instead
+    CStringA nameA;               // ... in single bytes, when it is all ASCII
+    bool ascii;
+    CStringW cmd;                 // the tag it is read as
+    std::vector<CStringW> params; // the bracket's parameters, then what was cut off the name
+    size_t nBracket;              // how many came from the bracket
+};
 
-    int nTags = 0, nUnrecognizedTags = 0;
+struct SSATagBlock
+{
+    CStringW text;
+    std::vector<SSATagSplit> tags;
+};
+
+// a split's parameters as ParseSSATag reads them (GetCount() and [] as the CAtlArray they were), the first n
+class SSATagParams
+{
+    const CStringW* m_p;
+    size_t m_n;
+public:
+    SSATagParams(const std::vector<CStringW>& v, size_t n) : m_p(v.empty() ? NULL : &v[0]), m_n(n) {}
+    size_t GetCount() const { return m_n; }
+    const CStringW& operator[](size_t i) const { return m_p[i]; }
+};
+
+void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
+{
     LPCWSTR src = str;
 
     for(int i = 0, j; (j = str.Find('\\', i)) >= 0; i = j)
@@ -3504,64 +3536,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             }
         }
 
-#ifdef _LUA
-        // Direct function call!
-        if(LuaHasFunction(L, cmd))
-        {
-            CStringA Func(cmd);
-            // Find function =D
-            lua_getglobal(L, Func);
-
-            // Create line table
-            lua_newtable(L);
-            LuaAddIntegerField(L, "time", m_time);
-            LuaAddIntegerField(L, "start", m_start);
-            LuaAddIntegerField(L, "end", m_end);
-            LuaAddIntegerField(L, "length", m_delay);
-            LuaAddIntegerField(L, "id", m_entry);
-            if(fAnimate)
-                LuaAddNumberField(L, "animate", CalcAnimation(1.0, 0.0, true));
-
-            // Saved user data
-            {
-                CStringA index;
-                index.Format("sub_%d", m_entry);
-                lua_getglobal(L, index);
-                if(lua_istable(L, -1))
-                    lua_setfield(L, -2, "user");
-                else
-                    lua_pop(L, 1);
-            }
-            // Push arguments
-            for(int arg = 0; arg < params.GetCount(); arg++)
-            {
-                CStringA Param(params[arg]);
-                lua_pushstring(L, Param); 
-            }
-            if (lua_pcall(L, params.GetCount() + 1, 1, 0) != 0)
-            {
-                // error
-                CString ErrorText = L"Error: ";
-                CString LuaErrorText(lua_tostring(L, -1));
-                lua_pop(L, 1);
-                LuaError(ErrorText + LuaErrorText);
-            }
-            else
-            {
-                // Retrieve result
-                if (!lua_istable(L, -1))
-                    LuaError(L"Line function must return a table");
-                else
-                {
-                    sub->m_fAnimated = true;
-                    ParseLuaTable(sub, style);
-                }
-                lua_pop(L, 1);
-            }
-            continue;
-        }
-        else
-#endif
+        SSATagSplit t;
+        t.name = cmd;
+        t.nBracket = params.GetCount();
         if(StartsWith(cmd, L"1c") || StartsWith(cmd, L"2c") || StartsWith(cmd, L"3c") || StartsWith(cmd, L"4c"))
             params.Add(cmd.Mid(2).Trim(L"&H")), cmd = cmd.Left(2);
         else if(StartsWith(cmd, L"1a") || StartsWith(cmd, L"2a") || StartsWith(cmd, L"3a") || StartsWith(cmd, L"4a"))
@@ -3743,9 +3720,180 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
 #endif
         else
-            nUnrecognizedTags++;
+            ;
 
-        nTags++;
+        t.cmd = cmd;
+        for(size_t k = 0; k < params.GetCount(); k++) t.params.push_back(params[k]);
+        t.ascii = true;
+        for(int k = 0; k < t.name.GetLength() && t.ascii; k++) t.ascii = t.name[k] < 0x80;
+        if(t.ascii)
+        {
+            const int n = t.name.GetLength();
+            char* d = t.nameA.GetBuffer(n);
+            for(int k = 0; k < n; k++) d[k] = (char)t.name[k];
+            t.nameA.ReleaseBuffer(n);
+        }
+        out.push_back(t);
+    }
+}
+
+const int kTagShards = 16;
+#ifdef _M_X64
+const size_t kTagShardBytes = ((size_t)64 << 20) / kTagShards;
+#else
+const size_t kTagShardBytes = ((size_t)16 << 20) / kTagShards;
+#endif
+
+struct SSATagShard
+{
+    SRWLOCK lock;
+    std::unordered_map<unsigned __int64, std::vector<std::shared_ptr<const SSATagBlock>>> map;
+    size_t bytes;
+    SSATagShard() : bytes(0) { InitializeSRWLock(&lock); }
+};
+
+// made on first use (after the string manager its strings come from), shared by every script open in the process
+SSATagShard* TagShards()
+{
+    static SSATagShard shards[kTagShards];
+    return shards;
+}
+
+inline size_t StrBytes(int len) { return 32 + (size_t)(len + 1) * sizeof(wchar_t); }
+
+std::shared_ptr<const SSATagBlock> GetSSATagBlock(const CStringW& str)
+{
+    const int n = str.GetLength();
+    LPCWSTR q = str;
+    unsigned __int64 h = 14695981039346656037ull;
+    for(int i = 0; i < n; i++) h = (h ^ (unsigned short)q[i]) * 1099511628211ull;
+    SSATagShard& s = TagShards()[h >> 60 & (kTagShards - 1)];
+    auto same = [&](const SSATagBlock& b) { return b.text.GetLength() == n && !wmemcmp(b.text, q, n); };
+    AcquireSRWLockShared(&s.lock);
+    auto it = s.map.find(h);
+    if(it != s.map.end())
+        for(size_t k = 0; k < it->second.size(); k++)
+            if(same(*it->second[k]))
+            {
+                std::shared_ptr<const SSATagBlock> r = it->second[k];
+                ReleaseSRWLockShared(&s.lock);
+                return r;
+            }
+    ReleaseSRWLockShared(&s.lock);
+
+    std::shared_ptr<SSATagBlock> b = std::make_shared<SSATagBlock>();
+    b->text = str;
+    SplitSSATags(str, b->tags);
+    size_t bytes = sizeof(SSATagBlock) + 64 + StrBytes(n);
+    for(size_t k = 0; k < b->tags.size(); k++)
+    {
+        const SSATagSplit& t = b->tags[k];
+        bytes += sizeof(SSATagSplit) + StrBytes(t.name.GetLength()) + StrBytes(t.cmd.GetLength()) + 32 + t.nameA.GetLength();
+        for(size_t m = 0; m < t.params.size(); m++) bytes += sizeof(CStringW) + StrBytes(t.params[m].GetLength());
+    }
+    AcquireSRWLockExclusive(&s.lock);
+    // full: started afresh
+    if(s.bytes + bytes > kTagShardBytes)
+    {
+        s.map.clear();
+        s.bytes = 0;
+    }
+    std::vector<std::shared_ptr<const SSATagBlock>>& v = s.map[h];
+    for(size_t k = 0; k < v.size(); k++)
+        if(same(*v[k]))
+        {
+            // another thread put it in meanwhile
+            std::shared_ptr<const SSATagBlock> r = v[k];
+            ReleaseSRWLockExclusive(&s.lock);
+            return r;
+        }
+    v.push_back(b);
+    s.bytes += bytes;
+    ReleaseSRWLockExclusive(&s.lock);
+    return b;
+}
+}
+
+bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate)
+{
+    if(!sub) return(false);
+
+    const std::shared_ptr<const SSATagBlock> block = GetSSATagBlock(str);
+
+    for(size_t tagi = 0; tagi < block->tags.size(); tagi++)
+    {
+        const SSATagSplit& tag = block->tags[tagi];
+#ifdef _LUA
+        // Direct function call!
+        bool luaFunction;
+        if(tag.ascii)
+        {
+            // as LuaHasFunction, without making the narrow name again
+            lua_getglobal(L, tag.nameA);
+            luaFunction = lua_isfunction(L, -1);
+            lua_pop(L, 1);
+        }
+        else
+            luaFunction = LuaHasFunction(L, tag.name);
+        if(luaFunction)
+        {
+            const CStringW& cmd = tag.name;
+            const SSATagParams params(tag.params, tag.nBracket);
+            CStringA Func(cmd);
+            // Find function =D
+            lua_getglobal(L, Func);
+
+            // Create line table
+            lua_newtable(L);
+            LuaAddIntegerField(L, "time", m_time);
+            LuaAddIntegerField(L, "start", m_start);
+            LuaAddIntegerField(L, "end", m_end);
+            LuaAddIntegerField(L, "length", m_delay);
+            LuaAddIntegerField(L, "id", m_entry);
+            if(fAnimate)
+                LuaAddNumberField(L, "animate", CalcAnimation(1.0, 0.0, true));
+
+            // Saved user data
+            {
+                CStringA index;
+                index.Format("sub_%d", m_entry);
+                lua_getglobal(L, index);
+                if(lua_istable(L, -1))
+                    lua_setfield(L, -2, "user");
+                else
+                    lua_pop(L, 1);
+            }
+            // Push arguments
+            for(int arg = 0; arg < params.GetCount(); arg++)
+            {
+                CStringA Param(params[arg]);
+                lua_pushstring(L, Param); 
+            }
+            if (lua_pcall(L, params.GetCount() + 1, 1, 0) != 0)
+            {
+                // error
+                CString ErrorText = L"Error: ";
+                CString LuaErrorText(lua_tostring(L, -1));
+                lua_pop(L, 1);
+                LuaError(ErrorText + LuaErrorText);
+            }
+            else
+            {
+                // Retrieve result
+                if (!lua_istable(L, -1))
+                    LuaError(L"Line function must return a table");
+                else
+                {
+                    sub->m_fAnimated = true;
+                    ParseLuaTable(sub, style);
+                }
+                lua_pop(L, 1);
+            }
+            continue;
+        }
+#endif
+        const CStringW& cmd = tag.cmd;
+        const SSATagParams params(tag.params, tag.params.size());
 
         // TODO: call ParseStyleModifier(cmd, params, ..) and move the rest there
 
@@ -4295,7 +4443,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 DWORD c;
                 for(int j = 0; j < 4; j++)
                 {
-                    c = wcstol(params[j].Trim(L"&H"), NULL, 16);
+                    c = wcstol(CStringW(params[j]).Trim(L"&H"), NULL, 16);
                     style.mod_grad.color[i][j] = !p.IsEmpty()
                                                  ? (((int)CalcAnimation((c & 0xff0000) >> 16, style.mod_grad.color[i][j] & 0xff, fAnimate)) & 0xff
                                                     | ((int)CalcAnimation(c & 0xff00, style.mod_grad.color[i][j] & 0xff00, fAnimate)) & 0xff00
@@ -4325,7 +4473,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 int a;
                 for(int j = 0; j < 4; j++)
                 {
-                    a = wcstol(params[j].Trim(L"&H"), NULL, 16);
+                    a = wcstol(CStringW(params[j]).Trim(L"&H"), NULL, 16);
                     style.mod_grad.alpha[i][j] = !p.IsEmpty()
                                                  ? (int)CalcAnimation(a, style.mod_grad.alpha[i][j], fAnimate) : org.mod_grad.alpha[i][j];
                 }
