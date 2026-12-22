@@ -26,6 +26,7 @@
 #include "..\SubPic\ISubPic.h"
 #include "Smoke.h"
 #include "Liquid.h"
+#include "Ink.h"
 
 // a font for a style, borrowed from a cache of the fonts made so far (it is never deleted through this object)
 struct RenderScene;
@@ -326,6 +327,10 @@ public:
     // \liquid(melt[,firm[,gravity[,viscosity[,floor]]]]): the glyphs as a liquid; its tags as \smoke's are kept
     bool m_fLiquid;
     std::vector<LiquidOp> m_liquid;
+    // \ink(amount[,speed[,life[,size[,sink[,spread]]]]]): ink given off by the glyphs into the water about them, drawn
+    // beneath the line; its tags as \smoke's are kept
+    bool m_fInk;
+    std::vector<SmokeOp> m_ink;
 #endif
 
 public:
@@ -393,10 +398,10 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     bool ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate = false);
 #ifdef _VSMOD
     bool LoadModImage(const CString& name, MOD_PNGIMAGE& out);
-    // \smoke: the line's smoke, from its glyphs as the body pass will draw them (the line placed by p2, org, org2 as
-    // Render places it), onto spd
+    // \smoke (\ink when ink): the line's smoke (ink), from its glyphs as the body pass will draw them (the line placed
+    // by p2, org, org2 as Render places it), onto spd
     CRect DrawSmoke(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2, CPoint org, CPoint org2,
-                    int alpha);
+                    int alpha, bool ink = false);
     // \liquid: the line's words given the outlines the liquid has now (placed as for DrawSmoke)
     void ShapeLiquid(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2, CPoint org, CPoint org2);
 #endif

@@ -2633,6 +2633,7 @@ CSubtitle::CSubtitle()
     m_occl[4] = 100;
     m_fSmoke = false;
     m_fLiquid = false;
+    m_fInk = false;
 #endif
 }
 
@@ -3549,7 +3550,8 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
         else if(StartsWith(cmd, L"1noise") || StartsWith(cmd, L"2noise") || StartsWith(cmd, L"3noise") || StartsWith(cmd, L"4noise"))
             ;
         else if(StartsWith(cmd, L"glass") || StartsWith(cmd, L"bloom") || StartsWith(cmd, L"mask") || StartsWith(cmd, L"group")
-                || StartsWith(cmd, L"rays") || StartsWith(cmd, L"smoke") || StartsWith(cmd, L"liquid"))
+                || StartsWith(cmd, L"rays") || StartsWith(cmd, L"smoke") || StartsWith(cmd, L"liquid")
+                || StartsWith(cmd, L"ink"))
             ;
         else if(StartsWith(cmd, L"hdr"))
         {
@@ -4325,6 +4327,33 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 sub->m_smoke.clear();
                 sub->m_fSmoke = false;
+            }
+        }
+        else if(cmd == L"ink")
+        {
+            // \ink(amount[,speed[,life[,size[,sink[,spread]]]]]): ink given off by the glyphs into the water about them,
+            // drawn beneath the line (see Ink.cpp): amount, how much a second (percent; 0: none given off, what was goes
+            // on); speed, script pixels a second the water carries it; life, ms for it to fade to half; size, script
+            // pixels of the water's swirls; sink, script pixels a second it sinks (below 0: rises); spread, percent of
+            // the flow that pushes it away from the strokes rather than swirling. Its colour is \1c and \1a, faded with
+            // the line. \ink alone: none
+            const size_t n = params.GetCount();
+            if(n >= 1)
+            {
+                SmokeOp op;
+                op.anim = fAnimate ? 1 : 0;
+                op.t1 = m_animStart;
+                op.t2 = m_animEnd;
+                op.accel = m_animAccel;
+                op.n = (int)min(n, (size_t)6);
+                for(int q = 0; q < 6; q++) op.v[q] = q < op.n ? (float)wcstod(params[q], NULL) : 0.0f;
+                sub->m_ink.push_back(op);
+                sub->m_fInk = true;
+            }
+            else if(!fAnimate)
+            {
+                sub->m_ink.clear();
+                sub->m_fInk = false;
             }
         }
         else if(cmd == L"liquid")
@@ -5550,7 +5579,7 @@ static unsigned PatternSeed(CSubtitle* s, int start, const std::vector<Op>& ops)
 }
 
 CRect CRenderedTextSubtitle::DrawSmoke(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2,
-                                       CPoint org, CPoint org2, int alpha)
+                                       CPoint org, CPoint org2, int alpha, bool ink)
 {
     // the glyphs, where PaintBody puts them
     struct Piece { CWord* w; int x, y; };
@@ -5642,12 +5671,13 @@ CRect CRenderedTextSubtitle::DrawSmoke(CSubtitle* s, int entry, const STSEntry& 
     mix((LPCTSTR)stse.style, stse.style.GetLength() * sizeof(TCHAR));
     const int ids[4] = { entry, m_delay, spd.w, spd.h };
     mix(ids, sizeof(ids));
-    L.seed = PatternSeed(s, stse.start, s->m_smoke);
+    L.seed = PatternSeed(s, stse.start, ink ? s->m_ink : s->m_smoke);
     mix(&L.seed, sizeof(L.seed));
     L.key = h;
     L.time = m_time;
     L.duration = m_delay;
-    L.ops = &s->m_smoke;
+    L.ops = ink ? &s->m_ink : &s->m_smoke;
+    L.start = stse.start;
     L.scalex = s->m_scalex;
     L.scaley = s->m_scaley;
     L.pieces = painted.data();
@@ -5670,13 +5700,14 @@ CRect CRenderedTextSubtitle::DrawSmoke(CSubtitle* s, int entry, const STSEntry& 
             L.mt2 = t2;
         }
     }
-    const COLORREF c = first->colors[3];
+    const int ci = ink ? 0 : 3; // ink: \1c and \1a; smoke: \4c and \4a
+    const COLORREF c = first->colors[ci];
     const float hk = Rasterizer::HdrFactor(first->mod_grad.hdr); // the HDR passes: its light, not its cover
     L.r = (int)(GetRValue(c) * hk + 0.5f);
     L.g = (int)(GetGValue(c) * hk + 0.5f);
     L.b = (int)(GetBValue(c) * hk + 0.5f);
-    L.opacity = (255 - first->alpha[3]) / 255.0 * (255 - alpha) / 255.0;
-    return CRect(SmokeDraw(spd.bits, spd.pitch, spd.w, spd.h, L));
+    L.opacity = (255 - first->alpha[ci]) / 255.0 * (255 - alpha) / 255.0;
+    return CRect(ink ? InkDraw(spd.bits, spd.pitch, spd.w, spd.h, L) : SmokeDraw(spd.bits, spd.pitch, spd.w, spd.h, L));
 }
 
 void CRenderedTextSubtitle::ShapeLiquid(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2,
@@ -6867,7 +6898,9 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         // \liquid: the words' outlines as the liquid has them in this frame
         if(s->m_fLiquid && !noting)
             ShapeLiquid(s, entry, stse, lspd, p2, org, org2);
-        // \smoke: beneath the line, from its glyphs as they are in this frame
+        // \ink and \smoke: beneath the line, from its glyphs as they are in this frame
+        if(s->m_fInk && !noting)
+            lbox |= DrawSmoke(s, entry, stse, lspd, p2, org, org2, alpha, true);
         if(s->m_fSmoke && !noting)
             lbox |= DrawSmoke(s, entry, stse, lspd, p2, org, org2, alpha);
 #endif

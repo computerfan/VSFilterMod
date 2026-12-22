@@ -30,6 +30,7 @@ struct SmokeLine
     unsigned seed;              // of its pattern: the same for lines laid over each other (see PatternSeed in RTS.cpp)
     int time, duration;         // ms from the line's start; its length
     const std::vector<SmokeOp>* ops;
+    int start;                  // the line's start in the script, ms
     double scalex, scaley;      // video pixels per script pixel
     const SmokePiece* pieces;   // the glyphs
     int npieces;
