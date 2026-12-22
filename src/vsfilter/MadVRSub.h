@@ -39,7 +39,7 @@ class CMadVROsd;
 
 // The filter: DirectVobSub without its video pins. Its text pins, scripts, settings and menus are DirectVobSub's.
 [uuid("8FD9B1A4-921A-4376-A5A3-7864B39CDBE8")]
-class CMadVRSubFilter : public CDirectVobSubFilter
+class CMadVRSubFilter : public CDirectVobSubFilter, public IAMFilterMiscFlags
 {
     friend class CMadVROsd;
 
@@ -60,6 +60,13 @@ class CMadVRSubFilter : public CDirectVobSubFilter
 public:
     CMadVRSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUID& clsid = __uuidof(CMadVRSubFilter));
     virtual ~CMadVRSubFilter();
+
+    DECLARE_IUNKNOWN;
+    STDMETHODIMP NonDelegatingQueryInterface(REFIID riid, void** ppv);
+
+    // IAMFilterMiscFlags: with subtitles from a file none of its pins is connected, and MPC-BE takes such filters out of
+    // the graph once a file is open, all but those that say they are sources (and XySubFilter, which it knows)
+    STDMETHODIMP_(ULONG) GetMiscFlags() { return AM_FILTER_MISC_FLAGS_IS_SOURCE; }
 
     static bool Enabled(); // General\MadVR, 1 if not set
     static thread_local bool s_quietJoin; // set while DirectVobSub adds it as it steps aside: it is not taken out now

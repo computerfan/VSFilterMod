@@ -185,6 +185,7 @@ protected:
     // madVR below: the subtitles are drawn beside it instead (MadVRSub.h), and this filter takes no more video
     bool m_fSteppedAside;
     bool StepAsideForMadVR(IPin* pPin);
+    void RenewDecoder();
     void UpdateSubtitle(bool fApplyDefStyle = true);
     void SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyle = true);
     void InvalidateSubtitle(REFERENCE_TIME rtInvalidate = -1, DWORD_PTR nSubtitleId = -1);

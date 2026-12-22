@@ -650,7 +650,45 @@ bool CDirectVobSubFilter::StepAsideForMadVR(IPin* pPin)
         if(pFree)
             m_pGraph->ConnectDirect(pUp, pFree, NULL);
     }
+    RenewDecoder();
     return true;
+}
+
+// The decoder above has settled for what this filter takes: sending RGB32 it gives up decoding on the GPU, and MPC-BE's
+// then joins madVR in the GPU's format, which it no longer writes (a green picture, or a crash). So it is taken off this
+// filter and its input connected anew, and it comes to madVR in a format it writes. (MPC-BE's goes on decoding on the
+// CPU, as it does in front of this filter. That is for the better: its D3D11 decoder and madVR hang on quick seeks.)
+void CDirectVobSubFilter::RenewDecoder()
+{
+    CComPtr<IPin> pDecOut;
+    if(FAILED(m_pInput->ConnectedTo(&pDecOut)) || !pDecOut) return;
+    CComPtr<IBaseFilter> pDec = GetFilterFromPin(pDecOut);
+    if(!pDec) return;
+
+    CComPtr<IPin> pDecIn, pSrc;
+    int nIn = 0, nOut = 0;
+    BeginEnumPins(pDec, pEP, pPin)
+    {
+        PIN_DIRECTION d;
+        CComPtr<IPin> pTo;
+        if(FAILED(pPin->QueryDirection(&d)) || FAILED(pPin->ConnectedTo(&pTo)) || !pTo) continue;
+        if(d == PINDIR_OUTPUT) nOut++;
+        else if(++nIn == 1)
+        {
+            pDecIn = pPin;
+            pSrc = pTo;
+        }
+    }
+    EndEnumPins
+    CMediaType mt;
+    if(nIn != 1 || nOut != 1 || FAILED(pDecIn->ConnectionMediaType(&mt))) return; // more hangs on it: left as it is
+
+    m_pGraph->Disconnect(pDecOut);
+    m_pGraph->Disconnect(m_pInput);
+    m_pGraph->Disconnect(pSrc);
+    m_pGraph->Disconnect(pDecIn);
+    if(FAILED(m_pGraph->ConnectDirect(pSrc, pDecIn, &mt)))
+        m_pGraph->ConnectDirect(pSrc, pDecIn, NULL);
 }
 
 HRESULT CDirectVobSubFilter::CompleteConnect(PIN_DIRECTION dir, IPin* pReceivePin)

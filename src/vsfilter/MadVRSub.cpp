@@ -306,6 +306,12 @@ CMadVRSubFilter::~CMadVRSubFilter()
     Detach();
 }
 
+STDMETHODIMP CMadVRSubFilter::NonDelegatingQueryInterface(REFIID riid, void** ppv)
+{
+    if(riid == IID_IAMFilterMiscFlags) return GetInterface(static_cast<IAMFilterMiscFlags*>(this), ppv);
+    return __super::NonDelegatingQueryInterface(riid, ppv);
+}
+
 bool CMadVRSubFilter::Enabled()
 {
     AFX_MANAGE_STATE(AfxGetStaticModuleState());
