@@ -5503,7 +5503,15 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
 }
 
 #ifdef _VSMOD
+// a name with a server or a device in front, as \\server\share, //server/share or \\?\ (Windows takes either slash)
+static bool IsNetworkName(const CString& name)
+{
+    auto slash = [](TCHAR c) { return c == '\\' || c == '/'; };
+    return name.GetLength() >= 2 && slash(name[0]) && (slash(name[1]) || name[1] == '?');
+}
+
 // finds an image already loaded (embedded [Graphics] or file) or loads it: absolute path or default directory, then next to the script
+// (wherever the script is); a network path in the script is not opened
 bool CRenderedTextSubtitle::LoadModImage(const CString& name, MOD_PNGIMAGE& out)
 {
     CString fpath = !m_resPath.IsEmpty() ? m_resPath : m_path.Left(m_path.ReverseFind('\\') + 1);
@@ -5515,6 +5523,7 @@ bool CRenderedTextSubtitle::LoadModImage(const CString& name, MOD_PNGIMAGE& out)
             return true;
         }
     }
+    if(IsNetworkName(name)) return false;
     MOD_PNGIMAGE t_temp;
     if(t_temp.initImage(name) || t_temp.initImage(fpath + name))
     {
