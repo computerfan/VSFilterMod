@@ -2012,6 +2012,14 @@ static __forceinline void pixmix_sse2(DWORD* dst, DWORD color, DWORD alpha, MOD_
 thread_local bool Rasterizer::s_noting = false;
 thread_local float Rasterizer::s_hdrPass = 0;
 
+// the HDR pass: (g-1)/(G-1) of the line's light in linear terms; the occluder pass: none of it; an ordinary render: all
+float Rasterizer::HdrFactor(float g)
+{
+    if (!(s_hdrPass > 1 || s_hdrPass < 0)) return 1;
+    const float s = s_hdrPass > 1 && g > 1 ? min(1.0f, (g - 1) / (s_hdrPass - 1)) : 0.0f;
+    return s > 0 ? powf(s, 1 / 2.4f) : 0.0f;
+}
+
 // Render a subpicture onto a surface.
 // spd is the surface to render on.
 // clipRect is a rectangular clip region to render inside.
@@ -2163,9 +2171,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     {
         // the HDR pass: (g-1)/(G-1) of the line's light in linear terms, its coverage unchanged; the occluder pass:
         // none of it
-        const float g = mod_grad.hdr;
-        const float s = s_hdrPass > 1 && g > 1 ? min(1.0f, (g - 1) / (s_hdrPass - 1)) : 0.0f;
-        const float k = s > 0 ? powf(s, 1 / 2.4f) : 0.0f;
+        const float k = HdrFactor(mod_grad.hdr);
         raysHK = k;
         if (k == 0) raysOn = false;
         switch (mod_blendMode)
@@ -2192,7 +2198,8 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             rnfo.hdrK = k; // glass keeps what is seen through it
             break;
         default:
-            break; // the other modes change the light under them: the extra light as the picture
+            rnfo.hdrK = k; // the other modes change the light under them: on what they add to it (passLight)
+            break;
         }
     }
     RECT raysGot = { 0, 0, 0, 0 };

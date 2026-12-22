@@ -249,6 +249,7 @@ public:
     // the HDR pass of the render on this thread (CRenderedTextSubtitle::m_hdrPass; 0: an ordinary render;
     // below 0: the occluder pass)
     static thread_local float s_hdrPass;
+    static float HdrFactor(float g); // the factor on the light of a line with \hdr(g) in the pass being drawn, gamma-encoded
 #ifdef _VSMOD
     // \light: set by a \3d word (see CWord::Transform3D); Draw lights its colours when it is on
     Lit3D mLit;

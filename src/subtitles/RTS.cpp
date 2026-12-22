@@ -5637,9 +5637,10 @@ CRect CRenderedTextSubtitle::DrawSmoke(CSubtitle* s, int entry, const STSEntry& 
         }
     }
     const COLORREF c = first->colors[3];
-    L.r = GetRValue(c);
-    L.g = GetGValue(c);
-    L.b = GetBValue(c);
+    const float hk = Rasterizer::HdrFactor(first->mod_grad.hdr); // the HDR passes: its light, not its cover
+    L.r = (int)(GetRValue(c) * hk + 0.5f);
+    L.g = (int)(GetGValue(c) * hk + 0.5f);
+    L.b = (int)(GetBValue(c) * hk + 0.5f);
     L.opacity = (255 - first->alpha[3]) / 255.0 * (255 - alpha) / 255.0;
     return CRect(SmokeDraw(spd.bits, spd.pitch, spd.w, spd.h, L));
 }
@@ -6344,7 +6345,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
             if(rc.IsRectEmpty())
                 continue;
             DWORD* b = m_groupBufs[g].data();
-            CompositeGroup(spd.bits, spd.pitch, b, spd.w * 4, rc, rg.mode);
+            CompositeGroup(spd.bits, spd.pitch, b, spd.w * 4, rc, rg.mode, m_hdrPass > 1 || m_hdrPass < 0);
             for(int y = rc.top; y < rc.bottom; y++)
                 for(DWORD* q = b + (size_t)y * spd.w + rc.left, *qe = b + (size_t)y * spd.w + rc.right; q < qe; q++)
                     *q = 0xFF000000;
@@ -6804,6 +6805,8 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 #ifdef _VSMOD
         SubPicDesc gspd;
         SetBlendIsolated(subGroup[i] >= 0);
+        // the HDR passes: a group that recolours what is below it does so with its ordinary colours, not as black
+        Rasterizer::s_hdrPass = subGroup[i] >= 0 && BlendRecolours(groups[subGroup[i]].mode) ? 0 : m_hdrPass;
         if(subGroup[i] >= 0)
         {
             gspd = spd;
@@ -6829,7 +6832,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         if(s->m_fLiquid && !noting)
             ShapeLiquid(s, entry, stse, lspd, p2, org, org2);
         // \smoke: beneath the line, from its glyphs as they are in this frame
-        if(s->m_fSmoke && !noting && Rasterizer::s_hdrPass == 0)
+        if(s->m_fSmoke && !noting)
             lbox |= DrawSmoke(s, entry, stse, lspd, p2, org, org2, alpha);
 #endif
 

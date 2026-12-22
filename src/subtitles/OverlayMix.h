@@ -241,5 +241,7 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
 // \group: a group's lines are drawn into a buffer of its own, where blend modes recolour only what the group
 // holds (SetBlendIsolated); CompositeGroup puts the finished group onto dst
 void SetBlendIsolated(bool on);
-void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode);
+void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode, bool hdrPass = false);
+// whether a mode recolours what is below it rather than lying on it (normal) or adding light to it (add, scr)
+bool BlendRecolours(MOD_BLEND mode);
 #endif

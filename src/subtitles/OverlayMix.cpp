@@ -162,6 +162,23 @@ static __forceinline DWORD blendMixColor(DWORD* dst, DWORD* color, MOD_BLEND mod
     return blend_rb | blend_g;
 }
 
+// In the HDR passes the picture is the light beyond white, black where there is none. Some modes make light out of that
+// black, from the line's ordinary colour: what they add is the line's own light and counts by its factor k (none
+// without \hdr); what they take away they take. k < 0: an ordinary render.
+static __forceinline DWORD passLight(DWORD d, DWORD b, MOD_BLEND mode, float k)
+{
+    if (k < 0 || !(mode == BLEND_DIFFERENCE || mode == BLEND_SUBSTRACT_REVERSE || mode == BLEND_HARDLIGHT
+                   || mode == BLEND_LUMINOSITY))
+        return b;
+    DWORD out = b & 0xff000000;
+    for (int i = 0; i < 24; i += 8)
+    {
+        const int dc = (d >> i) & 0xff, bc = (b >> i) & 0xff;
+        out |= (DWORD)(bc > dc ? dc + (int)((bc - dc) * k + 0.5f) : bc) << i;
+    }
+    return out;
+}
+
 // How much of a pixel of a group's buffer is covered: its opacity, or its brightest channel where light was added
 // without coverage (bloom), so that such light still counts as something there.
 static __forceinline DWORD groupCover(DWORD p)
@@ -188,13 +205,13 @@ static __forceinline DWORD groupUnpremultiply(DWORD p, DWORD a)
 // Inside a \group a line with a blend mode works like an adjustment layer: it recolours what the group already holds
 // below it, as far as that covers each pixel, and adds no coverage of its own, so it never reaches past the group's
 // own pixels to the video. alpha is the line's opacity at the pixel, 0..255.
-static __forceinline void groupAtop(DWORD* dst, DWORD color, DWORD alpha, MOD_BLEND mode)
+static __forceinline void groupAtop(DWORD* dst, DWORD color, DWORD alpha, MOD_BLEND mode, float hdrK)
 {
     const DWORD ab = groupCover(*dst);
     if (ab == 0 || alpha == 0)
         return;
     DWORD cb = groupUnpremultiply(*dst, ab);
-    const DWORD b = blendMixColor(&cb, &color, mode);
+    const DWORD b = passLight(cb, blendMixColor(&cb, &color, mode), mode, hdrK);
     DWORD out = *dst & 0xff000000;
     for (int k = 0; k < 24; k += 8)
     {
@@ -215,7 +232,7 @@ void COverlayMixer::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_bl
 {
     if (mod_blendMode != BLEND_NORMAL && s_isolated)
     {
-        groupAtop(dst, color, ((alpha * (color >> 24) + (1 << 5)) >> 6) & 0xff, mod_blendMode);
+        groupAtop(dst, color, ((alpha * (color >> 24) + (1 << 5)) >> 6) & 0xff, mod_blendMode, Info->hdrK);
         return;
     }
     // coverage alpha is 6-bit (0..64): rounded to nearest on the >> 6, not truncated, which darkened mid tones (as in
@@ -224,7 +241,7 @@ void COverlayMixer::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_bl
     DWORD ia = 256 - a;
     a += 1;
 
-    DWORD blendColor = blendMixColor(dst, &color, mod_blendMode);
+    DWORD blendColor = passLight(*dst, blendMixColor(dst, &color, mod_blendMode), mod_blendMode, Info->hdrK);
 
     *dst = ((((*dst & 0x00ff00ff) * ia + (blendColor & 0x00ff00ff) * a) & 0xff00ff00) >> 8)
         | ((((*dst & 0x0000ff00) * ia + (blendColor & 0x0000ff00) * a) & 0x00ff0000) >> 8)
@@ -283,11 +300,12 @@ void COverlayMixerSSE2::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mo
     color &= 0xffffff;
     if (mod_blendMode != BLEND_NORMAL && s_isolated)
     {
-        groupAtop(dst, color, palpha, mod_blendMode);
+        groupAtop(dst, color, palpha, mod_blendMode, Info->hdrK);
         return;
     }
 
-    DWORD blendColor = blendMixColor(dst, &color, mod_blendMode); // TODO: use sse2
+    // TODO: use sse2
+    DWORD blendColor = passLight(*dst, blendMixColor(dst, &color, mod_blendMode), mod_blendMode, Info->hdrK);
 
     __m128i zero = _mm_setzero_si128();
     __m128i a = _mm_set1_epi32(((palpha + 1) << 16) | (0x100 - palpha));
@@ -2002,8 +2020,13 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
 #ifdef _VSMOD
 // \group: puts a finished group onto dst within r. Normal is premultiplied "over" (light added without coverage
 // adds); the other modes blend the group's own colour with dst as far as the group covers. Glass and bloom act as
-// normal here: they work on what is drawn inside the group.
-void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode)
+// normal here: they work on what is drawn inside the group. hdrPass: dst is a picture of the HDR passes.
+bool BlendRecolours(MOD_BLEND mode)
+{
+    return !(mode == BLEND_NORMAL || mode == BLEND_GLASS || mode == BLEND_BLOOM || mode == BLEND_ADD || mode == BLEND_SCREEN);
+}
+
+void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode, bool hdrPass)
 {
     const bool over = mode == BLEND_NORMAL || mode == BLEND_GLASS || mode == BLEND_BLOOM;
     for (int y = r.top; y < r.bottom; y++)
@@ -2031,7 +2054,7 @@ void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const R
                 if (a == 0)
                     continue;
                 DWORD cs = groupUnpremultiply(g, a);
-                const DWORD b = blendMixColor(&d[x], &cs, mode);
+                const DWORD b = passLight(d[x], blendMixColor(&d[x], &cs, mode), mode, hdrPass ? 0.0f : -1.0f);
                 for (int k = 0; k < 24; k += 8)
                     o |= ((((d[x] >> k) & 0xff) * (255 - a) + ((b >> k) & 0xff) * a) / 255) << k;
                 T = 255 - a;
