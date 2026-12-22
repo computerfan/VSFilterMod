@@ -1825,6 +1825,12 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
             buff.MakeLower();
             ret.m_fScaledBAS = buff.Find(L"yes") >= 0;
         }
+        else if(entry == L"videofps")
+        {
+            float fps = 0;
+            if(swscanf(GetStr(buff), L"%f", &fps) == 1 && fps >= 1 && fps <= 1000)
+                ret.m_dVideoFPS = fps;
+        }
         else if (entry == L"ycbcr matrix")
         {
             buff = GetStr(buff);
@@ -2332,6 +2338,7 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_dPARCompensation = 1.0;
     m_eYCbCrMatrix = YCbCrMatrix_AUTO;
     m_eYCbCrRange = YCbCrRange_AUTO;
+    m_dVideoFPS = 0;
 
 #ifdef _VSMOD
 #ifdef _LUA
