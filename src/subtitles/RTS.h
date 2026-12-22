@@ -64,6 +64,7 @@ protected:
 
 public:
     bool m_fWhiteSpaceChar, m_fLineBreak;
+    const CStringW& Text() const { return m_str; }
 
     STSStyle m_style;
 

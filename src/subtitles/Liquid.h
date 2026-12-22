@@ -34,6 +34,7 @@ struct LiquidWord
 struct LiquidLine
 {
     unsigned long long key;     // the line: its place in the script, text, length and the frame's size
+    unsigned seed;              // of its pattern: the same for lines laid over each other (see PatternSeed in RTS.cpp)
     int time, duration;         // ms from the line's start; its length
     const std::vector<LiquidOp>* ops;
     double scalex, scaley;      // video pixels per script pixel

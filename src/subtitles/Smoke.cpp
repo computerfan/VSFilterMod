@@ -851,7 +851,7 @@ RECT SmokeDraw(void* bits, int pitch, int fw, int fh, const SmokeLine& L)
     S->used = ++s_clock;
     const int W = S->W, H = S->H;
     const size_t N = (size_t)W * H;
-    const unsigned seed = Hash((unsigned)L.key ^ Hash((unsigned)(L.key >> 32)));
+    const unsigned seed = L.seed;
 
     Work& w = s_work;
     // the glyphs' coverage of the grid's cells with the line moved to mx, my (eighths of a pixel)

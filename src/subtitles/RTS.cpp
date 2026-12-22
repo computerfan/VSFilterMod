@@ -5517,6 +5517,38 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
 }
 
 #ifdef _VSMOD
+// The seed of a line's \liquid or \smoke pattern: from its glyphs and the moment the effect sets in (its first \t), and
+// nothing else of the line, so lines laid over each other (a body and its glow) melt as one, and a colour changed or a
+// line put in above leaves the pattern as it was.
+template<class Op>
+static unsigned PatternSeed(CSubtitle* s, int start, const std::vector<Op>& ops)
+{
+    unsigned h = 2166136261u;
+    auto mix = [&](unsigned v) { for(int i = 0; i < 4; i++, v >>= 8) { h ^= v & 0xff; h *= 16777619u; } };
+    for(POSITION lp = s->GetHeadPosition(); lp; )
+    {
+        CLine* l = s->GetNext(lp);
+        for(POSITION wp = l->GetHeadPosition(); wp; )
+        {
+            CWord* w = l->GetNext(wp);
+            if(w->m_fLineBreak || w->m_fWhiteSpaceChar) continue;
+            for(int i = 0; i < w->Text().GetLength(); i++) mix(w->Text()[i]);
+        }
+    }
+    for(size_t i = 0; i < ops.size(); i++)
+        if(ops[i].anim)
+        {
+            start += ops[i].t1;
+            break;
+        }
+    mix((unsigned)start);
+    h ^= h >> 16;
+    h *= 0x85ebca6bu;
+    h ^= h >> 13;
+    h *= 0xc2b2ae35u;
+    return h ^ (h >> 16);
+}
+
 CRect CRenderedTextSubtitle::DrawSmoke(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2,
                                        CPoint org, CPoint org2, int alpha)
 {
@@ -5610,6 +5642,8 @@ CRect CRenderedTextSubtitle::DrawSmoke(CSubtitle* s, int entry, const STSEntry& 
     mix((LPCTSTR)stse.style, stse.style.GetLength() * sizeof(TCHAR));
     const int ids[4] = { entry, m_delay, spd.w, spd.h };
     mix(ids, sizeof(ids));
+    L.seed = PatternSeed(s, stse.start, s->m_smoke);
+    mix(&L.seed, sizeof(L.seed));
     L.key = h;
     L.time = m_time;
     L.duration = m_delay;
@@ -5727,6 +5761,8 @@ void CRenderedTextSubtitle::ShapeLiquid(CSubtitle* s, int entry, const STSEntry&
     mix((LPCTSTR)stse.style, stse.style.GetLength() * sizeof(TCHAR));
     const int ids[4] = { entry, m_delay, spd.w, spd.h };
     mix(ids, sizeof(ids));
+    L.seed = PatternSeed(s, stse.start, s->m_liquid);
+    mix(&L.seed, sizeof(L.seed));
     L.key = h;
     L.time = m_time;
     L.duration = m_delay;

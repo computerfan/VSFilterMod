@@ -515,7 +515,8 @@ void LatticeSums(float& rho0, float& wfull)
     wfull = (float)(sum / cnt);
 }
 
-// the particles from the words' coverage: the same in every frame, as the words are painted at a whole pixel
+// the particles from the words' coverage: the same in every frame, as the words are painted at a whole pixel. They lie
+// on one lattice across the frame, so a line gets the same ones however it is split into words (syllables)
 Sim* Seed(const LiquidLine& L, int fh, const double* bx, const double* by, unsigned seed)
 {
     Sim* S = new Sim();
@@ -527,13 +528,16 @@ Sim* Seed(const LiquidLine& L, int fh, const double* bx, const double* by, unsig
         {
             const LiquidWord& W = L.words[k];
             S->first.push_back((int)S->ox.size());
-            const int nI = (int)ceil(W.w / s), nJ = (int)ceil(W.h / s);
-            for(int j = 0; j < nJ; j++)
+            const int I0 = (int)floor(bx[k] / s), I1 = (int)ceil((bx[k] + W.w) / s);
+            const int J0 = (int)floor(by[k] / s), J1 = (int)ceil((by[k] + W.h) / s);
+            for(int j = J0; j < J1; j++)
             {
-                const int v0 = max(0, (int)ceil(j * s - 0.5f)), v1 = min(W.h, (int)ceil((j + 1) * s - 0.5f));
-                for(int i = 0; i < nI; i++)
+                const int v0 = max(0, (int)ceil(j * (double)s - by[k] - 0.5));
+                const int v1 = min(W.h, (int)ceil((j + 1) * (double)s - by[k] - 0.5));
+                for(int i = I0; i < I1; i++)
                 {
-                    const int u0 = max(0, (int)ceil(i * s - 0.5f)), u1 = min(W.w, (int)ceil((i + 1) * s - 0.5f));
+                    const int u0 = max(0, (int)ceil(i * (double)s - bx[k] - 0.5));
+                    const int u1 = min(W.w, (int)ceil((i + 1) * (double)s - bx[k] - 0.5));
                     int sum = 0, cnt = 0;
                     for(int v = v0; v < v1; v++)
                     {
@@ -547,8 +551,8 @@ Sim* Seed(const LiquidLine& L, int fh, const double* bx, const double* by, unsig
                     if(!cnt) continue;
                     const float m = sum / (64.0f * cnt);
                     if(m < kMinCov) continue;
-                    S->ox.push_back((i + 0.5f) * s);
-                    S->oy.push_back((j + 0.5f) * s);
+                    S->ox.push_back((float)((i + 0.5) * s - bx[k]));
+                    S->oy.push_back((float)((j + 0.5) * s - by[k]));
                     S->m.push_back(min(1.0f, m));
                     S->word.push_back(k);
                 }
@@ -576,7 +580,8 @@ Sim* Seed(const LiquidLine& L, int fh, const double* bx, const double* by, unsig
     {
         const float X = (float)bx[S->word[i]] + S->ox[i], Y = (float)by[S->word[i]] + S->oy[i];
         const float low = yhi > ylo ? (Y - ylo) / (yhi - ylo) : 0.5f;
-        const float jit = ((Hash(seed ^ Hash((unsigned)i + 77u)) & 0xffff) / 65535.0f - 0.5f) * 0.06f;
+        const unsigned cell = (unsigned)(int)floorf(X / s) * 73856093u ^ (unsigned)(int)floorf(Y / s) * 19349663u;
+        const float jit = ((Hash(seed ^ Hash(cell + 77u)) & 0xffff) / 65535.0f - 0.5f) * 0.06f;
         float t = 0.5f + 0.75f * Noise(X * patch, Y * patch, seed) - kBias * (low - 0.5f) + jit;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         S->thr[i] = kBand + 0.02f + (1 - 2 * kBand - 0.04f) * t;
@@ -872,14 +877,13 @@ bool LiquidShape(int fw, int fh, LiquidLine& L)
     }
     const int dims[2] = {fw, fh};
     key = Mix(key, dims, sizeof(dims));
-    const unsigned seed = Hash((unsigned)key ^ Hash((unsigned)(key >> 32)));
 
     Sim* S = NULL;
     for(size_t k = 0; k < s_sims.size() && !S; k++)
         if(s_sims[k]->key == key) S = s_sims[k];
     if(!S)
     {
-        S = Seed(L, fh, bx.data(), by.data(), seed);
+        S = Seed(L, fh, bx.data(), by.data(), L.seed);
         S->key = key;
         S->step = 0;
         S->prevStep = -1;
