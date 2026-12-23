@@ -50,4 +50,4 @@ All values can be left out, and all of them animate in `\t` except `far`, `groun
 
 Dissolve takes about 2 milliseconds more for a frame at 1080, and melt about 5. Sand and splash take about 10 to 15 milliseconds for a frame at 1080 in the 64-bit filter. Smoke, ink and liquid are simulations: the samples are made for `PlayResY: 1080`, and take roughly 5 to 25 milliseconds more for a frame of that size. For smaller scripts, write larger parts, such as `1/2` in place of `1/3` at 720.
 
-How to write a tag is in [Tags a script brings itself](../made-tags.md). The programs of sand and splash are in [code](code), and [Points](../points.md) says how they work.
+How to write a tag is in [Tags a script brings itself](../made-tags.md). The programs of sand and splash are in [code](code), and [Points](../made-tags.md#points-tags-with-a-program) says how they work.

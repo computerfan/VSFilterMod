@@ -2,15 +2,14 @@
 
 A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra override tags for ASS subtitles: gradients, images, blend modes, glass, light rays, 3D scenes with a camera and lights, and more. A script can also bring tags of its own. It works in Aegisub, AviSynth, VapourSynth and DirectShow players.
 
+**Why more tags:** ASS comes from a time when a computer could do little more than draw letters with a border while the video played. Today's computers are far stronger. They can blur, light and move many letters in real time, and even run a small simulation of smoke or water. Effect subtitles, as for concerts and opening songs, need such things. Without these tags they are made in a video editor, or written out frame by frame as thousands of lines. With them an effect is a few tags in a script that stays text: easy to change, and still a softsub for those who have this filter.
+
 | Page | What is in it |
 |---|---|
-| [Installing](docs/install.md) | Aegisub, MPC-BE and other players, madVR, settings |
-| [AviSynth and VapourSynth](docs/avisynth-vapoursynth.md) | the functions and their parameters |
-| [All tags](docs/tags.md) | with pictures, and since which version each one is there |
-| [Tags a script brings itself](docs/made-tags.md) | how to write one, with [samples](docs/samples/README.md): smoke, ink, sand, water, melting and dissolving letters |
-| [Old scripts](docs/old-scripts.md) | what draws differently since r5.2.7b |
-| [HDR](docs/hdr.md) | lines brighter than white, and how to render them |
-| [libass](docs/libass.md) | the second renderer in the DLL |
+| [Installing and using](docs/install.md) | Aegisub, MPC-BE and other players, madVR, AviSynth and VapourSynth, libass, HDR renders |
+| [All tags](docs/tags.md) | with pictures, since which version each one is there, and what draws differently in old scripts |
+| [Tags a script brings itself](docs/made-tags.md) | how to write one, as formulas or as a small program, with [samples](docs/samples/README.md): smoke, ink, sand, water, melting and dissolving letters |
+| [Moving from Lua](docs/lua-extension.md) | how to write a Lua effect as such a tag, and the page on the old Lua extension |
 | [What is new](CHANGELOG.md) | the changes of each version |
 | [Building it](docs/building.md) | from the source, and the libraries in it |
 
@@ -22,7 +21,7 @@ These pages describe r5.3.1-vmod. What came with it is marked, and is not in r5.
 
 ## Install
 
-Take `VSFilterMod.dll` from the [releases](https://github.com/computerfan/VSFilterMod/releases): `x64` for 64-bit programs, `x86` for 32-bit ones. How to put it into Aegisub or a player is in [Installing](docs/install.md).
+Take `VSFilterMod.dll` from the [releases](https://github.com/computerfan/VSFilterMod/releases): `x64` for 64-bit programs, `x86` for 32-bit ones. How to put it into Aegisub or a player is in [Installing and using](docs/install.md).
 
 ## Known issues
 

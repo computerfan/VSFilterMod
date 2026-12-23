@@ -10,13 +10,13 @@ Compared with r5.2.7b.
 
 ### Check your old scripts
 
-These draw differently now. [Old scripts](docs/old-scripts.md) says how to keep the old look.
+These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to keep the old look.
 
 - `\blend(sub)` takes the line from the picture. What it did before is `\blend(rsub)`.
 - `\rnd`, `\rndx`, `\rndy` and `\rndz` count in script pixels, 8 times as far as before.
 - The times in `\org(x1,y1,x2,y2,t1,t2)` are milliseconds.
 - `\z`, `\fsvp`, `\fshp`, `\jitter`, `\$img`, and `\movevc` with times follow the script's size. So do `\blur`, `\xblur` and `\yblur` in scripts with `ScaledBorderAndShadow: yes`. Nothing changes where the video has the script's size.
-- Lua scripts are not read any more. Use r5.2.7b for them.
+- Lua scripts are not read any more. An effect made with one can be written as a [tag of the script's own](docs/lua-extension.md#moving-a-lua-effect-to-the-new-tags); otherwise use r5.2.7b for them.
 
 ### New tags
 

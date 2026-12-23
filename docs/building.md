@@ -51,7 +51,7 @@ If a player uses the DLL in `bin`, close it before you build.
 | `src/subpic` | pictures and colour conversion |
 | `src/basevideofilter` | the DirectShow filter's video side |
 | `src/libass` | libass and the libraries it needs |
-| `src/wamr` | WebAssembly Micro Runtime, which runs the programs of [points](points.md) |
+| `src/wamr` | WebAssembly Micro Runtime, which runs the programs of [points](made-tags.md#points-tags-with-a-program) |
 | `src/luajit` | LuaJIT, no longer built |
 | `docs` | these pages |
 

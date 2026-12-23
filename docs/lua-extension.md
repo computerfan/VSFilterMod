@@ -1,6 +1,149 @@
-# Lua extension
+# Lua extension, and moving from it
 
-> Only in r5.2.7b. *Removed in r5.3.1-vmod:* the filter reads no Lua scripts any more. Below is the [wiki page](https://github.com/computerfan/VSFilterMod/wiki/Lua-Extension) as it stands, after what the wiki's page on tags says.
+> Only in r5.2.7b. *Removed in r5.3.1-vmod:* the filter reads no Lua scripts any more. In their place a script can bring [tags of its own](made-tags.md).
+
+This page first says how to write a Lua effect as such a tag. After that comes the page on [the Lua extension of r5.2.7b](#the-lua-extension-of-r527b), for those who stay with that version.
+
+## Moving a Lua effect to the new tags
+
+A Lua effect was a file beside the script. It did not go where the script went, and it was a whole program: it could open files and start other programs on the computer of whoever played the subtitle. The new tags are formulas in the script's header. They go wherever the script goes, they can only calculate a picture, and they draw the same on every computer.
+
+[Tags a script brings itself](made-tags.md) describes them in full. Here is what each part of a Lua effect becomes.
+
+### Steps
+
+1. Take `Lua:` and `LuaLog:` out of `[Script Info]`, and put `VmoeASS: 1.1` there.
+2. For each function that was used as a tag, write a `vmoe tag` line: what the tag works on, and its values.
+3. Write what the function calculated as `vmoe formula` lines. A formula has no loop over pixels or points. It is the answer for one pixel, and the filter asks it for every pixel.
+4. In the lines, write `\~my~name(...)` where `\name(...)` or `\lua(name,...)` was.
+
+### What becomes what
+
+| In Lua | Now |
+|---|---|
+| `Lua: effect.lua` in the header | `VmoeASS: 1.1`, and the code as `vmoe tag` and `vmoe formula` lines in the header |
+| `LuaLog: log.txt` | nothing to set. A tag with a mistake is off, and DirectShow players show the reason when the script is opened |
+| `init()` | nothing: there is nothing to prepare |
+| `\name(args)`, `\lua(name,args)` | `\~my~name(args)`, always with brackets |
+| the arguments, which came as strings | values with a name, a default and a range: numbers and colours, at most 16 |
+| `line.time`, `line.length` | `t`, `dur` |
+| `line.start`, `line.end` | `now - t`, `now - t + dur` |
+| `line.animate` inside `\t` | the values animate in `\t` by themselves: `\t(0,500,\~my~name(20))` |
+| `renderer`: a function that paints the pixels with `rend:mix` | [`on fill`](#a-colorizer-becomes-a-fill): the formula gives the colour of a pixel. `on fill 3` is the border, `on fill 4` the shadow |
+| `line.c1` and `line.a1` in that function | `out` as it is at the start: the colour and opacity the letters have |
+| `rend:get(x, y)` | `body(x,y)`: how much the letters cover there. `video(x,y)`: the video there |
+| a colour as `0xRRGGBB` | a colour as in ASS, `&HBBGGRR&`, with the parts `c.r`, `c.g`, `c.b` from 0 to 1 |
+| `aftertransform`, `beforetransform`, `customtransform`: a function that moves each point | [`on shape`](#a-function-that-moves-points-becomes-a-shape): the formula reads the letters from another place |
+| `style.frz`, `fscx`, `fscy`, `fax`, `fay` from code | [`on shape`](#style-values-from-code) too, or the ordinary tags in `\t` |
+| `style.c1` to `c4`, `a1` to `a4` from code | `on fill`, `on fill 3`, `on fill 4` |
+| `line.pos.x`, `line.pos.y` in fractions of a pixel | `x`, `y` in script pixels; `bx`, `by` from the word's corner |
+| `line.user`, the table that keeps data from call to call | the tag's values. A formula keeps nothing: each frame is calculated from the time and the values alone. What has to go on from its last state is a [sim](made-tags.md#simulations) or [points](made-tags.md#points-tags-with-a-program) |
+| `math.sin`, `math.cos` in radians | `sin`, `cos` in degrees |
+| `math.random` | `rand(a,b,c)` and `noise(x,y,z,octaves)`. The same numbers always give the same result, so a frame looks the same each time it is drawn |
+
+### A colorizer becomes a fill
+
+In Lua a function painted every pixel of every layer itself:
+
+```lua
+function stripes(line, width)
+    return { renderer = "paint", user = { time = line.time, width = tonumber(width) } }
+end
+function paint(line, rend)
+    local u = line.user
+    for y = 0, line.height - 1 do
+        for x = 0, line.width - 1 do
+            local c = line.c1
+            if line.layer == 1 and (x + y + u.time / 10) % (2 * u.width) < u.width then c = 0x40A0FF end
+            rend:mix(x, y, c, 255)
+        end
+    end
+end
+```
+
+`{\stripes(12)}Stripes`
+
+Now the formula is the colour of one pixel. `out` begins as the colour the letters have, and stays so where the formula does not change it. The border and the shadow are left alone:
+
+```ass
+vmoe tag my~stripes: on fill; band = 12 in 1..1000; tint = &HFFA040&
+vmoe formula my~stripes: out = (bx + by + t / 10) % (2 * band) < band ? rgba(tint.r, tint.g, tint.b, out.a) : out
+```
+
+`{\~my~stripes(12)}Stripes`
+
+### A function that moves points becomes a shape
+
+In Lua a function got every point of the outline and gave back its new place:
+
+```lua
+function wave(line, height)
+    return { aftertransform = "bend", user = { time = line.time, height = tonumber(height) } }
+end
+function bend(line)
+    local u = line.user
+    local turn = line.pos.x / 64 / 120 + u.time / 1000
+    return { x = line.pos.x, y = line.pos.y + 64 * u.height * math.sin(turn * 2 * math.pi) }
+end
+```
+
+`{\wave(10)}Waving text`
+
+A shape formula goes the other way. It is asked about a place and says how much of the letters is there, so it reads the letters, with `body`, from where that place came from. Lua moved a point down by some pixels; the formula looks that many pixels higher:
+
+```ass
+vmoe tag my~wave: on shape; reach = swing; swing = 10 in 0..200; span = 120 in 1..5000
+vmoe formula my~wave: out = body(x, y - swing * sin((bx / span + t / 1000) * 360))
+```
+
+`{\~my~wave(10)}Waving text`
+
+`reach` says how far beyond the word the letters may get. The border and the shadow follow the new outline.
+
+### Style values from code
+
+In Lua a tag could give back style values, such as a turn that swings:
+
+```lua
+function sway(line, angle)
+    return { style = { frz = tonumber(angle) * math.sin(line.time / 1000 * 2 * math.pi) } }
+end
+```
+
+`{\org(480,330)\sway(8)}Swaying text`
+
+A formula cannot set a style value. But a turn, a scale or a shear is a shape as well: read the letters from where the turn brings them.
+
+```ass
+vmoe tag my~sway: on shape; reach = 300; angle = 8 in -90..90; cx = 0; cy = 0
+vmoe formula my~sway: a = angle * sin(t / 1000 * 360); dx = x - cx; dy = y - cy
+vmoe formula my~sway: out = body(cx + dx * cos(a) - dy * sin(a), cy + dx * sin(a) + dy * cos(a))
+```
+
+`{\~my~sway(8,480,330)}Swaying text`
+
+`cx` and `cy` are the point to turn about, as in `\org`. Where an ordinary tag in `\t` can do the same, use that: it is quicker.
+
+![Striped letters, letters on a wave and letters that sway](img/from-lua.png)
+
+The three lines, drawn from the formulas. In r5.2.7b the Lua functions give the same effects.
+
+### What has no counterpart
+
+- **Other style values from code:** font size, bold, italic, spacing, `\blur`, `\be`, the sizes of border and shadow, `\pos` and `\org`. Animate them with `\t`, `\move`, [`\mover`](tags.md#polar-move), [`\moves3`](tags.md#spline-move) and [`\jitter`](tags.md#shaking), or let an Aegisub script write the lines.
+- **`clipstyle`:** a vector clip cannot be turned or scaled from code. [`\movevc`](tags.md#moveable-vector-clip) moves one, and [`\mask`](tags.md#soft-matte-mask) fades letters in patches or along a line.
+- **`line.id`:** a formula does not know which line it is on. Give lines that should differ a value of their own.
+- **A log:** a formula cannot write one.
+
+### What is new
+
+A tag can do things the Lua extension could not: draw beyond the letters with `on layer`, blur and glow with [passes](made-tags.md#passes), let smoke or ink flow with [sims](made-tags.md#simulations), and move thousands of grains with [points](made-tags.md#points-tags-with-a-program). The [samples](samples/README.md) show each of them.
+
+**How fast:** each of the three lines alone at 1280×720, in Arial 120: a frame of the stripes took about 11 milliseconds with Lua and 4 with the formula, the wave 8 and 7, the sway 7 and 9.
+
+## The Lua extension of r5.2.7b
+
+Below is the [wiki page](https://github.com/computerfan/VSFilterMod/wiki/Lua-Extension) as it stands, after what the wiki's page on tags says.
 
 `\lua(somemethod, args)`
 
@@ -8,14 +151,14 @@
 
 Used to custom tag and call _somemethod_ function defined in a Lua file.
 
-## Introduction
+### Introduction
 Lua extension allows:
 - redefinition line style from lua script;
 - definition of vector clip style (rotation, scaling, shearing);
 - editing points position before rasterizing;
 - coloring subtitles.
 
-## Binding .lua to .ass file
+### Binding .lua to .ass file
 Lua script can be attached to ass file in header with such line:
 
 `Lua: <filename>`
@@ -38,7 +181,7 @@ Lua: animate.lua
 [V4+ Styles]
 ```
 
-## Initialization of script
+### Initialization of script
 After loading vsfilter call "init" function without any arguments (if it exists):
 ```
 function init()
@@ -46,7 +189,7 @@ function init()
 end
 ```
 
-## Custom tag realization
+### Custom tag realization
 All global function after loading can be used as tags:
 ```
 function somemethod(line,args) -- \somemethod(123) or \lua(somemethod,123)
@@ -126,7 +269,7 @@ Function should return table with new line style information (only needed fields
  * "clipstyle"       (string) - custom clip style definition function name;
  * "renderer"        (string) - custom colorizer function name.
 
-## Custom transform realization
+### Custom transform realization
 Custom transform function can be called before, instead and after vsfilter transformation function (void CWord::Transform(CPoint org)).
 Function would be called for every point in path.
 ```
@@ -174,7 +317,7 @@ Function should return table with new point position:
  * "x" (number) - new x coordinate
  * "y" (number) - new y coordinate
 
-## Clip styling realization
+### Clip styling realization
 Adjusting inacccesible from ass-subtitles vector clip style options.
 ```
 function clipstyling(line)
@@ -216,7 +359,7 @@ Function should return table with new line style information (only needed fields
     * "aftertransform"  (string) - custom point transformation function name, which called after main transformation function (for vector clip);
     * "customtransform" (string) - custom point transformation function name, which called instead main transformation function (for vector clip);
 
-## Colorizing realization
+### Colorizing realization
 
 Function for specifying individual pixels color.
 ```
