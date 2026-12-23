@@ -165,6 +165,10 @@
     <ClCompile Include="Smoke.cpp" />
     <ClCompile Include="Ink.cpp" />
     <ClCompile Include="Liquid.cpp" />
+    <ClCompile Include="MadeTags.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <FloatingPointModel>Precise</FloatingPointModel>
+    </ClCompile>
     <ClCompile Include="LibassRenderer.cpp" />
     <ClCompile Include="Rasterizer.cpp">
       <AssemblerOutput Condition="'$(Configuration)|$(Platform)'=='Release (MOD)|Win32'">AssemblyAndSourceCode</AssemblerOutput>
@@ -209,6 +213,8 @@
     <ClInclude Include="Smoke.h" />
     <ClInclude Include="Ink.h" />
     <ClInclude Include="Liquid.h" />
+    <ClInclude Include="MadeKernels.h" />
+    <ClInclude Include="MadeTags.h" />
     <ClInclude Include="LibassRenderer.h" />
     <ClInclude Include="Rasterizer.h" />
     <ClInclude Include="RealTextParser.h" />

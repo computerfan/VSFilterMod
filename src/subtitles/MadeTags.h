@@ -1,0 +1,275 @@
+#pragma once
+
+// Tags made by the script (section 16 of the vmoe ASS document): a tag's formulas are read here, turned into a list of
+// operations on runs of pixels, and run. What a script can ask for is limited by counts, never by time, and no formula
+// can fail while it runs, read outside a picture or reach anything but its own values.
+//
+// This file and MadeTags.cpp know nothing of the rest of the filter, so that they can be tested by themselves.
+
+#include <stddef.h>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+// (the DirectX headers leave another packing set for what comes after them)
+#pragma pack(push, 8)
+namespace vsfm
+{
+namespace made
+{
+    // the limits (16.8)
+    const int kMostSteps = 4000;          // of a pixel in a pass
+    const int kMostNodes = 200000;        // names, numbers and steps of a pass with every turn of sum() written out
+    const int kMostParams = 16;
+    const int kMostPasses = 12;
+    const int kMostTurns = 256;           // of one sum()
+    const int kMostDepth = 100;           // brackets within brackets
+    const int kMostTags = 64;             // in a script
+    const size_t kMostCode = 256 * 1024;  // in a script, characters
+    const int kMostUses = 8;              // made tags on one word
+    const float kMostNumber = 1e30f;
+    const double kMostPixels = 8388608;   // of a pass; beyond that its pixels are made twice as wide until it fits
+    const int kMostCells = 524288;        // of a sim; beyond that the cells of all of the tag's sims are made twice as wide
+    const int kMostTimes = 1800;          // after so many a sim stays as it is
+    const double kMostGlyphs = 67108864;  // pixels of a word that body() and edge() can read; in a bigger one they give 0
+
+    const int kRun = 128;                 // pixels worked on at a time
+
+    // a picture that formulas read: floats, or a frame of 32-bit pixels
+    struct Picture
+    {
+        const float* plane[4];     // a channel each; NULL: a frame
+        const unsigned int* frame; // 0xXXRRGGBB
+        ptrdiff_t pitch;           // from a row to the next, in floats or pixels
+        int loX, hiX, loY, hiY;    // the first and last column and row that may be read. A picture that is 0 outside has
+                                   // one more on each side, which holds 0
+        float x0, y0;              // where the middle of pixel (0, 0) is, script pixels
+        float sx, sy;              // its pixels in a script pixel
+        Picture() : frame(NULL), pitch(0), loX(0), hiX(0), loY(0), hiY(0), x0(0), y0(0), sx(1), sy(1)
+        {
+            for(int k = 0; k < 4; k++) plane[k] = NULL;
+        }
+    };
+
+    // the values that are given to every formula, in this order, and then the tag's parameters, four floats each
+    enum Given { gX, gY, gBx, gBy, gW, gH, gPx, gT, gNow, gDur, gDt, gWidth, gHeight, gCount };
+    // the pictures: these, then the tag's passes
+    enum Pictures { pBody, pEdge, pVideo, pPasses };
+
+    // the blend modes a layer may name
+    extern const char* const kBlends[];
+
+    struct Ins;
+    typedef void (*Kernel)(const Ins& i, float* m, const Picture* pics, int n);
+
+    // one operation on a run of pixels. Where values lie is counted in cells of eight floats: a number that is the same
+    // for the whole run has one cell, one that is not has kRun / 8
+    struct Ins
+    {
+        Kernel fn;
+        unsigned a, b, c;
+        int d, d1, d2, d3;   // reading a picture gives up to four; -1: not wanted
+        float imm;
+        int aux;
+    };
+
+    // a pass's formulas, ready to run
+    class Program
+    {
+    public:
+        // numbers that hold for the whole picture: once before the rows. m: Cells() * 8 floats, 32-byte aligned
+        void Start(float* m, const float* given, const float* params, const Picture* pics) const;
+        // n <= kRun pixels of a row, from x on, dx apart; in: the paint so far, or NULL. The four results are kept
+        // between -1e30 and 1e30
+        void Run(float* m, const Picture* pics, float x, float dx, float y, float boxX, float boxY, int n,
+                 const float* const in[4], float* const out[4]) const;
+
+        size_t Cells() const { return cells; }
+        size_t Operations() const { return pixel.size(); }
+        bool Uses(int picture) const { return Channels(picture) != 0; }
+        // which channels of a picture are read, a bit each
+        int Channels(int picture) const { return picture < pPasses + kMostPasses ? reads[picture] : 0; }
+        int steps;           // as counted for the limit
+        bool opaque;         // an opaque paint stays opaque
+
+    private:
+        friend class Compiler;
+        std::vector<Ins> whole, row, pixel;
+        std::vector<std::pair<unsigned, float> > numbers; // plain numbers and the cells they are put in
+        std::vector<std::pair<unsigned, int> > given;     // given values and parameters (from gCount on): cell, index
+        int cellOf[gCount];  // x, y, bx, by: their cell, or -1
+        int inCell[4], outCell[4];
+        bool outRun[4];      // whether the result has a value for each pixel
+        size_t cells;
+        unsigned char reads[pPasses + kMostPasses];
+    };
+
+    struct Param
+    {
+        std::string name;
+        bool colour, fixed;
+        float def[4];
+        float lo, hi;
+    };
+
+    struct Pass
+    {
+        std::string name;
+        int part;            // 1 to 16: its pixels are this many of the frame's wide, a sim's cells this many script pixels
+        bool sim;
+        int every, repeat;
+        Pass() : part(1), sim(false), every(0), repeat(1) {}
+    };
+
+    struct Ast;
+
+    // a tag that the script declares
+    class Tag
+    {
+    public:
+        enum On { None, Fill, Behind, Over, Shape };
+
+        std::string name;
+        On on;
+        int fill;            // 0: the body, 2: the border, 3: the shadow
+        std::string blend;   // of a layer: one of kBlends
+        std::vector<Param> params;
+        std::vector<Pass> passes;
+        bool logic;
+
+        // the formulas of pass i, or of the last one (i = passes.size()); NULL where the tag has a mistake
+        const Program* Code(size_t i) const;
+        // how far a layer draws beyond the word's box, script pixels
+        float Reach(const float* params) const;
+        // whether one of its passes is a sim
+        bool Sims() const;
+        // its code as a number: the same for the same code
+        unsigned long long Id() const { return id; }
+        // what is wrong with the tag; empty: nothing
+        const std::string& Error() const;
+
+    private:
+        friend class Library;
+        Tag() : on(None), fill(0), blend("normal"), logic(false), declared(false), lock(NULL), done(false), id(0) {}
+        void Read();
+        void Declare(const std::string& s);
+
+        std::string decl, reachText;
+        bool declared;
+        std::map<std::string, std::vector<std::string> > lines; // by the pass's name; "" for the last
+        mutable void* lock;  // an SRWLOCK (<mutex> does not go with the project's stdint.h)
+        mutable bool done;
+        mutable std::string error;
+        mutable unsigned long long id;
+        mutable std::vector<std::shared_ptr<Program> > code;
+        mutable std::shared_ptr<Program> reach;
+    };
+
+    // the tags of a script
+    class Library
+    {
+    public:
+        Library() : size(0) {}
+        // a line "vmoe KIND NAME [PASS]: TEXT" of the script; key is what stands before the colon. False: not one
+        bool Add(const std::string& key, const std::string& text);
+        const Tag* Find(const std::string& name) const;
+        bool Empty() const { return tags.empty(); }
+        // every tag with a mistake, "name: reason"
+        std::vector<std::string> Errors() const;
+
+    private:
+        std::map<std::string, std::shared_ptr<Tag> > tags;
+        size_t size;
+    };
+
+    // a tag as a word has it
+    // values given to a tag, at once or by \t: a sim goes through the line's time from its start
+    struct Change
+    {
+        bool anim;
+        int t1, t2;           // as \t has them; 0 and 0: the whole line
+        double accel;
+        std::vector<std::pair<int, float> > to; // places in Use::value
+        bool operator==(const Change& c) const
+        {
+            return anim == c.anim && t1 == c.t1 && t2 == c.t2 && accel == c.accel && to == c.to;
+        }
+    };
+    struct Use
+    {
+        const Tag* tag;
+        float value[kMostParams * 4];
+        std::vector<Change> changes; // of a tag with sims
+        bool operator==(const Use& u) const;
+    };
+    // the values the tag starts with
+    void Defaults(const Tag& tag, Use& u);
+    // brings a parameter into its range
+    void Bound(const Param& p, float* v);
+
+    // a line's \move, eighths of a pixel
+    struct Move
+    {
+        bool moving;
+        int x1, y1, x2, y2, t1, t2;
+        void At(double t, int& x, int& y) const;
+    };
+    // where and when a word is drawn
+    struct Scene
+    {
+        double sx, sy;                // the frame's pixels in a script pixel
+        int width, height;            // PlayRes
+        int frameW, frameH;           // the frame, pixels
+        float t, now, dur;            // ms
+        const unsigned int* video;    // the frame as it was before the line, or NULL
+        ptrdiff_t videoPitch;         // pixels
+        int videoW, videoH;
+        Move move;
+    };
+    // a part of the glyphs for the sims: its place is the one at the line's start, and the same in every frame
+    struct Piece
+    {
+        const unsigned char* cover;   // as in Word
+        ptrdiff_t pitch;
+        int w, h, x8, y8;             // pixels; eighths of a pixel
+    };
+    struct Word
+    {
+        const unsigned char* cover;   // two bytes a pixel, 0 to 64: the body, and body and border
+        ptrdiff_t pitch;              // bytes
+        int x, y, w, h;               // where they lie on the frame, pixels
+        double left, top, across, down; // the box around the outline, which bx, by, w and h go by, pixels
+        const Piece* pieces;          // for sims; NULL: the cover above is the only one
+        int npieces;
+    };
+
+    // on fill: changes w * h colours (0xAARRGGBB, not multiplied) from (x, y) of the frame on, by one tag. Those that the
+    // word does not cover may stay as they are
+    void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, unsigned int* colours,
+                   ptrdiff_t pitch);
+
+    // a layer: how far on the frame it may draw, pixels: left, top, right, bottom (they may lie outside the frame)
+    void LayerArea(const Use& u, const Scene& s, const Word& word, int box[4]);
+    // takes a layer's colours, up to kRun pixels of a row at a time, from several threads: red, green, blue and opacity,
+    // not multiplied, as the formulas give them
+    class Rows
+    {
+    public:
+        virtual void Run(int x, int y, int n, const float* const colour[4]) = 0;
+    protected:
+        ~Rows() {}
+    };
+    // the layer's pixels from (x, y) of the frame on
+    void PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, Rows& to);
+
+    // on shape: the outline where a field passes a half, from the values at the middles of w * h pixels, the first at
+    // (x, y) of the frame, a pixel of nothing all round them included. 64ths of a pixel; first: where each closed line
+    // begins
+    void Trace(const float* field, int x, int y, int w, int h, std::vector<std::pair<int, int> >& points, std::vector<char>& first);
+
+    // for the tests: how the operations run. 0: the best the processor has, 1: SSE2
+    void SetPlain(int plain);
+}
+}
+#pragma pack(pop)

@@ -196,6 +196,9 @@ private:
 
 protected:
     int mPathOffsetX, mPathOffsetY;
+#ifdef _VSMOD
+    double mPathBox[4]; // around the outline's points as they are: left, top, right, bottom; pixels from where the word is
+#endif
     int mOffsetX, mOffsetY;
     int mOverlayWidth, mOverlayHeight;
     long long mOverlayKept; // the bitmap's bytes, counted among all there are (Limits.h)
@@ -249,6 +252,10 @@ public:
     // set while a frame is only walked to note what its words are painted with (see CRenderedTextSubtitle::Render):
     // Draw draws nothing then
     static thread_local bool s_noting;
+#ifdef _VSMOD
+    // where and when the line now drawn is drawn, for the script's own tags; NULL: they are left out
+    static thread_local const vsfm::made::Scene* s_madeScene;
+#endif
     // the HDR pass of the render on this thread (CRenderedTextSubtitle::m_hdrPass; 0: an ordinary render;
     // below 0: the occluder pass)
     static thread_local float s_hdrPass;
@@ -261,6 +268,8 @@ public:
     // \smoke: the coverage painted (64: full; two bytes a pixel, the second with the border), its size, and where Draw
     // puts its top left pixel for the body drawn at (ax, ay) (1/8 pixels); NULL when nothing is painted
     const BYTE* Coverage(int ax, int ay, int& w, int& h, int& x, int& y) const;
+    // the box around its outline (no border, shadow or blur) there: left, top, right, bottom, pixels of the frame
+    void OutlineBox(int ax, int ay, double box[4]) const;
     // \occl: how much of the point (u, v) of the frame (pixels) the \cast cards nearer their camera than z (along its
     // view) leave seen: their coverage averaged over a disc of radius r, times k and their opacity, 1 = all seen
     static double OcclusionAt(double u, double v, double z, double r, double k);

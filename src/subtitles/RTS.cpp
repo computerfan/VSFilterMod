@@ -2500,7 +2500,7 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
             if(w->m_style.borderStyle == 0)
             {
 #ifdef _VSMOD // patch m004. gradient colors
-                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha && !w->m_style.mod_grad.bodyIsGradAlpha, true, 2, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
+                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha && !w->m_style.mod_grad.bodyIsGradAlpha && !w->m_style.mod_grad.madeHoles(), true, 2, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
 #else
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha, true);
 #endif
@@ -2655,6 +2655,7 @@ CSubtitle::CSubtitle()
     m_fSmoke = false;
     m_fLiquid = false;
     m_fInk = false;
+    m_fMade = m_fMadeVideo = m_fMadeShape = false;
 #endif
 }
 
@@ -3519,6 +3520,7 @@ struct SSATagSplit
     CStringW cmd;                 // the tag it is read as
     std::vector<CStringW> params; // the bracket's parameters, then what was cut off the name
     size_t nBracket;              // how many came from the bracket
+    bool made;                    // a tag of the script's own, \~name~tag(...); cmd is name~tag
     bool full;                    // written in full, \~vmoe~tag(...): a parameter left empty is there and not given
 };
 
@@ -3602,6 +3604,8 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
         // \~vmoe~tag(...), the full form of this filter's tags: other renderers pass over it, where they may read the
         // short names as other tags (\rays as \r). Its name is compared whole, and it always has its brackets
         const bool full = StartsWith(cmd, kFullForm), brackets = src[j] == '(';
+        // a tag of the script's own looks the same, with another name before the second tilde
+        const bool made = !full && brackets && cmd[0] == L'~' && cmd.Find(L'~', 1) > 1;
 
         CAtlArray<CStringW> params;
 
@@ -3625,7 +3629,7 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
                 const bool comma = c && (!b || c < b);
                 CStringW p(q, int((comma ? c : e) - q));
                 p.Trim();
-                if(!p.IsEmpty() || full) params.Add(p);
+                if(!p.IsEmpty() || full || made) params.Add(p);
                 q = comma ? c + 1 : e;
             }
             // empty ones at the end are as if left out
@@ -3636,7 +3640,9 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
         t.name = cmd;
         t.nBracket = params.GetCount();
         t.full = full;
-        if(full)
+        t.made = made;
+        if(made) cmd = cmd.Mid(1);
+        else if(full)
         {
             cmd = cmd.Mid(kFullFormLen).Trim();
             if(!brackets || !HasFullForm(cmd)) continue;
@@ -3910,6 +3916,110 @@ std::shared_ptr<const SSATagBlock> GetSSATagBlock(const CStringW& str)
 }
 }
 
+// the line's \move, for the sims of its tags
+static vsfm::made::Move MoveOf(CSubtitle* s, int delay)
+{
+    vsfm::made::Move m = { false, 0, 0, 0, 0, 0, 0 };
+    const Effect* const e = s->m_effects[EF_MOVE];
+    if(!e || e->param[0] != 0) return m;
+    m.t1 = min(e->t[0], e->t[1]);
+    m.t2 = max(e->t[0], e->t[1]);
+    if(m.t1 <= 0 && m.t2 <= 0) m.t1 = 0, m.t2 = delay;
+    m.moving = true;
+    m.x1 = e->param[1];
+    m.y1 = e->param[2];
+    m.x2 = e->param[3];
+    m.y2 = e->param[4];
+    return m;
+}
+
+// a copy of the frame for video() to read
+static void CopyFrame(const SubPicDesc& spd, std::vector<DWORD>& to, vsfm::made::Scene& scene)
+{
+    if(!spd.bits || spd.bpp != 32 || spd.w <= 0 || spd.h <= 0) return;
+    to.resize((size_t)spd.w * spd.h);
+    DWORD* const d = &to[0];
+    vsfm::ParallelRows(spd.h, spd.w, [&](int r0, int r1)
+    {
+        for(int r = r0; r < r1; r++) memcpy(d + (size_t)spd.w * r, (const BYTE*)spd.bits + (ptrdiff_t)spd.pitch * r, (size_t)spd.w * 4);
+    }, 64, 262144);
+    scene.video = (const unsigned int*)d;
+    scene.videoPitch = scene.videoW = spd.w;
+    scene.videoH = spd.h;
+}
+
+// a tag that the script brings itself: its values onto the style. One that is not known or has a mistake is passed over
+void CRenderedTextSubtitle::ParseMadeTag(CSubtitle* sub, const CStringA& name, const std::vector<CStringW>& params,
+                                         STSStyle& style, bool fAnimate)
+{
+    using namespace vsfm::made;
+    if(!m_made || name.IsEmpty()) return;
+    const Tag* const tag = m_made->Find((LPCSTR)name + 1); // after its first tilde
+    if(!tag || !tag->Error().empty()) return;
+
+    // a layer is the line's, a paint the words'
+    const bool layer = tag->on == Tag::Behind || tag->on == Tag::Over;
+    std::shared_ptr<const MOD_MADE>& to = layer ? sub->m_layers : style.mod_grad.made;
+    std::shared_ptr<MOD_MADE> made = std::make_shared<MOD_MADE>();
+    if(to) *made = *to;
+    made->from = m_made;
+    size_t at = 0;
+    while(at < made->uses.size() && made->uses[at].tag != tag) at++;
+    Use base;
+    Defaults(*tag, base);
+    if(at == made->uses.size())
+    {
+        if(at >= (size_t)kMostUses) return;
+        made->uses.push_back(base);
+    }
+    else if(!fAnimate) made->uses[at] = base;
+    Use& u = made->uses[at];
+    for(size_t i = 0; i < tag->params.size() && i < params.size(); i++)
+    {
+        const Param& q = tag->params[i];
+        const CStringW& s = params[i];
+        if(s.IsEmpty() || (fAnimate && q.fixed)) continue;
+        float* const v = u.value + i * 4;
+        if(q.colour)
+        {
+            CStringW c = s;
+            const DWORD bgr = wcstoul(c.Trim(L"&Hh"), NULL, 16);
+            for(int k = 0; k < 3; k++) v[k] = (float)CalcAnimation((bgr >> (8 * k) & 0xff) / 255.0, v[k], fAnimate);
+        }
+        else v[0] = v[1] = v[2] = v[3] = (float)CalcAnimation(TagNumber(s), v[0], fAnimate);
+        Bound(q, v);
+    }
+    if(tag->Sims())
+    {
+        // a sim goes through the line's time, so it needs the values on the way as well
+        Change c;
+        c.anim = fAnimate;
+        c.t1 = m_animStart;
+        c.t2 = m_animEnd;
+        c.accel = m_animAccel;
+        for(size_t i = 0; i < tag->params.size() && i < params.size(); i++)
+        {
+            const Param& q = tag->params[i];
+            CStringW s = params[i];
+            if(s.IsEmpty() || (fAnimate && q.fixed)) continue;
+            const DWORD bgr = q.colour ? wcstoul(s.Trim(L"&Hh"), NULL, 16) : 0;
+            for(int k = 0; k < (q.colour ? 3 : 4); k++)
+                c.to.push_back(std::make_pair((int)i * 4 + k, q.colour ? (bgr >> (8 * k) & 0xff) / 255.0f : (float)TagNumber(params[i])));
+        }
+        if(!fAnimate) u.changes.clear();
+        if(u.changes.size() < 256) u.changes.push_back(c);
+    }
+    to = made;
+    if(layer) return;
+    sub->m_fMade = true;
+    if(tag->on == Tag::Shape) sub->m_fMadeShape = true;
+    for(size_t i = 0; i <= tag->passes.size(); i++)
+    {
+        const Program* const p = tag->Code(i);
+        if(p && p->Uses(pVideo)) sub->m_fMadeVideo = true;
+    }
+}
+
 bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate)
 {
     if(!sub) return(false);
@@ -3994,6 +4104,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         // TODO: call ParseStyleModifier(cmd, params, ..) and move the rest there
 
         CStringW p = params.GetCount() > 0 ? params[0] : L"";
+
+        if(tag.made)
+        {
+            ParseMadeTag(sub, tag.nameA, tag.params, style, fAnimate);
+            continue;
+        }
 
         if(cmd == L"1c" || cmd == L"2c" || cmd == L"3c" || cmd == L"4c")
         {
@@ -5799,6 +5915,277 @@ CRect CRenderedTextSubtitle::DrawSmoke(CSubtitle* s, int entry, const STSEntry& 
     return CRect(ink ? InkDraw(spd.bits, spd.pitch, spd.w, spd.h, L) : SmokeDraw(spd.bits, spd.pitch, spd.w, spd.h, L));
 }
 
+// takes a field from the engine
+class FieldRows : public vsfm::made::Rows
+{
+public:
+    float* to;
+    int x0, y0, pitch;
+    void Run(int x, int y, int n, const float* const c[4])
+    {
+        float* const d = to + (ptrdiff_t)pitch * (y - y0) + (x - x0);
+        for(int k = 0; k < n; k++) d[k] = c[0][k];
+    }
+};
+
+void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, CPoint org, CPoint org2)
+{
+    using namespace vsfm::made;
+    const int kBeyond = 64; // how far beyond the frame an outline goes, so that its border there is not seen
+    vsfm::made::Scene scene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time, (float)m_absTime,
+                    (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay) };
+    int nowX, nowY, atX, atY;
+    scene.move.At(m_time, nowX, nowY);
+    scene.move.At(0, atX, atY);
+    auto paint = [&](CWord* w, CPoint at)
+    {
+#ifdef _LUA
+        w->Paint(at, org2, 1);
+#else
+        w->Paint(at, org2);
+#endif
+    };
+    std::vector<BYTE> copy;
+    std::vector<float> field;
+    std::vector<std::pair<int, int> > points;
+    std::vector<char> begins;
+    CPoint p = p2;
+    for(POSITION lp = s->GetHeadPosition(); lp; )
+    {
+        CLine* l = s->GetNext(lp);
+        p.x = (s->m_scrAlignment % 3) == 1 ? org.x
+              : (s->m_scrAlignment % 3) == 0 ? org.x - l->m_width
+              :							   org.x - (l->m_width / 2);
+        int x = p.x;
+        for(POSITION wp = l->GetHeadPosition(); wp; )
+        {
+            CWord* w = l->GetNext(wp);
+            if(w->m_fLineBreak) break;
+            const CPoint at((int)(x - w->m_style.mod_horizontalSpace),
+                            (int)(p.y - w->m_style.mod_verticalSpace + l->m_ascent - w->m_ascent));
+            x += w->m_width;
+            const std::shared_ptr<const MOD_MADE> made = w->m_style.mod_grad.made;
+            if(w->m_fWhiteSpaceChar || w->m_style.borderStyle == 1 || !made) continue;
+            bool begun = false;
+            for(size_t k = 0; k < made->uses.size(); k++)
+            {
+                const Use& u = made->uses[k];
+                if(u.tag->on != Tag::Shape) continue;
+                if(!begun && !s->m_fLiquid)
+                {
+                    // the word's own outline again, not the last frame's
+                    w->m_fLiquidPath = false;
+                    w->Repath();
+                }
+                begun = true;
+
+                Word word;
+                memset(&word, 0, sizeof(word));
+                Piece still;
+                if(u.tag->Sims() && scene.move.moving)
+                {
+                    // the same glyphs in every frame for the sims, as in DrawLayers
+                    const CPoint whole(at.x & ~7, at.y & ~7);
+                    paint(w, whole);
+                    int bw = 0, bh = 0, bx = 0, by = 0;
+                    const BYTE* const b = w->Coverage(whole.x, whole.y, bw, bh, bx, by);
+                    if(!b) continue;
+                    copy.assign(b, b + (size_t)2 * bw * bh);
+                    const Piece pc = { &copy[0], (ptrdiff_t)2 * bw, bw, bh, bx * 8 + at.x - whole.x - nowX + atX, by * 8 + at.y - whole.y - nowY + atY };
+                    still = pc;
+                    word.pieces = &still;
+                    word.npieces = 1;
+                }
+                paint(w, at);
+                word.cover = w->Coverage(at.x, at.y, word.w, word.h, word.x, word.y);
+                if(!word.cover || word.w <= 0 || word.h <= 0) continue;
+                word.pitch = (ptrdiff_t)2 * word.w;
+                double q[4];
+                w->OutlineBox(at.x, at.y, q);
+                word.left = q[0];
+                word.top = q[1];
+                word.across = q[2] - q[0];
+                word.down = q[3] - q[1];
+
+                int box[4];
+                LayerArea(u, scene, word, box);
+                const int x0 = max(box[0], -kBeyond), y0 = max(box[1], -kBeyond), x1 = min(box[2], spd.w + kBeyond), y1 = min(box[3], spd.h + kBeyond);
+                if(x1 <= x0 || y1 <= y0) continue;
+                const int W = x1 - x0 + 2, H = y1 - y0 + 2; // with a pixel of nothing all round
+                field.assign((size_t)W * H, 0.0f);
+                FieldRows to;
+                to.to = &field[0];
+                to.x0 = x0 - 1;
+                to.y0 = y0 - 1;
+                to.pitch = W;
+                PaintLayer(u, scene, word, x0, y0, x1 - x0, y1 - y0, to);
+
+                // the glyphs as they are: they keep their own outline, which is finer
+                bool same = true;
+                for(int r = 0; r < H && same; r++)
+                    for(int c = 0; c < W && same; c++)
+                    {
+                        const int gx = x0 - 1 + c - word.x, gy = y0 - 1 + r - word.y;
+                        const float g = gx >= 0 && gy >= 0 && gx < word.w && gy < word.h ? word.cover[word.pitch * gy + gx * 2] * (1.0f / 64) : 0.0f;
+                        const float d = field[(size_t)W * r + c] - g;
+                        same = d < 0.01f && d > -0.01f;
+                    }
+                if(same) continue;
+                Trace(&field[0], x0 - 1, y0 - 1, W, H, points, begins);
+                w->m_liquidPts.resize(points.size());
+                w->m_liquidTypes.resize(points.size());
+                for(size_t i = 0; i < points.size(); i++)
+                {
+                    w->m_liquidPts[i].x = points[i].first;
+                    w->m_liquidPts[i].y = points[i].second;
+                    w->m_liquidTypes[i] = begins[i] ? PT_MOVETO : PT_LINETO;
+                }
+                w->m_fLiquidPath = true;
+                w->Repath();
+            }
+        }
+        p.y += l->m_ascent + l->m_descent;
+    }
+}
+
+CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd, const SubPicDesc& frame, CPoint p2, CPoint org,
+                                        CPoint org2, int alpha, const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc)
+{
+    using namespace vsfm::made;
+    const Tag::On on = over ? Tag::Over : Tag::Behind;
+    bool any = false;
+    for(size_t k = 0; k < s->m_layers->uses.size(); k++) any = any || s->m_layers->uses[k].tag->on == on;
+    if(!any || spd.bpp != 32) return CRect(0, 0, 0, 0);
+
+    // the glyphs, where PaintBody puts them: one picture of the whole line
+    struct Part { const BYTE* b; int x, y, w, h; };
+    struct Place { CWord* w; CPoint at; };
+    std::vector<Part> pieces;
+    std::vector<Place> places;
+    std::vector<Piece> still;
+    std::vector<std::vector<BYTE> > copies;
+    const STSStyle* first = NULL;
+    double box[4] = { 0, 0, 0, 0 };
+    CRect all(0, 0, 0, 0);
+    CPoint p = p2;
+    for(POSITION lp = s->GetHeadPosition(); lp; )
+    {
+        CLine* l = s->GetNext(lp);
+        p.x = (s->m_scrAlignment % 3) == 1 ? org.x
+              : (s->m_scrAlignment % 3) == 0 ? org.x - l->m_width
+              :							   org.x - (l->m_width / 2);
+        int x = p.x;
+        for(POSITION wp = l->GetHeadPosition(); wp; )
+        {
+            CWord* w = l->GetNext(wp);
+            if(w->m_fLineBreak) break;
+            const CPoint at((int)(x - w->m_style.mod_horizontalSpace),
+                            (int)(p.y - w->m_style.mod_verticalSpace + l->m_ascent - w->m_ascent));
+            x += w->m_width;
+            if(w->m_fWhiteSpaceChar) continue;
+#ifdef _LUA
+            w->Paint(at, org2, 1);
+#else
+            w->Paint(at, org2);
+#endif
+            if(!first) first = &w->m_style;
+            Part pc;
+            pc.b = w->Coverage(at.x, at.y, pc.w, pc.h, pc.x, pc.y);
+            if(!pc.b) continue;
+            const Place pl = { w, at };
+            places.push_back(pl);
+            double q[4];
+            w->OutlineBox(at.x, at.y, q);
+            for(int k = 0; k < 4; k++)
+                box[k] = pieces.empty() ? q[k] : k < 2 ? min(box[k], q[k]) : max(box[k], q[k]);
+            const CRect r(pc.x, pc.y, pc.x + pc.w, pc.y + pc.h);
+            all = pieces.empty() ? r : all | r;
+            pieces.push_back(pc);
+        }
+        p.y += l->m_ascent + l->m_descent;
+    }
+    if(pieces.empty()) return CRect(0, 0, 0, 0);
+    Word word = { pieces[0].b, (ptrdiff_t)2 * pieces[0].w, all.left, all.top, all.Width(), all.Height(), box[0], box[1],
+                  box[2] - box[0], box[3] - box[1] };
+    std::vector<BYTE> cover;
+    if(pieces.size() > 1)
+    {
+        word.cover = NULL;
+        word.pitch = (ptrdiff_t)2 * word.w;
+        if((double)(word.w + 2) * (word.h + 2) <= kMostGlyphs)
+        {
+            cover.resize((size_t)word.pitch * word.h);
+            for(size_t k = 0; k < pieces.size(); k++)
+                for(int r = 0; r < pieces[k].h; r++)
+                {
+                    const BYTE* const a = pieces[k].b + (size_t)2 * pieces[k].w * r;
+                    BYTE* const d = &cover[(size_t)word.pitch * (pieces[k].y - word.y + r) + (size_t)2 * (pieces[k].x - word.x)];
+                    for(int i = 0; i < 2 * pieces[k].w; i++) d[i] = max(d[i], a[i]);
+                }
+            word.cover = &cover[0];
+        }
+    }
+
+    vsfm::made::Scene scene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time, (float)m_absTime,
+                    (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay) };
+    const float light = Rasterizer::s_hdrPass > 1 || Rasterizer::s_hdrPass < 0 ? Rasterizer::HdrFactor(first->mod_grad.hdr) : -1.0f;
+    CRect drawn(0, 0, 0, 0);
+    std::vector<DWORD> video;
+    for(size_t k = 0; k < s->m_layers->uses.size(); k++)
+    {
+        const Use& u = s->m_layers->uses[k];
+        if(u.tag->on != on) continue;
+        if(u.tag->Sims() && still.empty())
+        {
+            // the glyphs for the sims are the same in every frame, on a line that moves as well: painted at whole
+            // pixels, and the eighths they were off by kept beside
+            int nowX, nowY, atX, atY;
+            scene.move.At(m_time, nowX, nowY);
+            scene.move.At(0, atX, atY);
+            still.resize(places.size());
+            copies.resize(places.size());
+            for(size_t i = 0; i < places.size(); i++)
+            {
+                CWord* const w = places[i].w;
+                const CPoint at = scene.move.moving ? CPoint(places[i].at.x & ~7, places[i].at.y & ~7) : places[i].at;
+#ifdef _LUA
+                w->Paint(at, org2, 1);
+#else
+                w->Paint(at, org2);
+#endif
+                int bw = 0, bh = 0, bx = 0, by = 0;
+                const BYTE* const b = w->Coverage(at.x, at.y, bw, bh, bx, by);
+                if(b) copies[i].assign(b, b + (size_t)2 * bw * bh);
+                else bw = bh = 0;
+                const Piece pc = { b ? &copies[i][0] : NULL, (ptrdiff_t)2 * bw, bw, bh, bx * 8 + places[i].at.x - at.x - nowX + atX,
+                                   by * 8 + places[i].at.y - at.y - nowY + atY };
+                still[i] = pc;
+#ifdef _LUA
+                if(at != places[i].at) w->Paint(places[i].at, org2, 1);
+#else
+                if(at != places[i].at) w->Paint(places[i].at, org2);
+#endif
+            }
+            word.pieces = &still[0];
+            word.npieces = (int)still.size();
+            // (painting may have moved the cover)
+            if(pieces.size() == 1)
+            {
+                int q;
+                for(size_t i = 0; i < places.size(); i++)
+                    if(const BYTE* const b = places[i].w->Coverage(places[i].at.x, places[i].at.y, q, q, q, q)) word.cover = b;
+            }
+        }
+        bool reads = false;
+        for(size_t i = 0; i <= u.tag->passes.size(); i++) reads = reads || (u.tag->Code(i) && u.tag->Code(i)->Uses(pVideo));
+        scene.video = NULL;
+        if(reads) CopyFrame(frame, video, scene); // as it is now: what the line has drawn so far is on it
+        drawn |= DrawMadeLayer(spd, u, scene, word, clips, nclips, pAlphaMask, mod_vc, BlendByName(CStringW(u.tag->blend.c_str()), BLEND_NORMAL),
+                               alpha, light);
+    }
+    return drawn;
+}
+
 void CRenderedTextSubtitle::ShapeLiquid(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2,
                                         CPoint org, CPoint org2)
 {
@@ -6563,6 +6950,9 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     // words are then painted together on all cores. The second walk draws them, already painted.
     std::vector<WordPaint> notes;
     const ptrdiff_t nsubs = subs.GetCount();
+#ifdef _VSMOD
+    std::vector<DWORD> madeVideo; // the frame as it was before a line whose tags read it
+#endif
     // \cast needs the words painted before any is drawn, so the first walk is made for it on one core too
     // \occl reads the same cards, with or without lights
     bool occluding = false;
@@ -7036,6 +7426,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         // \liquid: the words' outlines as the liquid has them in this frame
         if(s->m_fLiquid && !noting)
             ShapeLiquid(s, entry, stse, lspd, p2, org, org2);
+        if(s->m_fMadeShape && !noting) ShapeMade(s, lspd, p2, org, org2);
         // \ink and \smoke: beneath the line, from its glyphs as they are in this frame
         if(s->m_fInk && !noting)
             lbox |= DrawSmoke(s, entry, stse, lspd, p2, org, org2, alpha, true);
@@ -7055,6 +7446,20 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             s_paintNotes = &notes;
             Rasterizer::s_noting = true;
         }
+
+#ifdef _VSMOD
+        if(s->m_layers && !noting)
+            lbox |= DrawLayers(s, false, lspd, spd, p2, org, org2, alpha, s->m_clipInverse ? iclipRect : &clipRect,
+                               s->m_clipInverse ? 4 : 1, pAlphaMask, mod_vc);
+        vsfm::made::Scene madeScene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time,
+                                        (float)m_absTime, (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay) };
+        if(s->m_fMadeVideo && !noting) CopyFrame(spd, madeVideo, madeScene);
+        struct MadeScene // until the line is drawn, however that ends
+        {
+            MadeScene(const vsfm::made::Scene* m) { Rasterizer::s_madeScene = m; }
+            ~MadeScene() { Rasterizer::s_madeScene = NULL; }
+        } madeHere(s->m_fMade ? &madeScene : NULL);
+#endif
 
         pos = s->GetHeadPosition();
         while(pos)
@@ -7172,6 +7577,11 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         }
 
         if(noting) continue;
+#ifdef _VSMOD
+        if(s->m_layers)
+            lbox |= DrawLayers(s, true, lspd, spd, p2, org, org2, alpha, s->m_clipInverse ? iclipRect : &clipRect,
+                               s->m_clipInverse ? 4 : 1, pAlphaMask, mod_vc);
+#endif
 #if defined (_VSMOD) && defined(_LUA)
         // Remove user data
         {

@@ -83,6 +83,9 @@
     <ClCompile Include="Ink.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MadeTags.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="BaseSub.h">
@@ -167,6 +170,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Ink.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="MadeKernels.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="MadeTags.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

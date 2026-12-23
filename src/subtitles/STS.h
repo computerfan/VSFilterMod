@@ -27,6 +27,7 @@
 #include <wxutil.h>
 #include "TextFile.h"
 #include "GFN.h"
+#include "MadeTags.h"
 
 #ifdef _VSMOD // path m012. Lua animation
 #ifdef _LUA
@@ -188,9 +189,17 @@ public:
     bool operator == (MOD_NOISE& n);
 };
 
+// the script's own tags on a word, or the layers of a line, with the script they are from
+struct MOD_MADE
+{
+    std::shared_ptr<const vsfm::made::Library> from;
+    std::vector<vsfm::made::Use> uses;
+};
+
 class MOD_GRADIENT
 {
 public:
+    std::shared_ptr<const MOD_MADE> made; // NULL: none
     COLORREF	colors[4]; // c
     COLORREF	alphas[4]; // a
     COLORREF	color[4][4]; // vc (rgb is reverted to style.colors)
@@ -241,6 +250,10 @@ public:
     bool operator == (MOD_GRADIENT& mg);
 
     void clear();
+    // whether a tag of the script paints this fill (0: the body, 2: the border, 3: the shadow)
+    bool isMade(int fill) const;
+    // whether one paints the body so that something may show through it
+    bool madeHoles() const;
     DWORD getmixcolor(int tx, int ty, int i);
     void basecoords(int tx, int ty, bool screen, double& u, double& v, double& cx, double& cy);
     DWORD applymask(DWORD c, int tx, int ty);
@@ -403,7 +416,7 @@ public:
 };
 
 // the version of the tags' description (VmoeASS) this filter follows
-const int kVmoeMajor = 1, kVmoeMinor = 0;
+const int kVmoeMajor = 1, kVmoeMinor = 1;
 
 #if defined(_VSMOD) && defined(_LUA)
 class CSimpleTextSubtitle : public CAtlArray<STSEntry>, public CMyLua
@@ -473,6 +486,7 @@ public:
     YCbCrRange     m_eYCbCrRange;
     int            m_sver; // the script's styles: 4 SSA, 5 ASS, 6 ASS2 (4.00++); 3: not told
     double         m_dVideoFPS; // the script's "VideoFPS": for a program that does not tell its video's; 0: not given
+    std::shared_ptr<vsfm::made::Library> m_made; // the tags the script brings (lines "vmoe ..." in [Script Info]); NULL: none
     int            m_vmoeMajor, m_vmoeMinor; // the script's "VmoeASS": the version of this filter's tags it was written for; 0.0: not given
 
 public:

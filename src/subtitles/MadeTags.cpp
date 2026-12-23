@@ -1,0 +1,2477 @@
+// Tags made by the script: reading the formulas, making them ready to run, and running them. See MadeTags.h.
+
+#include "MadeTags.h"
+#include "MadeKernels.h"
+#include "Parallel.h"
+#ifndef DNew // of the project's headers, which this file goes without
+#define DNew new
+#endif
+#include "SeparableFilter.h"
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unordered_map>
+#undef min
+#undef max
+
+namespace vsfm
+{
+namespace made
+{
+
+__declspec(align(32)) int g_perm[512] =
+{
+#define MADE_PERM \
+    151,160,137,91,90,15,131,13,201,95,96,53,194,233,7,225,140,36,103,30,69,142,8,99,37,240,21,10,23,190,6,148, \
+    247,120,234,75,0,26,197,62,94,252,219,203,117,35,11,32,57,177,33,88,237,149,56,87,174,20,125,136,171,168,68,175, \
+    74,165,71,134,139,48,27,166,77,146,158,231,83,111,229,122,60,211,133,230,220,105,92,41,55,46,245,40,244,102,143,54, \
+    65,25,63,161,1,216,80,73,209,76,132,187,208,89,18,169,200,196,135,130,116,188,159,86,164,100,109,198,173,186,3,64, \
+    52,217,226,250,124,123,5,202,38,147,118,126,255,82,85,212,207,206,59,227,47,16,58,17,182,189,28,42,223,183,170,213, \
+    119,248,152,2,44,154,163,70,221,153,101,155,167,43,172,9,129,22,39,253,19,98,108,110,79,113,224,232,178,185,112,104, \
+    218,246,97,228,251,34,242,193,238,210,144,12,191,179,162,241,81,51,145,235,249,14,239,107,49,192,214,31,181,199,106,157, \
+    184,84,204,176,115,121,50,45,127,4,150,254,138,236,205,93,222,114,67,29,24,72,243,141,128,195,78,66,215,61,156,180
+    MADE_PERM, MADE_PERM
+};
+
+// ---- the operations
+enum Op
+{
+    oNum, oGiven, oIn, oRead, // numbers, given values and parameters, the paint so far, pictures
+    oAdd, oSub, oMul, oDiv, oMin, oMax, oLt, oLe, oEq, oNe, oAnd, oOr, oPow, oAtan2,          // of two
+    oNeg, oNot, oAbs, oSign, oFloor, oSqrt, oExp, oLog, oSin, oCos, oLimit, oCopy,            // of one
+    oPick, oNoise, oRand,                                                                     // of three
+    oCount
+};
+inline bool Two(int op) { return op >= oAdd && op <= oAtan2; }
+inline bool One(int op) { return op >= oNeg && op <= oCopy; }
+inline bool Three(int op) { return op >= oPick && op <= oRand; }
+
+static int s_plain = 0;
+void SetPlain(int plain) { s_plain = plain; }
+
+struct Kernels
+{
+    Kernel two[oCount][3]; // both differ from pixel to pixel; the first; the second
+    Kernel one[oCount], spread, pick, noise, rnd, read;
+    void (*end)();
+
+    template<class V, class F> void Put2(int op)
+    {
+        two[op][0] = Kernel2<V, F, true, true>;
+        two[op][1] = Kernel2<V, F, true, false>;
+        two[op][2] = Kernel2<V, F, false, true>;
+    }
+    template<class V> void Fill()
+    {
+        memset(this, 0, sizeof(*this));
+        Put2<V, FAdd>(oAdd); Put2<V, FSub>(oSub); Put2<V, FMul>(oMul); Put2<V, FDiv>(oDiv); Put2<V, FMin>(oMin);
+        Put2<V, FMax>(oMax); Put2<V, FLt>(oLt); Put2<V, FLe>(oLe); Put2<V, FEq>(oEq); Put2<V, FNe>(oNe);
+        Put2<V, FAnd>(oAnd); Put2<V, FOr>(oOr); Put2<V, FPow>(oPow); Put2<V, FAtan2>(oAtan2);
+        one[oNeg] = Kernel1<V, FNeg>; one[oNot] = Kernel1<V, FNot>; one[oAbs] = Kernel1<V, FAbs>;
+        one[oSign] = Kernel1<V, FSign>; one[oFloor] = Kernel1<V, FFloor>; one[oSqrt] = Kernel1<V, FSqrt>;
+        one[oExp] = Kernel1<V, FExp>; one[oLog] = Kernel1<V, FLog>; one[oSin] = Kernel1<V, FSin>;
+        one[oCos] = Kernel1<V, FCos>; one[oLimit] = Kernel1<V, FLimit>; one[oCopy] = Kernel1<V, FCopy>;
+        spread = KernelSpread<V>; pick = KernelPick<V>; noise = KernelNoise<V>; rnd = KernelRand<V>; read = KernelRead<V>;
+        end = &V::end;
+    }
+};
+static const Kernels& K(bool plain)
+{
+    static const Kernels k4 = [] { Kernels k; k.Fill<V4>(); return k; }();
+    static const Kernels k8 = [] { Kernels k; if(HasAVX2()) k.Fill<V8>(); else k.Fill<V4>(); return k; }();
+    return plain ? k4 : k8;
+}
+static const Kernels& K() { return K(s_plain == 1); }
+
+// the processor's rules for floats while formulas run: rounding to nearest, numbers below 1.2e-38 are 0, no traps
+class Floats
+{
+    unsigned was;
+public:
+    Floats() : was(_mm_getcsr()) { _mm_setcsr(0x9fc0); }
+    ~Floats() { _mm_setcsr(was); }
+};
+
+struct Bad
+{
+    std::string why;
+    Bad(const std::string& s) : why(s) {}
+};
+
+// ---- the parser: text to a tree
+struct Token
+{
+    char kind; // n: number, c: colour, w: word, o: operator, 0: the end
+    std::string text;
+    double num;
+};
+
+static bool IsDigit(char c) { return c >= '0' && c <= '9'; }
+static bool IsLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+static bool IsHex(char c) { return IsDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+static int HexOf(char c) { return IsDigit(c) ? c - '0' : (c | 32) - 'a' + 10; }
+
+static std::string Shown(const std::string& s, size_t at)
+{
+    std::string r;
+    for(size_t i = at; i < s.size() && r.size() < 12; i++) r += s[i] >= ' ' && s[i] < 127 ? s[i] : '?';
+    return r;
+}
+
+// a number as it is written in a script, wherever the computer is set to. False: none at s
+static bool ReadNumber(const char*& s, double& v)
+{
+    const char* p = s;
+    double m = 0;
+    int e = 0, digits = 0;
+    while(IsDigit(*p)) { if(m < 1e18) m = m * 10 + (*p - '0'); else e++; p++; digits++; }
+    if(*p == '.' && !(p[1] == '.'))
+    {
+        p++;
+        while(IsDigit(*p)) { if(m < 1e18) { m = m * 10 + (*p - '0'); e--; } p++; digits++; }
+    }
+    if(!digits) return false;
+    if((*p == 'e' || *p == 'E') && (IsDigit(p[1]) || ((p[1] == '+' || p[1] == '-') && IsDigit(p[2]))))
+    {
+        const bool minus = p[1] == '-';
+        p += IsDigit(p[1]) ? 1 : 2;
+        int x = 0;
+        while(IsDigit(*p)) { if(x < 10000) x = x * 10 + (*p - '0'); p++; }
+        e += minus ? -x : x;
+    }
+    v = m == 0 ? 0 : e > 400 ? 1e30 : e < -400 ? 0 : m * pow(10.0, e);
+    if(!(v < 1e30)) v = 1e30;
+    s = p;
+    return true;
+}
+
+static void Tokens(const std::string& s, std::vector<Token>& out)
+{
+    for(size_t i = 0; i < s.size(); )
+    {
+        const char c = s[i], d = i + 1 < s.size() ? s[i + 1] : 0;
+        if(c == ' ' || c == '\t') { i++; continue; }
+        if(c == '/' && d == '/') break;
+        Token t;
+        t.num = 0;
+        const char* p = s.c_str() + i;
+        if(ReadNumber(p, t.num))
+        {
+            t.kind = 'n';
+            t.text = s.substr(i, p - s.c_str() - i);
+        }
+        else if(c == '&' && (d == 'H' || d == 'h'))
+        {
+            size_t k = i + 2;
+            while(k < s.size() && IsHex(s[k])) k++;
+            if(k != i + 8 || k >= s.size() || s[k] != '&') throw Bad("cannot read \"" + Shown(s, i) + "\"");
+            t.kind = 'c';
+            t.text = s.substr(i + 2, 6);
+            i = k + 1;
+            out.push_back(t);
+            continue;
+        }
+        else if(IsLetter(c))
+        {
+            size_t k = i;
+            while(k < s.size() && (IsLetter(s[k]) || IsDigit(s[k]))) k++;
+            t.kind = 'w';
+            t.text = s.substr(i, k - i);
+        }
+        else
+        {
+            t.kind = 'o';
+            if((c == '|' && d == '|') || (c == '&' && d == '&') || (d == '=' && (c == '=' || c == '!' || c == '<' || c == '>')))
+                t.text = s.substr(i, 2);
+            else if(c && strchr("+-*/%^<>!?:(),.=;", c)) t.text = std::string(1, c);
+            else throw Bad("cannot read \"" + Shown(s, i) + "\"");
+        }
+        i += t.text.size();
+        out.push_back(t);
+    }
+}
+
+static void ColourOf(const std::string& bgr, float* c)
+{
+    for(int k = 0; k < 3; k++) c[2 - k] = (HexOf(bgr[k * 2]) * 16 + HexOf(bgr[k * 2 + 1])) / 255.0f;
+    c[3] = 1;
+}
+
+// the functions: how many values they take, and their steps
+struct Function { const char* name; int least, most, steps; };
+static const Function s_functions[] =
+{
+    { "abs", 1, 1, 1 }, { "sign", 1, 1, 1 }, { "floor", 1, 1, 1 }, { "fract", 1, 1, 1 }, { "round", 1, 1, 1 },
+    { "sqrt", 1, 1, 1 }, { "exp", 1, 1, 3 }, { "log", 1, 1, 3 }, { "sin", 1, 1, 3 }, { "cos", 1, 1, 3 },
+    { "atan2", 2, 2, 4 }, { "min", 2, 9, 1 }, { "max", 2, 9, 1 }, { "clamp", 3, 3, 2 }, { "mix", 3, 3, 2 },
+    { "step", 2, 2, 1 }, { "smoothstep", 3, 3, 4 }, { "length", 2, 3, 2 }, { "noise", 3, 4, 25 }, { "rand", 1, 3, 8 },
+    { "rgba", 4, 4, 0 }, { "sum", 4, 4, 1 },
+};
+static const Function* FindFunction(const std::string& s)
+{
+    for(int i = 0; i < _countof(s_functions); i++)
+        if(s == s_functions[i].name) return &s_functions[i];
+    return NULL;
+}
+static const char* const s_given[gCount] = { "x", "y", "bx", "by", "w", "h", "px", "t", "now", "dur", "dt", "width", "height" };
+static int FindGiven(const std::string& s)
+{
+    for(int i = 0; i < gCount; i++)
+        if(s == s_given[i]) return i;
+    return -1;
+}
+
+enum { aNum, aColour, aName, aChannel, aPick, aNeg, aNot, aSum, aCall, aPicture, aTwo };
+struct Ast
+{
+    int kind, op;           // op: of two values, the channel or the picture
+    double num, num2;       // a number; the first and last turn of a sum
+    float colour[4];
+    const Function* fn;
+    std::string name;
+    int kid[9], kids;
+};
+struct Statement { std::string name; int e; };
+
+static const char* const s_two[] = { "+", "-", "*", "/", "%", "<", "<=", ">", ">=", "==", "!=", "&&", "||", "^" };
+enum { tAdd, tSub, tMul, tDiv, tMod, tLt, tLe, tGt, tGe, tEq, tNe, tAnd, tOr, tPow };
+
+class Parser
+{
+public:
+    std::vector<Ast> tree;
+    std::vector<Statement> all;
+    double steps;
+
+    Parser(const std::map<std::string, int>& pics) : steps(0), m_pics(pics), m_i(0), m_mul(1), m_depth(0) {}
+    void Known(const std::string& s) { m_names[s]++; }
+
+    // the statements of a line
+    void Line(const std::string& s)
+    {
+        std::vector<Token> t;
+        Tokens(s, t);
+        m_t.clear();
+        for(size_t k = 0; k <= t.size(); k++)
+            if(k == t.size() || (t[k].kind == 'o' && t[k].text == ";"))
+            {
+                if(!m_t.empty())
+                {
+                    m_i = 0;
+                    One();
+                    if(m_i < m_t.size()) throw Bad("\"" + m_t[m_i].text + "\" is out of place");
+                }
+                m_t.clear();
+            }
+            else m_t.push_back(t[k]);
+    }
+    // an expression alone
+    int Alone(const std::string& s)
+    {
+        Tokens(s, m_t);
+        m_i = 0;
+        const int e = Expression();
+        if(m_i < m_t.size()) throw Bad("\"" + m_t[m_i].text + "\" is out of place");
+        return e;
+    }
+
+private:
+    const std::map<std::string, int>& m_pics;
+    std::map<std::string, int> m_names;
+    std::vector<Token> m_t;
+    size_t m_i;
+    double m_mul;
+    int m_depth;
+
+    struct Deeper
+    {
+        int& d;
+        Deeper(int& v) : d(v) { if(++d > kMostDepth) { --d; throw Bad("too many brackets within brackets"); } }
+        ~Deeper() { --d; }
+    };
+
+    bool Has(const char* s)
+    {
+        if(m_i < m_t.size() && m_t[m_i].kind == 'o' && m_t[m_i].text == s) { m_i++; return true; }
+        return false;
+    }
+    void Need(const char* s) { if(!Has(s)) throw Bad("\"" + std::string(s) + "\" expected"); }
+    const Token& Take()
+    {
+        if(m_i >= m_t.size()) throw Bad("the line ends too soon");
+        return m_t[m_i++];
+    }
+    void Pay(double n)
+    {
+        steps += n * m_mul;
+        if(steps > 1e12) steps = 1e12;
+    }
+    int Put(Ast& a) { tree.push_back(a); return (int)tree.size() - 1; }
+    static Ast Make(int kind)
+    {
+        Ast a;
+        a.kind = kind;
+        a.op = a.kids = 0;
+        a.num = a.num2 = 0;
+        a.fn = NULL;
+        memset(a.colour, 0, sizeof(a.colour));
+        memset(a.kid, 0, sizeof(a.kid));
+        return a;
+    }
+    int Pair(int op, int l, int r)
+    {
+        Ast a = Make(aTwo);
+        a.op = op;
+        a.kid[0] = l;
+        a.kid[1] = r;
+        a.kids = 2;
+        return Put(a);
+    }
+
+    void One()
+    {
+        const Token n = Take();
+        if(n.kind != 'w' || FindFunction(n.text) || m_pics.count(n.text) || FindGiven(n.text) >= 0)
+            throw Bad("\"" + n.text + "\" cannot be given a value");
+        Need("=");
+        Statement s;
+        s.name = n.text;
+        s.e = Expression();
+        m_names[s.name]++;
+        all.push_back(s);
+    }
+    int Expression()
+    {
+        Deeper d(m_depth);
+        const int a = Binary(0);
+        if(!Has("?")) return a;
+        Ast p = Make(aPick);
+        p.kid[0] = a;
+        p.kid[1] = Expression();
+        Need(":");
+        p.kid[2] = Expression();
+        p.kids = 3;
+        Pay(1);
+        return Put(p);
+    }
+    int Binary(int level)
+    {
+        // the weakest first
+        static const int ops[6][4] = { { tOr, -1, -1, -1 }, { tAnd, -1, -1, -1 }, { tEq, tNe, -1, -1 }, { tLt, tLe, tGt, tGe },
+                                       { tAdd, tSub, -1, -1 }, { tMul, tDiv, tMod, -1 } };
+        if(level == 6) return Unary();
+        int a = Binary(level + 1);
+        for(;;)
+        {
+            int op = -1;
+            for(int k = 0; k < 4 && op < 0; k++)
+                if(ops[level][k] >= 0 && Has(s_two[ops[level][k]])) op = ops[level][k];
+            if(op < 0) return a;
+            const int b = Binary(level + 1);
+            a = Pair(op, a, b);
+            Pay(1);
+        }
+    }
+    int Unary()
+    {
+        Deeper d(m_depth);
+        const bool minus = Has("-");
+        if(minus || Has("!"))
+        {
+            Pay(1);
+            Ast a = Make(minus ? aNeg : aNot);
+            a.kid[0] = Unary();
+            a.kids = 1;
+            return Put(a);
+        }
+        const int a = Atom();
+        if(!Has("^")) return a;
+        Pay(4);
+        const int b = Unary();
+        return Pair(tPow, a, b);
+    }
+    int Atom()
+    {
+        const Token t = Take();
+        int e;
+        if(t.kind == 'n')
+        {
+            Ast a = Make(aNum);
+            a.num = t.num;
+            e = Put(a);
+        }
+        else if(t.kind == 'c')
+        {
+            Ast a = Make(aColour);
+            ColourOf(t.text, a.colour);
+            e = Put(a);
+        }
+        else if(t.kind == 'o' && t.text == "(")
+        {
+            e = Expression();
+            Need(")");
+        }
+        else if(t.kind == 'w' && Has("(")) e = Call(t.text);
+        else if(t.kind == 'w')
+        {
+            const std::map<std::string, int>::const_iterator f = m_names.find(t.text);
+            if(FindGiven(t.text) < 0 && (f == m_names.end() || f->second <= 0)) throw Bad("\"" + t.text + "\" is not known");
+            Ast a = Make(aName);
+            a.name = t.text;
+            e = Put(a);
+        }
+        else throw Bad("\"" + t.text + "\" is out of place");
+        while(Has("."))
+        {
+            const Token c = Take();
+            const char* const at = c.kind == 'w' && c.text.size() == 1 ? strchr("rgba", c.text[0]) : NULL;
+            if(!at) throw Bad("no channel \"" + c.text + "\"");
+            Ast a = Make(aChannel);
+            a.op = c.text[0] == 'r' ? 0 : c.text[0] == 'g' ? 1 : c.text[0] == 'b' ? 2 : 3;
+            a.kid[0] = e;
+            a.kids = 1;
+            e = Put(a);
+        }
+        return e;
+    }
+    // a plain whole number, or one with a minus
+    bool Fixed(int e, double& v) const
+    {
+        const Ast& a = tree[e];
+        if(a.kind == aNum) v = a.num;
+        else if(a.kind == aNeg && tree[a.kid[0]].kind == aNum) v = -tree[a.kid[0]].num;
+        else return false;
+        return v == floor(v) && fabs(v) < 1e6;
+    }
+    int Call(const std::string& f)
+    {
+        if(f == "sum")
+        {
+            const Token n = Take();
+            if(n.kind != 'w' || FindFunction(n.text) || m_pics.count(n.text) || FindGiven(n.text) >= 0)
+                throw Bad("\"" + n.text + "\" cannot be given a value");
+            Ast a = Make(aSum);
+            a.name = n.text;
+            Need(",");
+            const int lo = Expression();
+            Need(",");
+            const int hi = Expression();
+            Need(",");
+            if(!Fixed(lo, a.num) || !Fixed(hi, a.num2) || a.num2 < a.num || a.num2 - a.num >= kMostTurns)
+                throw Bad("sum needs two fixed whole numbers, 256 turns at most");
+            const double mul = m_mul;
+            m_mul *= a.num2 - a.num + 1;
+            if(m_mul > 1e12) m_mul = 1e12;
+            m_names[a.name]++;
+            a.kid[0] = Expression();
+            a.kids = 1;
+            m_names[a.name]--;
+            Pay(1);
+            m_mul = mul;
+            Need(")");
+            return Put(a);
+        }
+        const std::map<std::string, int>::const_iterator pic = m_pics.find(f);
+        const Function* const fn = pic == m_pics.end() ? FindFunction(f) : NULL;
+        Ast a = Make(fn ? aCall : aPicture);
+        if(!Has(")"))
+            for(;;)
+            {
+                const int e = Expression();
+                if(a.kids == 9) throw Bad("\"" + f + "\" has the wrong number of values");
+                a.kid[a.kids++] = e;
+                if(Has(")")) break;
+                Need(",");
+            }
+        if(pic == m_pics.end() && !fn) throw Bad("\"" + f + "\" is not known");
+        if(fn ? a.kids < fn->least || a.kids > fn->most : a.kids != 2) throw Bad("\"" + f + "\" has the wrong number of values");
+        if(!fn)
+        {
+            a.op = pic->second;
+            Pay(8);
+            return Put(a);
+        }
+        a.fn = fn;
+        a.num = 1;
+        if(f == "noise" && a.kids == 4 && !(Fixed(a.kid[3], a.num) && a.num >= 1 && a.num <= 8))
+            throw Bad("noise takes 1 to 8 octaves, as a plain number");
+        Pay(fn->steps * a.num);
+        return Put(a);
+    }
+};
+
+// ---- the compiler: a tree to operations. Every value is had once, however often it is written, and what is the same for
+// all pixels of a picture or a row is worked out once for them
+struct Value { bool colour; int v[4]; };
+struct Node
+{
+    int op, a, b, c, aux;
+    float num;
+    int level;       // 0: a plain number, 1: the same for the picture, 2: for the row, 3: another for each pixel
+    double lo, hi;   // what it lies between
+};
+}
+}
+
+namespace std
+{
+template<> struct hash<vsfm::made::Node>
+{
+    size_t operator()(const vsfm::made::Node& n) const
+    {
+        unsigned h = 2166136261u, q[6] = { (unsigned)n.op, (unsigned)n.a, (unsigned)n.b, (unsigned)n.c, (unsigned)n.aux, 0 };
+        memcpy(&q[5], &n.num, 4);
+        for(int k = 0; k < 6; k++) h = (h ^ q[k]) * 16777619u, h ^= h >> 13;
+        return h;
+    }
+};
+template<> struct equal_to<vsfm::made::Node>
+{
+    bool operator()(const vsfm::made::Node& m, const vsfm::made::Node& n) const
+    {
+        return m.op == n.op && m.a == n.a && m.b == n.b && m.c == n.c && m.aux == n.aux && !memcmp(&m.num, &n.num, 4);
+    }
+};
+}
+
+namespace vsfm
+{
+namespace made
+{
+class Compiler
+{
+public:
+    Compiler(const std::vector<Ast>& t, const std::vector<Param>& params, bool opaqueIn)
+        : m_t(t), m_params(params), m_opaque(opaqueIn), m_seen(0) {}
+
+    // the paint so far may be used under the name of out
+    void Paint()
+    {
+        Value v;
+        v.colour = true;
+        for(int k = 0; k < 4; k++) v.v[k] = k == 3 && m_opaque ? Num(1) : Leaf(oIn, k, 3, 0, 1);
+        m_env["out"] = v;
+    }
+    void Do(const Statement& s) { m_env[s.name] = Build(s.e); }
+    bool Get(const char* name, Value& v)
+    {
+        const std::map<std::string, Value>::const_iterator f = m_env.find(name);
+        if(f == m_env.end()) return false;
+        v = f->second;
+        if(!v.colour) v.v[1] = v.v[2] = v.v[3] = v.v[0];
+        return true;
+    }
+    Value Expression(int e) { return Build(e); }
+    // whether a value is a plain number of at least v
+    bool AtLeast(int n, float v) const { return m_n[n].op == oNum && m_n[n].num >= v; }
+
+    void Emit(const Value& out, Program& p)
+    {
+        // what the result needs
+        std::vector<int> last(m_n.size(), -1);
+        std::vector<char> live(m_n.size(), 0);
+        for(int k = 0; k < 4; k++) live[out.v[k]] = 1;
+        for(int i = (int)m_n.size() - 1; i >= 0; i--)
+        {
+            if(!live[i]) continue;
+            const Node& n = m_n[i];
+            if(n.a >= 0) live[n.a] = 1;
+            if(n.b >= 0) live[n.b] = 1;
+            if(n.c >= 0) live[n.c] = 1;
+        }
+        // channels of one reading are read at once, where the first of them stands
+        std::map<std::vector<int>, std::vector<int> > reads;
+        std::vector<int> first(m_n.size(), -1);
+        for(int i = 0; i < (int)m_n.size(); i++)
+            if(live[i] && m_n[i].op == oRead)
+            {
+                const int key[3] = { m_n[i].aux >> 2, m_n[i].a, m_n[i].b };
+                std::vector<int>& r = reads[std::vector<int>(key, key + 3)];
+                r.push_back(i);
+                first[i] = r[0];
+            }
+        for(int i = 0; i < (int)m_n.size(); i++)
+        {
+            if(!live[i]) continue;
+            const Node& n = m_n[i];
+            const int at = n.op == oRead ? first[i] : i; // where it is worked out
+            if(n.a >= 0) last[n.a] = std::max(last[n.a], at);
+            if(n.b >= 0) last[n.b] = std::max(last[n.b], at);
+            if(n.c >= 0) last[n.c] = std::max(last[n.c], at);
+            last[i] = std::max(last[i], i);
+        }
+        for(int k = 0; k < 4; k++) last[out.v[k]] = INT_MAX;
+
+        // cells: first the numbers that stay, then room for runs of pixels, used again once a value is no longer needed
+        std::vector<int> cell(m_n.size(), -1);
+        int next = 0;
+        for(int i = 0; i < (int)m_n.size(); i++)
+            if(live[i] && m_n[i].level < 3) cell[i] = next++;
+        next = (next + 1) & ~1;
+        const int wide = kRun / 8;
+        std::vector<int> spare;
+        auto room = [&]() -> int
+        {
+            if(spare.empty()) { next += wide; return next - wide; }
+            const int r = spare.back();
+            spare.pop_back();
+            return r;
+        };
+        std::vector<std::vector<int> > ends(m_n.size());
+        for(int i = 0; i < (int)m_n.size(); i++)
+            if(live[i] && m_n[i].level == 3 && last[i] != INT_MAX) ends[last[i]].push_back(i);
+
+        // the places that go along with the pixels: x and bx, and what is added to them or taken away for the whole run
+        std::vector<char> along(m_n.size(), 0);
+        for(int i = 0; i < (int)m_n.size(); i++)
+        {
+            const Node& n = m_n[i];
+            if(n.op == oGiven) along[i] = n.aux == gX || n.aux == gBx;
+            else if(n.op == oAdd) along[i] = (along[n.a] && m_n[n.b].level < 3) || (along[n.b] && m_n[n.a].level < 3);
+            else if(n.op == oSub) along[i] = along[n.a] && m_n[n.b].level < 3;
+        }
+
+        const Kernels& k = K();
+        for(int i = 0; i < gCount; i++) p.cellOf[i] = -1;
+        for(int i = 0; i < 4; i++) p.inCell[i] = -1;
+        memset(p.reads, 0, sizeof(p.reads));
+        for(int i = 0; i < (int)m_n.size(); i++)
+        {
+            if(!live[i]) continue;
+            const Node& n = m_n[i];
+            if(n.op == oNum) p.numbers.push_back(std::make_pair((unsigned)cell[i], n.num));
+            else if(n.op == oGiven)
+            {
+                if(n.level == 3) cell[i] = room();
+                if(n.aux < 4) p.cellOf[n.aux] = cell[i];
+                else p.given.push_back(std::make_pair((unsigned)cell[i], n.aux));
+            }
+            else if(n.op == oIn) p.inCell[n.aux] = cell[i] = room();
+        }
+        std::vector<int> spread;
+        for(int i = 0; i < (int)m_n.size(); i++)
+        {
+            if(live[i] && m_n[i].op != oNum && m_n[i].op != oGiven && m_n[i].op != oIn)
+            {
+                const Node& n = m_n[i];
+                Ins ins;
+                memset(&ins, 0, sizeof(ins));
+                ins.d = ins.d1 = ins.d2 = ins.d3 = -1;
+                std::vector<Ins>& to = n.level == 3 ? p.pixel : n.level == 2 ? p.row : p.whole;
+                auto level = [&](int q) { return q < 0 ? 0 : m_n[q].level; };
+                // an operation of three values, and reading, take a run of each
+                auto run = [&](int q) -> unsigned
+                {
+                    if(q < 0) return 0;
+                    if(n.level < 3 || m_n[q].level == 3) return cell[q];
+                    Ins s;
+                    memset(&s, 0, sizeof(s));
+                    s.fn = k.spread;
+                    s.a = cell[q];
+                    s.d = room();
+                    s.d1 = s.d2 = s.d3 = -1;
+                    spread.push_back(s.d);
+                    to.push_back(s);
+                    return s.d;
+                };
+                if(n.op == oRead)
+                {
+                    if(first[i] == i)
+                    {
+                        const int key[3] = { n.aux >> 2, n.a, n.b };
+                        const std::vector<int>& r = reads[std::vector<int>(key, key + 3)];
+                        ins.a = run(n.a);
+                        ins.b = run(n.b);
+                        ins.aux = n.aux >> 2;
+                        ins.fn = k.read;
+                        ins.imm = along[n.a] && m_n[n.b].level < 3 ? 1.0f : 0.0f;
+                        int* const d[4] = { &ins.d, &ins.d1, &ins.d2, &ins.d3 };
+                        for(size_t q = 0; q < r.size(); q++)
+                        {
+                            p.reads[ins.aux] |= 1 << (m_n[r[q]].aux & 3);
+                            if(n.level == 3) cell[r[q]] = room();
+                            *d[m_n[r[q]].aux & 3] = cell[r[q]];
+                        }
+                        to.push_back(ins);
+                    }
+                }
+                else
+                {
+                    ins.imm = n.num;
+                    ins.aux = n.aux;
+                    if(Two(n.op))
+                    {
+                        const bool wa = n.level < 3 || level(n.a) == 3, wb = n.level < 3 || level(n.b) == 3;
+                        ins.fn = k.two[n.op][wa && wb ? 0 : wa ? 1 : 2];
+                        ins.a = cell[n.a];
+                        ins.b = cell[n.b];
+                    }
+                    else if(One(n.op))
+                    {
+                        ins.fn = k.one[n.op];
+                        ins.a = cell[n.a];
+                    }
+                    else
+                    {
+                        ins.fn = n.op == oPick ? k.pick : n.op == oNoise ? k.noise : k.rnd;
+                        ins.a = run(n.a);
+                        ins.b = run(n.b);
+                        ins.c = run(n.c);
+                    }
+                    // a result never goes where one of its values is still read from
+                    if(n.level == 3) cell[i] = room();
+                    ins.d = cell[i];
+                    to.push_back(ins);
+                }
+            }
+            spare.insert(spare.end(), spread.begin(), spread.end());
+            spread.clear();
+            for(size_t q = 0; q < ends[i].size(); q++)
+                if(cell[ends[i][q]] >= 0) spare.push_back(cell[ends[i][q]]);
+        }
+        for(int q = 0; q < 4; q++)
+        {
+            p.outCell[q] = cell[out.v[q]];
+            p.outRun[q] = m_n[out.v[q]].level == 3;
+        }
+        p.cells = next + wide;
+    }
+
+private:
+    const std::vector<Ast>& m_t;
+    const std::vector<Param>& m_params;
+    bool m_opaque;
+    int m_seen;
+    std::vector<Node> m_n;
+    std::unordered_map<Node, int> m_known;
+    std::map<std::string, Value> m_env;
+
+    int Put(const Node& n)
+    {
+        const std::unordered_map<Node, int>::const_iterator f = m_known.find(n);
+        if(f != m_known.end()) return f->second;
+        m_n.push_back(n);
+        m_known[n] = (int)m_n.size() - 1;
+        return (int)m_n.size() - 1;
+    }
+    static Node Make(int op, int a = -1, int b = -1, int c = -1, int aux = 0)
+    {
+        Node n;
+        memset(&n, 0, sizeof(n));
+        n.op = op;
+        n.a = a;
+        n.b = b;
+        n.c = c;
+        n.aux = aux;
+        return n;
+    }
+    int Num(double v)
+    {
+        Node n = Make(oNum);
+        n.num = v > kMostNumber ? kMostNumber : v < -kMostNumber ? -kMostNumber : (float)v;
+        if(n.num == 0) n.num = 0; // not -0
+        n.lo = n.hi = n.num;
+        return Put(n);
+    }
+    int Leaf(int op, int aux, int level, double lo, double hi)
+    {
+        Node n = Make(op, -1, -1, -1, aux);
+        n.level = level;
+        n.lo = lo;
+        n.hi = hi;
+        return Put(n);
+    }
+    bool Is(int n, float v) const { return m_n[n].op == oNum && m_n[n].num == v; }
+
+    // an operation; between lo and hi, or beyond the greatest number, to which it is then brought back
+    int Do(Node n, double lo, double hi)
+    {
+        n.level = 0;
+        const int from[3] = { n.a, n.b, n.c };
+        for(int k = 0; k < 3; k++)
+            if(from[k] >= 0) n.level = std::max(n.level, m_n[from[k]].level);
+        if(n.level == 0)
+        {
+            // of plain numbers: worked out now, by the kernel that would do it later
+            __declspec(align(32)) float m[4 * 8];
+            for(int k = 0; k < 3; k++)
+                for(int q = 0; q < 8; q++) m[k * 8 + q] = from[k] >= 0 ? m_n[from[k]].num : 0;
+            Ins ins;
+            memset(&ins, 0, sizeof(ins));
+            ins.a = 0;
+            ins.b = 1;
+            ins.c = 2;
+            ins.d = 3;
+            ins.d1 = ins.d2 = ins.d3 = -1;
+            ins.aux = n.aux;
+            const Kernels& k = K();
+            const Kernel fn = Two(n.op) ? k.two[n.op][0] : One(n.op) ? k.one[n.op] : n.op == oPick ? k.pick
+                              : n.op == oNoise ? k.noise : k.rnd;
+            fn(ins, m, NULL, 8);
+            k.end();
+            return Num(m[24]);
+        }
+        const bool beyond = !(lo >= -kMostNumber && hi <= kMostNumber);
+        n.lo = beyond ? std::max(lo, -FLT_MAX * 1.0) : lo;
+        n.hi = beyond ? std::min(hi, FLT_MAX * 1.0) : hi;
+        const int r = Put(n);
+        if(!beyond) return r;
+        Node l = Make(oLimit, r);
+        l.level = n.level;
+        l.lo = std::max(n.lo, -1.0 * kMostNumber);
+        l.hi = std::min(n.hi, 1.0 * kMostNumber);
+        return Put(l);
+    }
+    int Of(int op, int a, int b = -1)
+    {
+        const Node x = m_n[a], y = b >= 0 ? m_n[b] : x;
+        double lo = 0, hi = 1;
+        auto four = [&](double p, double q, double r, double s)
+        {
+            lo = std::min(std::min(p, q), std::min(r, s));
+            hi = std::max(std::max(p, q), std::max(r, s));
+        };
+        switch(op)
+        {
+        case oAdd:
+            if(Is(a, 0)) return b;
+            if(Is(b, 0)) return a;
+            lo = x.lo + y.lo; hi = x.hi + y.hi;
+            break;
+        case oSub:
+            if(Is(b, 0)) return a;
+            if(a == b) return Num(0);
+            lo = x.lo - y.hi; hi = x.hi - y.lo;
+            break;
+        case oMul:
+            if(Is(a, 0) || Is(b, 0)) return Num(0);
+            if(Is(a, 1)) return b;
+            if(Is(b, 1)) return a;
+            four(x.lo * y.lo, x.lo * y.hi, x.hi * y.lo, x.hi * y.hi);
+            break;
+        case oDiv:
+            if(Is(a, 0) || Is(b, 0)) return Num(0);
+            if(Is(b, 1)) return a;
+            if(y.lo > 0 || y.hi < 0) four(x.lo / y.lo, x.lo / y.hi, x.hi / y.lo, x.hi / y.hi);
+            else lo = -DBL_MAX, hi = DBL_MAX;
+            break;
+        case oMin:
+            if(a == b || x.hi <= y.lo) return a;
+            if(y.hi <= x.lo) return b;
+            lo = std::min(x.lo, y.lo); hi = std::min(x.hi, y.hi);
+            break;
+        case oMax:
+            if(a == b || x.lo >= y.hi) return a;
+            if(y.lo >= x.hi) return b;
+            lo = std::max(x.lo, y.lo); hi = std::max(x.hi, y.hi);
+            break;
+        case oPow:
+            if(Is(b, 0)) return Num(1);
+            if(Is(b, 1)) return a;
+            // whole powers by multiplying
+            if(y.op == oNum && y.num > 1 && y.num <= 16 && y.num == floorf(y.num))
+            {
+                int r = -1, sq = a;
+                for(int e = (int)y.num; e; e >>= 1)
+                {
+                    if(e & 1) r = r < 0 ? sq : Of(oMul, r, sq);
+                    if(e > 1) sq = Of(oMul, sq, sq);
+                }
+                return r;
+            }
+            lo = x.lo < 0 ? -kMostNumber : 0; hi = kMostNumber;
+            break;
+        case oAtan2: lo = -181; hi = 181; break;
+        case oNeg: lo = -x.hi; hi = -x.lo; break;
+        case oAbs:
+            if(x.lo >= 0) return a;
+            lo = 0; hi = std::max(-x.lo, x.hi);
+            break;
+        case oSign: lo = -1; break;
+        case oFloor:
+            if(x.op == oFloor) return a;
+            lo = floor(x.lo); hi = floor(x.hi);
+            break;
+        case oSqrt: hi = sqrt(std::max(x.hi, 0.0)) * 1.001; break;
+        case oExp: hi = x.hi < 69 ? exp(x.hi) * 1.001 : 1e30; break;
+        case oLog: lo = -100; hi = 100; break;
+        case oSin: case oCos: lo = -1.001; hi = 1.001; break;
+        default: break; // a comparison: 0 or 1
+        }
+        return Do(Make(op, a, b), lo, hi);
+    }
+    int Pick(int a, int b, int c)
+    {
+        if(m_n[a].op == oNum) return m_n[a].num != 0 ? b : c;
+        if(b == c) return b;
+        return Do(Make(oPick, a, b, c), std::min(m_n[b].lo, m_n[c].lo), std::max(m_n[b].hi, m_n[c].hi));
+    }
+    int Mod(int a, int b) { return Of(oSub, a, Of(oMul, b, Of(oFloor, Of(oDiv, a, b)))); }
+    int Two(int t, int a, int b)
+    {
+        switch(t)
+        {
+        case tAdd: return Of(oAdd, a, b);
+        case tSub: return Of(oSub, a, b);
+        case tMul: return Of(oMul, a, b);
+        case tDiv: return Of(oDiv, a, b);
+        case tMod: return Mod(a, b);
+        case tLt: return Of(oLt, a, b);
+        case tLe: return Of(oLe, a, b);
+        case tGt: return Of(oLt, b, a);
+        case tGe: return Of(oLe, b, a);
+        case tEq: return Of(oEq, a, b);
+        case tNe: return Of(oNe, a, b);
+        case tAnd: return Of(oAnd, a, b);
+        case tOr: return Of(oOr, a, b);
+        default: return Of(oPow, a, b);
+        }
+    }
+    static bool Two(int op) { return made::Two(op); }
+    static bool One(int op) { return made::One(op); }
+
+    static int At(const Value& v, int k) { return v.v[v.colour ? k : 0]; }
+    template<class F> static Value Each(const Value* v, int n, F f)
+    {
+        Value r;
+        r.colour = false;
+        for(int k = 0; k < n; k++) r.colour = r.colour || v[k].colour;
+        for(int c = 0; c < (r.colour ? 4 : 1); c++)
+        {
+            int q[9];
+            for(int k = 0; k < n; k++) q[k] = At(v[k], c);
+            r.v[c] = f(q);
+        }
+        if(!r.colour) r.v[1] = r.v[2] = r.v[3] = r.v[0];
+        return r;
+    }
+    static Value Plain(int n)
+    {
+        Value v;
+        v.colour = false;
+        v.v[0] = v.v[1] = v.v[2] = v.v[3] = n;
+        return v;
+    }
+
+    Value Name(const std::string& s)
+    {
+        const std::map<std::string, Value>::const_iterator f = m_env.find(s);
+        if(f != m_env.end()) return f->second;
+        const int g = FindGiven(s);
+        if(g >= 0) return Plain(Leaf(oGiven, g, g == gX || g == gBx ? 3 : g == gY || g == gBy ? 2 : 1, -1e8, 1e8));
+        for(size_t i = 0; i < m_params.size(); i++)
+        {
+            if(m_params[i].name != s) continue;
+            const Param& p = m_params[i];
+            Value v;
+            v.colour = p.colour;
+            for(int k = 0; k < 4; k++)
+                v.v[k] = p.colour && k == 3 ? Num(1)
+                         : p.colour || k == 0 ? Leaf(oGiven, gCount + (int)i * 4 + k, 1, p.colour ? 0 : p.lo, p.colour ? 1 : p.hi)
+                         : v.v[0];
+            return v;
+        }
+        throw Bad("\"" + s + "\" is not known"); // the parser has seen to it
+    }
+
+    Value Build(int e)
+    {
+        // a row of operators, or of channels, leans to the left as deep as it is long: down it first, then back up
+        std::vector<int> up;
+        while(m_t[e].kind == aTwo || m_t[e].kind == aChannel)
+        {
+            if(++m_seen > kMostNodes) throw Bad("too long with every turn of sum written out");
+            up.push_back(e);
+            e = m_t[e].kid[0];
+        }
+        Value v = Bottom(e);
+        while(!up.empty())
+        {
+            const Ast& a = m_t[up.back()];
+            up.pop_back();
+            if(a.kind == aChannel) v = Plain(At(v, a.op));
+            else
+            {
+                const Value q[2] = { v, Build(a.kid[1]) };
+                const int op = a.op;
+                v = Each(q, 2, [&](const int* s) { return Two(op, s[0], s[1]); });
+            }
+        }
+        return v;
+    }
+    Value Bottom(int e)
+    {
+        if(++m_seen > kMostNodes) throw Bad("too long with every turn of sum written out");
+        const Ast& a = m_t[e];
+        switch(a.kind)
+        {
+        case aNum: return Plain(Num(a.num));
+        case aColour:
+        {
+            Value v;
+            v.colour = true;
+            for(int k = 0; k < 4; k++) v.v[k] = Num(a.colour[k]);
+            return v;
+        }
+        case aName: return Name(a.name);
+        case aNeg:
+        {
+            const Value q = Build(a.kid[0]);
+            return Each(&q, 1, [&](const int* s) { return Of(oNeg, s[0]); });
+        }
+        case aNot:
+        {
+            const Value q = Build(a.kid[0]);
+            return Each(&q, 1, [&](const int* s) { return Of(oNot, s[0]); });
+        }
+        case aPick:
+        {
+            const Value c = Build(a.kid[0]), t = Build(a.kid[1]), f = Build(a.kid[2]);
+            const Value q[3] = { c, t, f };
+            return Each(q, 3, [&](const int* s) { return Pick(s[0], s[1], s[2]); });
+        }
+        case aSum:
+        {
+            const std::map<std::string, Value>::const_iterator f = m_env.find(a.name);
+            const bool had = f != m_env.end();
+            const Value was = had ? f->second : Plain(0);
+            Value t = Plain(Num(0));
+            for(int i = (int)a.num; i <= (int)a.num2; i++)
+            {
+                m_env[a.name] = Plain(Num(i));
+                const Value q[2] = { t, Build(a.kid[0]) };
+                t = Each(q, 2, [&](const int* s) { return Of(oAdd, s[0], s[1]); });
+            }
+            if(had) m_env[a.name] = was;
+            else m_env.erase(a.name);
+            return t;
+        }
+        case aPicture:
+        {
+            const int x = Number(Build(a.kid[0])), y = Number(Build(a.kid[1]));
+            const bool one = a.op == pBody || a.op == pEdge;
+            Value v;
+            v.colour = !one;
+            for(int k = 0; k < 4; k++)
+                if(k && one) v.v[k] = v.v[0];
+                else if(k == 3 && a.op == pVideo) v.v[k] = Num(1);
+                else
+                {
+                    Node n = Make(oRead, x, y, -1, a.op << 2 | k);
+                    n.level = std::max(m_n[x].level, m_n[y].level);
+                    if(n.level < 1) n.level = 1;
+                    n.lo = a.op < pPasses ? 0 : -kMostNumber;
+                    n.hi = a.op < pPasses ? 1 : kMostNumber;
+                    v.v[k] = Put(n);
+                }
+            return v;
+        }
+        default: return Function(a);
+        }
+    }
+    // a place, and what else is asked of one number, is that of the first channel
+    static int Number(const Value& v) { return v.v[0]; }
+
+    Value Function(const Ast& a)
+    {
+        const std::string f = a.fn->name;
+        Value q[9];
+        const int n = a.kids;
+        for(int k = 0; k < n; k++) q[k] = Build(a.kid[k]);
+        if(f == "rgba")
+        {
+            Value v;
+            v.colour = true;
+            for(int k = 0; k < 4; k++) v.v[k] = Number(q[k]);
+            return v;
+        }
+        const int octaves = (int)a.num;
+        return Each(q, n, [&](const int* s) -> int
+        {
+            if(f == "abs") return Of(oAbs, s[0]);
+            if(f == "sign") return Of(oSign, s[0]);
+            if(f == "floor") return Of(oFloor, s[0]);
+            if(f == "fract") return Of(oSub, s[0], Of(oFloor, s[0]));
+            if(f == "round") return Of(oFloor, Of(oAdd, s[0], Num(0.5)));
+            if(f == "sqrt") return Of(oSqrt, s[0]);
+            if(f == "exp") return Of(oExp, s[0]);
+            if(f == "log") return Of(oLog, s[0]);
+            if(f == "sin") return Of(oSin, s[0]);
+            if(f == "cos") return Of(oCos, s[0]);
+            if(f == "atan2") return Of(oAtan2, s[0], s[1]);
+            if(f == "min" || f == "max")
+            {
+                int r = s[0];
+                for(int k = 1; k < n; k++) r = Of(f == "min" ? oMin : oMax, r, s[k]);
+                return r;
+            }
+            if(f == "clamp") return Of(oMin, Of(oMax, s[0], s[1]), s[2]);
+            if(f == "mix") return Of(oAdd, s[0], Of(oMul, Of(oSub, s[1], s[0]), s[2]));
+            if(f == "step") return Of(oLe, s[0], s[1]);
+            if(f == "smoothstep")
+            {
+                const int t = Of(oMin, Of(oMax, Of(oDiv, Of(oSub, s[2], s[0]), Of(oSub, s[1], s[0])), Num(0)), Num(1));
+                return Of(oMul, Of(oMul, t, t), Of(oSub, Num(3), Of(oMul, Num(2), t)));
+            }
+            if(f == "length")
+            {
+                int r = Of(oMul, s[0], s[0]);
+                for(int k = 1; k < n; k++) r = Of(oAdd, r, Of(oMul, s[k], s[k]));
+                return Of(oSqrt, r);
+            }
+            if(f == "noise") return Do(Make(oNoise, s[0], s[1], s[2], octaves), -2, 2);
+            const int none = Num(0);
+            return Do(Make(oRand, s[0], n > 1 ? s[1] : none, n > 2 ? s[2] : none), 0, 1);
+        });
+    }
+};
+
+// ---- running
+static float Held(float v, float most)
+{
+    // (a number that is none does not compare; the build of this file keeps to that)
+    return v != v ? 0 : v < -most ? -most : v > most ? most : v;
+}
+
+void Program::Start(float* m, const float* g, const float* params, const Picture* pics) const
+{
+    for(size_t i = 0; i < numbers.size(); i++)
+        for(int k = 0; k < 8; k++) m[(size_t)numbers[i].first * 8 + k] = numbers[i].second;
+    for(size_t i = 0; i < given.size(); i++)
+    {
+        const int q = given[i].second;
+        const float v = Held(q < gCount ? g[q] : params[q - gCount], 1e8f);
+        for(int k = 0; k < 8; k++) m[(size_t)given[i].first * 8 + k] = v;
+    }
+    for(size_t i = 0; i < whole.size(); i++) whole[i].fn(whole[i], m, pics, 8);
+    K().end();
+}
+
+void Program::Run(float* m, const Picture* pics, float x, float dx, float y, float boxX, float boxY, int n,
+                  const float* const in[4], float* const out[4]) const
+{
+    const float at[4] = { x, y, x - boxX, y - boxY };
+    for(int i = 0; i < 4; i++)
+    {
+        if(cellOf[i] < 0) continue;
+        float* const d = m + (size_t)cellOf[i] * 8;
+        const bool run = i == gX || i == gBx;
+        for(int k = 0; k < (run ? kRun : 8); k++) d[k] = run ? at[i] + k * dx : at[i];
+    }
+    const int up = (n + 7) & ~7;
+    for(int c = 0; c < 4; c++)
+        if(inCell[c] >= 0)
+        {
+            float* const d = m + (size_t)inCell[c] * 8;
+            for(int k = 0; k < up; k++) d[k] = in && k < n ? in[c][k] : 0;
+        }
+    for(size_t i = 0; i < row.size(); i++) row[i].fn(row[i], m, pics, 8);
+    for(size_t i = 0; i < pixel.size(); i++) pixel[i].fn(pixel[i], m, pics, up);
+    K().end();
+    for(int c = 0; c < 4; c++)
+    {
+        const float* const s = m + (size_t)outCell[c] * 8;
+        for(int k = 0; k < n; k++) out[c][k] = Held(outRun[c] ? s[k] : s[0], kMostNumber);
+    }
+}
+
+// ---- a tag
+static std::string Trim(const std::string& s)
+{
+    size_t a = 0, b = s.size();
+    while(a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r')) a++;
+    while(b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r')) b--;
+    return s.substr(a, b - a);
+}
+static std::vector<std::string> Words(const std::string& s)
+{
+    std::vector<std::string> r;
+    for(size_t i = 0; i < s.size(); )
+    {
+        while(i < s.size() && (s[i] == ' ' || s[i] == '\t')) i++;
+        const size_t a = i;
+        while(i < s.size() && s[i] != ' ' && s[i] != '\t') i++;
+        if(i > a) r.push_back(s.substr(a, i - a));
+    }
+    return r;
+}
+static bool IsName(const std::string& s)
+{
+    if(s.empty() || !IsLetter(s[0]) || s.size() > 32) return false;
+    for(size_t i = 1; i < s.size(); i++)
+        if(!IsLetter(s[i]) && !IsDigit(s[i])) return false;
+    return true;
+}
+// a whole text that is a number, with a minus or without
+static bool Whole(const std::string& t, double& v)
+{
+    const std::string s = Trim(t);
+    const char* p = s.c_str();
+    const bool minus = *p == '-';
+    if(minus) p++;
+    if(!ReadNumber(p, v) || *p) return false;
+    if(minus) v = -v;
+    return true;
+}
+static bool WholeColour(const std::string& t, float* c)
+{
+    const std::string s = Trim(t);
+    if(s.size() != 9 || s[0] != '&' || (s[1] | 32) != 'h' || s[8] != '&') return false;
+    for(int k = 2; k < 8; k++)
+        if(!IsHex(s[k])) return false;
+    ColourOf(s.substr(2, 6), c);
+    return true;
+}
+
+const char* const kBlends[] = { "normal", "over", "add", "sub", "mult", "scr", "diff", "rsub", "isub", "soft", "hard",
+                                "color", "lum", "dodge", "burn", NULL };
+
+void Tag::Declare(const std::string& s)
+{
+    // namespace~tag
+    const size_t w = name.find('~');
+    bool good = w != std::string::npos && w > 0 && w + 1 < name.size() && name.size() <= 64
+                && name[0] >= 'a' && name[0] <= 'z' && name[w + 1] >= 'a' && name[w + 1] <= 'z' && name.substr(0, w) != "vmoe";
+    for(size_t i = 0; i < name.size() && good; i++)
+        good = (name[i] >= 'a' && name[i] <= 'z') || IsDigit(name[i]) || name[i] == '_' || i == w || (name[i] == '-' && i < w);
+    if(!good) throw Bad("the name is not allowed");
+    const char* forLayer = NULL;
+
+    for(size_t a = 0; a <= s.size(); )
+    {
+        const size_t b = std::min(s.find(';', a), s.size());
+        const std::string q = Trim(s.substr(a, b - a));
+        a = b + 1;
+        if(q.empty()) continue;
+        const std::vector<std::string> t = Words(q);
+        const Bad unread("cannot read \"" + Shown(q, 0) + "\"");
+        if(t[0] == "on" && t.size() > 1 && t[1] != "=")
+        {
+            if(on != None) throw Bad("it says twice what it is on");
+            if(t[1] == "fill" && t.size() == 2) on = Fill;
+            else if(t[1] == "fill" && t.size() == 3 && (t[2] == "1" || t[2] == "3" || t[2] == "4"))
+            {
+                on = Fill;
+                fill = t[2][0] - '1';
+            }
+            else if(t[1] == "layer" && t.size() == 3 && (t[2] == "behind" || t[2] == "over")) on = t[2] == "over" ? Over : Behind;
+            else if(t[1] == "shape" && t.size() == 2) on = Shape;
+            else throw unread;
+        }
+        else if(t[0] == "blend" && t.size() == 2)
+        {
+            int k = 0;
+            while(kBlends[k] && t[1] != kBlends[k]) k++;
+            if(!kBlends[k]) throw Bad("no blend \"" + Shown(t[1], 0) + "\"");
+            blend = t[1];
+            forLayer = "blend";
+        }
+        else if((t[0] == "pass" || t[0] == "sim") && t.size() > 1 && t[1] != "=")
+        {
+            Pass p;
+            p.sim = t[0] == "sim";
+            if(t.size() < 3 || !IsName(t[1])) throw unread;
+            p.name = t[1];
+            double part = 1;
+            if(t[2] != "1" && (t[2].compare(0, 2, "1/") || !Whole(t[2].substr(2), part) || part != floor(part) || part < 2 || part > 16))
+                throw unread;
+            p.part = (int)part;
+            for(size_t k = 3; k < t.size(); k += 2)
+            {
+                double v = 0;
+                if(!p.sim || k + 1 >= t.size() || !Whole(t[k + 1], v) || v != floor(v)) throw unread;
+                if(t[k] == "every" && v >= 16 && v <= 10000) p.every = (int)v;
+                else if(t[k] == "repeat" && v >= 1 && v <= 100) p.repeat = (int)v;
+                else throw unread;
+            }
+            if(p.sim && !p.every) throw Bad("a sim needs \"every\" and a time of 16 ms or more");
+            for(size_t k = 0; k < passes.size(); k++)
+                if(p.sim && passes[k].sim && passes[k].every != p.every) throw Bad("all sims of a tag go by the same time");
+            if((int)passes.size() == kMostPasses) throw Bad("12 passes and sims at most");
+            passes.push_back(p);
+        }
+        else
+        {
+            const size_t e = q.find('=');
+            if(e == std::string::npos) throw unread;
+            const std::string n = Trim(q.substr(0, e));
+            std::string v = Trim(q.substr(e + 1));
+            if(!IsName(n)) throw unread;
+            if(n == "reach")
+            {
+                reachText = v;
+                forLayer = "reach";
+                continue;
+            }
+            Param p;
+            p.name = n;
+            p.fixed = false;
+            p.lo = -1e8f;
+            p.hi = 1e8f;
+            const std::vector<std::string> u = Words(v);
+            size_t k = 1;
+            double d = 0;
+            if(u.empty()) throw unread;
+            p.colour = WholeColour(u[0], p.def);
+            if(!p.colour)
+            {
+                if(!Whole(u[0], d)) throw unread;
+                p.def[0] = p.def[1] = p.def[2] = p.def[3] = (float)d;
+            }
+            if(k + 1 < u.size() && u[k] == "in" && !p.colour)
+            {
+                const size_t dots = u[k + 1].find("..");
+                double lo = 0, hi = 0;
+                if(dots == std::string::npos || !Whole(u[k + 1].substr(0, dots), lo) || !Whole(u[k + 1].substr(dots + 2), hi)
+                   || lo > hi) throw unread;
+                p.lo = (float)std::max(lo, -1e8);
+                p.hi = (float)std::min(hi, 1e8);
+                k += 2;
+            }
+            if(k < u.size() && u[k] == "fixed") p.fixed = true, k++;
+            if(k != u.size()) throw unread;
+            Bound(p, p.def);
+            if((int)params.size() == kMostParams) throw Bad("16 parameters at most");
+            params.push_back(p);
+        }
+    }
+    if(on == None) throw Bad("it does not say what it is on");
+    if(forLayer && on != Behind && on != Over && (on != Shape || blend != "normal")) throw Bad(std::string(forLayer) + " is for layers");
+
+    // no name twice, and none that means something else
+    std::map<std::string, int> used;
+    for(size_t i = 0; i < params.size() + passes.size(); i++)
+    {
+        const std::string& n = i < params.size() ? params[i].name : passes[i - params.size()].name;
+        if(FindFunction(n) || FindGiven(n) >= 0 || n == "out" || n == "body" || n == "edge" || n == "video" || used[n]++)
+            throw Bad("\"" + n + "\" is taken");
+    }
+}
+
+void Tag::Read()
+{
+    Floats rules;
+    if(!declared) throw Bad("it is not declared");
+    Declare(decl);
+    std::map<std::string, int> known;
+    for(size_t i = 0; i < passes.size(); i++) known[passes[i].name] = 1;
+    known[""] = 1;
+    for(std::map<std::string, std::vector<std::string> >::const_iterator i = lines.begin(); i != lines.end(); ++i)
+        if(!known.count(i->first)) throw Bad("\"" + i->first + "\" is not one of its passes");
+
+    if(!reachText.empty())
+    {
+        const std::map<std::string, int> none;
+        Parser p(none);
+        for(size_t i = 0; i < params.size(); i++) p.Known(params[i].name);
+        const int e = p.Alone(reachText);
+        for(size_t i = 0; i < p.tree.size(); i++)
+            if(p.tree[i].kind == aName && FindGiven(p.tree[i].name) >= 0) throw Bad("reach takes the parameters alone");
+        if(p.steps > kMostSteps) throw Bad("reach takes too many steps");
+        Compiler c(p.tree, params, false);
+        Value v = c.Expression(e);
+        if(!v.colour) v.v[1] = v.v[2] = v.v[3] = v.v[0];
+        std::shared_ptr<Program> r(new Program());
+        r->steps = (int)p.steps;
+        r->opaque = false;
+        c.Emit(v, *r);
+        reach = r;
+    }
+    for(size_t i = 0; i <= passes.size(); i++)
+    {
+        const bool end = i == passes.size(), sim = !end && passes[i].sim;
+        std::map<std::string, int> pics;
+        pics["body"] = pBody;
+        pics["edge"] = pEdge;
+        if(!sim) pics["video"] = pVideo;
+        for(size_t k = 0; k < passes.size(); k++)
+            if(!sim || passes[k].sim) pics[passes[k].name] = pPasses + (int)k; // passes are made after the sims
+        const std::vector<std::string>& text = lines[end ? "" : passes[i].name];
+        Parser p(pics);
+        for(size_t k = 0; k < params.size(); k++) p.Known(params[k].name);
+        const bool paint = end && on == Fill;
+        if(paint) p.Known("out");
+        for(size_t k = 0; k < text.size(); k++) p.Line(text[k]);
+        bool sets = false;
+        for(size_t k = 0; k < p.all.size(); k++)
+        {
+            sets = sets || p.all[k].name == "out";
+            for(size_t q = 0; q < params.size(); q++)
+                if(p.all[k].name == params[q].name) throw Bad("\"" + p.all[k].name + "\" cannot be given a value");
+        }
+        if(!sets) throw Bad("out gets no value");
+        if(p.steps > kMostSteps)
+        {
+            char s[96];
+            sprintf_s(s, "%.0f steps a pixel, %d at most", p.steps, kMostSteps);
+            throw Bad(s);
+        }
+        std::shared_ptr<Program> r(new Program());
+        r->steps = (int)p.steps;
+        r->opaque = false;
+        Value v;
+        if(paint)
+        {
+            // is a paint without holes left without holes?
+            Compiler c(p.tree, params, true);
+            c.Paint();
+            for(size_t k = 0; k < p.all.size(); k++) c.Do(p.all[k]);
+            c.Get("out", v);
+            r->opaque = c.AtLeast(v.v[3], 1);
+        }
+        Compiler c(p.tree, params, false);
+        if(paint) c.Paint();
+        for(size_t k = 0; k < p.all.size(); k++) c.Do(p.all[k]);
+        c.Get("out", v);
+        c.Emit(v, *r);
+        code.push_back(r);
+    }
+}
+
+bool Tag::Sims() const
+{
+    for(size_t i = 0; i < passes.size(); i++) if(passes[i].sim) return true;
+    return false;
+}
+
+const std::string& Tag::Error() const
+{
+    struct Hold
+    {
+        PSRWLOCK l;
+        Hold(void*& p) : l((PSRWLOCK)&p) { AcquireSRWLockExclusive(l); }
+        ~Hold() { ReleaseSRWLockExclusive(l); }
+    } hold(lock);
+    if(!done)
+    {
+        done = true;
+        id = 14695981039346656037ULL;
+        const std::string all = name + "\n" + decl;
+        for(size_t k = 0; k < all.size(); k++) id = (id ^ (unsigned char)all[k]) * 1099511628211ULL;
+        for(std::map<std::string, std::vector<std::string> >::const_iterator i = lines.begin(); i != lines.end(); ++i)
+            for(size_t q = 0; q <= i->second.size(); q++)
+            {
+                const std::string& s = q ? i->second[q - 1] : i->first;
+                for(size_t k = 0; k <= s.size(); k++) id = (id ^ (k < s.size() ? (unsigned char)s[k] : 256)) * 1099511628211ULL;
+            }
+        try { if(error.empty()) const_cast<Tag*>(this)->Read(); }
+        catch(const Bad& b) { error = b.why; }
+        if(!error.empty())
+        {
+            code.clear();
+            reach.reset();
+        }
+    }
+    return error;
+}
+const Program* Tag::Code(size_t i) const { return Error().empty() && i < code.size() ? code[i].get() : NULL; }
+
+// floats that start where a run of eight may
+class Memory
+{
+    std::vector<float> v;
+public:
+    Memory(size_t n) : v(n + 8) {}
+    float* get() { return (float*)(((size_t)&v[0] + 31) & ~(size_t)31); }
+};
+
+float Tag::Reach(const float* values) const
+{
+    if(!Error().empty() || !reach) return 0;
+    Floats rules;
+    Memory m(reach->Cells() * 8);
+    const float given[gCount] = {};
+    float o[4][8];
+    float* const out[4] = { o[0], o[1], o[2], o[3] };
+    reach->Start(m.get(), given, values, NULL);
+    reach->Run(m.get(), NULL, 0, 0, 0, 0, 0, 1, NULL, out);
+    return std::min(std::max(o[0][0], 0.0f), 1000.0f);
+}
+
+// ---- the tags of a script
+bool Library::Add(const std::string& key, const std::string& text)
+{
+    const std::vector<std::string> w = Words(key);
+    if(w.size() < 3 || w[0] != "vmoe" || (w[1] != "tag" && w[1] != "formula" && w[1] != "logic")) return false;
+    std::shared_ptr<Tag>& t = tags[w[2]];
+    if(!t)
+    {
+        if((int)tags.size() > kMostTags)
+        {
+            tags.erase(w[2]);
+            return true;
+        }
+        t.reset(new Tag());
+        t->name = w[2];
+    }
+    size += text.size();
+    if(size > kMostCode)
+    {
+        t->error = "more than 256 KB of code in the script";
+        return true;
+    }
+    if(w[1] == "tag")
+    {
+        // several lines are one declaration; what may be said once only is found out there
+        if(w.size() > 3) t->error = "cannot read \"" + Shown(w[3], 0) + "\"";
+        t->decl = t->declared ? t->decl + "; " + text : text;
+        t->declared = true;
+    }
+    else if(w[1] == "formula")
+    {
+        if(w.size() > 4) t->error = "cannot read \"" + Shown(w[4], 0) + "\"";
+        t->lines[w.size() > 3 ? w[3] : ""].push_back(text);
+    }
+    else
+    {
+        t->logic = true;
+        t->error = "logic is not there yet";
+    }
+    return true;
+}
+const Tag* Library::Find(const std::string& name) const
+{
+    const std::map<std::string, std::shared_ptr<Tag> >::const_iterator f = tags.find(name);
+    return f == tags.end() ? NULL : f->second.get();
+}
+std::vector<std::string> Library::Errors() const
+{
+    std::vector<std::string> r;
+    for(std::map<std::string, std::shared_ptr<Tag> >::const_iterator i = tags.begin(); i != tags.end(); ++i)
+        if(!i->second->Error().empty()) r.push_back(Shown(i->first, 0) + ": " + i->second->Error());
+    return r;
+}
+
+bool Use::operator==(const Use& u) const
+{
+    return tag == u.tag && !memcmp(value, u.value, tag ? tag->params.size() * 4 * sizeof(float) : 0) && changes == u.changes;
+}
+void Defaults(const Tag& tag, Use& u)
+{
+    tag.Error(); // reads it
+    u.tag = &tag;
+    memset(u.value, 0, sizeof(u.value));
+    for(size_t i = 0; i < tag.params.size(); i++) memcpy(u.value + i * 4, tag.params[i].def, 4 * sizeof(float));
+}
+void Bound(const Param& p, float* v)
+{
+    for(int k = 0; k < 4; k++)
+    {
+        const float q = Held(v[k], 1e8f);
+        v[k] = p.colour ? std::min(std::max(q, 0.0f), 1.0f) : std::min(std::max(q, p.lo), p.hi);
+    }
+    if(p.colour) v[3] = 1;
+}
+
+// ---- simulations
+void Move::At(double t, int& x, int& y) const
+{
+    x = y = 0;
+    if(!moving) return;
+    if(t <= t1 || (x1 == x2 && y1 == y2)) x = x1, y = y1;
+    else if(t < t2)
+    {
+        const double f = (t - t1) / (double)(t2 - t1);
+        x = (int)((1 - f) * x1 + f * x2);
+        y = (int)((1 - f) * y1 + f * y2);
+    }
+    else x = x2, y = y2;
+}
+
+// the tag's values at t ms of the line, as \t brings them there; most: the first so many changes, all at their ends
+static void ValuesAt(const Use& u, double t, double dur, float* v, int most = -1)
+{
+    Use d;
+    Defaults(*u.tag, d);
+    memcpy(v, d.value, sizeof(d.value));
+    for(size_t k = 0; k < u.changes.size() && (most < 0 || (int)k < most); k++)
+    {
+        const Change& c = u.changes[k];
+        double f = 1;
+        if(!c.anim) memcpy(v, d.value, sizeof(d.value));
+        else if(most < 0)
+        {
+            const double a = c.t1, b = c.t2 ? c.t2 : dur;
+            f = t < a ? 0 : t < b ? pow((t - a) / (b - a), c.accel) : 1;
+        }
+        for(size_t q = 0; q < c.to.size(); q++)
+        {
+            float& x = v[c.to[q].first];
+            x = (float)(x + (c.to[q].second - x) * f);
+        }
+        for(size_t q = 0; q < u.tag->params.size(); q++) Bound(u.tag->params[q], v + q * 4);
+    }
+}
+
+// where a line's word has been since the line's start, pixels
+static void Gone(const Scene& s, double t, double& x, double& y)
+{
+    int ax, ay, bx, by;
+    s.move.At(0, ax, ay);
+    s.move.At(t, bx, by);
+    x = (bx - ax) / 8.0;
+    y = (by - ay) / 8.0;
+}
+
+// the sims' area, script pixels: the word's box over its whole way, as far around it as the tag reaches at most, and
+// no further than the frame
+static void SimArea(const Use& u, const Scene& s, const Word& word, double box[4])
+{
+    double nx, ny, hx = 0, hy = 0, lx = 0, ly = 0;
+    Gone(s, s.t, nx, ny);
+    if(s.move.moving)
+    {
+        int ax, ay;
+        s.move.At(0, ax, ay);
+        lx = std::min(s.move.x1, s.move.x2) - ax;
+        hx = std::max(s.move.x1, s.move.x2) - ax;
+        ly = std::min(s.move.y1, s.move.y2) - ay;
+        hy = std::max(s.move.y1, s.move.y2) - ay;
+    }
+    float reach = 0;
+    if(u.tag->on != Tag::Fill)
+        for(int k = 0; k <= (int)u.changes.size(); k++)
+        {
+            float v[kMostParams * 4];
+            ValuesAt(u, 0, s.dur, v, k);
+            reach = std::max(reach, u.tag->Reach(v));
+        }
+    box[0] = std::max(0.0, (word.left - nx + lx / 8) / s.sx - reach);
+    box[1] = std::max(0.0, (word.top - ny + ly / 8) / s.sy - reach);
+    box[2] = std::min((double)s.width, (word.left + word.across - nx + hx / 8) / s.sx + reach);
+    box[3] = std::min((double)s.height, (word.top + word.down - ny + hy / 8) / s.sy + reach);
+}
+
+static void Hash(unsigned long long& h, const void* data, size_t n)
+{
+    const unsigned char* p = (const unsigned char*)data;
+    for(; n >= 8; n -= 8, p += 8)
+    {
+        unsigned long long v;
+        memcpy(&v, p, 8);
+        h = (h ^ v) * 0x9E3779B97F4A7C15ULL;
+        h ^= h >> 32;
+    }
+    for(; n; n--, p++) h = (h ^ *p) * 1099511628211ULL;
+}
+
+struct Lock
+{
+    PSRWLOCK l;
+    Lock(SRWLOCK& p) : l(&p) { AcquireSRWLockExclusive(l); }
+    ~Lock() { ReleaseSRWLockExclusive(l); }
+};
+
+// the sims of a tag on a word, kept from frame to frame. Their cells lie on a grid from the frame's corner. A state is
+// known by its step alone, so a frame has the same picture however it was come to
+class SimRun
+{
+public:
+    SimRun(const Use& u, const Scene& s, const Word& word, const Piece* pieces, int npieces);
+    // the picture of the frame's time, between the last whole step and the next: each sim's channels that are shown
+    void Show(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics);
+    size_t Bytes() const { return bytes; }
+
+    SRWLOCK lock;
+    unsigned long long used;
+
+private:
+    typedef std::vector<float> Floats1;
+    struct One
+    {
+        int part, c0, r0, w, h;      // script pixels; cells
+        size_t pitch, size;          // with a cell of nothing around them
+        int kept, carried, shown;    // channels that are read at all, by a step after it was made, and by the picture
+        bool self;
+        Floats1 now, next;           // the kept channels, one after another
+        int glyphs;                  // which of the pictures below
+    };
+    struct Glyphs { int part, w, h; double x0, y0; Floats1 body, edge; }; // the cells' cover at the line's start
+    std::vector<One> sims;           // by pass; w = 0: not a sim, or nothing of it on the frame
+    std::vector<Glyphs> glyphs;
+    int every, step;
+    bool broken;
+    std::vector<std::pair<int, Floats1> > marks, seen; // the carried channels every so many steps; the shown of the last few
+    size_t bytes;
+
+    static int Count(int mask) { return (mask & 1) + (mask >> 1 & 1) + (mask >> 2 & 1) + (mask >> 3 & 1); }
+    static size_t At(const One& o, int mask, int c) { return o.size * Count(mask & ((1 << c) - 1)); }
+    void Cover(Glyphs& g, const Scene& s, const Word& word, const Piece* pieces, int npieces);
+    Picture Pic(const One& o, const float* from, int mask) const;
+    void Step(const Use& u, const Scene& s, const Word& word);
+    void Save(Floats1& to, int One::* mask) const;
+    const Floats1* Seen(int k) const
+    {
+        for(size_t i = 0; i < seen.size(); i++) if(seen[i].first == k) return &seen[i].second;
+        return NULL;
+    }
+};
+
+SimRun::SimRun(const Use& u, const Scene& s, const Word& word, const Piece* pieces, int npieces)
+    : used(0), every(16), step(0), broken(false), bytes(0)
+{
+    InitializeSRWLock(&lock);
+    const Tag& t = *u.tag;
+    double box[4];
+    SimArea(u, s, word, box);
+    sims.resize(t.passes.size());
+    int wider = 1;
+    for(;; wider *= 2)
+    {
+        double most = 0;
+        for(size_t i = 0; i < sims.size(); i++)
+        {
+            One& o = sims[i];
+            o.part = t.passes[i].part * wider;
+            o.w = o.h = o.c0 = o.r0 = 0;
+            o.glyphs = 0;
+            if(!t.passes[i].sim || !(box[2] > box[0]) || !(box[3] > box[1])) continue;
+            o.c0 = (int)floor(box[0] / o.part);
+            o.r0 = (int)floor(box[1] / o.part);
+            o.w = (int)ceil(box[2] / o.part) - o.c0;
+            o.h = (int)ceil(box[3] / o.part) - o.r0;
+            most = std::max(most, (double)o.w * o.h);
+        }
+        if(most <= kMostCells) break;
+    }
+    for(size_t i = 0; i < sims.size(); i++)
+    {
+        One& o = sims[i];
+        o.pitch = (size_t)o.w + 2;
+        o.size = o.pitch * (o.h + 2);
+        o.kept = o.carried = o.shown = 0;
+        o.self = false;
+        if(!o.w) continue;
+        every = t.passes[i].every;
+        const int q = pPasses + (int)i;
+        for(size_t j = 0; j <= sims.size(); j++)
+        {
+            const int c = t.Code(j)->Channels(q);
+            o.kept |= c;
+            if(j == sims.size() || !t.passes[j].sim) o.shown |= c;
+            else if(j <= i) o.carried |= c;
+            if(j == i) o.self = c != 0;
+        }
+        o.now.assign(o.size * Count(o.kept), 0.0f);
+        if(o.self) o.next = o.now;
+        if(!t.Code(i)->Uses(pBody) && !t.Code(i)->Uses(pEdge)) continue;
+        for(; o.glyphs < (int)glyphs.size() && glyphs[o.glyphs].part != o.part; o.glyphs++) {}
+        if(o.glyphs < (int)glyphs.size()) continue;
+        glyphs.push_back(Glyphs());
+        glyphs.back().part = o.part;
+        Cover(glyphs.back(), s, word, pieces, npieces);
+    }
+    Floats1 none;
+    Save(none, &One::shown);
+    seen.push_back(std::make_pair(0, none));
+}
+
+// how much of each cell the glyphs cover where they are at the line's start
+void SimRun::Cover(Glyphs& g, const Scene& s, const Word& word, const Piece* pieces, int npieces)
+{
+    g.w = g.h = 0;
+    const double cx = g.part * s.sx, cy = g.part * s.sy; // a cell, pixels
+    double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+    for(int k = 0; k < npieces; k++)
+    {
+        const Piece& p = pieces[k];
+        x0 = std::min(x0, p.x8 / 8.0);
+        y0 = std::min(y0, p.y8 / 8.0);
+        x1 = std::max(x1, p.x8 / 8.0 + p.w);
+        y1 = std::max(y1, p.y8 / 8.0 + p.h);
+    }
+    if(!(x1 > x0) || !(y1 > y0) || (x1 - x0) / cx * ((y1 - y0) / cy) > 16.0 * kMostCells) return;
+    const double c0 = floor(x0 / cx) - 1, r0 = floor(y0 / cy) - 1;
+    g.w = (int)(ceil(x1 / cx) - c0) + 1;
+    g.h = (int)(ceil(y1 / cy) - r0) + 1;
+    g.x0 = (c0 + 0.5) * g.part;
+    g.y0 = (r0 + 0.5) * g.part;
+    g.body.assign((size_t)g.w * g.h, 0.0f);
+    g.edge.assign((size_t)g.w * g.h, 0.0f);
+    std::vector<double> sum, line(g.w);
+    for(int k = 0; k < npieces; k++)
+    {
+        const Piece& p = pieces[k];
+        sum.resize(p.w + 2);
+        for(int c = 0; c < 2; c++)
+        {
+            Floats1& to = c ? g.edge : g.body;
+            for(int y = 0; y < p.h; y++)
+            {
+                const unsigned char* const row = p.cover + p.pitch * y;
+                int any = 0;
+                sum[0] = 0;
+                for(int x = 0; x < p.w; x++)
+                {
+                    const int v = c ? std::max(row[x * 2], row[x * 2 + 1]) : row[x * 2];
+                    any |= v;
+                    sum[x + 1] = sum[x] + v;
+                }
+                if(!any) continue;
+                sum[p.w + 1] = sum[p.w];
+                auto upTo = [&](double e) -> double
+                {
+                    if(!(e > 0)) return 0;
+                    if(e >= p.w) return sum[p.w];
+                    const int i = (int)e;
+                    return sum[i] + (sum[i + 1] - sum[i]) * (e - i);
+                };
+                double last = upTo(c0 * cx - p.x8 / 8.0);
+                for(int i = 0; i < g.w; i++)
+                {
+                    const double here = upTo((c0 + i + 1) * cx - p.x8 / 8.0);
+                    line[i] = (here - last) / (64 * cx * cy);
+                    last = here;
+                }
+                const double top = p.y8 / 8.0 + y;
+                for(int j = std::max(0, (int)(floor(top / cy) - r0)); j < g.h; j++)
+                {
+                    const double part = std::min(top + 1, (r0 + j + 1) * cy) - std::max(top, (r0 + j) * cy);
+                    if((r0 + j) * cy >= top + 1) break;
+                    if(!(part > 0)) continue;
+                    float* const d = &to[(size_t)g.w * j];
+                    for(int i = 0; i < g.w; i++) d[i] += (float)(line[i] * part);
+                }
+            }
+        }
+    }
+    for(size_t i = 0; i < g.body.size(); i++)
+    {
+        g.body[i] = std::min(1.0f, g.body[i]);
+        g.edge[i] = std::min(1.0f, g.edge[i]);
+    }
+    // (the outermost cells are empty: outside there is nothing)
+}
+
+Picture SimRun::Pic(const One& o, const float* from, int mask) const
+{
+    Picture q;
+    if(!o.w || !mask) return q;
+    const float* some = NULL;
+    for(int c = 0; c < 4; c++)
+        if(mask >> c & 1) q.plane[c] = some = from + At(o, mask, c) + o.pitch + 1;
+    for(int c = 0; c < 4; c++) if(!q.plane[c]) q.plane[c] = some;
+    q.pitch = o.pitch;
+    q.loX = q.loY = -1;
+    q.hiX = o.w;
+    q.hiY = o.h;
+    q.x0 = (float)((o.c0 + 0.5) * o.part);
+    q.y0 = (float)((o.r0 + 0.5) * o.part);
+    q.sx = q.sy = 1.0f / o.part;
+    return q;
+}
+
+// some of the kept channels of every sim, one after another
+void SimRun::Save(Floats1& to, int One::* mask) const
+{
+    size_t n = 0;
+    for(size_t i = 0; i < sims.size(); i++) n += sims[i].size * Count(sims[i].*mask);
+    to.resize(n);
+    n = 0;
+    for(size_t i = 0; i < sims.size(); i++)
+        for(int c = 0; c < 4; c++)
+            if(sims[i].*mask >> c & 1)
+            {
+                memcpy(&to[n], &sims[i].now[At(sims[i], sims[i].kept, c)], sims[i].size * sizeof(float));
+                n += sims[i].size;
+            }
+}
+
+void SimRun::Step(const Use& u, const Scene& s, const Word& word)
+{
+    const Tag& t = *u.tag;
+    const double time = (double)(step + 1) * every;
+    double x, y, nx, ny;
+    Gone(s, time, x, y);
+    Gone(s, s.t, nx, ny);
+    float v[kMostParams * 4], given[gCount];
+    ValuesAt(u, time, s.dur, v);
+    memset(given, 0, sizeof(given));
+    given[gW] = (float)(word.across / s.sx);
+    given[gH] = (float)(word.down / s.sy);
+    given[gT] = (float)time;
+    given[gNow] = (float)((double)s.now - s.t + time);
+    given[gDur] = s.dur;
+    given[gDt] = every * 0.001f;
+    given[gWidth] = (float)s.width;
+    given[gHeight] = (float)s.height;
+    const float boxX = (float)((word.left - nx + x) / s.sx), boxY = (float)((word.top - ny + y) / s.sy);
+
+    std::vector<Picture> pics(pPasses + kMostPasses);
+    for(size_t i = 0; i < sims.size(); i++)
+        if(sims[i].kept && sims[i].w) pics[pPasses + i] = Pic(sims[i], &sims[i].now[0], sims[i].kept);
+    for(size_t i = 0; i < sims.size(); i++)
+    {
+        One& o = sims[i];
+        if(!o.w || !o.kept) continue;
+        const Program& p = *t.Code(i);
+        given[gPx] = (float)o.part;
+        for(int k = 0; k < 2; k++)
+        {
+            Picture& q = pics[k ? pEdge : pBody];
+            q = Picture();
+            if(!p.Uses(k ? pEdge : pBody)) continue;
+            const Glyphs& g = glyphs[o.glyphs];
+            if(!g.w) continue;
+            q.plane[0] = k ? &g.edge[0] : &g.body[0];
+            q.pitch = g.w;
+            q.hiX = g.w - 1;
+            q.hiY = g.h - 1;
+            q.x0 = (float)(g.x0 + x / s.sx);
+            q.y0 = (float)(g.y0 + y / s.sy);
+            q.sx = q.sy = 1.0f / g.part;
+        }
+        Memory whole(p.Cells() * 8);
+        const int band = std::max(4, o.h / std::max(1, 2 * CpuCount()));
+        for(int turn = 0; turn < t.passes[i].repeat; turn++)
+        {
+            p.Start(whole.get(), given, v, &pics[0]);
+            float* const to = &(o.self ? o.next : o.now)[0];
+            ParallelRows(o.h, o.w * std::max(1, (int)p.Operations()), [&](int a, int b)
+            {
+                Floats rules;
+                Memory m(p.Cells() * 8);
+                memcpy(m.get(), whole.get(), p.Cells() * 8 * sizeof(float));
+                __declspec(align(32)) float idle[kRun];
+                for(int r = a; r < b; r++)
+                    for(int k = 0; k < o.w; k += kRun)
+                    {
+                        float* out[4];
+                        for(int c = 0; c < 4; c++)
+                            out[c] = o.kept >> c & 1 ? to + At(o, o.kept, c) + o.pitch * (r + 1) + 1 + k : idle;
+                        p.Run(m.get(), &pics[0], (float)((o.c0 + k + 0.5) * o.part), (float)o.part,
+                              (float)((o.r0 + r + 0.5) * o.part), boxX, boxY, std::min(kRun, o.w - k), NULL, out);
+                    }
+            }, band, 800000);
+            if(!o.self) continue;
+            o.now.swap(o.next);
+            pics[pPasses + i] = Pic(o, &o.now[0], o.kept);
+        }
+    }
+    step++;
+}
+
+void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics)
+{
+    const int kBetween = 60, kLast = 8; // steps from mark to mark; how many of the last are at hand
+    const double at = std::max(0.0, std::min((double)s.t / every, (double)kMostTimes));
+    const int k = std::min((int)at + 1, kMostTimes);
+    const float share = (float)(at - (k - 1));
+    if(broken || !Seen(k) || !Seen(k - 1))
+    {
+        Floats rules;
+        if(broken) marks.clear();
+        if(broken || step > k - 1 || (step == k - 1 && !Seen(k - 1)))
+        {
+            // back to a mark from which both are made, or to the start
+            int best = -1;
+            for(size_t i = 0; i < marks.size(); i++)
+                if(marks[i].first <= k - 2 && (best < 0 || marks[i].first > marks[best].first)) best = (int)i;
+            size_t n = 0;
+            step = best < 0 ? 0 : marks[best].first;
+            for(size_t i = 0; i < sims.size(); i++)
+            {
+                One& o = sims[i];
+                std::fill(o.now.begin(), o.now.end(), 0.0f);
+                std::fill(o.next.begin(), o.next.end(), 0.0f);
+                for(int c = 0; c < 4 && best >= 0; c++)
+                    if(o.carried >> c & 1)
+                    {
+                        memcpy(&o.now[At(o, o.kept, c)], &marks[best].second[n], o.size * sizeof(float));
+                        n += o.size;
+                    }
+            }
+            seen.clear();
+            if(step == 0)
+            {
+                seen.push_back(std::make_pair(0, Floats1()));
+                Save(seen.back().second, &One::shown);
+            }
+        }
+        broken = true; // should memory run out on the way
+        while(step < k)
+        {
+            Step(u, s, word);
+            if(step > k - kLast)
+            {
+                if(seen.size() >= (size_t)kLast)
+                {
+                    std::rotate(seen.begin(), seen.begin() + 1, seen.end());
+                    seen.back().first = step;
+                }
+                else seen.push_back(std::make_pair(step, Floats1()));
+                Save(seen.back().second, &One::shown);
+            }
+            if(step % kBetween) continue;
+            bool have = false;
+            for(size_t i = 0; i < marks.size(); i++) have = have || marks[i].first == step;
+            if(have) continue;
+            marks.push_back(std::make_pair(step, Floats1()));
+            Save(marks.back().second, &One::carried);
+        }
+        broken = false;
+        bytes = 0;
+        for(size_t i = 0; i < marks.size(); i++) bytes += marks[i].second.size() * sizeof(float);
+        for(size_t i = 0; i < seen.size(); i++) bytes += seen[i].second.size() * sizeof(float);
+        for(size_t i = 0; i < sims.size(); i++) bytes += (sims[i].now.size() + sims[i].next.size()) * sizeof(float);
+    }
+    const Floats1& a = *Seen(k - 1);
+    const Floats1& b = *Seen(k);
+    size_t n = 0;
+    for(size_t i = 0; i < sims.size(); i++)
+    {
+        const One& o = sims[i];
+        const size_t all = o.size * Count(o.shown), from = n;
+        n += all;
+        if(!all || !shown[pPasses + i]) continue;
+        stores[i].reset(new float[all]);
+        float* const d = stores[i].get();
+        ParallelRows((int)((all + 4095) / 4096), 4096, [&](int r0, int r1)
+        {
+            for(size_t q = (size_t)r0 * 4096, e = std::min(all, (size_t)r1 * 4096); q < e; q++)
+                d[q] = a[from + q] + (b[from + q] - a[from + q]) * share;
+        }, 8, 262144);
+        pics[pPasses + i] = Pic(o, d, o.shown);
+    }
+}
+
+// the runs that are kept, by what makes them
+static SRWLOCK s_runsLock = SRWLOCK_INIT;
+static std::map<unsigned long long, std::shared_ptr<SimRun> > s_runs;
+static unsigned long long s_runsClock = 0;
+#ifdef _M_X64
+static const size_t kMostKept = (size_t)768 << 20;
+#else
+static const size_t kMostKept = (size_t)160 << 20;
+#endif
+
+static void ShowSims(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics)
+{
+    Piece whole = { word.cover, word.pitch, word.w, word.h, 0, 0 };
+    const Piece* pieces = word.pieces;
+    int np = word.npieces;
+    if(!pieces)
+    {
+        double x, y;
+        Gone(s, s.t, x, y);
+        whole.x8 = word.x * 8 - (int)floor(x * 8 + 0.5);
+        whole.y8 = word.y * 8 - (int)floor(y * 8 + 0.5);
+        pieces = &whole;
+        np = word.cover ? 1 : 0;
+    }
+
+    unsigned long long h = u.tag->Id();
+    const float start = s.now - s.t;
+    double nx, ny;
+    Gone(s, s.t, nx, ny);
+    const double nums[] = { s.sx, s.sy, (double)s.width, (double)s.height, (double)s.frameW, (double)s.frameH, start, s.dur,
+                            floor((word.left - nx) * 64 + 0.5), floor((word.top - ny) * 64 + 0.5), floor(word.across * 64 + 0.5),
+                            floor(word.down * 64 + 0.5), (double)s.move.moving, (double)s_plain };
+    Hash(h, nums, sizeof(nums));
+    const int way[] = { s.move.x1, s.move.y1, s.move.x2, s.move.y2, s.move.t1, s.move.t2 };
+    if(s.move.moving) Hash(h, way, sizeof(way));
+    for(size_t i = 0; i < u.changes.size(); i++)
+    {
+        const Change& c = u.changes[i];
+        const double q[] = { c.anim ? 1.0 : 0.0, (double)c.t1, (double)c.t2, c.accel };
+        Hash(h, q, sizeof(q));
+        for(size_t k = 0; k < c.to.size(); k++) Hash(h, &c.to[k], sizeof(c.to[k]));
+    }
+    for(int k = 0; k < np; k++)
+    {
+        const Piece& p = pieces[k];
+        const int q[] = { p.x8, p.y8, p.w, p.h };
+        Hash(h, q, sizeof(q));
+        for(int y = 0; y < p.h; y++) Hash(h, p.cover + p.pitch * y, (size_t)p.w * 2);
+    }
+
+    std::shared_ptr<SimRun> run;
+    {
+        Lock hold(s_runsLock);
+        std::shared_ptr<SimRun>& r = s_runs[h];
+        if(!r) r = std::make_shared<SimRun>(u, s, word, pieces, np);
+        r->used = ++s_runsClock;
+        run = r;
+    }
+    {
+        Lock hold(run->lock);
+        run->Show(u, s, word, shown, stores, pics);
+    }
+    Lock hold(s_runsLock);
+    for(;;)
+    {
+        size_t total = 0;
+        std::map<unsigned long long, std::shared_ptr<SimRun> >::iterator oldest = s_runs.end();
+        for(std::map<unsigned long long, std::shared_ptr<SimRun> >::iterator i = s_runs.begin(); i != s_runs.end(); ++i)
+        {
+            total += i->second->Bytes();
+            if(i->second != run && (oldest == s_runs.end() || i->second->used < oldest->second->used)) oldest = i;
+        }
+        if((total <= kMostKept && s_runs.size() <= 256) || oldest == s_runs.end()) break;
+        s_runs.erase(oldest);
+    }
+}
+
+// ---- drawing
+// what a tag's formulas are given and read for a word: the values, the glyphs, the frame and the passes, which are made here
+class Made
+{
+public:
+    Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY);
+    // the formulas that make the picture, made ready; NULL: nothing is drawn
+    const Program* last;
+    float ix, iy;       // a pixel in script pixels
+    float boxX, boxY;   // the word's box
+    const Picture* Pics() const { return &pics[0]; }
+    const float* Still() const { return still->get(); } // the numbers that hold for the whole picture
+
+private:
+    float given[gCount];
+    std::vector<Picture> pics;
+    std::unique_ptr<float[]> glyphs[2], stores[kMostPasses];
+    std::unique_ptr<Memory> still;
+    void Glyphs(int q, const Scene& s, const Word& word);
+    void Make(int i, const Use& u, const Scene& s, const int area[4], int marginX, int marginY, int wanted);
+};
+
+Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY)
+    : last(NULL), pics(pPasses + kMostPasses)
+{
+    const Program* const end = u.tag ? u.tag->Code(u.tag->passes.size()) : NULL;
+    if(!end || !(s.sx > 0) || !(s.sy > 0)) return;
+    const int n = (int)u.tag->passes.size();
+    ix = (float)(1 / s.sx);
+    iy = (float)(1 / s.sy);
+    boxX = (float)(word.left / s.sx);
+    boxY = (float)(word.top / s.sy);
+    memset(given, 0, sizeof(given));
+    given[gW] = (float)(word.across / s.sx);
+    given[gH] = (float)(word.down / s.sy);
+    given[gPx] = iy;
+    given[gT] = s.t;
+    given[gNow] = s.now;
+    given[gDur] = s.dur;
+    given[gWidth] = (float)s.width;
+    given[gHeight] = (float)s.height;
+
+    // what is read by the last formulas and by the passes that lead to them; a pass that comes later is still empty
+    int wanted[pPasses + kMostPasses];
+    for(int q = 0; q < pPasses + kMostPasses; q++) wanted[q] = q < pPasses + n ? end->Channels(q) : 0;
+    for(int i = n - 1; i >= 0; i--)
+    {
+        if(!wanted[pPasses + i] || u.tag->passes[i].sim) continue;
+        const Program* const p = u.tag->Code(i);
+        for(int q = 0; q < pPasses + i; q++) wanted[q] |= p->Channels(q);
+    }
+    for(int q = 0; q < 2; q++)
+        if(wanted[q] && word.cover && (double)(word.w + 2) * (word.h + 2) <= kMostGlyphs) Glyphs(q, s, word);
+    if(wanted[pVideo] && s.video && s.videoW > 0 && s.videoH > 0)
+    {
+        Picture& p = pics[pVideo];
+        p.frame = s.video;
+        p.pitch = s.videoPitch;
+        p.hiX = s.videoW - 1;
+        p.hiY = s.videoH - 1;
+        p.x0 = 0.5f * ix;
+        p.y0 = 0.5f * iy;
+        p.sx = (float)s.sx;
+        p.sy = (float)s.sy;
+    }
+    bool sims = false;
+    for(int i = 0; i < n; i++) sims = sims || (u.tag->passes[i].sim && wanted[pPasses + i]);
+    if(sims) ShowSims(u, s, word, wanted, stores, &pics[0]);
+    for(int i = 0; i < n; i++)
+        if(wanted[pPasses + i] && !u.tag->passes[i].sim) Make(i, u, s, area, marginX, marginY, wanted[pPasses + i]);
+    still.reset(new Memory(end->Cells() * 8));
+    Floats rules;
+    end->Start(still->get(), given, u.value, &pics[0]);
+    last = end;
+}
+
+// the glyphs, with a pixel of nothing around them
+void Made::Glyphs(int q, const Scene& s, const Word& word)
+{
+    const ptrdiff_t gp = word.w + 2;
+    glyphs[q].reset(new float[(size_t)gp * (word.h + 2)]);
+    float* const g = glyphs[q].get();
+    ParallelRows(word.h + 2, word.w, [&](int r0, int r1)
+    {
+        for(int r = r0; r < r1; r++)
+        {
+            float* const d = g + (size_t)gp * r;
+            if(r == 0 || r > word.h)
+            {
+                memset(d, 0, gp * sizeof(float));
+                continue;
+            }
+            const unsigned char* const c = word.cover + word.pitch * (r - 1);
+            d[0] = d[gp - 1] = 0;
+            if(q == 0) for(int k = 0; k < word.w; k++) d[k + 1] = c[k * 2] * (1.0f / 64);
+            else for(int k = 0; k < word.w; k++) d[k + 1] = std::max(c[k * 2], c[k * 2 + 1]) * (1.0f / 64);
+        }
+    }, 16, 65536);
+    Picture& p = pics[q == 0 ? pBody : pEdge];
+    p.plane[0] = g + gp + 1;
+    p.pitch = gp;
+    p.loX = p.loY = -1;
+    p.hiX = word.w;
+    p.hiY = word.h;
+    p.x0 = (float)((word.x + 0.5) / s.sx);
+    p.y0 = (float)((word.y + 0.5) / s.sy);
+    p.sx = (float)s.sx;
+    p.sy = (float)s.sy;
+}
+
+// a pass: over the area, but no further beyond the frame than the margins; its pixels are counted from the area's corner,
+// so that they go along with a word that moves
+void Made::Make(int i, const Use& u, const Scene& s, const int area[4], int marginX, int marginY, int wanted)
+{
+    const Program* const p = u.tag->Code(i);
+    double part = u.tag->passes[i].part, c0, c1, r0, r1;
+    for(;; part *= 2)
+    {
+        c0 = marginX < 0 ? 0 : floor(std::max(0.0, -(double)marginX - area[0]) / part);
+        r0 = marginY < 0 ? 0 : floor(std::max(0.0, -(double)marginY - area[1]) / part);
+        c1 = ceil((marginX < 0 ? (double)area[2] - area[0] : std::min((double)area[2], (double)s.frameW + marginX) - area[0]) / part);
+        r1 = ceil((marginY < 0 ? (double)area[3] - area[1] : std::min((double)area[3], (double)s.frameH + marginY) - area[1]) / part);
+        if(c1 <= c0 || r1 <= r0) return;
+        if((c1 - c0) * (r1 - r0) <= kMostPixels) break;
+    }
+    const int w = (int)(c1 - c0), h = (int)(r1 - r0);
+    const size_t pitch = (size_t)w + 2, size = pitch * (h + 2);
+    int planes = 0;
+    for(int c = 0; c < 4; c++) planes += wanted >> c & 1;
+    std::unique_ptr<float[]> store(new float[size * planes]);
+    float* to[4] = {};
+    for(int c = 0, k = 0; c < 4; c++)
+        if(wanted >> c & 1) to[c] = store.get() + size * k++;
+
+    Memory whole(p->Cells() * 8);
+    {
+        Floats rules;
+        float own[gCount];
+        memcpy(own, given, sizeof(own));
+        own[gPx] = (float)(part / s.sy);
+        p->Start(whole.get(), own, u.value, &pics[0]);
+    }
+    const float* const from = whole.get();
+    ParallelRows(h + 2, w, [&](int a0, int a1)
+    {
+        Floats rules;
+        Memory m(p->Cells() * 8);
+        memcpy(m.get(), from, p->Cells() * 8 * sizeof(float));
+        __declspec(align(32)) float idle[kRun];
+        for(int a = a0; a < a1; a++)
+        {
+            for(int c = 0; c < 4; c++)
+                if(to[c])
+                {
+                    float* const d = to[c] + pitch * a;
+                    d[0] = d[pitch - 1] = 0;
+                    if(a == 0 || a > h) memset(d, 0, pitch * sizeof(float));
+                }
+            if(a == 0 || a > h) continue;
+            const float y = (float)((area[1] + (r0 + a - 0.5) * part) / s.sy);
+            for(int k = 0; k < w; k += kRun)
+            {
+                float* out[4];
+                for(int c = 0; c < 4; c++) out[c] = to[c] ? to[c] + pitch * a + 1 + k : idle;
+                p->Run(m.get(), &pics[0], (float)((area[0] + (c0 + k + 0.5) * part) / s.sx), (float)(part / s.sx), y, boxX, boxY,
+                       std::min(kRun, w - k), NULL, out);
+            }
+        }
+    }, 4, 2048);
+
+    Picture& q = pics[pPasses + i];
+    float* some = NULL;
+    for(int c = 0; c < 4; c++) if(to[c]) some = to[c];
+    for(int c = 0; c < 4; c++) q.plane[c] = (to[c] ? to[c] : some) + pitch + 1;
+    q.pitch = pitch;
+    q.loX = q.loY = -1;
+    q.hiX = w;
+    q.hiY = h;
+    q.x0 = (float)((area[0] + (c0 + 0.5) * part) / s.sx);
+    q.y0 = (float)((area[1] + (r0 + 0.5) * part) / s.sy);
+    q.sx = (float)(s.sx / part);
+    q.sy = (float)(s.sy / part);
+    stores[i].swap(store);
+}
+
+void LayerArea(const Use& u, const Scene& s, const Word& word, int box[4])
+{
+    const float reach = u.tag ? u.tag->Reach(u.value) : 0;
+    const int rx = (int)ceil(reach * s.sx), ry = (int)ceil(reach * s.sy);
+    box[0] = word.x - rx;
+    box[1] = word.y - ry;
+    box[2] = word.x + word.w + rx;
+    box[3] = word.y + word.h + ry;
+    if(!u.tag || !u.tag->Sims()) return;
+    // where a sim was before its word moved on
+    double a[4];
+    SimArea(u, s, word, a);
+    if(!(a[2] > a[0]) || !(a[3] > a[1])) return;
+    box[0] = std::min(box[0], (int)floor(a[0] * s.sx));
+    box[1] = std::min(box[1], (int)floor(a[1] * s.sy));
+    box[2] = std::max(box[2], (int)ceil(a[2] * s.sx));
+    box[3] = std::max(box[3], (int)ceil(a[3] * s.sy));
+}
+
+void PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, Rows& to)
+{
+    if(w <= 0 || h <= 0 || word.w <= 0 || word.h <= 0 || !u.tag || u.tag->on == Tag::None || u.tag->on == Tag::Fill) return;
+    int area[4];
+    LayerArea(u, s, word, area);
+    const Made made(u, s, word, area, word.x - area[0], word.y - area[1]);
+    if(!made.last) return;
+    const Program* const last = made.last;
+    ParallelRows(h, w, [&](int r0, int r1)
+    {
+        Floats rules;
+        Memory m(last->Cells() * 8);
+        memcpy(m.get(), made.Still(), last->Cells() * 8 * sizeof(float));
+        __declspec(align(32)) float out[4][kRun];
+        float* const po[4] = { out[0], out[1], out[2], out[3] };
+        for(int r = r0; r < r1; r++)
+            for(int a = 0; a < w; a += kRun)
+            {
+                const int n = std::min(kRun, w - a);
+                last->Run(m.get(), made.Pics(), (float)((x + a + 0.5) / s.sx), made.ix, (float)((y + r + 0.5) / s.sy), made.boxX,
+                          made.boxY, n, NULL, po);
+                to.Run(x + a, y + r, n, po);
+            }
+    }, 4, 2048);
+}
+
+void Trace(const float* F, int X0, int Y0, int NX, int NY, std::vector<std::pair<int, int> >& points, std::vector<char>& first)
+{
+    // marching squares: each edge between two pixels where the field crosses a half starts one piece of the line and
+    // ends one, with the inside on the same hand all round
+    points.clear();
+    first.clear();
+    const float iso = 0.5f;
+    std::vector<int> next((size_t)2 * NX * NY, -1);
+    auto across = [&](int i, int j) { return 2 * (j * NX + i); };
+    auto down = [&](int i, int j) { return 2 * (j * NX + i) + 1; };
+    for(int j = 0; j + 1 < NY; j++)
+        for(int i = 0; i + 1 < NX; i++)
+        {
+            const float* const f = F + (size_t)j * NX + i;
+            const float c[4] = { f[0], f[1], f[NX + 1], f[NX] };
+            const bool in[4] = { c[0] > iso, c[1] > iso, c[2] > iso, c[3] > iso };
+            if(in[0] == in[1] && in[1] == in[2] && in[2] == in[3]) continue;
+            const int e[4] = { across(i, j), down(i + 1, j), across(i, j + 1), down(i, j) }; // top, right, bottom, left
+            int at[4], n = 0;
+            bool enters[4];
+            for(int q = 0; q < 4; q++)
+                if(in[q] != in[(q + 1) & 3])
+                {
+                    at[n] = q;
+                    enters[n++] = in[(q + 1) & 3];
+                }
+            // two corners across from each other: the inside is joined through the middle, or apart
+            const int turn = n == 2 ? 1 : (c[0] + c[1] + c[2] + c[3]) * 0.25f > iso ? 1 : 3;
+            for(int a = 0; a < n; a++)
+                if(!enters[a]) next[e[at[a]]] = e[at[(a + turn) % n]];
+        }
+    for(size_t q = 0; q < next.size(); q++)
+    {
+        const size_t begin = points.size();
+        for(int cur = (int)q; next[cur] >= 0; )
+        {
+            const size_t node = (size_t)cur >> 1;
+            const bool v = (cur & 1) != 0;
+            const float a = F[node], b = v ? F[node + NX] : F[node + 1], t = (iso - a) / (b - a);
+            const std::pair<int, int> p((int)floor((X0 + (int)(node % NX) + 0.5 + (v ? 0 : t)) * 64 + 0.5),
+                                        (int)floor((Y0 + (int)(node / NX) + 0.5 + (v ? t : 0)) * 64 + 0.5));
+            if(points.size() == begin || p != points.back())
+            {
+                first.push_back(points.size() == begin);
+                points.push_back(p);
+            }
+            const int to = next[cur];
+            next[cur] = -1;
+            cur = to;
+        }
+        if(points.size() - begin < 3)
+        {
+            points.resize(begin);
+            first.resize(begin);
+        }
+    }
+}
+
+void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, unsigned int* colours,
+               ptrdiff_t pitch)
+{
+    if(w <= 0 || h <= 0 || !u.tag || u.tag->on != Tag::Fill) return;
+    const int area[4] = { word.x, word.y, word.x + word.w, word.y + word.h };
+    const Made made(u, s, word, area, -1, -1);
+    if(!made.last) return;
+    const Program* const last = made.last;
+    ParallelRows(h, w, [&](int r0, int r1)
+    {
+        Floats rules;
+        Memory m(last->Cells() * 8);
+        memcpy(m.get(), made.Still(), last->Cells() * 8 * sizeof(float));
+        __declspec(align(32)) float in[4][kRun], out[4][kRun];
+        const float* const pi[4] = { in[0], in[1], in[2], in[3] };
+        float* const po[4] = { out[0], out[1], out[2], out[3] };
+        for(int r = r0; r < r1; r++)
+        {
+            unsigned int* const c = (unsigned int*)((char*)colours + pitch * r);
+            const int wy = y + r - word.y;
+            for(int a = 0; a < w; a += kRun)
+            {
+                const int n = std::min(kRun, w - a), wx = x + a - word.x;
+                if(word.cover && wy >= 0 && wy < word.h && wx >= 0 && wx + n <= word.w)
+                {
+                    const unsigned char* const k = word.cover + word.pitch * wy + wx * 2;
+                    int any = 0;
+                    for(int q = 0; q < n * 2; q++) any |= k[q];
+                    if(!any) continue;
+                }
+                const __m128i low = _mm_set1_epi32(255);
+                const __m128 full = _mm_set1_ps(255), part = _mm_set1_ps(1.0f / 255);
+                const int whole = n & ~3;
+                for(int q = 0; q < whole; q += 4)
+                {
+                    const __m128i v = _mm_loadu_si128((const __m128i*)&c[a + q]);
+                    _mm_store_ps(in[0] + q, _mm_mul_ps(_mm_cvtepi32_ps(_mm_and_si128(_mm_srli_epi32(v, 16), low)), part));
+                    _mm_store_ps(in[1] + q, _mm_mul_ps(_mm_cvtepi32_ps(_mm_and_si128(_mm_srli_epi32(v, 8), low)), part));
+                    _mm_store_ps(in[2] + q, _mm_mul_ps(_mm_cvtepi32_ps(_mm_and_si128(v, low)), part));
+                    _mm_store_ps(in[3] + q, _mm_mul_ps(_mm_cvtepi32_ps(_mm_srli_epi32(v, 24)), part));
+                }
+                for(int q = whole; q < n; q++)
+                {
+                    const unsigned int v = c[a + q];
+                    in[0][q] = (v >> 16 & 255) * (1.0f / 255);
+                    in[1][q] = (v >> 8 & 255) * (1.0f / 255);
+                    in[2][q] = (v & 255) * (1.0f / 255);
+                    in[3][q] = (v >> 24) * (1.0f / 255);
+                }
+                last->Run(m.get(), made.Pics(), (float)((x + a + 0.5) / s.sx), made.ix, (float)((y + r + 0.5) / s.sy), made.boxX,
+                          made.boxY, n, pi, po);
+                const __m128 none = _mm_setzero_ps(), one = _mm_set1_ps(1), half = _mm_set1_ps(0.5f);
+                for(int q = 0; q < whole; q += 4)
+                {
+                    __m128i v[4];
+                    for(int k = 0; k < 4; k++)
+                        v[k] = _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(_mm_min_ps(_mm_max_ps(_mm_load_ps(out[k] + q), none), one), full), half));
+                    _mm_storeu_si128((__m128i*)&c[a + q], _mm_or_si128(_mm_or_si128(_mm_slli_epi32(v[3], 24), _mm_slli_epi32(v[0], 16)),
+                                                                       _mm_or_si128(_mm_slli_epi32(v[1], 8), v[2])));
+                }
+                for(int q = whole; q < n; q++)
+                {
+                    int v[4];
+                    for(int k = 0; k < 4; k++) v[k] = (int)(std::min(std::max(out[k][q], 0.0f), 1.0f) * 255 + 0.5f);
+                    c[a + q] = (unsigned)v[3] << 24 | v[0] << 16 | v[1] << 8 | v[2];
+                }
+            }
+        }
+    }, 8, 4096);
+}
+}
+}

@@ -71,6 +71,11 @@ const BYTE* Rasterizer::Coverage(int ax, int ay, int& w, int& h, int& x, int& y)
     return mpOverlayBuffer;
 }
 
+void Rasterizer::OutlineBox(int ax, int ay, double box[4]) const
+{
+    for(int i = 0; i < 4; i++) box[i] = (i & 1 ? ay : ax) / 8.0 + mPathBox[i];
+}
+
 double Rasterizer::OcclusionAt(double u, double v, double z, double r, double k)
 {
     static const double ring[12][2] = {
@@ -148,6 +153,9 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
     mTooMuch = false;
     mPathOffsetX = mPathOffsetY = 0;
     mOffsetX = mOffsetY = 0;
+#ifdef _VSMOD
+    for(int i = 0; i < 4; i++) mPathBox[i] = 0;
+#endif
 #ifdef _VSMOD
     mLensR = mLensAngle = 0;
     mLensGain = 1;
@@ -553,6 +561,12 @@ bool Rasterizer::ScanConvert()
         if(iy > maxy) maxy = iy;
     }
 
+#ifdef _VSMOD
+    mPathBox[0] = minx / 64.0;
+    mPathBox[1] = miny / 64.0;
+    mPathBox[2] = maxx / 64.0;
+    mPathBox[3] = maxy / 64.0;
+#endif
     minx = (minx >> 3) & ~7;
     miny = (miny >> 3) & ~7;
     maxx = (maxx + 7) >> 3;
@@ -2124,6 +2138,9 @@ static __forceinline void pixmix_sse2(DWORD* dst, DWORD color, DWORD alpha, MOD_
 #include "../dsutil/vd.h"
 
 thread_local bool Rasterizer::s_noting = false;
+#ifdef _VSMOD
+thread_local const vsfm::made::Scene* Rasterizer::s_madeScene = NULL;
+#endif
 thread_local float Rasterizer::s_hdrPass = 0;
 
 // the HDR pass: (g-1)/(G-1) of the line's light in linear terms; the occluder pass: none of it; an ordinary render: all
@@ -2246,6 +2263,17 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #endif
 
     COverlayGetter * Color;
+#ifdef _VSMOD
+    // the script's own tags take the paint without the line's fade, which is put on what they make of it
+    const bool madeOn = s_madeScene && mod_grad.isMade(typ);
+    const int madeFade = madeOn ? mod_grad.fadalpha : 0;
+    DWORD unfaded[2] = { switchpts[0], switchpts[2] };
+    for (int k = 0; k < 2 && madeFade > 0 && madeFade < 255; k++)
+    {
+        const DWORD a = ((unfaded[k] >> 24) * 255 + (255 - madeFade) / 2) / (255 - madeFade);
+        unfaded[k] = (unfaded[k] & 0x00ffffff) | (a < 255 ? a : 255) << 24;
+    }
+#endif
     
     // Every remaining line in the bitmap to be rendered...
     // Basic case of no complex clipping mask
@@ -2257,14 +2285,28 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         // No gradient
     {
 #endif
+#ifdef _VSMOD
+        Color = new COverlayColor(unfaded[0], unfaded[1]);
+#else
         Color = new COverlayColor(switchpts[0], switchpts[2]);
+#endif
 #ifdef _VSMOD // patch m004. gradient colors
     }
     else
+    {
+        if (madeOn) rnfo.mod_grad.fadalpha = 0;
         Color = new COverlayGradient(rnfo.mod_grad, typ);
+        rnfo.mod_grad.fadalpha = mod_grad.fadalpha;
+    }
 #endif
 
 #ifdef _VSMOD
+    if (madeOn)
+    {
+        const vsfm::made::Word word = { mpOverlayBuffer, (ptrdiff_t)2 * mOverlayWidth, x - xo, yBeforeClip, mOverlayWidth, mOverlayHeight,
+                                          xsub / 8.0 + mPathBox[0], ysub / 8.0 + mPathBox[1], mPathBox[2] - mPathBox[0], mPathBox[3] - mPathBox[1] };
+        Color = new COverlayMade(Color, rnfo, *s_madeScene, word, typ, madeFade);
+    }
     if (mod_grad.maskOn)
         Color = new COverlayMasked(Color, rnfo.mod_grad);
     COverlayLit* glassLit = NULL; // glass lights its bevel itself

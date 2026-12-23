@@ -60,6 +60,24 @@ public:
     bool costly() { return true; }
 };
 
+// the script's own tags on a fill: another getter's colours changed by their formulas, all at once when it is made (owns
+// the getter it wraps). fade: the line's, which the wrapped getter leaves out and which is put on what comes out
+class COverlayMade : public COverlayGetter
+{
+private:
+    COverlayGetter* in;
+    int width, height;
+    std::unique_ptr<DWORD[]> colours;
+
+public:
+    COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, const vsfm::made::Scene& scene,
+                 const vsfm::made::Word& word, int fill, int fade);
+    ~COverlayMade() { delete in; }
+
+    DWORD getcolor1(int x, int y);
+    DWORD getcolor2(int x, int y) { return getcolor1(x, y); }
+};
+
 // the HDR pass: another getter's colours times k, their alpha kept (owns the getter it wraps)
 class COverlayScaled : public COverlayGetter
 {
@@ -242,6 +260,10 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
 // holds (SetBlendIsolated); CompositeGroup puts the finished group onto dst
 void SetBlendIsolated(bool on);
 void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode, bool hdrPass = false);
+// a layer of the script's own (\~name~tag): its colours put onto spd inside the rectangles and the clip mask (NULL: none).
+// fade: the line's, 0 to 255; light: the share of its light in the HDR passes, below 0: an ordinary render
+CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
+                    const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc, MOD_BLEND mode, int fade, float light);
 // whether a mode recolours what is below it rather than lying on it (normal) or adding light to it (add, scr)
 bool BlendRecolours(MOD_BLEND mode);
 #endif

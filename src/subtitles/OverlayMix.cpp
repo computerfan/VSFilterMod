@@ -222,6 +222,46 @@ static __forceinline void groupAtop(DWORD* dst, DWORD color, DWORD alpha, MOD_BL
     *dst = out;
 }
 
+#ifdef _VSMOD
+COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, const vsfm::made::Scene& scene,
+                           const vsfm::made::Word& word, int fill, int fade)
+    : in(inner), width(info.w), height(info.h)
+{
+    std::unique_ptr<COverlayGetter> owner(in); // if there is no memory
+    colours.reset(new DWORD[(size_t)width * height]);
+    const int gran = (info.sw[1] == 0xffffffff) ? width : min((int)info.sw[3] + 1 - info.xo, width);
+    auto rows = [&](int r0, int r1)
+    {
+        for (int r = r0; r < r1; r++)
+        {
+            const byte* const s = info.src + (ptrdiff_t)2 * info.overlayp * r;
+            DWORD* const d = &colours[(size_t)width * r];
+            const int h = height - 1 - r;
+            for (int x = 0; x < width; x++)
+                d[x] = !(s[x * 2] | s[x * 2 + 1]) ? 0 : x < gran ? in->getcolor1(x, h) : in->getcolor2(x, h);
+        }
+    };
+    if (in->costly()) vsfm::ParallelRows(height, width, rows, 4, 2048);
+    else vsfm::ParallelRows(height, width, rows, 16, 65536);
+    const MOD_MADE& made = *info.mod_grad.made;
+    for (size_t k = 0; k < made.uses.size(); k++)
+        if (made.uses[k].tag->on == vsfm::made::Tag::Fill && made.uses[k].tag->fill == fill)
+            vsfm::made::PaintFill(made.uses[k], scene, word, word.x + info.xo, word.y + info.yo, width, height,
+                                  (unsigned int*)&colours[0], (ptrdiff_t)width * 4);
+    if (fade > 0)
+        for (size_t k = 0; k < (size_t)width * height; k++)
+            colours[k] = (colours[k] & 0x00ffffff) | (((colours[k] >> 24) * (255 - fade) + 127) / 255) << 24;
+    owner.release();
+}
+
+DWORD COverlayMade::getcolor1(int x, int y)
+{
+    x = x < 0 ? 0 : x < width ? x : width - 1;
+    y = y < 0 ? 0 : y < height ? y : height - 1;
+    return colours[(size_t)width * (height - 1 - y) + x];
+}
+#endif
+
 // COverlayMixer class
 COverlayMixer::COverlayMixer(RasterizerNfo* Info, COverlayGetter* Color)
 {
@@ -2492,5 +2532,111 @@ double COverlayLit::rayLight(size_t i, int x, int y) const
     if (!LightReach(l, P, Ld, att)) return 0;
     const double back = -(N[0] * Ld[0] + N[1] * Ld[1] + N[2] * Ld[2]);
     return back > 0 ? back * att : 0;
+}
+
+// takes the layer's pixels from the engine, on several threads
+class LayerRows : public vsfm::made::Rows
+{
+public:
+    SubPicDesc& spd;
+    const CRect* clips;
+    int nclips;
+    BYTE* mask;
+    MOD_MOVEVC mod_vc;
+    CRect at;            // the pixels asked for
+    MOD_BLEND mode;
+    float opacity, light;
+    bool isolated;
+
+    LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m) {}
+    void Run(int x, int y, int n, const float* const c[4])
+    {
+        DWORD* const dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)spd.pitch * y);
+        for (int k = 0; k < nclips; k++)
+            if (y >= clips[k].top && y < clips[k].bottom)
+                Part(dst, max(x, clips[k].left), min(x + n, clips[k].right), x, y, c);
+    }
+
+private:
+    void Part(DWORD* dst, int x0, int x1, int x, int y, const float* const c[4])
+    {
+        // what lies on the picture or adds light to it: in floats, with a dither, as a faint glow has more steps than 8 bits
+        const bool plain = mode == BLEND_NORMAL || (!isolated && (mode == BLEND_ADD || mode == BLEND_SCREEN));
+        const float k = light < 0 ? 1.0f : light;
+        const __m128 none = _mm_setzero_ps(), one = _mm_set1_ps(1), full = _mm_set_ps(0, 255, 255, 255);
+        const __m128i zero = _mm_setzero_si128();
+        for (int X = x0; X < x1; X++)
+        {
+            const int i = X - x;
+            float a = c[3][i];
+            if (!(a > 0)) continue;
+            a = (a < 1 ? a : 1) * opacity;
+            int cover = 64;
+            if (mask)
+            {
+                cover = mod_vc.GetAlphaValue(X - at.left, at.bottom - y);
+                if (!cover) continue;
+            }
+            __m128 s = _mm_min_ps(_mm_max_ps(_mm_set_ps(0, c[0][i], c[1][i], c[2][i]), none), one);
+            if (!plain)
+            {
+                const __m128i q = _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(s, full), _mm_set1_ps(0.5f)));
+                const DWORD rgb = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
+                Mix(&dst[X], (rgb & 0xffffff) | (DWORD)(a * 255 + 0.5f) << 24, (BYTE)cover);
+                continue;
+            }
+            a *= cover * (1.0f / 64);
+            // the channels blue, green, red and the transparency left, which goes to 0
+            const __m128 d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(dst[X]), zero), zero));
+            s = _mm_mul_ps(_mm_mul_ps(s, full), _mm_set1_ps(k));
+            if (mode == BLEND_ADD) s = _mm_min_ps(_mm_add_ps(s, d), full);
+            else if (mode == BLEND_SCREEN)
+                s = _mm_sub_ps(full, _mm_mul_ps(_mm_mul_ps(_mm_sub_ps(full, s), _mm_sub_ps(full, d)), _mm_set_ps(0, 1.0f / 255, 1.0f / 255, 1.0f / 255)));
+            const __m128 o = _mm_add_ps(_mm_add_ps(d, _mm_mul_ps(_mm_sub_ps(s, d), _mm_set1_ps(a))), _mm_set1_ps(s_bayer4[y & 3][X & 3]));
+            const __m128i q = _mm_cvttps_epi32(o);
+            dst[X] = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
+        }
+    }
+    void Mix(DWORD* d, DWORD colour, BYTE cover)
+    {
+        const DWORD a = (cover * (colour >> 24) + (1 << 5)) >> 6;
+        if (isolated) groupAtop(d, colour & 0xffffff, a, mode, light);
+        else
+        {
+            const DWORD b = passLight(*d, blendMixColor(d, &colour, mode), mode, light), ia = 256 - a, a1 = a + 1;
+            *d = ((((*d & 0x00ff00ff) * ia + (b & 0x00ff00ff) * a1) & 0xff00ff00) >> 8)
+                | ((((*d & 0x0000ff00) * ia + (b & 0x0000ff00) * a1) & 0x00ff0000) >> 8)
+                | ((((*d >> 8) & 0x00ff0000) * ia) & 0xff000000);
+        }
+    }
+};
+
+CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
+                    const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc, MOD_BLEND mode, int fade, float light)
+{
+    if (light == 0 && (mode == BLEND_ADD || mode == BLEND_SCREEN)) return CRect(0, 0, 0, 0); // adds nothing
+    int box[4];
+    vsfm::made::LayerArea(use, scene, word, box);
+    CRect seen(0, 0, 0, 0);
+    for (int k = 0; k < nclips; k++) seen |= clips[k] & CRect(0, 0, spd.w, spd.h);
+    CRect r(box[0], box[1], box[2], box[3]);
+    r &= seen;
+    if (r.IsRectEmpty() || fade >= 255) return CRect(0, 0, 0, 0);
+    LayerRows to(spd, mod_vc);
+    std::vector<CRect> inside(nclips);
+    for (int k = 0; k < nclips; k++) inside[k] = clips[k] & r;
+    to.clips = inside.data();
+    to.nclips = nclips;
+    to.mask = pAlphaMask;
+    to.at = r;
+    to.mod_vc.hfull = r.Height();
+    to.mod_vc.curpos = r.TopLeft();
+    to.mod_vc.alphamask = pAlphaMask ? pAlphaMask + (ptrdiff_t)spd.w * r.top + r.left : NULL;
+    to.mode = mode;
+    to.opacity = (255 - fade) / 255.0f;
+    to.light = light;
+    to.isolated = s_isolated;
+    vsfm::made::PaintLayer(use, scene, word, r.left, r.top, r.Width(), r.Height(), to);
+    return r;
 }
 #endif
