@@ -198,6 +198,7 @@ protected:
     int mPathOffsetX, mPathOffsetY;
     int mOffsetX, mOffsetY;
     int mOverlayWidth, mOverlayHeight;
+    int mInkHeight; // the bitmap's height before it is made whole pixels with a margin, eighths of a pixel
     byte *mpOverlayBuffer;
 #ifdef _VSMOD
     // lens blur, set by a \3d word's camera (\dof): radius in pixels (0: none), iris blades (0: round) turned by an

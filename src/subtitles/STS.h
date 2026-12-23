@@ -108,6 +108,7 @@ typedef enum {
 class MOD_RANDOM
 {
 public:
+    // in 64ths of a script pixel
     int X;
     int Y;
     int Z;
@@ -138,6 +139,7 @@ public:
     float	yscale;
     float	cosa, sina;
     void	setTransform(double a, double sx, double sy);
+    float	vidx, vidy;	// video pixels per script pixel: a pixel of the picture is one of the script's
 
     int		bpp;
 
@@ -198,6 +200,7 @@ public:
 
 // for renderer
     int		height;
+    int		inkHeight;	// Rasterizer::mInkHeight
     int		width;
     int		xoffset;
     int		yoffset;
@@ -271,7 +274,7 @@ public:
 
     bool operator == (MOD_JITTER& mj);
 
-    CPoint getOffset(REFERENCE_TIME rt);
+    CPoint getOffset(REFERENCE_TIME rt, double scalex, double scaley);
 };
 #endif
 

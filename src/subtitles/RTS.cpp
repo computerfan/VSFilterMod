@@ -1227,9 +1227,14 @@ void CWord::Transform(CPoint org)
     double say = sin((3.1415 / 180) * m_style.fontAngleY);
 
 #ifdef _VSMOD
-    double xrnd = m_style.mod_rand.X * 100;
-    double yrnd = m_style.mod_rand.Y * 100;
-    double zrnd = m_style.mod_rand.Z * 100;
+    // \rnd: how far each point of the outline may go, in 64ths of a pixel of the frame; 1000 script pixels at most
+    const double scalez = (m_scalex + m_scaley) / 2;
+    auto most = [](double r) { return r > 0 ? min(r, 64000.0) : 0.0; };
+    double xrnd = most(m_style.mod_rand.X) * m_scalex;
+    double yrnd = most(m_style.mod_rand.Y) * m_scaley;
+    double zrnd = most(m_style.mod_rand.Z) * scalez;
+    auto chance = [](double r) { return r > 0 ? r * (1 - 2.0 * rand() / RAND_MAX) : 0.0; };
+    const double depth = m_style.mod_z * scalez;
 
     bool ortho = m_style.mod_ortho;
 
@@ -1335,7 +1340,7 @@ void CWord::Transform(CPoint org)
                 __pointx = _mm_set_ps(mpPathPoints[4 * i + 0].x, mpPathPoints[4 * i + 1].x, mpPathPoints[4 * i + 2].x, mpPathPoints[4 * i + 3].x);
                 __pointy = _mm_set_ps(mpPathPoints[4 * i + 0].y, mpPathPoints[4 * i + 1].y, mpPathPoints[4 * i + 2].y, mpPathPoints[4 * i + 3].y);
             }
-            __m128 __pointz = _mm_set_ps1(m_style.mod_z);
+            __m128 __pointz = _mm_set_ps1(depth);
 
             // distort
             if(is_dist)
@@ -1377,32 +1382,28 @@ void CWord::Transform(CPoint org)
             if(xrnd!=0 || yrnd!=0 || zrnd!=0)
             {
                 __declspec(align(16)) float rx[4], ry[4], rz[4]; 
-                for(int k=0;k<4;k++)
+                for(int k = 3; k >= 0; k--) // the first point lies in the highest place
                 {
-                    rx[k] = xrnd > 0 ? (xrnd - rand() % (int)(xrnd * 2 + 1)) : 0;
-                    ry[k] = yrnd > 0 ? (yrnd - rand() % (int)(yrnd * 2 + 1)) : 0;
-                    rz[k] = zrnd > 0 ? (zrnd - rand() % (int)(zrnd * 2 + 1)) : 0;
+                    rx[k] = chance(xrnd);
+                    ry[k] = chance(yrnd);
+                    rz[k] = chance(zrnd);
                 }
-                __m128 __001 = _mm_set_ps1(0.01f);
 
                 if(xrnd!=0)
                 {
                     __m128 __rx = _mm_load_ps(rx);
-                    __rx = _mm_mul_ps(__rx, __001);
                     __pointx = _mm_add_ps(__pointx, __rx);
                 }
 
                 if(yrnd!=0)
                 {
                     __m128 __ry = _mm_load_ps(ry);
-                    __ry = _mm_mul_ps(__ry, __001);
                     __pointy = _mm_add_ps(__pointy, __ry);
                 }
 
                 if(zrnd!=0)
                 {
                     __m128 __rz = _mm_load_ps(rz);
-                    __rz = _mm_mul_ps(__rz, __001);
                     __pointz = _mm_add_ps(__pointz, __rz);
                 }
             }
@@ -1540,7 +1541,7 @@ void CWord::Transform(CPoint org)
             y = mpPathPoints[i].y;
 #ifdef _VSMOD
             // patch m002. Z-coord
-            z = m_style.mod_z;
+            z = depth;
 
             double u, v;
             if((is_dist) && (xsz) && (ysz))
@@ -1554,9 +1555,9 @@ void CWord::Transform(CPoint org)
             }
 
             // patch m003. random text points
-            x = xrnd > 0 ? (xrnd - rand() % (int)(xrnd * 2 + 1)) / 100.0 + x : x;
-            y = yrnd > 0 ? (yrnd - rand() % (int)(yrnd * 2 + 1)) / 100.0 + y : y;
-            z = zrnd > 0 ? (zrnd - rand() % (int)(zrnd * 2 + 1)) / 100.0 + z : z;
+            x += chance(xrnd);
+            y += chance(yrnd);
+            z += chance(zrnd);
 #else
             z = 0;
 #endif
@@ -2384,7 +2385,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
             DWORD sw[6] = {shadow, -1};
 
 #ifdef _VSMOD // patch m011. jitter
-            CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt);
+            CPoint mod_jitter = w->JitterAt(rt);
             x += mod_jitter.x;
             y += mod_jitter.y;
             // patch m010. png background
@@ -2460,7 +2461,7 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
             DWORD sw[6] = {outline, -1};
 
 #ifdef _VSMOD // patch m011. jitter
-            CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt);
+            CPoint mod_jitter = w->JitterAt(rt);
             x += mod_jitter.x;
             y += mod_jitter.y;
             // patch m010. png background
@@ -2582,7 +2583,7 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
         sw[5] = 0x00ffffff;
 
 #ifdef _VSMOD // patch m011. jitter
-        CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt);
+        CPoint mod_jitter = w->JitterAt(rt);
         x += mod_jitter.x;
         y += mod_jitter.y;
         // patch m010. png background
@@ -5085,8 +5086,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     }
                     if(params.GetCount() == 6)
                     {
-                        e->t[0] = (int)(sub->m_scalex * wcstod(params[4], NULL));
-                        e->t[1] = (int)(sub->m_scaley * wcstod(params[5], NULL));
+                        e->t[0] = wcstol(params[4], NULL, 10);
+                        e->t[1] = wcstol(params[5], NULL, 10);
                     }
                     sub->m_effects[EF_VECTCLP] = e;
                 }
@@ -5141,8 +5142,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     }
                     if(params.GetCount() == 6)
                     {
-                        e->t[0] = (int)(sub->m_scalex * wcstod(params[4], NULL) * 8);
-                        e->t[1] = (int)(sub->m_scaley * wcstod(params[5], NULL) * 8);
+                        e->t[0] = wcstol(params[4], NULL, 10);
+                        e->t[1] = wcstol(params[5], NULL, 10);
                     }
                     sub->m_effects[EF_ORG] = e;
                 }
@@ -5220,25 +5221,25 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"rndx")
         {
-            double dst = wcstod(p, NULL) * 8;
+            double dst = wcstod(p, NULL) * 64;
             double nx = CalcAnimation(dst, style.mod_rand.X, fAnimate);
             style.mod_rand.X = !p.IsEmpty() ? nx : org.mod_rand.X;
         }
         else if(cmd == L"rndy")
         {
-            double dst = wcstod(p, NULL) * 8;
+            double dst = wcstod(p, NULL) * 64;
             double nx = CalcAnimation(dst, style.mod_rand.Y, fAnimate);
             style.mod_rand.Y = !p.IsEmpty() ? nx : org.mod_rand.Y;
         }
         else if(cmd == L"rndz")
         {
-            double dst = wcstod(p, NULL) * 8;
+            double dst = wcstod(p, NULL) * 64;
             double nx = CalcAnimation(dst, style.mod_rand.Z, fAnimate);
             style.mod_rand.Z = !p.IsEmpty() ? nx : org.mod_rand.Z;
         }
         else if(cmd == L"rnd")
         {
-            double dst = wcstod(p, NULL) * 8;
+            double dst = wcstod(p, NULL) * 64;
             style.mod_rand.X = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.X, fAnimate) : org.mod_rand.X;
             style.mod_rand.Y = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.Y, fAnimate) : org.mod_rand.Y;
             style.mod_rand.Z = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.Z, fAnimate) : org.mod_rand.Z;
@@ -6031,6 +6032,13 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         ScaleEffectSizes(tmp.mod_grad, sub->m_scaley);
         tmp.mod_grad.raysX = (float)(tmp.mod_grad.raysX * sub->m_scalex);
         tmp.mod_grad.raysY = (float)(tmp.mod_grad.raysY * sub->m_scaley);
+        for(int k = 0; k < 4; k++)
+        {
+            tmp.mod_grad.b_images[k].vidx = (float)sub->m_scalex;
+            tmp.mod_grad.b_images[k].vidy = (float)sub->m_scaley;
+        }
+        tmp.mod_verticalSpace *= sub->m_scaley;
+        tmp.mod_horizontalSpace *= sub->m_scalex;
 #endif
 
         if(m_nPolygon)

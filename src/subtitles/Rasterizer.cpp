@@ -142,6 +142,7 @@ int Rasterizer::getOverlayWidth()
 Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0), mpOverlayBuffer(NULL)
 {
     mOverlayWidth = mOverlayHeight = 0;
+    mInkHeight = 0;
     mPathOffsetX = mPathOffsetY = 0;
     mOffsetX = mOffsetY = 0;
 #ifdef _VSMOD
@@ -1856,7 +1857,8 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     }
 
     mOverlayWidth = ((width + 7) >> 3) + 1;
-    mOverlayHeight = ((height + 14) >> 3) + 1;
+    mOverlayHeight = ((height + 14) >> 3) + 1; // as MOD_GRADIENT::getmixcolor has it
+    mInkHeight = height;
 
     mpOverlayBuffer = (byte*)vsfm::BigAlloc(2 * mOverlayWidth * mOverlayHeight);
     memset(mpOverlayBuffer, 0, 2 * mOverlayWidth * mOverlayHeight);
@@ -2117,6 +2119,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     rnfo.mod_grad = mod_grad;
     rnfo.mod_grad.width = mOverlayWidth;
     rnfo.mod_grad.height = mOverlayHeight;
+    rnfo.mod_grad.inkHeight = mInkHeight;
     rnfo.mod_grad.xoffset = xo;
     rnfo.mod_grad.yoffset = yo;
     rnfo.typ = typ;

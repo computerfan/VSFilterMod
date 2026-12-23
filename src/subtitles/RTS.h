@@ -109,6 +109,8 @@ public:
     std::vector<POINT> m_liquidPts;
     std::vector<BYTE> m_liquidTypes;
     void Repath() { m_fDrawn = false; }
+    // \jitter: how far the word is moved at a time, in eighths of a pixel of the frame
+    CPoint JitterAt(REFERENCE_TIME rt) { return m_style.mod_jitter.getOffset(rt, m_scalex, m_scaley); }
 private:
     void Transform3D(CPoint org);
     void UseLiquidPath(CPoint p);

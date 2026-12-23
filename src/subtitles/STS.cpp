@@ -3952,7 +3952,7 @@ bool MOD_RANDOM::operator == (MOD_RANDOM& mr)
 {
     return (X == mr.X
             && Y == mr.Y
-            && Z == mr.X
+            && Z == mr.Z
             && Seed == mr.Seed);
 }
 
@@ -3977,6 +3977,7 @@ MOD_PNGIMAGE::MOD_PNGIMAGE()
     yoffset = 0;
 
     setTransform(0, 100, 100);
+    vidx = vidy = 1;
 
     pointer = NULL;
 
@@ -4007,7 +4008,9 @@ bool MOD_PNGIMAGE::operator == (MOD_PNGIMAGE& png)
            && yoffset == png.yoffset
            && angle == png.angle
            && xscale == png.xscale
-           && yscale == png.yscale);
+           && yscale == png.yscale
+           && vidx == png.vidx
+           && vidy == png.vidy);
 }
 
 void MOD_PNGIMAGE::setTransform(double a, double sx, double sy)
@@ -4373,6 +4376,7 @@ void MOD_GRADIENT::clear()
     alphas[3] = 0x80;
     width = 0;
     height = 0;
+    inkHeight = 0;
     xoffset = 0;
     yoffset = 0;
     subpixx = 0;
@@ -4441,8 +4445,16 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
             return (colors[i] | alphas[i] << 24);
         double u, v, cx, cy;
         basecoords(tx, ty, false, u, v, cx, cy);
-        if(im.angle != 0 || im.xscale != 100 || im.yscale != 100)
+        if(im.angle != 0 || im.xscale != 100 || im.yscale != 100 || im.vidx != 1 || im.vidy != 1)
         {
+            const double vx = im.vidx > 0 ? im.vidx : 1, vy = im.vidy > 0 ? im.vidy : 1;
+            // in script pixels, from the centres of the frame's, and laid from the bottom left corner that the glyph's
+            // bitmap would have at the script's own size: its margin is whole pixels at any size
+            const double h = vy == 1 ? height : (((int)(inkHeight / vy) + 14) >> 3) + 1;
+            u = (u + 0.5) / vx - 0.5;
+            v = h - 0.5 - (height - 0.5 - v) / vy;
+            cx /= vx;
+            cy = h / 2;
             const double dx = u - cx, dy = v - cy;
             const double sx = fabs(im.xscale) > 0.01 ? im.xscale / 100.0 : 0.0001;
             const double sy = fabs(im.yscale) > 0.01 ? im.yscale / 100.0 : 0.0001;
@@ -4561,7 +4573,7 @@ bool MOD_JITTER::operator == (MOD_JITTER& mj)
            && period == mj.period);
 }
 
-CPoint MOD_JITTER::getOffset(REFERENCE_TIME rt)
+CPoint MOD_JITTER::getOffset(REFERENCE_TIME rt, double scalex, double scaley)
 {
     if(!enabled) return CPoint(0, 0);
     if(period == 0) period = 1;
@@ -4574,6 +4586,6 @@ CPoint MOD_JITTER::getOffset(REFERENCE_TIME rt)
     int yamp = (offset.bottom + offset.top);
     int yoffset = (yamp != 0) ? ((rand() % yamp) - offset.top) : 0;
 
-    return CPoint((int)xoffset, (int)yoffset);
+    return CPoint((int)(xoffset * scalex), (int)(yoffset * scaley));
 }
 #endif
