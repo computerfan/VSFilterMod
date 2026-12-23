@@ -1136,6 +1136,7 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
     bool fComment = false;
 
     int start_time = 0;
+    bool fSync = false; // what comes before the first SYNC is the file's head, no caption (from Masaiki/xy-VSFilter@1572d42a)
 
     while(file->ReadString(buff))
     {
@@ -1156,7 +1157,7 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
             {
                 int time = 0;
 
-                for(i = 12; i < ubuff.GetLength(); i++)
+                for(i += 12; i < ubuff.GetLength(); i++) // after the tag, wherever on the line it is
                 {
                     if(ubuff[i] != '>' && ubuff[i] != 'M')
                     {
@@ -1169,11 +1170,13 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
                     else break;
                 }
 
-                ret.Add(
-                    SMI2SSA(caption, CharSet),
-                    file->IsUnicode(),
-                    start_time, time);
+                if(fSync)
+                    ret.Add(
+                        SMI2SSA(caption, CharSet),
+                        file->IsUnicode(),
+                        start_time, time);
 
+                fSync = true;
                 start_time = time;
                 caption.Empty();
             }
@@ -1185,10 +1188,11 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
             fComment = false;
     }
 
-    ret.Add(
-        SMI2SSA(caption, CharSet),
-        file->IsUnicode(),
-        start_time, MAXLONG);
+    if(fSync)
+        ret.Add(
+            SMI2SSA(caption, CharSet),
+            file->IsUnicode(),
+            start_time, MAXLONG);
 
     return(true);
 }
