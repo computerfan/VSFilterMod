@@ -100,7 +100,9 @@ typedef enum {
     BLEND_LUMINOSITY,
     BLEND_DODGE,
     BLEND_BURN,
-    BLEND_GLASS,		// refraction: the line's coverage bends the video behind it
+    // What \glass and \bloom draw. They mix nothing as the modes above do, so their numbers stand apart, and a
+    // mode to come takes the number after the last one.
+    BLEND_GLASS = 100,	// refraction: the line's coverage bends the video behind it
     BLEND_BLOOM		// the line's own colours glow: a blurred pyramid of them is screened onto the video
 } MOD_BLEND; // blending mode
 #endif

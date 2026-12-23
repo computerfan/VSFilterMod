@@ -297,11 +297,15 @@ static Cam3D MakeCam3D(const Cam3DParams& p, double sx, double sy, CSize playRes
 
 // WARNING: this isn't very thread safe, use only one RTS a time.
 #ifdef _VSMOD
-// \blend and \group: a blend mode by name, or by number when given as one or two characters; def for unknown names
+// \blend and \group: a blend mode by name or by number; def for unknown names, the normal mode for a number
+// that is no mode
 static MOD_BLEND BlendByName(const CStringW& p, MOD_BLEND def)
 {
-    if(p.GetLength() <= 2)
-        return (MOD_BLEND)wcstol(p, NULL, 10);
+    if(p.GetLength() <= 2 || p.SpanIncluding(L"0123456789") == p)
+    {
+        const long n = wcstol(p, NULL, 10);
+        return (n >= BLEND_NORMAL && n <= BLEND_BURN) || n == BLEND_GLASS || n == BLEND_BLOOM ? (MOD_BLEND)n : BLEND_NORMAL;
+    }
     static const struct { const wchar_t* name; MOD_BLEND mode; } names[] = {
         {L"normal", BLEND_NORMAL},
         {L"over", BLEND_OVERLAY},
@@ -4231,9 +4235,11 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"glass")
         {
-            // strength[,highlight[,bevel[,body %[,angle]]]] for \blend(glass); animatable
+            // strength[,highlight[,bevel[,body %[,angle]]]]; animatable. With values the tag makes the text glass
+            // itself, as \blend(glass) does; alone it ends that and sets the values back
             if(params.GetCount() >= 1)
             {
+                style.mod_blendMode = BLEND_GLASS;
                 if(params.Given(0))
                     style.mod_grad.glass = (float)CalcAnimation(TagNumber(params[0]), style.mod_grad.glass, fAnimate);
                 if(params.Given(1))
@@ -4250,6 +4256,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             }
             else if(!fAnimate)
             {
+                if(style.mod_blendMode == BLEND_GLASS)
+                    style.mod_blendMode = org.mod_blendMode;
                 style.mod_grad.glass = org.mod_grad.glass;
                 style.mod_grad.glassHi = org.mod_grad.glassHi;
                 style.mod_grad.glassBevel = org.mod_grad.glassBevel;
@@ -4259,10 +4267,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"bloom")
         {
-            // radius[,strength[,levels[,falloff]]] for \blend(bloom); radius, strength and falloff animate
+            // radius[,strength[,levels[,falloff]]]; radius, strength and falloff animate. With values the tag makes
+            // the text a glow itself, as \blend(bloom) does; alone it ends that and sets the values back
             MOD_GRADIENT& g = style.mod_grad;
             if(params.GetCount() >= 1)
             {
+                style.mod_blendMode = BLEND_BLOOM;
                 if(params.Given(0))
                     g.bloomR = (float)CalcAnimation(TagNumber(params[0]), g.bloomR, fAnimate);
                 if(params.Given(1))
@@ -4274,6 +4284,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             }
             else if(!fAnimate)
             {
+                if(style.mod_blendMode == BLEND_BLOOM)
+                    style.mod_blendMode = org.mod_blendMode;
                 g.bloomR = org.mod_grad.bloomR;
                 g.bloomK = org.mod_grad.bloomK;
                 g.bloomLv = org.mod_grad.bloomLv;

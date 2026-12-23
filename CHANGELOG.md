@@ -21,7 +21,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 ### New tags
 
 - Fills: `\$noise`, `\mask`, and an angle and scales for `\$img`
-- Blend modes: `rsub`, `isub`, `soft`, `hard`, `color`, `lum`, `dodge`, `burn`, `glass`, `bloom`
+- Blend modes: `rsub`, `isub`, `soft`, `hard`, `color`, `lum`, `dodge`, `burn`
 - Light: `\glass`, `\bloom`, `\rays`, `\hdr`, and layer groups with `\group`
 - 3D scenes: `\3d`, `\camera` with lenses, depth of field and motion blur, `\light`, `\mat`, shadows, `\occl`
 - [Tags a script brings itself](docs/made-tags.md), written as formulas in its header, with [samples](docs/samples/README.md): smoke, ink in water, melting and dissolving letters. A small WebAssembly program in the header can move points as well: sand, splashing water. The first builds had `\smoke`, `\ink` and `\liquid` in the filter; these are passed over now

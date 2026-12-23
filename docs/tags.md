@@ -482,7 +482,7 @@ A small `scale` and `speed` 0 give the letters a rough surface that stands still
 
 ### Blending mode
 
-> Since r5.2.7b. *Changed in r5.3.1-vmod:* `sub` takes the line from the picture, where it took the picture from the line (now `rsub`). There are [ten more modes](#more-blend-modes), and they [blend with the video](#where-the-new-tags-work) in more programs than Aegisub.
+> Since r5.2.7b. *Changed in r5.3.1-vmod:* `sub` takes the line from the picture, where it took the picture from the line (now `rsub`). There are [more modes](#more-blend-modes), and they [blend with the video](#where-the-new-tags-work) in more programs than Aegisub.
 
 Available mode: normal, **over**lay, **add**, **sub**stract, **mult**iply, **scr**een, **diff**erence
 
@@ -544,10 +544,12 @@ r5.3.1-vmod adds these to the seven modes of r5.2.7b:
 | 12 | `lum` | the line's brightness, the picture's hue and saturation |
 | 13 | `dodge` | color dodge |
 | 14 | `burn` | color burn |
-| 15 | `glass` | see [`\glass`](#glass-glass) |
-| 16 | `bloom` | see [`\bloom`](#glow-bloom) |
+| 100 | `glass` | what [`\glass`](#glass-glass) draws |
+| 101 | `bloom` | what [`\bloom`](#glow-bloom) draws |
 
-The name is `scr`, not `screen`. A name the filter doesn't know gives the normal mode.
+The name is `scr`, not `screen`. A name or a number the filter doesn't know gives the normal mode.
+
+`glass` and `bloom` do not mix colours as the others do, so their numbers stand apart: modes to come follow 14. You need neither name, since `\glass(...)` and `\bloom(...)` choose their mode themselves.
 
 <!-- shot: t=1 bg=photo -->
 ```ass
@@ -581,9 +583,9 @@ Everything in this part is new in r5.3.1-vmod.
 
 ### Glass: `\glass`
 
-`\blend(glass)\glass(strength[,highlight[,bevel[,body[,angle]]]])`, text
+`\glass(strength[,highlight[,bevel[,body[,angle]]]])`, text
 
-The line becomes glass: it bends the picture behind it and takes its colour from `\1c`. It needs `\blend(glass)`.
+The line becomes glass: it bends the picture behind it and takes its colour from `\1c`. `\glass` alone ends it. The tag takes the place of a blend mode, so a `\blend` after it ends it as well.
 
 | Value | Default | Meaning |
 |---|---|---|
@@ -595,15 +597,15 @@ The line becomes glass: it bends the picture behind it and takes its colour from
 
 <!-- shot: t=1 bg=photo -->
 ```ass
-{\an5\pos(480,135)\fs150\bord0\1c&HFFF4E8&\blend(glass)\glass(30,0.6,8,12)}GLASS
+{\an5\pos(480,135)\fs150\bord0\1c&HFFF4E8&\glass(30,0.6,8,12)}GLASS
 ```
 ![Letters of glass](img/glass.png)
 
 ### Glow: `\bloom`
 
-`\blend(bloom)\bloom(radius[,strength[,levels[,falloff]]])`, text
+`\bloom(radius[,strength[,levels[,falloff]]])`, text
 
-Draws only the glow of the line, which reaches far beyond the letters. It needs `\blend(bloom)`. Put the line itself above it.
+Draws only the glow of the line, which reaches far beyond the letters. Put the line itself above it. `\bloom` alone ends it. The tag takes the place of a blend mode, so a `\blend` after it ends it as well.
 
 | Value | Default | Meaning |
 |---|---|---|
@@ -614,7 +616,7 @@ Draws only the glow of the line, which reaches far beyond the letters. It needs 
 
 <!-- shot: t=1 -->
 ```ass
-{\an5\pos(480,135)\bord0\1c&HFF9030&\blend(bloom)\bloom(3,2.2,6)}Neon light
+{\an5\pos(480,135)\bord0\1c&HFF9030&\bloom(3,2.2,6)}Neon light
 {\an5\pos(480,135)\bord0\1c&HFFF0E0&}Neon light
 ```
 ![Glowing letters](img/bloom.png)
