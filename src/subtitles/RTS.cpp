@@ -746,6 +746,7 @@ void CWord::Paint(CPoint p, CPoint org)
         Transform(CPoint((org.x - p.x) * 8, (org.y - p.y) * 8));
 #endif
 #ifdef _VSMOD
+        mPathChanged = false;
         if(m_fShaped) UseShapedPath(p);
 #endif
 
@@ -802,6 +803,7 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full)
 #endif
         Transform(CPoint((org.x - p.x) * 8, (org.y - p.y) * 8));
 #ifdef _VSMOD
+        mPathChanged = false;
         if(m_fShaped) UseShapedPath(p);
 #endif
 
@@ -830,6 +832,16 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full)
 void CWord::UseShapedPath(CPoint p)
 {
     m_fShaped = false;
+    mPathChanged = true;
+    for(int i = 0; i < 4; i++) mPathBox[i] = 0;
+    for(int i = 0; i < mPathPoints; i++)
+    {
+        const double x = mpPathPoints[i].x / 64.0, y = mpPathPoints[i].y / 64.0;
+        if(!i || x < mPathBox[0]) mPathBox[0] = x;
+        if(!i || y < mPathBox[1]) mPathBox[1] = y;
+        if(!i || x > mPathBox[2]) mPathBox[2] = x;
+        if(!i || y > mPathBox[3]) mPathBox[3] = y;
+    }
     free(mpPathTypes);
     free(mpPathPoints);
     mpPathTypes = NULL;
@@ -5723,15 +5735,26 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
                 Word word;
                 memset(&word, 0, sizeof(word));
                 Piece still;
-                if(u.tag->Sims() && scene.move.moving)
+                const bool shaped = w->m_fShaped; // by the tag before this one
+                if(u.tag->Sims() && (scene.move.moving || shaped))
                 {
                     // the same glyphs in every frame for the sims, as in DrawLayers
-                    const CPoint whole(at.x & ~7, at.y & ~7);
+                    const CPoint whole = scene.move.moving ? CPoint(at.x & ~7, at.y & ~7) : at;
+                    if(shaped)
+                    {
+                        w->m_fShaped = false;
+                        w->Repath();
+                    }
                     paint(w, whole);
                     int bw = 0, bh = 0, bx = 0, by = 0;
                     const BYTE* const b = w->Coverage(whole.x, whole.y, bw, bh, bx, by);
+                    if(b) copy.assign(b, b + (size_t)2 * bw * bh);
+                    if(shaped)
+                    {
+                        w->m_fShaped = true;
+                        w->Repath();
+                    }
                     if(!b) continue;
-                    copy.assign(b, b + (size_t)2 * bw * bh);
                     const Piece pc = { &copy[0], (ptrdiff_t)2 * bw, bw, bh, bx * 8 + at.x - whole.x - nowX + atX, by * 8 + at.y - whole.y - nowY + atY };
                     still = pc;
                     word.pieces = &still;
@@ -5878,8 +5901,9 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
         if(u.tag->on != on) continue;
         if(u.tag->Sims() && still.empty())
         {
-            // the glyphs for the sims are the same in every frame, on a line that moves as well: painted at whole
-            // pixels, and the eighths they were off by kept beside
+            // the glyphs for the sims are the same in every frame. On a line that moves as well: painted at whole
+            // pixels, and the eighths they were off by kept beside. And as the font has them: what a tag on shape
+            // makes of them differs from frame to frame
             int nowX, nowY, atX, atY;
             scene.move.At(m_time, nowX, nowY);
             scene.move.At(0, atX, atY);
@@ -5889,6 +5913,8 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
             {
                 CWord* const w = places[i].w;
                 const CPoint at = scene.move.moving ? CPoint(places[i].at.x & ~7, places[i].at.y & ~7) : places[i].at;
+                const bool shaped = w->PathChanged();
+                if(shaped) w->Repath();
 #ifdef _LUA
                 w->Paint(at, org2, 1);
 #else
@@ -5901,10 +5927,15 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
                 const Piece pc = { b ? &copies[i][0] : NULL, (ptrdiff_t)2 * bw, bw, bh, bx * 8 + places[i].at.x - at.x - nowX + atX,
                                    by * 8 + places[i].at.y - at.y - nowY + atY };
                 still[i] = pc;
+                if(shaped)
+                {
+                    w->m_fShaped = true;
+                    w->Repath();
+                }
 #ifdef _LUA
-                if(at != places[i].at) w->Paint(places[i].at, org2, 1);
+                if(shaped || at != places[i].at) w->Paint(places[i].at, org2, 1);
 #else
-                if(at != places[i].at) w->Paint(places[i].at, org2);
+                if(shaped || at != places[i].at) w->Paint(places[i].at, org2);
 #endif
             }
             word.pieces = &still[0];

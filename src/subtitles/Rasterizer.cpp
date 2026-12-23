@@ -155,6 +155,7 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
     mOffsetX = mOffsetY = 0;
 #ifdef _VSMOD
     for(int i = 0; i < 4; i++) mPathBox[i] = 0;
+    mPathChanged = false;
 #endif
 #ifdef _VSMOD
     mLensR = mLensAngle = 0;
@@ -562,10 +563,13 @@ bool Rasterizer::ScanConvert()
     }
 
 #ifdef _VSMOD
-    mPathBox[0] = minx / 64.0;
-    mPathBox[1] = miny / 64.0;
-    mPathBox[2] = maxx / 64.0;
-    mPathBox[3] = maxy / 64.0;
+    if(!mPathChanged)
+    {
+        mPathBox[0] = minx / 64.0;
+        mPathBox[1] = miny / 64.0;
+        mPathBox[2] = maxx / 64.0;
+        mPathBox[3] = maxy / 64.0;
+    }
 #endif
     minx = (minx >> 3) & ~7;
     miny = (miny >> 3) & ~7;

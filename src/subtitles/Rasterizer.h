@@ -197,7 +197,8 @@ private:
 protected:
     int mPathOffsetX, mPathOffsetY;
 #ifdef _VSMOD
-    double mPathBox[4]; // around the outline's points as they are: left, top, right, bottom; pixels from where the word is
+    double mPathBox[4]; // around the outline's points as the font has them: left, top, right, bottom; pixels from where the word is
+    bool mPathChanged;  // the outline is one that a tag on shape made
 #endif
     int mOffsetX, mOffsetY;
     int mOverlayWidth, mOverlayHeight;
@@ -270,6 +271,7 @@ public:
     const BYTE* Coverage(int ax, int ay, int& w, int& h, int& x, int& y) const;
     // the box around its outline (no border, shadow or blur) there: left, top, right, bottom, pixels of the frame
     void OutlineBox(int ax, int ay, double box[4]) const;
+    bool PathChanged() const { return mPathChanged; }
     // \occl: how much of the point (u, v) of the frame (pixels) the \cast cards nearer their camera than z (along its
     // view) leave seen: their coverage averaged over a disc of radius r, times k and their opacity, 1 = all seen
     static double OcclusionAt(double u, double v, double z, double r, double k);

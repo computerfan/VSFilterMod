@@ -134,7 +134,7 @@ vmoe formula my~drift: out = rgba(dye.r, dye.g, dye.b, cloud(x, y).r * 0.8)
 
 - `repeat 16` after `every` makes it 16 times in each step, as the pressure of a fluid needs.
 - All sims of a tag have the same `every`, at least 16. They cannot read the video or a pass.
-- A frame looks the same whether you play up to it or jump to it. For that, letters that turn, grow or change in another way make the filter start from the beginning in every frame. That is slow, so use sims on letters that only stand or `\move`.
+- A frame looks the same whether you play up to it or jump to it. For that, letters that turn, grow or change in another way make the filter start from the beginning in every frame. That is slow, so use sims on letters that only stand or `\move`. What another tag on `shape` does to the letters does not matter: sims start from the letters as the font has them.
 
 ## Limits and mistakes
 
