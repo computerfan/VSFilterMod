@@ -22,7 +22,9 @@
 #include "stdafx.h"
 #include <afxdlgs.h>
 #include <atlpath.h>
+#include <limits>
 #include "resource.h"
+#include "..\DSUtil\text.h"
 #include "..\subtitles\VobSubFile.h"
 #include "..\subtitles\RTS.h"
 #include "..\subtitles\SSF.h"
@@ -40,10 +42,12 @@ extern "C" struct csri_vsfilter_inst
     CRect video_rect;
     enum csri_pixfmt pixfmt;
     size_t readorder;
+    double seen; // the latest time drawn, in seconds: a streamed line that ends before it has been shown
     bool libass;
 };
 typedef struct csri_vsfilter_inst csri_inst;
 #include "csri.h"
+#include "csri/stream.h"
 #ifdef _VSMOD
 static csri_rend csri_vsfilter = "vsfiltermod";
 #else
@@ -121,18 +125,21 @@ CSRIAPI void csri_close(csri_inst *inst)
 
 CSRIAPI int csri_request_fmt(csri_inst *inst, const struct csri_fmt *fmt)
 {
-    if(!inst) return -1;
+    if(!inst || !fmt) return -1;
 
-    if(!fmt->width || !fmt->height)
+    if(fmt->width == 0 || fmt->height == 0
+       || fmt->width > (unsigned)(std::numeric_limits<int>::max)() / 4
+       || fmt->height > (unsigned)(std::numeric_limits<int>::max)())
         return -1;
 
-    // libass's pictures are drawn onto RGB32 only
-    if(inst->libass && fmt->pixfmt != CSRI_F_BGR_)
+    // libass's pictures are drawn onto 32 bits only
+    if(inst->libass && fmt->pixfmt != CSRI_F_BGR_ && fmt->pixfmt != CSRI_F_BGRA)
         return -1;
 
     // Check if pixel format is supported
     switch(fmt->pixfmt)
     {
+    case CSRI_F_BGRA:
     case CSRI_F_BGR_:
     case CSRI_F_BGR:
     case CSRI_F_YUY2:
@@ -151,6 +158,12 @@ CSRIAPI int csri_request_fmt(csri_inst *inst, const struct csri_fmt *fmt)
 
 CSRIAPI void csri_render(csri_inst *inst, struct csri_frame *frame, double time)
 {
+    if(!inst || !frame || !frame->planes[0]) return;
+
+    CAutoLock lock(inst->cs); // no line is pushed or dropped meanwhile
+
+    if(time > inst->seen) inst->seen = time;
+
     // CSRI does not tell the video's frame rate, which \shutter goes by: the script may ("VideoFPS")
     const double framerate = inst->rts->m_dVideoFPS > 0 ? inst->rts->m_dVideoFPS : 25.0;
     SubPicDesc spd;
@@ -158,6 +171,16 @@ CSRIAPI void csri_render(csri_inst *inst, struct csri_frame *frame, double time)
     spd.h = inst->screen_res.cy;
     switch(inst->pixfmt)
     {
+    case CSRI_F_BGRA:
+        // A picture with alpha, as this filter's own subpictures are: the colours are multiplied by the opacity, and
+        // alpha is how much of what lies behind shows, 255 where nothing is drawn. The host clears it to 0xFF000000.
+        // (from Masaiki's fork of VSFilterMod, 3009b745 and effb5a7a)
+        spd.type = MSP_RGBA;
+        spd.bpp = 32;
+        spd.bits = frame->planes[0];
+        spd.pitch = frame->strides[0];
+        break;
+
     case CSRI_F_BGR_:
         spd.type = MSP_RGB32;
         spd.bpp = 32;
@@ -199,11 +222,69 @@ CSRIAPI void csri_render(csri_inst *inst, struct csri_frame *frame, double time)
     inst->rts->Render(spd, (REFERENCE_TIME)(time * 10000000), framerate, bbox);
 }
 
+// Lines as they come out of a Matroska file (csri.stream.ass): the script opened is the file's header, and each packet
+// holds "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text", as CSubtitleInputPin takes them. (from
+// Masaiki's fork of VSFilterMod, f0d0a98b)
 
-// No extensions supported
+static csri_inst *stream_init(csri_rend *renderer, const void *header, size_t headerlen, struct csri_openflag *flags)
+{
+    return csri_open_mem(renderer, header, headerlen, flags);
+}
+
+static void stream_push(csri_inst *inst, const void *packet, size_t packetlen, double pts_start, double pts_end)
+{
+    if(!inst || !packet || !packetlen || packetlen > INT_MAX) return;
+
+    CAutoLock lock(inst->cs);
+
+    CStringW str = UTF8To16(CStringA((LPCSTR)packet, (int)packetlen)).Trim();
+    const size_t fields = inst->rts->m_sver >= 6 ? 10 : 9; // ASS2 has a margin more
+    CAtlList<CStringW> sl;
+    Explode(str, sl, L',', (int)fields);
+    if(str.IsEmpty() || sl.GetCount() != fields) return;
+
+    const int readorder = wcstol(sl.RemoveHead(), NULL, 10), layer = wcstol(sl.RemoveHead(), NULL, 10);
+    const CString style(sl.RemoveHead()), actor(sl.RemoveHead());
+    CRect margin;
+    margin.left = wcstol(sl.RemoveHead(), NULL, 10);
+    margin.right = wcstol(sl.RemoveHead(), NULL, 10);
+    margin.top = margin.bottom = wcstol(sl.RemoveHead(), NULL, 10);
+    if(fields == 10) margin.bottom = wcstol(sl.RemoveHead(), NULL, 10);
+    const CString effect(sl.RemoveHead());
+    const CStringW text = sl.RemoveHead();
+    if(!text.IsEmpty())
+        inst->rts->Add(text, true, (int)floor(pts_start * 1000 + 0.5), (int)floor(pts_end * 1000 + 0.5),
+                       style, actor, effect, margin, layer, readorder);
+}
+
+// Drops the lines that have been shown, or all of them (at a seek, after which the file's come again)
+static void stream_discard(csri_inst *inst, int all)
+{
+    if(!inst) return;
+
+    CAutoLock lock(inst->cs);
+
+    CRenderedTextSubtitle& rts = *inst->rts;
+    CAtlArray<STSEntry> kept;
+    for(size_t i = 0; !all && i < rts.GetCount(); i++)
+        if(rts.GetAt(i).end >= inst->seen * 1000) kept.Add(rts.GetAt(i));
+    if(all) inst->seen = 0;
+    if(kept.GetCount() == rts.GetCount()) return;
+
+    // (none for a moment, by which libass sees that its lines are no longer these)
+    rts.RemoveAll();
+    rts.CreateSegments();
+    if(kept.IsEmpty()) return;
+    rts.SetCount(kept.GetCount());
+    for(size_t i = 0; i < kept.GetCount(); i++) rts.SetAt(i, kept[i]);
+    rts.CreateSegments();
+}
+
+static struct csri_stream_ext csri_stream = { stream_init, stream_push, stream_discard };
+
 CSRIAPI void *csri_query_ext(csri_rend *rend, csri_ext_id extname)
 {
-    return 0;
+    return extname && !strcmp(extname, CSRI_EXT_STREAM_ASS) ? &csri_stream : 0;
 }
 
 // Get info for renderer
@@ -281,4 +362,3 @@ CSRIAPI csri_rend *csri_renderer_next(csri_rend *prev)
 {
     return prev == &csri_vsfilter ? &csri_libass : 0;
 }
-

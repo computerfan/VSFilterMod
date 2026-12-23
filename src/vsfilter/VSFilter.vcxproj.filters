@@ -59,6 +59,9 @@
     <ClInclude Include="csri.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="csri\stream.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="DirectVobSub.h">
       <Filter>Header Files</Filter>
     </ClInclude>

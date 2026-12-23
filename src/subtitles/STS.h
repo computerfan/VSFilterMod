@@ -471,6 +471,7 @@ public:
     };
     YCbCrMatrix    m_eYCbCrMatrix;
     YCbCrRange     m_eYCbCrRange;
+    int            m_sver; // the script's styles: 4 SSA, 5 ASS, 6 ASS2 (4.00++); 3: not told
     double         m_dVideoFPS; // the script's "VideoFPS": for a program that does not tell its video's; 0: not given
     int            m_vmoeMajor, m_vmoeMinor; // the script's "VmoeASS": the version of this filter's tags it was written for; 0.0: not given
 
