@@ -402,6 +402,9 @@ public:
     }
 };
 
+// the version of the tags' description (VmoeASS) this filter follows
+const int kVmoeMajor = 1, kVmoeMinor = 0;
+
 #if defined(_VSMOD) && defined(_LUA)
 class CSimpleTextSubtitle : public CAtlArray<STSEntry>, public CMyLua
 #else
@@ -468,6 +471,7 @@ public:
     YCbCrMatrix    m_eYCbCrMatrix;
     YCbCrRange     m_eYCbCrRange;
     double         m_dVideoFPS; // the script's "VideoFPS": for a program that does not tell its video's; 0: not given
+    int            m_vmoeMajor, m_vmoeMinor; // the script's "VmoeASS": the version of this filter's tags it was written for; 0.0: not given
 
 public:
     std::function<void(const CString&)> m_warning_callback;
@@ -498,7 +502,7 @@ public:
 #endif
     void Add(CStringW str, bool fUnicode, int start, int end, CString style = _T("Default"), CString actor = _T(""), CString effect = _T(""), CRect marginRect = CRect(0, 0, 0, 0), int layer = 0, int readorder = -1);
     STSStyle* CreateDefaultStyle(int CharSet);
-    void ChangeUnknownStylesToDefault();
+    CString ChangeUnknownStylesToDefault();
     void AddStyle(CString name, STSStyle* style); // style will be stored and freed in Empty() later
     bool CopyStyles(const CSTSStyleMap& styles, bool fAppend = false);
 

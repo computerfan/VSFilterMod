@@ -1831,6 +1831,15 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
             if(swscanf(GetStr(buff), L"%f", &fps) == 1 && fps >= 1 && fps <= 1000)
                 ret.m_dVideoFPS = fps;
         }
+        else if(entry == L"vmoeass")
+        {
+            int major = 0, minor = 0;
+            if(swscanf(GetStr(buff), L"%d.%d", &major, &minor) >= 1 && major >= 1 && minor >= 0)
+            {
+                ret.m_vmoeMajor = major;
+                ret.m_vmoeMinor = minor;
+            }
+        }
         else if (entry == L"ycbcr matrix")
         {
             buff = GetStr(buff);
@@ -2339,6 +2348,7 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_eYCbCrMatrix = YCbCrMatrix_AUTO;
     m_eYCbCrRange = YCbCrRange_AUTO;
     m_dVideoFPS = 0;
+    m_vmoeMajor = m_vmoeMinor = 0;
 
 #ifdef _VSMOD
 #ifdef _LUA
@@ -2694,7 +2704,8 @@ STSStyle* CSimpleTextSubtitle::CreateDefaultStyle(int CharSet)
     return ret;
 }
 
-void CSimpleTextSubtitle::ChangeUnknownStylesToDefault()
+// lines whose style the script does not have take the style Default; returns what to tell the user of it, or nothing
+CString CSimpleTextSubtitle::ChangeUnknownStylesToDefault()
 {
     CAtlMap<CString, STSStyle*, CStringElementTraits<CString> > unknown;
     CString unknown_styles;
@@ -2724,14 +2735,10 @@ void CSimpleTextSubtitle::ChangeUnknownStylesToDefault()
         }
     }
 
-    // named together to whoever opened the script (the DirectShow filter's tray icon), not in a message box for each,
-    // which held up playback (from Masaiki's fork of VSFilterMod, 576d3299)
-    if(!unknown_styles.IsEmpty() && m_warning_callback)
-    {
-        CString msg;
+    CString msg;
+    if(!unknown_styles.IsEmpty())
         msg.Format(_T("Unknown subtitle styles were replaced with \"Default\": %s"), unknown_styles);
-        m_warning_callback(msg);
-    }
+    return msg;
 }
 
 void CSimpleTextSubtitle::AddStyle(CString name, STSStyle* style)
@@ -3283,7 +3290,17 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
 
         CreateDefaultStyle(CharSet);
 
-        ChangeUnknownStylesToDefault();
+        CString notice = ChangeUnknownStylesToDefault();
+        if(m_vmoeMajor > kVmoeMajor)
+        {
+            CString msg;
+            msg.Format(_T("This script uses VmoeASS %d.%d, newer than this filter's %d.%d: some of it may look wrong. "),
+                       m_vmoeMajor, m_vmoeMinor, kVmoeMajor, kVmoeMinor);
+            notice = msg + notice;
+        }
+        // told together to whoever opened the script (the DirectShow filter's tray icon), not in a message box for each
+        // style, which held up playback (from Masaiki's fork of VSFilterMod, 576d3299)
+        if(!notice.IsEmpty() && m_warning_callback) m_warning_callback(notice);
 
         if(m_dstScreenSize == CSize(0, 0)) m_dstScreenSize = CSize(384, 288);
 
