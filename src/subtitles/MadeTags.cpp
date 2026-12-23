@@ -2352,16 +2352,48 @@ void Trace(const float* F, int X0, int Y0, int NX, int NY, std::vector<std::pair
     points.clear();
     first.clear();
     const float iso = 0.5f;
-    std::vector<int> next((size_t)2 * NX * NY, -1);
+    if(NX < 2 || NY < 2) return;
+    // the squares that the line goes through, row by row: few of them all
+    std::vector<std::vector<int> > squares(NY - 1);
+    ParallelRows(NY - 1, NX, [&](int j0, int j1)
+    {
+        const __m128 half = _mm_set1_ps(iso);
+        for(int j = j0; j < j1; j++)
+        {
+            const float* const f = F + (size_t)j * NX;
+            int i = 0;
+            for(; i + 5 <= NX; i += 4)
+            {
+                const __m128 a = _mm_cmpgt_ps(_mm_loadu_ps(f + i), half), b = _mm_cmpgt_ps(_mm_loadu_ps(f + i + 1), half);
+                const __m128 c = _mm_cmpgt_ps(_mm_loadu_ps(f + i + NX), half), d = _mm_cmpgt_ps(_mm_loadu_ps(f + i + NX + 1), half);
+                const int some = _mm_movemask_ps(_mm_or_ps(_mm_or_ps(a, b), _mm_or_ps(c, d)));
+                if(!some) continue;
+                const int through = some & ~_mm_movemask_ps(_mm_and_ps(_mm_and_ps(a, b), _mm_and_ps(c, d)));
+                for(int q = 0; q < 4; q++) if(through >> q & 1) squares[j].push_back(i + q);
+            }
+            for(; i + 1 < NX; i++)
+            {
+                const int n = (f[i] > iso) + (f[i + 1] > iso) + (f[i + NX] > iso) + (f[i + NX + 1] > iso);
+                if(n && n < 4) squares[j].push_back(i);
+            }
+        }
+    }, 32, 65536);
+    // where each piece leads, plus 1; and which edges have one. (Memory that is not touched costs nothing)
+    struct Free { void operator()(int* p) const { free(p); } };
+    const size_t edges = (size_t)2 * NX * NY;
+    const std::unique_ptr<int, Free> links((int*)calloc(edges, sizeof(int)));
+    if(!links) throw std::bad_alloc();
+    int* const next = links.get();
+    std::vector<unsigned int> begins(edges / 32 + 1);
     auto across = [&](int i, int j) { return 2 * (j * NX + i); };
     auto down = [&](int i, int j) { return 2 * (j * NX + i) + 1; };
     for(int j = 0; j + 1 < NY; j++)
-        for(int i = 0; i + 1 < NX; i++)
+        for(size_t z = 0; z < squares[j].size(); z++)
         {
+            const int i = squares[j][z];
             const float* const f = F + (size_t)j * NX + i;
             const float c[4] = { f[0], f[1], f[NX + 1], f[NX] };
             const bool in[4] = { c[0] > iso, c[1] > iso, c[2] > iso, c[3] > iso };
-            if(in[0] == in[1] && in[1] == in[2] && in[2] == in[3]) continue;
             const int e[4] = { across(i, j), down(i + 1, j), across(i, j + 1), down(i, j) }; // top, right, bottom, left
             int at[4], n = 0;
             bool enters[4];
@@ -2374,12 +2406,22 @@ void Trace(const float* F, int X0, int Y0, int NX, int NY, std::vector<std::pair
             // two corners across from each other: the inside is joined through the middle, or apart
             const int turn = n == 2 ? 1 : (c[0] + c[1] + c[2] + c[3]) * 0.25f > iso ? 1 : 3;
             for(int a = 0; a < n; a++)
-                if(!enters[a]) next[e[at[a]]] = e[at[(a + turn) % n]];
+                if(!enters[a])
+                {
+                    const int from = e[at[a]];
+                    next[from] = e[at[(a + turn) % n]] + 1;
+                    begins[from >> 5] |= 1u << (from & 31);
+                }
         }
-    for(size_t q = 0; q < next.size(); q++)
+    for(size_t q = 0; q < edges; q++)
     {
+        if(!(begins[q >> 5] >> (q & 31)))
+        {
+            q |= 31; // none in the rest of these
+            continue;
+        }
         const size_t begin = points.size();
-        for(int cur = (int)q; next[cur] >= 0; )
+        for(int cur = (int)q; next[cur]; )
         {
             const size_t node = (size_t)cur >> 1;
             const bool v = (cur & 1) != 0;
@@ -2391,8 +2433,8 @@ void Trace(const float* F, int X0, int Y0, int NX, int NY, std::vector<std::pair
                 first.push_back(points.size() == begin);
                 points.push_back(p);
             }
-            const int to = next[cur];
-            next[cur] = -1;
+            const int to = next[cur] - 1;
+            next[cur] = 0;
             cur = to;
         }
         if(points.size() - begin < 3)
