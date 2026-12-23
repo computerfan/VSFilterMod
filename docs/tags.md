@@ -78,9 +78,11 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 
 ## Reading this page
 
-**About the examples.** Each picture is drawn by the filter from the lines above it, at `PlayResX: 960`, `PlayResY: 270`, in Arial 96 bold. Every line of an example is the text of one `Dialogue:` line. The first line is on the lowest layer. A picture with several times shows the same lines at those times, each 470 wide. The backgrounds are not part of the lines.
+**About the examples.** Each picture is drawn by the filter from the lines above it, at `PlayResX: 960`, `PlayResY: 270`, in Arial 96 bold. Every line of an example is the text of one `Dialogue:` line. The first line is on the lowest layer. A picture that moves plays the lines from their start and then begins again. The backgrounds are not part of the lines.
 
 **About the values.** Values in square brackets may be left out. Lengths are script pixels (`PlayResX`, `PlayResY`), angles are degrees, times are milliseconds. A value animates with `\t` unless its table says *fixed*. A *text* tag works from where it stands to the end of the line or the next `\r`, as `\1c` does. A *line* tag counts for the whole line, as `\pos` does, and `\r` does not undo it.
+
+**About `$`.** In `\$vc`, `\$va`, `\$img` and `\$noise` the `$` stands for a number from 1 to 4. It says which of the line's four colours the tag takes the place of, as in `\1c` to `\4c`: 1 the letters, 2 the karaoke colour, 3 the border, 4 the shadow. So `\1noise(...)` fills the letters and `\3noise(...)` their border.
 
 The parts on tags older than r5.3.1-vmod are the text of the [wiki page](https://github.com/computerfan/VSFilterMod/wiki/New-Tags) as it stands, with a note under each heading that says since which version the tag is there and what has changed. Only `\org` and `\rnds` are not in the wiki.
 
@@ -106,6 +108,8 @@ Every tag of this filter has a second, longer form, new in r5.3.1-vmod:
 Use it when the script may be opened by other renderers. They read some of the short names as old tags: VSFilter and libass take `\rays` as `\r`, `\shutter` as `\s` and `\bloom` as `\b`. They pass over the full form. The value is always in brackets, `\~vmoe~hdr(2)`, and an empty place leaves that value as it is: `\~vmoe~rays(1.2,,3)`.
 
 In the short form, an empty value is dropped and the ones after it move up, so `\rays(1.2,,3)` means `\rays(1.2,3)`.
+
+**Why it is written so.** No tag of ASS begins with `~`, and libass's [guide to the format](https://github.com/libass/libass/wiki/ASS-File-Format-Guide) leaves the form `\~name~tag(values)` to other programs, so a renderer that doesn't know the tag passes over it whole. The name between the two `~` says whose tag it is. `vmoe` is this mod's. The tags that [a script brings itself](made-tags.md#why-it-looks-like-this) have their author's there.
 
 ## In the script's header
 
@@ -403,7 +407,9 @@ At 100 percent, one pixel of the image is one script pixel.
 
 `\$noise(scale,speed,octaves,seed,warp,contrast,screen,type,angle,stretch,offset)`, text
 
-Fills with a pattern that moves by itself. `$` is 1 to 4, as for `\$c`. Give as many values as you need from the left, and 2 to 8 colours `&HBBGGRR&` or `&HAABBGGRR&` anywhere among them. Without colours it runs from black to white.
+Fills with a pattern that moves by itself. `$` is [1 to 4](#reading-this-page), as for `\$c`. Give as many values as you need from the left, and 2 to 8 colours `&HBBGGRR&` or `&HAABBGGRR&` anywhere among them: a colour is told from a number by its `&H`, so it needs no place of its own. Without colours it runs from black to white.
+
+The pattern is the soft random noise that computer graphics uses for clouds, smoke and marble (Ken Perlin's noise). `scale` is the size of its patches. `octaves` lays that many patterns over each other, each about twice as fine and half as strong as the one before, which is what makes it look like clouds. The colours are spread over it from its darkest to its lightest places. A script's own tags can use the same pattern as [`noise(...)`](made-tags.md#reading-the-formulas).
 
 | Value | Default | Meaning |
 |---|---|---|
@@ -419,13 +425,13 @@ Fills with a pattern that moves by itself. `$` is 1 to 4, as for `\$c`. Give as 
 | stretch | 100 | percent, longer in one direction |
 | offset | 0 | moves the pattern |
 
-<!-- shot: t=1 -->
+<!-- shot: anim=0:4 -->
 ```ass
 {\an5\pos(180,135)\1noise(60,0.4,3,1,0,1.6,&H8040FF&,&HFFC060&,&HF8F0FF&)}Cloud
 {\an5\pos(500,135)\1noise(70,0.4,4,2,0.8,1.4,0,1,&H301008&,&HF0A040&,&HFFFFFF&)}Vein
 {\an5\pos(790,135)\1noise(70,0,3,0,0,1,0,2,20,&HB08050&,&HFFFFFF&,&HB08050&)}Band
 ```
-![The three types of noise](img/noise.png)
+![The three types of noise: clouds and veins that change, and a band of light](img/noise.webp)
 
 To let a band of light sweep over the text once, set `speed` to 0 and animate `offset`.
 
@@ -449,11 +455,11 @@ Multiplies the opacity by a pattern, for the letters, their border and their sha
 
 Raise `black` and `white` together, from below the pattern to above it. `scale` is the size of the patches.
 
-<!-- shot: t=0,0.8,1.4 w=470 h=270 -->
+<!-- shot: anim=0:2.4 hold=800 w=470 h=270 -->
 ```ass
 {\an5\pos(235,135)\fs84\mask(-0.2,0,1,30)\t(0,2000,\mask(1,1.2,1,30))}Dissolve
 ```
-![A line that dissolves](img/mask.png)
+![A line that dissolves](img/mask.webp)
 
 Most of the line goes in the middle of that time, as the pattern is seldom very dark or very light. The tag `\~my~dissolve` in the [samples](samples/README.md) goes evenly from 0 to 100 percent, and its edge can glow like burning paper.
 
@@ -461,11 +467,11 @@ Most of the line goes in the middle of that time, as the pattern is seldom very 
 
 `type` 2 is a single step from dark to light. With `black` 1 and `white` 0 the line is there on the left of it and gone on the right. `offset` is where the step is, counted from the left of the picture, and `scale` how wide and soft it is. `speed` is 0, so that only `offset` moves it. `angle` turns it, for a wipe in another direction.
 
-<!-- shot: t=0.5,1,1.5 w=470 h=270 -->
+<!-- shot: anim=0:2.2 hold=1200 w=470 h=270 -->
 ```ass
 {\an5\pos(235,135)\fs84\mask(1,0,1,80,0,1,0,0,2,0,100,30)\t(0,2000,\mask(1,0,1,80,0,1,0,0,2,0,100,440))}Soft wipe
 ```
-![A line that a soft edge uncovers](img/mask-wipe.png)
+![A line that a soft edge uncovers](img/mask-wipe.webp)
 
 #### Texture
 

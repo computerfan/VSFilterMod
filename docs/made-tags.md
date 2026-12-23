@@ -10,6 +10,8 @@ To use one that is there already, copy it from the [samples](samples/README.md):
 
 ## A first tag
 
+This tag lets patches of a second colour drift over the letters:
+
 ```ass
 [Script Info]
 ScriptType: v4.00+
@@ -21,10 +23,40 @@ vmoe formula my~glimmer: out = mix(out, tint, clamp(smoothstep(0, 0.4, n) * amou
 
 `{\~my~glimmer(1,,&H40A0FF&)}glimmer`
 
-- **`vmoe tag NAME`** says what the tag works on and what values it takes. Several lines are read as one.
+![White letters with orange patches that drift over them](img/first-tag.webp)
+
+- **`vmoe tag NAME`** says what the tag works on and what values it takes. This one paints the letters (`on fill`) and takes three values: `amount`, which is 1 unless the line gives another from 0 to 4, `speed` and `tint`. Several lines are read as one.
 - **`vmoe formula NAME`** calculates the picture, for each pixel. The lines are read in their order.
-- The name is `yours~tag`, in small letters, digits and `_`. `yours` can be anything but `vmoe`.
-- The tag always has brackets. An empty place means the default, or in `\t` that the value stays.
+- The name is `yours~tag`, in small letters, digits and `_`. `yours` can be anything but `vmoe`. Why a tag is written so is [below](#why-it-looks-like-this).
+- In a line, the values come in the order of the `vmoe tag` line. The tag always has brackets. An empty place means the default, or in `\t` that the value stays. The line above gives `amount` as 1, leaves `speed` at 0.5 and makes `tint` orange.
+
+### Reading the formulas
+
+The filter works the formula lines out once for every pixel of the letters. `x` and `y` are the pixel's place. `out` is its colour: the letters' own at first, and at the end what the tag paints.
+
+`n = noise(x / 40, y / 40, now / 1000 * speed, 3)` reads a pattern of soft random patches at this pixel. `noise` is the pattern that computer graphics uses for clouds, smoke and marble (Ken Perlin's noise). It has no size and no speed of its own, so what you give it says how it looks:
+
+- **`x / 40, y / 40`**: in the pattern, a patch is about 1 wide. Dividing the place by 40 makes that 40 pixels. A smaller number gives finer patches.
+- **`now / 1000 * speed`**: the third number chooses one pattern out of a stack of them, and numbers near each other give patterns that look alike. So when it grows with time, the patches change their shape softly. `now` counts milliseconds, `now / 1000` seconds, and `speed` says how far the pattern goes on in a second. With a plain number here the pattern stands still, and every number gives another one. Only whole numbers are a poor choice: there the patches line up in rows, so write `0.5` rather than `0`.
+- **`3`** are the octaves: three patterns laid over each other, each about twice as fine and half as strong as the one before. 1 is smooth, more looks like clouds.
+
+![Three grey patterns: smooth, cloudy, and cloudy with finer patches](img/noise-field.png)
+
+The filter drew these from `noise(x / 40, y / 40, 0.5, 1)`, `noise(x / 40, y / 40, 0.5, 3)` and `noise(x / 12, y / 12, 0.5, 3)`, as grey from −1 (black) to 1 (white). The result is as often below 0 as above, and seldom near −1 or 1. The second line turns it into a colour:
+
+- `smoothstep(0, 0.4, n)` is 0 where `n` is below 0, 1 where it is above 0.4, and rises softly between. So about half of the letters keep their colour, and the patches have soft rims.
+- `* amount` makes the patches stronger or weaker, and `clamp(…, 0, 1)` keeps the result between 0 and 1.
+- `mix(out, tint, …)` goes that far from the letters' own colour to the tint.
+
+## Why it looks like this
+
+**The tag's name, `\~my~glimmer(...)`.** No tag of ASS begins with `~`. libass's [guide to the format](https://github.com/libass/libass/wiki/ASS-File-Format-Guide) says that no tag that is drawn ever will, and leaves the form `\~name~tag(values)` to other programs for what they want to keep in a line. So VSFilter, libass and older VSFilterMod pass over the whole tag with its values, and draw the line without the effect. A plain new name could not promise that, since old renderers read tags by their first letters: they take `\bloom` for `\b`. (The guide has notes in mind that draw nothing. This filter uses the form for tags that draw, because nothing else is passed over as surely.)
+
+The part between the two `~` says whose tag it is, so that tags of the same name by two people can stand in one script. Put your own name or your group's there: `my` is only what the samples use. `vmoe` belongs to the filter, and `\~vmoe~rays(...)` is the [full form](tags.md#the-full-form-vmoetag) of `\rays`. The brackets are part of the form, and they are needed: a name may end in a digit, so a value without brackets could not be told from the name.
+
+**Code in the header.** The code is written as lines of `[Script Info]`, because lines there that a program doesn't know are kept. Aegisub saves them in their order and hands them to the filter for its preview, and mkvmerge and ffmpeg keep them when the script goes into a Matroska file. A section of its own would be lost when Aegisub saves. Every line names its tag, so the lines of one tag can be copied out from among the others.
+
+**Formulas, not a programming language.** A script may come from anyone. A formula cannot run without end and reaches nothing but the picture, so a script is safe to play, and a line looks the same every time, whether the player plays up to it or jumps to it. The filter also works a formula out for several pixels at once, which is much of why this is fast enough during playback. The functions have the names and the meaning they have in shader languages such as GLSL (`mix`, `step`, `smoothstep`, `clamp`, `fract`), so an effect written as a shader is soon rewritten. Angles are degrees, though, as everywhere in ASS.
 
 ## `vmoe tag`
 
@@ -67,7 +99,7 @@ The items are parted by `;`.
 
 - Numbers: `+ - * / %`, `^` for powers, `== != < <= > >=`, `&& || !`, `a ? b : c`
 - Functions: `abs sign floor fract round sqrt exp log sin cos atan2 min max clamp mix step smoothstep length`. Angles are degrees
-- `noise(x,y,z,octaves)`: a smooth random field from about −1 to 1
+- `noise(x,y,z,octaves)`: a smooth random field from about −1 to 1. [How to read it](#reading-the-formulas)
 - `rand(a,b,c)`: a random number from 0 to 1, always the same for the same numbers
 - `sum(i, 1, 9, ...)`: adds up for each whole `i`
 - A colour has the parts `c.r`, `c.g`, `c.b` and `c.a`
@@ -85,6 +117,15 @@ vmoe formula my~halo down: out = sum(i, -12, 12, across(x, y + i * size / 4).r *
 vmoe formula my~halo: out = rgba(tint.r, tint.g, tint.b, clamp(down(x, y).r * 1.6, 0, 1))
 ```
 
+`{\~my~halo(14)}halo`
+
+![White letters with a wide blue glow behind them](img/pass.png)
+
+- `sum(i, -12, 12, …)` adds up 25 places to the left and right of the pixel, and `exp(-i * i / 32)` counts the near ones for more than the far ones: that is a blur. The 25 weights add up to about 10, hence the `/ 10`.
+- `edge(x, y)` is the letters with their border. So `across` is the letters blurred sideways, and `down` blurs that again up and down. Two passes of 25 places do what a single one would need 625 for.
+- `1/2` makes a pass at half the size. A blurred picture has no fine detail to lose, and a quarter of the pixels is a quarter of the work.
+- A pass holds four numbers for a pixel, as a colour does. A single number counts for all four, and `.r` reads the first.
+
 ## Simulations
 
 A sim is made again and again from the line's start on. When it reads itself, it reads its last state, which is 0 at first. `dt` is the length of a step in seconds. This one gives off a dye that drifts away:
@@ -96,6 +137,19 @@ vmoe formula my~drift cloud: out = max(cloud(x - vx * dt, y - vy * dt).r * exp(-
 vmoe formula my~drift: out = rgba(dye.r, dye.g, dye.b, cloud(x, y).r * 0.8)
 ```
 
+`{\~my~drift()}drift`
+
+![Letters that give off a pale cloud, which rises and spreads](img/sim.webp)
+
+- `vx` and `vy` are a wind in pixels a second. `noise` gives every place its own direction, which turns slowly with `t`. The `- 0.7` lets it blow upwards on the whole, since y grows downwards.
+- `cloud(x - vx * dt, y - vy * dt)` is the dye that was one step upwind a moment ago. Taking it from there is what moves the cloud.
+- `exp(-dt * 1000 / life)` lets it fade: after `life` milliseconds about a third is left.
+- `max(…, body(x, y))` puts new dye where the letters are.
+- The last line only gives the cloud its colour, and takes its opacity from the sim.
+
+More about sims:
+
+- The steps are counted from the line's start and all have the length that `every` gives, so the video's frame rate does not change how the cloud looks.
 - `repeat 16` after `every` makes it 16 times in each step, as the pressure of a fluid needs.
 - All sims of a tag have the same `every`, at least 16. They cannot read the video, a pass or points.
 - A frame looks the same whether you play up to it or jump to it. For that, letters that turn, grow or change in another way make the filter start from the beginning in every frame. That is slow, so use sims on letters that only stand or `\move`. What another tag on `shape` does to the letters does not matter: sims and points start from the letters as the font has them.

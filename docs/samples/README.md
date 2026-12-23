@@ -2,7 +2,7 @@
 
 > New in r5.3.1-vmod.
 
-Copy the lines that begin with `vmoe` from a sample into the header of your script, and use the tag. Rename it if you change it.
+Copy the lines that begin with `vmoe` from a sample into the header of your script, and use the tag. Rename it if you change it: the `my` before the `~` is the place for [a name of your own](../made-tags.md#why-it-looks-like-this).
 
 | Script | Tag | What it does |
 |---|---|---|
@@ -14,19 +14,19 @@ Copy the lines that begin with `vmoe` from a sample into the header of your scri
 | [sand.ass](sand.ass) | `\~my~crumble(begin,sweep)` `\~my~sand(begin,sweep,wind,rise,swirl,life,colour)` | the letters crumble, and the wind carries the grains off |
 | [splash.ass](splash.ass) | `\~my~splash(begin,sweep,gravity,thick,ground)` | the letters turn to water, fall and splash |
 
-![Smoke rising from letters](../img/smoke.png)
+![Smoke rising from letters](../img/smoke.webp)
 
-![Ink spreading in water](../img/ink.png)
+![Ink spreading in water](../img/ink.webp)
 
-![Letters that melt and drip](../img/liquid.png)
+![Letters that melt and drip](../img/liquid.webp)
 
-![Letters that begin to melt](../img/melt.png)
+![Letters that begin to melt](../img/melt.webp)
 
-![Letters that burn away](../img/dissolve.png)
+![Letters that burn away](../img/dissolve.webp)
 
-![Letters that crumble to sand](../img/sand.png)
+![Letters that crumble to sand](../img/sand.webp)
 
-![Letters that fall as water](../img/splash.png)
+![Letters that fall as water](../img/splash.webp)
 
 All values can be left out, and all of them animate in `\t` except `far`, `ground`, and `begin`, `sweep` and `life` of sand and splash:
 
