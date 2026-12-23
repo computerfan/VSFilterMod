@@ -256,14 +256,18 @@ HRESULT CDVBSub::ParseSample(IMediaSample* pSample)
                     break;
                 }
 
+                // each segment is read within its own bounds, and what is not read of it is passed over
+                // (from Masaiki/xy-VSFilter@95f4613e)
+                CGolombBuffer	segment(gb.GetBufferPos(), wSegLength);
+                gb.SkipBytes(wSegLength);
                 switch(nCurSegment)
                 {
                 case PAGE :
                 {
                     CAutoPtr<DVB_PAGE>	pPage;
-                    ParsePage(gb, wSegLength, pPage);
+                    ParsePage(segment, wSegLength, pPage);
 
-                    if(pPage->PageState == DPS_ACQUISITION)
+                    if(pPage->PageState == DPS_ACQUISITION || pPage->PageState == DPS_MODE)
                     {
                         m_pCurrentPage = pPage;
                         m_pCurrentPage->rtStart = m_rtStart;
@@ -275,19 +279,19 @@ HRESULT CDVBSub::ParseSample(IMediaSample* pSample)
                 }
                 break;
                 case REGION :
-                    ParseRegion(gb, wSegLength);
+                    ParseRegion(segment, wSegLength);
                     TRACE_DVB("DVB - Region\n");
                     break;
                 case CLUT :
-                    ParseClut(gb, wSegLength);
+                    ParseClut(segment, wSegLength);
                     TRACE_DVB("DVB - Clut \n");
                     break;
                 case OBJECT :
-                    ParseObject(gb, wSegLength);
+                    ParseObject(segment, wSegLength);
                     TRACE_DVB("DVB - Object\n");
                     break;
                 case DISPLAY :
-                    ParseDisplay(gb, wSegLength);
+                    ParseDisplay(segment, wSegLength);
                     break;
                 case END_OF_DISPLAY :
                     if(m_pCurrentPage != NULL && m_rtStart != INVALID_TIME)
@@ -322,15 +326,21 @@ void CDVBSub::Render(SubPicDesc& spd, REFERENCE_TIME rt, RECT& bbox)
             CDVBSub::DVB_REGION*	pRegion = &pPage->Regions[i];
             for(int j = 0; j < pRegion->ObjectCount; j++)
             {
+                // the object is drawn from its place to its region's right and bottom edges, within the picture, which
+                // may be smaller than the display (704x576 video under a 720x576 display)
+                // (from Masaiki/xy-VSFilter@3705b6dc)
+                const int	nX		= pRegion->HorizAddr + pRegion->Objects[j].object_horizontal_position;
+                const int	nY		= pRegion->VertAddr  + pRegion->Objects[j].object_vertical_position;
+                const int	nXEnd	= min(pRegion->HorizAddr + pRegion->width,  spd.w);
+                const int	nYEnd	= min(pRegion->VertAddr  + pRegion->height, spd.h);
+                if(nX >= nXEnd || nY >= nYEnd) continue;
+
                 CompositionObject*	pObject = FindObject(pPage, pRegion->Objects[j].object_id);
                 if(pObject)
                 {
-                    SHORT		nX, nY;
-                    nX = pRegion->HorizAddr + pRegion->Objects[j].object_horizontal_position;
-                    nY = pRegion->VertAddr  + pRegion->Objects[j].object_vertical_position;
-                    pObject->m_width  = pRegion->width;
-                    pObject->m_height = pRegion->height;
-                    pObject->SetPalette(pRegion->Clut.Size, pRegion->Clut.Palette, false);
+                    pObject->m_width  = (SHORT)min(nXEnd - nX, SHRT_MAX);
+                    pObject->m_height = (SHORT)min(nYEnd - nY, SHRT_MAX);
+                    pObject->SetPalette(_countof(pRegion->Clut.Palette), pRegion->Clut.Palette, false);
                     pObject->RenderDvb(spd, nX, nY);
                 }
             }
@@ -499,7 +509,8 @@ HRESULT CDVBSub::ParseRegion(CGolombBuffer& gb, WORD wSegLength)
         pRegion->ObjectCount = 0;
         while(gb.GetPos() < wEnd)
         {
-            DVB_OBJECT*		pObject = &pRegion->Objects[pRegion->ObjectCount];
+            DVB_OBJECT		more;	// more than a region has room for: read, not kept
+            DVB_OBJECT*		pObject = pRegion->ObjectCount < MAX_OBJECTS ? &pRegion->Objects[pRegion->ObjectCount] : &more;
             pObject->object_id					= gb.ReadShort();
             pObject->object_type				= (BYTE)gb.BitRead(2);
             pObject->object_provider_flag		= (BYTE)gb.BitRead(2);
@@ -511,7 +522,7 @@ HRESULT CDVBSub::ParseRegion(CGolombBuffer& gb, WORD wSegLength)
                 pObject->foreground_pixel_code	= gb.ReadByte();
                 pObject->background_pixel_code	= gb.ReadByte();
             }
-            pRegion->ObjectCount++;
+            if(pObject != &more) pRegion->ObjectCount++;
         }
     }
     else
@@ -523,20 +534,19 @@ HRESULT CDVBSub::ParseRegion(CGolombBuffer& gb, WORD wSegLength)
 HRESULT CDVBSub::ParseClut(CGolombBuffer& gb, WORD wSegLength)
 {
     HRESULT				hr		= S_OK;
-    WORD				wEnd	= (WORD)gb.GetPos() + wSegLength;
-    CDVBSub::DVB_CLUT*	pClut;
-
-    pClut	= FindClut(m_pCurrentPage, gb.ReadByte());
+    const INT64			nEnd	= gb.GetPos() + wSegLength;
+    const BYTE			bClutId	= gb.ReadByte();
+    CDVBSub::DVB_CLUT*	pClut	= FindClut(m_pCurrentPage, bClutId);
 //	ASSERT (pClut != NULL);
     if(pClut != NULL)
     {
         pClut->version_number	= (BYTE)gb.BitRead(4);
         gb.BitRead(4);	// Reserved
 
-        pClut->Size = 0;
-        while(gb.GetPos() < wEnd)
+        while(gb.GetPos() < nEnd)
         {
-            BYTE entry_id	= gb.ReadByte() + 1;
+            // an entry is the colour of the pixels of its own number, 0 to 255 (from Masaiki/xy-VSFilter@3705b6dc)
+            const BYTE entry_id	= gb.ReadByte();
             BYTE _2_bit		= (BYTE)gb.BitRead(1);
             BYTE _4_bit		= (BYTE)gb.BitRead(1);
             BYTE _8_bit		= (BYTE)gb.BitRead(1);
@@ -557,9 +567,20 @@ HRESULT CDVBSub::ParseClut(CGolombBuffer& gb, WORD wSegLength)
                 pClut->Palette[entry_id].Cb	= (BYTE)gb.BitRead(4) << 4;
                 pClut->Palette[entry_id].T	= 255 - ((BYTE)gb.BitRead(2) << 6);
             }
-            pClut->Size = max(pClut->Size, entry_id);
+            // no luminance: transparent, whatever the rest says (EN 300 743, 7.2.4)
+            if(!pClut->Palette[entry_id].Y)
+                pClut->Palette[entry_id].Cr = pClut->Palette[entry_id].Cb = pClut->Palette[entry_id].T = 0;
+        }
+
+        // for every region that uses it
+        for(int i = 0; i < m_pCurrentPage->RegionCount; i++)
+        {
+            DVB_REGION&	region = m_pCurrentPage->Regions[i];
+            if(region.CLUT_id == bClutId && &region.Clut != pClut) region.Clut = *pClut;
         }
     }
+    else
+        gb.SkipBytes(wSegLength - 1);
 
     return hr;
 }

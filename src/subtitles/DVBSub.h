@@ -77,13 +77,15 @@ public:
     {
         BYTE			id;
         BYTE			version_number;
-        BYTE			Size;
 
-        HDMV_PALETTE	Palette[256];
+        HDMV_PALETTE	Palette[256];	// by pixel code; transparent where the stream gives none
 
         DVB_CLUT()
         {
+            id				= 0;
+            version_number	= 0;
             memset(Palette, 0, sizeof(Palette));
+            for(int i = 0; i < 256; i++) Palette[i].entry_id = (BYTE)i;
         }
     };
 
@@ -164,6 +166,7 @@ public:
             _8_bit_pixel_code		= 0;
             _4_bit_pixel_code		= 0;
             _2_bit_pixel_code		= 0;
+            ObjectCount				= 0;
         }
     };
 

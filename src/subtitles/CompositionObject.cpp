@@ -151,7 +151,7 @@ void CompositionObject::RenderHdmv(SubPicDesc& spd)
 }
 
 
-void CompositionObject::RenderDvb(SubPicDesc& spd, SHORT nX, SHORT nY)
+void CompositionObject::RenderDvb(SubPicDesc& spd, int nX, int nY)
 {
     if(m_pRLEData)
     {
@@ -162,34 +162,41 @@ void CompositionObject::RenderDvb(SubPicDesc& spd, SHORT nX, SHORT nY)
         sTopFieldLength		= gb.ReadShort();
         sBottomFieldLength	= gb.ReadShort();
 
-        DvbRenderField(spd, gb, nX, nY,   sTopFieldLength);
-        DvbRenderField(spd, gb, nX, nY + 1, sBottomFieldLength);
+        const int nYEnd = nY + m_height;
+        DvbRenderField(spd, gb, nX, nY,   nYEnd, sTopFieldLength);
+        DvbRenderField(spd, gb, nX, nY + 1, nYEnd, sBottomFieldLength);
     }
 }
 
 
-void CompositionObject::DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, SHORT nXStart, SHORT nYStart, SHORT nLength)
+void CompositionObject::DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, int nXStart, int nYStart, int nYEnd, SHORT nLength)
 {
     //FillSolidRect (spd, 0,  0, 300, 10, 0xFFFF0000);	// Red opaque
     //FillSolidRect (spd, 0, 10, 300, 10, 0xCC00FF00);	// Green 80%
     //FillSolidRect (spd, 0, 20, 300, 10, 0x100000FF);	// Blue 60%
     //return;
-    SHORT	nX		= nXStart;
-    SHORT	nY		= nYStart;
+    int		nX		= nXStart;
+    int		nY		= nYStart;
+    const int nXEnd	= nXStart + m_width;
     INT64	nEnd	= gb.GetPos() + nLength;
-    while(gb.GetPos() < nEnd)
+    while(gb.GetPos() < nEnd && !gb.IsEOF())
     {
+        if(nY >= nYEnd) // lines below the region are not drawn
+        {
+            gb.SkipBytes((int)(nEnd - gb.GetPos()));
+            break;
+        }
         BYTE	bType	= gb.ReadByte();
         switch(bType)
         {
         case 0x10 :
-            Dvb2PixelsCodeString(spd, gb, nX, nY);
+            Dvb2PixelsCodeString(spd, gb, nX, nY, nXEnd);
             break;
         case 0x11 :
-            Dvb4PixelsCodeString(spd, gb, nX, nY);
+            Dvb4PixelsCodeString(spd, gb, nX, nY, nXEnd);
             break;
         case 0x12 :
-            Dvb8PixelsCodeString(spd, gb, nX, nY);
+            Dvb8PixelsCodeString(spd, gb, nX, nY, nXEnd);
             break;
         case 0x20 :
             gb.SkipBytes(2);
@@ -212,7 +219,7 @@ void CompositionObject::DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, SHORT
 }
 
 
-void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, SHORT& nX, SHORT& nY)
+void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd)
 {
     BYTE			bTemp;
     BYTE			nPaletteIndex = 0;
@@ -263,15 +270,11 @@ void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
             }
         }
 
-        if(nX + nCount > m_width)
-        {
-            ASSERT(FALSE);
-            break;
-        }
-
         if(nCount > 0)
         {
-            FillSolidRect(spd, nX, nY, nCount, 1, m_Colors[nPaletteIndex]);
+            // pixels past the right edge are read and not drawn (from Masaiki/xy-VSFilter@3705b6dc)
+            const int nDraw = min((int)nCount, nXEnd - nX);
+            if(nDraw > 0) FillSolidRect(spd, nX, nY, nDraw, 1, m_Colors[nPaletteIndex]);
             nX += nCount;
         }
     }
@@ -279,7 +282,7 @@ void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
     gb.BitByteAlign();
 }
 
-void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, SHORT& nX, SHORT& nY)
+void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd)
 {
     BYTE			bTemp;
     BYTE			nPaletteIndex = 0;
@@ -336,15 +339,11 @@ void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
             }
         }
 
-        if(nX + nCount > m_width)
-        {
-            ASSERT(FALSE);
-            break;
-        }
-
         if(nCount > 0)
         {
-            FillSolidRect(spd, nX, nY, nCount, 1, m_Colors[nPaletteIndex]);
+            // pixels past the right edge are read and not drawn (from Masaiki/xy-VSFilter@3705b6dc)
+            const int nDraw = min((int)nCount, nXEnd - nX);
+            if(nDraw > 0) FillSolidRect(spd, nX, nY, nDraw, 1, m_Colors[nPaletteIndex]);
             nX += nCount;
         }
     }
@@ -352,7 +351,7 @@ void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
     gb.BitByteAlign();
 }
 
-void CompositionObject::Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, SHORT& nX, SHORT& nY)
+void CompositionObject::Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd)
 {
     BYTE			bTemp;
     BYTE			nPaletteIndex = 0;
@@ -384,15 +383,11 @@ void CompositionObject::Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
             }
         }
 
-        if(nX + nCount > m_width)
-        {
-            ASSERT(FALSE);
-            break;
-        }
-
         if(nCount > 0)
         {
-            FillSolidRect(spd, nX, nY, nCount, 1, m_Colors[nPaletteIndex]);
+            // pixels past the right edge are read and not drawn (from Masaiki/xy-VSFilter@3705b6dc)
+            const int nDraw = min((int)nCount, nXEnd - nX);
+            if(nDraw > 0) FillSolidRect(spd, nX, nY, nDraw, 1, m_Colors[nPaletteIndex]);
             nX += nCount;
         }
     }

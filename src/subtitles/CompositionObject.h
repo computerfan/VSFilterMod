@@ -73,7 +73,7 @@ public :
         return m_nRLEPos >= m_nRLEDataSize;
     };
     void				RenderHdmv(SubPicDesc& spd);
-    void				RenderDvb(SubPicDesc& spd, SHORT nX, SHORT nY);
+    void				RenderDvb(SubPicDesc& spd, int nX, int nY);
     void				WriteSeg(SubPicDesc& spd, SHORT nX, SHORT nY, SHORT nCount, SHORT nPaletteIndex);
     void				SetPalette(int nNbEntry, HDMV_PALETTE* pPalette, bool bIsHD);
     void				SetPalette(int nNbEntry, DWORD* dwColors);
@@ -89,8 +89,8 @@ private :
     int			m_nColorNumber;
     DWORD		m_Colors[256];
 
-    void		DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, SHORT nXStart, SHORT nYStart, SHORT nLength);
-    void		Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, SHORT& nX, SHORT& nY);
-    void		Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, SHORT& nX, SHORT& nY);
-    void		Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, SHORT& nX, SHORT& nY);
+    void		DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, int nXStart, int nYStart, int nYEnd, SHORT nLength);
+    void		Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd);
+    void		Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd);
+    void		Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd);
 };
