@@ -12,7 +12,7 @@ struct LiquidOp
     int anim;
     int t1, t2;
     double accel;
-    int n;          // values given, the first n of the five
+    int given;      // the values given: bit q for v[q]
     float v[5];
 };
 

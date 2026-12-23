@@ -56,7 +56,8 @@ void ParamsAt(const std::vector<SmokeOp>& ops, double t, int duration, double v[
             const int s = op.t1 ? op.t1 : 0, e = op.t2 ? op.t2 : duration;
             f = t < s ? 0 : t < e ? pow((t - s) / (double)(e - s), op.accel) : 1;
         }
-        for(int q = 0; q < op.n && q < NPARAM; q++) v[q] += (op.v[q] - v[q]) * f;
+        for(int q = 0; q < NPARAM; q++)
+            if(op.given >> q & 1) v[q] += (op.v[q] - v[q]) * f;
     }
     v[AMOUNT] = max(0.0, v[AMOUNT]);
     v[LIFE] = max(50.0, v[LIFE]);
@@ -69,8 +70,9 @@ void ParamRange(const std::vector<SmokeOp>& ops, double lo[NPARAM], double hi[NP
 {
     for(int q = 0; q < NPARAM; q++) lo[q] = hi[q] = kDefault[q];
     for(size_t k = 0; k < ops.size(); k++)
-        for(int q = 0; q < ops[k].n && q < NPARAM; q++)
+        for(int q = 0; q < NPARAM; q++)
         {
+            if(!(ops[k].given >> q & 1)) continue;
             lo[q] = min(lo[q], (double)ops[k].v[q]);
             hi[q] = max(hi[q], (double)ops[k].v[q]);
         }

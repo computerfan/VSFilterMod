@@ -80,7 +80,8 @@ void ParamsAt(const std::vector<SmokeOp>& ops, double t, int duration, double v[
             const int s = op.t1 ? op.t1 : 0, e = op.t2 ? op.t2 : duration;
             f = t < s ? 0 : t < e ? pow((t - s) / (double)(e - s), op.accel) : 1;
         }
-        for(int q = 0; q < op.n && q < NPARAM; q++) v[q] += (op.v[q] - v[q]) * f;
+        for(int q = 0; q < NPARAM; q++)
+            if(op.given >> q & 1) v[q] += (op.v[q] - v[q]) * f;
     }
     v[AMOUNT] = max(0.0, v[AMOUNT]);
     v[SPEED] = max(0.0, v[SPEED]);
@@ -841,7 +842,7 @@ RECT InkDraw(void* bits, int pitch, int fw, int fh, const SmokeLine& L)
     {
         double most = kDefault[AMOUNT];
         for(size_t k = 0; k < L.ops->size(); k++)
-            if((*L.ops)[k].n > AMOUNT) most = max(most, (double)(*L.ops)[k].v[AMOUNT]);
+            if((*L.ops)[k].given >> AMOUNT & 1) most = max(most, (double)(*L.ops)[k].v[AMOUNT]);
         if(most <= 0) return none;
     }
 

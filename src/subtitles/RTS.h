@@ -345,6 +345,11 @@ public:
     void MakeLines(CSize size, CRect marginRect);
 };
 
+#ifdef _VSMOD
+// whether a line's text has the tag, in short or in full (\~vmoe~tag)
+bool HasVmoeTag(const CStringW& s, LPCWSTR tag);
+#endif
+
 class CScreenLayoutAllocator
 {
     typedef struct
