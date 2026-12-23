@@ -1725,6 +1725,11 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
 
         entry.MakeLower();
 
+        // these say nothing when they are empty
+        if(buff.IsEmpty() && (entry == L"collisions" || entry == L"scaledborderandshadow" || entry == L"videofps"
+                              || entry == L"vmoeass" || entry == L"ycbcr matrix" || entry == L"filename"))
+            continue;
+
         if(entry == L"[script info]")
         {
             fRet = true;
@@ -3254,7 +3259,10 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
 
     for(ptrdiff_t i = 0; i < nOpenFuncts; i++)
     {
-        if(!OpenFuncts[i].open(f, *this, CharSet) /*|| !GetCount()*/)
+        bool opened = false;
+        try { opened = OpenFuncts[i].open(f, *this, CharSet); }
+        catch(...) {} // a value missing where there must be one
+        if(!opened /*|| !GetCount()*/)
         {
             if(GetCount() > 0)
             {
@@ -3286,7 +3294,10 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
 #endif
         CWebTextFile f2;
         if(f2.Open(f->GetFilePath() + _T(".style")))
-            OpenSubStationAlpha(&f2, *this, CharSet);
+        {
+            try { OpenSubStationAlpha(&f2, *this, CharSet); }
+            catch(...) {}
+        }
 
         CreateDefaultStyle(CharSet);
 
