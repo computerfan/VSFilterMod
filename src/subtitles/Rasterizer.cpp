@@ -26,6 +26,7 @@
 #include <algorithm>
 #include "Parallel.h"
 #include "BigBlocks.h"
+#include "Limits.h"
 #include "Rasterizer.h"
 #include "SeparableFilter.h"
 #include "OverlayMix.h"
@@ -143,6 +144,8 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
 {
     mOverlayWidth = mOverlayHeight = 0;
     mInkHeight = 0;
+    mOverlayKept = 0;
+    mTooMuch = false;
     mPathOffsetX = mPathOffsetY = 0;
     mOffsetX = mOffsetY = 0;
 #ifdef _VSMOD
@@ -171,10 +174,15 @@ void Rasterizer::_TrashPath()
     mPathPoints = 0;
 }
 
+// the bytes of all the bitmaps there are
+static volatile LONG64 s_overlaysKept = 0;
+
 void Rasterizer::_TrashOverlay()
 {
     vsfm::BigFree(mpOverlayBuffer);
     mpOverlayBuffer = NULL;
+    if(mOverlayKept) InterlockedExchangeAdd64(&s_overlaysKept, -mOverlayKept);
+    mOverlayKept = 0;
 }
 
 // ScanConvert's edge and scan-line buffers, kept by each thread between calls: a glyph's are tens or hundreds of
@@ -194,10 +202,17 @@ namespace
     thread_local ScanKept s_scanKept;
 }
 
-void Rasterizer::_ReallocEdgeBuffer(int edges)
+bool Rasterizer::_ReallocEdgeBuffer(int edges)
 {
+    Edge* e = edges <= vsfm::kMostEdges ? (Edge*)realloc(mpEdgeBuffer, sizeof(Edge) * edges) : NULL;
+    if(!e)
+    {
+        mTooMuch = true;
+        return false;
+    }
     mEdgeHeapSize = edges;
-    mpEdgeBuffer = (Edge*)realloc(mpEdgeBuffer, sizeof(Edge) * edges);
+    mpEdgeBuffer = e;
+    return true;
 }
 
 void Rasterizer::_EvaluateBezier(int ptbase, bool fBSpline)
@@ -340,7 +355,7 @@ void Rasterizer::_EvaluateLine(int x0, int y0, int x1, int y1)
             __int64 invslope = (__int64(x1 - x0) << 16) / dy;
 
             while(mEdgeNext + y1 + 1 - iy > mEdgeHeapSize)
-                _ReallocEdgeBuffer(mEdgeHeapSize * 2);
+                if(!_ReallocEdgeBuffer(mEdgeHeapSize * 2)) return;
 
             xacc += (invslope * (y - y0)) >> 3;
 
@@ -375,7 +390,7 @@ void Rasterizer::_EvaluateLine(int x0, int y0, int x1, int y1)
             __int64 invslope = (__int64(x0 - x1) << 16) / dy;
 
             while(mEdgeNext + y0 + 1 - iy > mEdgeHeapSize)
-                _ReallocEdgeBuffer(mEdgeHeapSize * 2);
+                if(!_ReallocEdgeBuffer(mEdgeHeapSize * 2)) return;
 
             xacc += (invslope * (y - y1)) >> 3;
 
@@ -408,13 +423,27 @@ bool Rasterizer::EndPath(HDC hdc)
 
     if(::EndPath(hdc))
     {
-        mPathPoints = GetPath(hdc, NULL, NULL, 0);
+        const int nPoints = GetPath(hdc, NULL, NULL, 0);
+
+        if(nPoints < 0)
+        {
+            _TrashPath();
+            return false;
+        }
+
+        mPathPoints = nPoints;
 
         if(!mPathPoints)
             return true;
 
         mpPathTypes = (BYTE*)malloc(sizeof(BYTE) * mPathPoints);
         mpPathPoints = (POINT*)malloc(sizeof(POINT) * mPathPoints);
+
+        if(!mpPathTypes || !mpPathPoints)
+        {
+            _TrashPath();
+            return false;
+        }
 
         if(mPathPoints == GetPath(hdc, mpPathPoints, mpPathTypes, mPathPoints))
             return true;
@@ -448,6 +477,9 @@ bool Rasterizer::PartialEndPath(HDC hdc, long dx, long dy)
         if(!nPoints)
             return true;
 
+        if(nPoints < 0)
+            return false;
+
         pNewTypes = (BYTE*)realloc(mpPathTypes, (mPathPoints + nPoints) * sizeof(BYTE));
         pNewPoints = (POINT*)realloc(mpPathPoints, (mPathPoints + nPoints) * sizeof(POINT));
 
@@ -475,8 +507,6 @@ bool Rasterizer::PartialEndPath(HDC hdc, long dx, long dy)
             delete[] pPoints;
             return true;
         }
-        else
-            DebugBreak();
 
         delete[] pTypes;
         delete[] pPoints;
@@ -507,10 +537,10 @@ bool Rasterizer::ScanConvert()
         return 0;
     }
 
-    ptrdiff_t minx = INT_MAX;
-    ptrdiff_t miny = INT_MAX;
-    ptrdiff_t maxx = INT_MIN;
-    ptrdiff_t maxy = INT_MIN;
+    long long minx = INT_MAX;
+    long long miny = INT_MAX;
+    long long maxx = INT_MIN;
+    long long maxy = INT_MIN;
 
     for(i = 0; i < mPathPoints; ++i)
     {
@@ -528,13 +558,18 @@ bool Rasterizer::ScanConvert()
     maxx = (maxx + 7) >> 3;
     maxy = (maxy + 7) >> 3;
 
-    for(i = 0; i < mPathPoints; ++i)
-    {
-        mpPathPoints[i].x -= minx * 8;
-        mpPathPoints[i].y -= miny * 8;
-    }
+    // too big a one is not drawn
+    const bool tooBig = maxx - minx > 8LL * vsfm::kMostWide || maxy - miny > 8LL * vsfm::kMostHigh
+                        || (double)(maxx - minx) * (double)(maxy - miny) > 64 * vsfm::kMostPixels;
 
-    if(minx > maxx || miny > maxy)
+    if(!tooBig)
+        for(i = 0; i < mPathPoints; ++i)
+        {
+            mpPathPoints[i].x -= (LONG)(minx * 8);
+            mpPathPoints[i].y -= (LONG)(miny * 8);
+        }
+
+    if(tooBig || minx > maxx || miny > maxy)
     {
         mWidth = mHeight = 0;
         mPathOffsetX = mPathOffsetY = 0;
@@ -542,11 +577,11 @@ bool Rasterizer::ScanConvert()
         return true;
     }
 
-    mWidth = maxx + 1 - minx;
-    mHeight = maxy + 1 - miny;
+    mWidth = (int)(maxx + 1 - minx);
+    mHeight = (int)(maxy + 1 - miny);
 
-    mPathOffsetX = minx;
-    mPathOffsetY = miny;
+    mPathOffsetX = (int)minx;
+    mPathOffsetY = (int)miny;
 
     // Initialize edge buffer.  We use edge 0 as a sentinel.
 
@@ -579,6 +614,18 @@ bool Rasterizer::ScanConvert()
     {
         scanCap = max((size_t)mHeight, (size_t)256);
         mpScanBuffer = (size_t*)malloc(scanCap * sizeof(size_t));
+    }
+    mTooMuch = false;
+    if(!mpEdgeBuffer || !mpScanBuffer)
+    {
+        free(mpEdgeBuffer);
+        free(mpScanBuffer);
+        mpEdgeBuffer = NULL;
+        mpScanBuffer = NULL;
+        mWidth = mHeight = 0;
+        mPathOffsetX = mPathOffsetY = 0;
+        _TrashPath();
+        return true;
     }
     memset(mpScanBuffer, 0, mHeight * sizeof(size_t));
 
@@ -630,6 +677,18 @@ bool Rasterizer::ScanConvert()
     // Free the path since we don't need it anymore.
 
     _TrashPath();
+
+    if(mTooMuch)
+    {
+        // more edges than there may be, or than there is memory for: not drawn
+        free(mpEdgeBuffer);
+        free(mpScanBuffer);
+        mpEdgeBuffer = NULL;
+        mpScanBuffer = NULL;
+        mWidth = mHeight = 0;
+        mPathOffsetX = mPathOffsetY = 0;
+        return true;
+    }
 
     // Convert the edges to spans.  We couldn't do this before because some of
     // the regions may have winding numbers >+1 and it would have been a pain
@@ -886,9 +945,10 @@ static void WidenAdd(std::vector<WidenSpan>& u, const WidenSpan& c)
     u.erase(u.begin() + lo + 1, u.begin() + e);
 }
 
-static void WidenRows(std::vector<WidenSpan>& dst, const std::vector<WidenSpan>& src, const int* w, int ry)
+// (false: too much work, and nothing done)
+static bool WidenRows(std::vector<WidenSpan>& dst, const std::vector<WidenSpan>& src, const int* w, int ry)
 {
-    if(src.empty()) return;
+    if(src.empty()) return true;
     struct Kept
     {
         std::vector<size_t> at;                   // where each row's spans start in src
@@ -938,6 +998,9 @@ static void WidenRows(std::vector<WidenSpan>& dst, const std::vector<WidenSpan>&
                 out[i] = reach(need);
             }
         }
+    long long work = 0;
+    for(size_t i = 0; i < n; i++) work += 1 + (long long)k.reachDown[i] + k.reachUp[i];
+    if(work > vsfm::kMostWidening) return false;
     // row r (from r0) of the widened outline, r from -ry, is made in k.rows[(r + ry) % P]
     const int P = 2 * ry + 1;
     if(k.rows.size() < (size_t)P) k.rows.resize(P);
@@ -971,14 +1034,26 @@ static void WidenRows(std::vector<WidenSpan>& dst, const std::vector<WidenSpan>&
         done(r - ry);
     }
     for(int r = nr - ry; r < nr + ry; r++) done(r);
+    return true;
 }
 
 bool Rasterizer::CreateWidenedRegion(int rx, int ry)
 {
     if(rx < 0) rx = 0;
     if(ry < 0) ry = 0;
+    rx = min(rx, 8 * vsfm::kMostBorder);
+    ry = min(ry, 8 * vsfm::kMostBorder);
 
     mWideBorder = max(rx, ry);
+
+    // a bitmap too big to be drawn is not worked out
+    if((mWidth + 2.0 * mWideBorder) * (mHeight + 2.0 * mWideBorder) > 64 * vsfm::kMostPixels)
+    {
+        mOutline.clear();
+        mWideBorder = 0;
+        mWidth = mHeight = 0;
+        return true;
+    }
 
     if(ry > 0)
     {
@@ -991,7 +1066,15 @@ bool Rasterizer::CreateWidenedRegion(int rx, int ry)
 
             w[y] = x;
         }
-        WidenRows(mWideOutline, mOutline, w.data(), ry);
+        if(!WidenRows(mWideOutline, mOutline, w.data(), ry))
+        {
+            // not drawn, as one too big
+            mOutline.clear();
+            mWideOutline.clear();
+            mWideBorder = 0;
+            mWidth = mHeight = 0;
+            return true;
+        }
     }
     else if(ry == 0 && rx > 0)
     {
@@ -1807,6 +1890,14 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     mWideBorder = (mWideBorder + 7)&~7;
 
     double fGaussianBlur = max(fGaussianBlurX, fGaussianBlurY);
+    // from about 200 pixels on every weight of the kernel rounds to 0: nothing of what is blurred is left
+    const bool blurredAway = fGaussianBlur > 200 && (fGaussianBlur > vsfm::kMostBlur || GaussianKernel(fGaussianBlur).divisor == 0);
+    fGaussianBlur = min(fGaussianBlur, vsfm::kMostBlur);
+    if(blurredAway && mWideOutline.empty())
+    {
+        mOverlayWidth = mOverlayHeight = 0;
+        return true;
+    }
 
     int direction = 0;
     if (fGaussianBlurX != 0 && fGaussianBlurY == 0)
@@ -1860,7 +1951,19 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     mOverlayHeight = ((height + 14) >> 3) + 1; // as MOD_GRADIENT::getmixcolor has it
     mInkHeight = height;
 
-    mpOverlayBuffer = (byte*)vsfm::BigAlloc(2 * mOverlayWidth * mOverlayHeight);
+    // too big a bitmap, or one there is no memory for, is not drawn
+    if((double)mOverlayWidth * mOverlayHeight <= vsfm::kMostPixels && mOverlayWidth > 0 && mOverlayHeight > 0)
+    {
+        mOverlayKept = 2LL * mOverlayWidth * mOverlayHeight;
+        if(InterlockedExchangeAdd64(&s_overlaysKept, mOverlayKept) + mOverlayKept <= vsfm::kMostKept)
+            mpOverlayBuffer = (byte*)vsfm::BigAlloc(2 * mOverlayWidth * mOverlayHeight);
+    }
+    if(!mpOverlayBuffer)
+    {
+        _TrashOverlay();
+        mOverlayWidth = mOverlayHeight = 0;
+        return true;
+    }
     memset(mpOverlayBuffer, 0, 2 * mOverlayWidth * mOverlayHeight);
 
     // Are we doing a border?
@@ -1909,7 +2012,13 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
 #endif
 
     // Do some gaussian blur magic
-    if(fGaussianBlur > 0)
+    if(blurredAway)
+    {
+        // (the border's: a body with one is not blurred)
+        byte* const b = mpOverlayBuffer + 1;
+        for(size_t k = 0, n = (size_t)mOverlayWidth * mOverlayHeight; k < n; k++) b[2 * k] = 0;
+    }
+    else if(fGaussianBlur > 0)
     {
         GaussianKernel filter(fGaussianBlur);
         if(mOverlayWidth >= filter.width && mOverlayHeight >= filter.width
@@ -1936,7 +2045,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
 
     // If we're blurring, do a 3x3 box blur
     // Can't do it on subpictures smaller than 3x3 pixels
-    for(int pass = 0; pass < fBlur; pass++)
+    for(int pass = 0; pass < fBlur && (double)pass * mOverlayWidth * mOverlayHeight < vsfm::kMostEdgeBlur; pass++)
     {
         if(mOverlayWidth >= 3 && mOverlayHeight >= 3)
         {
@@ -1963,7 +2072,10 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
                 }
             }
 
+            // (many passes come to rest: the rest of them would change nothing)
+            const bool still = pass >= 8 && !(pass & 7) && !memcmp(tmp, mpOverlayBuffer, (size_t)pitch * mOverlayHeight);
             vsfm::BigFree(tmp);
+            if(still) break;
         }
     }
 

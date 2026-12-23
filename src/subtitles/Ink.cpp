@@ -7,6 +7,8 @@
 #include <climits>
 #include <immintrin.h>
 #include "Parallel.h"
+#include "BigBlocks.h"
+#include "Limits.h"
 #include "SeparableFilter.h"
 
 // \ink(amount[,speed[,life[,size[,sink[,spread]]]]]): ink the glyphs give off into the water about them.
@@ -83,6 +85,7 @@ void ParamsAt(const std::vector<SmokeOp>& ops, double t, int duration, double v[
         for(int q = 0; q < NPARAM; q++)
             if(op.given >> q & 1) v[q] += (op.v[q] - v[q]) * f;
     }
+    for(int q = 0; q < NPARAM; q++) v[q] = vsfm::Bounded(v[q]);
     v[AMOUNT] = max(0.0, v[AMOUNT]);
     v[SPEED] = max(0.0, v[SPEED]);
     v[LIFE] = max(50.0, v[LIFE]);
@@ -314,7 +317,7 @@ template<class T> struct Kept
         if(r) return r;
         std::shared_ptr<T> made = std::make_shared<T>(key);
         make(*made);
-        AcquireSRWLockExclusive(&s_lock);
+        vsfm::Held held(s_lock);
         for(size_t q = 0; q < all.size() && !r; q++)
             if(all[q]->Same(key)) r = all[q];
         if(!r)
@@ -335,21 +338,19 @@ template<class T> struct Kept
             if(total <= budget || oldest < 0) break;
             all.erase(all.begin() + oldest);
         }
-        ReleaseSRWLockExclusive(&s_lock);
         return r;
     }
 
     std::shared_ptr<T> Find(const T& key)
     {
         std::shared_ptr<T> r;
-        AcquireSRWLockExclusive(&s_lock);
+        vsfm::Held held(s_lock);
         for(size_t q = 0; q < all.size() && !r; q++)
             if(all[q]->Same(key))
             {
                 r = all[q];
                 r->used = ++s_clock;
             }
-        ReleaseSRWLockExclusive(&s_lock);
         return r;
     }
 };

@@ -203,6 +203,7 @@
     <ClInclude Include="GFN.h" />
     <ClInclude Include="HdmvSub.h" />
     <ClInclude Include="OverlayMix.h" />
+    <ClInclude Include="Limits.h" />
     <ClInclude Include="Parallel.h" />
     <ClInclude Include="Smoke.h" />
     <ClInclude Include="Ink.h" />

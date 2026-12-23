@@ -1,0 +1,43 @@
+#pragma once
+
+// Limits on what a script can ask for: a subtitle comes from anyone, and no value in one may make the filter fail or
+// take the computer's memory.
+
+#include <string.h>
+
+namespace vsfm
+{
+    // a number a tag or a style may hold: 0 for one that is none, and at most 1e8 either way. (NaN and infinity by
+    // their bits: the build's fast floating point may take a comparison with them either way.)
+    inline double Bounded(double v)
+    {
+        unsigned long long b;
+        memcpy(&b, &v, sizeof(b));
+        if((b & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL)
+            return (b & 0x000fffffffffffffULL) ? 0.0 : (b >> 63) ? -1e8 : 1e8;
+        return v < -1e8 ? -1e8 : v > 1e8 ? 1e8 : v;
+    }
+
+    // to whole numbers, those beyond them brought to +-1e9
+    inline int ToInt(double v) { return v < -1e9 ? -1000000000 : v > 1e9 ? 1000000000 : (int)v; }
+
+    // a word's bitmap: 16384 x 16384 pixels, or as many in another shape, at most this wide and high. A bigger one is
+    // not drawn.
+    const double kMostPixels = 268435456.0;
+    const int kMostWide = 1 << 24, kMostHigh = 1 << 17;
+    // the edges of its outline, one for each scan line (an eighth of a pixel) each of its sides crosses
+    const int kMostEdges = 1 << 26;
+    // the bitmaps kept at one time, bytes
+    const long long kMostKept = sizeof(void*) == 8 ? 4LL << 30 : 1LL << 30;
+    // borders and blurs, pixels: a border covers a whole frame long before, and a blur leaves nothing to be seen
+    const int kMostBorder = 5000;
+    const double kMostBlur = 1000;
+    // the steps of widening one outline (a span of it on one row of the border), and the pixels all the passes of \be go
+    // over in one bitmap: some seconds' work, which no letters on a frame come near
+    const long long kMostWidening = 250000000;
+    const double kMostEdgeBlur = 4e9;
+    // \liquid's particles one looks at in a cell of its grid, where there are about four
+    const int kMostNear = 64;
+    // a picture's pixels
+    const double kMostPicture = 67108864.0;
+}

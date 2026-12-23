@@ -198,6 +198,8 @@ protected:
     int mPathOffsetX, mPathOffsetY;
     int mOffsetX, mOffsetY;
     int mOverlayWidth, mOverlayHeight;
+    long long mOverlayKept; // the bitmap's bytes, counted among all there are (Limits.h)
+    bool mTooMuch; // the outline has more edges than there may be
     int mInkHeight; // the bitmap's height before it is made whole pixels with a margin, eighths of a pixel
     byte *mpOverlayBuffer;
 #ifdef _VSMOD
@@ -220,7 +222,7 @@ protected:
 private:
     void _TrashPath();
     void _TrashOverlay();
-    void _ReallocEdgeBuffer(int edges);
+    bool _ReallocEdgeBuffer(int edges);
     void _EvaluateBezier(int ptbase, bool fBSpline);
     void _EvaluateLine(int pt1idx, int pt2idx);
     void _EvaluateLine(int x0, int y0, int x1, int y1);

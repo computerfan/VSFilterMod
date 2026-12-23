@@ -4,7 +4,9 @@
 #include <vector>
 #include <algorithm>
 #include <climits>
+#include <exception>
 #include "Parallel.h"
+#include "Limits.h"
 
 // \smoke(amount[,rise[,life[,swirl[,wind[,glow]]]]]): smoke given off by a line's glyphs.
 //
@@ -59,6 +61,7 @@ void ParamsAt(const std::vector<SmokeOp>& ops, double t, int duration, double v[
         for(int q = 0; q < NPARAM; q++)
             if(op.given >> q & 1) v[q] += (op.v[q] - v[q]) * f;
     }
+    for(int q = 0; q < NPARAM; q++) v[q] = vsfm::Bounded(v[q]);
     v[AMOUNT] = max(0.0, v[AMOUNT]);
     v[LIFE] = max(50.0, v[LIFE]);
     v[SWIRL] = max(0.0, v[SWIRL]);
@@ -753,6 +756,16 @@ RECT SmokeDraw(void* bits, int pitch, int fw, int fh, const SmokeLine& L)
 
     AcquireSRWLockExclusive(&s_lock);
     struct Unlock { ~Unlock() { ReleaseSRWLockExclusive(&s_lock); } } unlockAtEnd;
+    // (left for lack of memory, perhaps in the middle of a step: the simulations go, and begin again when there is some)
+    struct Drop
+    {
+        ~Drop()
+        {
+            if(!std::uncaught_exception()) return;
+            for(size_t k = 0; k < s_sims.size(); k++) delete s_sims[k];
+            s_sims.clear();
+        }
+    } dropWhenThrown;
 
     const double cs = fh / 360.0;
     const int FW = (int)ceil(fw / cs), FH = (int)ceil(fh / cs);
@@ -818,8 +831,8 @@ RECT SmokeDraw(void* bits, int pitch, int fw, int fh, const SmokeLine& L)
     const double left = side + max(0.0, -lo[WIND]) * L.scalex * lifeS * 5;
     const double right = side + max(0.0, hi[WIND]) * L.scalex * lifeS * 5;
     const double gx0 = rx + lx0, gx1 = rx + lx1, gy0 = ry + ly0, gy1 = ry + ly1;
-    int i0 = (int)floor((gx0 + dx0 - left) / cs), i1 = (int)ceil((gx1 + dx1 + right) / cs);
-    int j0 = (int)floor((gy0 + dy0 - up - side) / cs), j1 = (int)ceil((gy1 + dy1 + down + side) / cs);
+    int i0 = vsfm::ToInt(floor((gx0 + dx0 - left) / cs)), i1 = vsfm::ToInt(ceil((gx1 + dx1 + right) / cs));
+    int j0 = vsfm::ToInt(floor((gy0 + dy0 - up - side) / cs)), j1 = vsfm::ToInt(ceil((gy1 + dy1 + down + side) / cs));
     i0 = FloorDiv(i0, 8) * 8; j0 = FloorDiv(j0, 8) * 8;
     i1 = -FloorDiv(-i1, 8) * 8; j1 = -FloorDiv(-j1, 8) * 8;
     i0 = max(0, i0); j0 = max(0, j0); i1 = min(FW, i1); j1 = min(FH, j1);

@@ -4,7 +4,9 @@
 #include <vector>
 #include <algorithm>
 #include <climits>
+#include <exception>
 #include "Parallel.h"
+#include "Limits.h"
 
 // \liquid(melt[,firm[,gravity[,viscosity[,floor]]]]): the glyphs as a liquid that holds their shape until it melts.
 //
@@ -89,6 +91,7 @@ void ParamsAt(const std::vector<LiquidOp>& ops, double t, int duration, double v
         for(int q = 0; q < NPARAM; q++)
             if(op.given >> q & 1) v[q] += (op.v[q] - v[q]) * f;
     }
+    for(int q = 0; q < NPARAM; q++) v[q] = vsfm::Bounded(v[q]);
     Clamp(v);
 }
 
@@ -194,22 +197,24 @@ struct Grid
 
     void Build(const float* x, const float* y, int n, float c)
     {
-        cell = c;
         float lx = x[0], hx = x[0], ly = y[0], hy = y[0];
         for(int i = 1; i < n; i++)
         {
             lx = min(lx, x[i]); hx = max(hx, x[i]);
             ly = min(ly, y[i]); hy = max(hy, y[i]);
         }
+        // particles thrown far apart: bigger cells, so that there are not too many (those near one are still about it)
+        for(int k = 0; k < 100 && ((hx - lx) / c + 3) * ((hy - ly) / c + 3) > 1e6f; k++) c *= 2;
+        cell = c;
         x0 = lx - c;
         y0 = ly - c;
-        nx = (int)((hx - x0) / c) + 2;
-        ny = (int)((hy - y0) / c) + 2;
+        nx = max(2, min(1000000, (int)((hx - x0) / c) + 2));
+        ny = max(2, min(1000000 / nx + 1, (int)((hy - y0) / c) + 2));
         start.assign((size_t)nx * ny + 1, 0);
         at.resize(n);
         for(int i = 0; i < n; i++)
         {
-            const int cx = (int)((x[i] - x0) / c), cy = (int)((y[i] - y0) / c);
+            const int cx = max(0, min(nx - 1, (int)((x[i] - x0) / c))), cy = max(0, min(ny - 1, (int)((y[i] - y0) / c)));
             at[i] = cy * nx + cx;
             start[at[i] + 1]++;
         }
@@ -227,7 +232,9 @@ struct Grid
             for(int xx = max(0, cx - 1); xx <= min(nx - 1, cx + 1); xx++)
             {
                 const int c = yy * nx + xx;
-                for(int k = start[c]; k < start[c + 1]; k++) f(idx[k]);
+                // (a whole glyph squeezed onto the floor's line would have every particle look at every other)
+                const int e = min(start[c + 1], start[c] + vsfm::kMostNear);
+                for(int k = start[c]; k < e; k++) f(idx[k]);
             }
     }
 };
@@ -855,6 +862,16 @@ bool LiquidShape(int fw, int fh, LiquidLine& L)
 
     AcquireSRWLockExclusive(&s_lock);
     struct Unlock { ~Unlock() { ReleaseSRWLockExclusive(&s_lock); } } unlockAtEnd;
+    // (left for lack of memory, perhaps in the middle of a step: the simulations go, and begin again when there is some)
+    struct Drop
+    {
+        ~Drop()
+        {
+            if(!std::uncaught_exception()) return;
+            for(size_t k = 0; k < s_sims.size(); k++) delete s_sims[k];
+            s_sims.clear();
+        }
+    } dropWhenThrown;
 
     // the line and its glyphs' coverage
     unsigned long long key = L.key;

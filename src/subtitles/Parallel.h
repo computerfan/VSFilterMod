@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <new>
 
 // ParallelFor(n, f): runs f(i) for every i in [0, n) on the Windows thread pool and the calling thread, and
 // returns when all are done. Each f(i) must only write what no other i writes.
@@ -34,6 +35,7 @@ namespace vsfm
         volatile LONG next;
         LONG n;
         void* scene;
+        volatile LONG failed;
     };
 
     template<class F> VOID CALLBACK ParallelWork(PTP_CALLBACK_INSTANCE, PVOID p, PTP_WORK)
@@ -46,7 +48,8 @@ namespace vsfm
         {
             const LONG i = InterlockedIncrement(&job->next) - 1;
             if (i >= job->n) break;
-            (*job->f)((int)i);
+            try { (*job->f)((int)i); }
+            catch (...) { InterlockedExchange(&job->failed, 1); InterlockedExchange(&job->next, job->n); }
         }
         scene = was;
     }
@@ -57,7 +60,7 @@ namespace vsfm
         const LONG active = ActiveRenders();
         const int share = active > 1 ? (CpuCount() + active - 1) / active : CpuCount();
         const int helpers = (n < share ? n : share) - 1;
-        ParallelJob<F> job = { &f, 0, n, CurrentScene() };
+        ParallelJob<F> job = { &f, 0, n, CurrentScene(), 0 };
         PTP_WORK w = helpers > 0 ? CreateThreadpoolWork(ParallelWork<F>, &job, nullptr) : nullptr;
         if (!w)
         {
@@ -69,6 +72,8 @@ namespace vsfm
         // every i is taken by now: the helpers that have not started have nothing to do and are dropped
         WaitForThreadpoolWorkCallbacks(w, TRUE);
         CloseThreadpoolWork(w);
+        // what a thread threw (no memory) is thrown here, once all have stopped
+        if (job.failed) throw std::bad_alloc();
     }
 
     // rows [0, rows) in bands of about `band` rows, in parallel when there are at least minWork pixels of work

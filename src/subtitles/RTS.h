@@ -462,6 +462,7 @@ public:
     STDMETHODIMP_(REFERENCE_TIME) GetStop(POSITION pos, double fps);
     STDMETHODIMP_(bool) IsAnimated(POSITION pos);
     STDMETHODIMP Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox);
+    HRESULT RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox);
 
     // IPersist
     STDMETHODIMP GetClassID(CLSID* pClassID);

@@ -12,6 +12,20 @@
 // blocks over and over.
 namespace vsfm
 {
+    // a lock held to the end of its block, however that is left: running out of memory within one must not keep it
+    struct Held
+    {
+        SRWLOCK& l;
+        explicit Held(SRWLOCK& k) : l(k) { AcquireSRWLockExclusive(&l); }
+        ~Held() { ReleaseSRWLockExclusive(&l); }
+    };
+    struct HeldShared
+    {
+        SRWLOCK& l;
+        explicit HeldShared(SRWLOCK& k) : l(k) { AcquireSRWLockShared(&l); }
+        ~HeldShared() { ReleaseSRWLockShared(&l); }
+    };
+
     struct SmallBlocks
     {
         enum { N = 2 };
@@ -86,7 +100,8 @@ namespace vsfm
         BigBlockPool& P = BigBlocks();
         char* got = nullptr;
         std::vector<char*> drop;
-        AcquireSRWLockExclusive(&P.lock);
+        {
+        Held held(P.lock);
         BigTrim(P, drop, GetTickCount64());
         // the smallest idle block that holds n and is not more than twice n
         size_t best = (size_t)-1;
@@ -102,7 +117,7 @@ namespace vsfm
             P.blocks.erase(P.blocks.begin() + bi);
             P.idle -= best;
         }
-        ReleaseSRWLockExclusive(&P.lock);
+        }
         for(char* b : drop) free(b - kBigHead);
         if(got) return got;
         const size_t cap = (n + 0xffff) & ~(size_t)0xffff;
@@ -134,14 +149,20 @@ namespace vsfm
         }
         BigBlockPool& P = BigBlocks();
         std::vector<char*> drop;
-        drop.reserve(4);
-        const ULONGLONG now = GetTickCount64();
-        BigSince(b) = now;
-        AcquireSRWLockExclusive(&P.lock);
-        P.blocks.push_back(b);
-        P.idle += cap;
-        BigTrim(P, drop, now);
-        ReleaseSRWLockExclusive(&P.lock);
+        bool kept = false;
+        try
+        {
+            drop.reserve(4);
+            const ULONGLONG now = GetTickCount64();
+            BigSince(b) = now;
+            Held held(P.lock);
+            P.blocks.push_back(b);
+            kept = true;
+            P.idle += cap;
+            BigTrim(P, drop, now);
+        }
+        catch(...) {} // (no memory for the lists; destructors call this, so nothing may leave it)
+        if(!kept) free(b - kBigHead);
         for(char* d : drop) free(d - kBigHead);
     }
 }

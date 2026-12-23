@@ -6,6 +6,7 @@
 #include "Parallel.h"
 #include "BigBlocks.h"
 #include "SeparableFilter.h"
+#include "Limits.h"
 #include <climits>
 
 // \group: set while the lines of a group are drawn into the group's own buffer (see groupAtop)
@@ -1704,7 +1705,10 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     std::vector<float>& G = sc.G;
     for (size_t si = 0; si < srcs.size(); si++)
     {
-        const Src& S = srcs[si];
+        Src S = srcs[si];
+        // from 1e7 pixels on the rays are side by side
+        S.u = max(-1e7, min(1e7, S.u));
+        S.v = max(-1e7, min(1e7, S.v));
         // where the rays can be: the rim's box and that box stretched from the source by 1 + length
         const double ex0 = Info->fx + bx0, ex1 = Info->fx + bx1, ey0 = Info->fy + by0, ey1 = Info->fy + by1;
         double rx0 = ex0, rx1 = ex1, ry0 = ey0, ry1 = ey1;
@@ -1714,8 +1718,8 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
             const double sx = S.u + (cx - S.u) * Z, sy = S.v + (cy - S.v) * Z;
             rx0 = min(rx0, sx); rx1 = max(rx1, sx); ry0 = min(ry0, sy); ry1 = max(ry1, sy);
         }
-        const int X0 = max((int)lim.left, (int)floor(rx0)), X1 = min((int)lim.right, (int)ceil(rx1));
-        const int Y0 = max((int)lim.top, (int)floor(ry0)), Y1 = min((int)lim.bottom, (int)ceil(ry1));
+        const int X0 = max((int)lim.left, vsfm::ToInt(floor(rx0))), X1 = min((int)lim.right, vsfm::ToInt(ceil(rx1)));
+        const int Y0 = max((int)lim.top, vsfm::ToInt(floor(ry0))), Y1 = min((int)lim.bottom, vsfm::ToInt(ceil(ry1)));
         const int bw = X1 - X0, bh = Y1 - Y0;
         if (bw <= 0 || bh <= 0) continue;
 

@@ -26,6 +26,7 @@
 #include <atlstr.h>
 
 #include "RealTextParser.h"
+#include "Limits.h"
 #include <fstream>
 
 static long revcolor(long c)
@@ -1302,7 +1303,7 @@ double GetFloat(CStringW& buff, char sep = ',') //throw(...)
     float ret;
     if(swscanf(str, L"%f", &ret) != 1) throw 1;
 
-    return((double)ret);
+    return(vsfm::Bounded(ret));
 }
 
 static bool LoadFont(CString& font)
@@ -4103,9 +4104,17 @@ bool MOD_PNGIMAGE::processData(png_structp png_ptr)
     if(setjmp(png_jmpbuf(png_ptr))) return false;  // Error during read_image
 
     bpp = info_ptr->rowbytes / width;
-    pointer = (png_bytep*) malloc(sizeof(png_bytep) * height);
+    if((double)width * height > vsfm::kMostPicture) return false;
+    pointer = (png_bytep*) calloc(height, sizeof(png_bytep));
+    if(!pointer) return false;
     for(int y = 0; y < height; y++)
-        pointer[y] = (png_byte*) malloc(info_ptr->rowbytes);
+        if(!(pointer[y] = (png_byte*) malloc(info_ptr->rowbytes)))
+        {
+            while(y > 0) free(pointer[--y]);
+            free(pointer);
+            pointer = NULL;
+            return false;
+        }
 
     png_read_image(png_ptr, pointer);
     return true;
@@ -4334,6 +4343,8 @@ static void sampleWrap(const MOD_PNGIMAGE& im, double u, double v, DWORD ch[4])
     const int wx = (int)((u - flx) * 256), wy = (int)((v - fly) * 256);
     int x0 = (int)fmod(flx, (double)W); if(x0 < 0) x0 += W;
     int y0 = (int)fmod(fly, (double)H); if(y0 < 0) y0 += H;
+    if(x0 < 0 || x0 >= W) x0 = 0; // u or v is no number
+    if(y0 < 0 || y0 >= H) y0 = 0;
     const int x1 = x0 + 1 < W ? x0 + 1 : 0;
     const int y1 = y0 + 1 < H ? y0 + 1 : 0;
     const BYTE* r0 = im.pointer[H - 1 - y0];

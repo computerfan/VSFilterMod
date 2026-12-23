@@ -26,6 +26,8 @@
 #include "RTS.h"
 #include "OverlayMix.h"
 #include "Parallel.h"
+#include "BigBlocks.h"
+#include "Limits.h"
 #include <vector>
 #include <algorithm>
 #include <string>
@@ -471,6 +473,7 @@ CMyFont::CMyFont(STSStyle& style)
     FontCache& cache = GetFontCache();
     const DWORD hash = HashLogFont(lf);
     EnterCriticalSection(&cache.cs);
+    struct Leave { CRITICAL_SECTION& cs; ~Leave() { LeaveCriticalSection(&cs); } } leaveAtEnd = { cache.cs };
     for(size_t i = 0; i < cache.fonts.size(); i++)
     {
         const CachedFont& f = cache.fonts[i];
@@ -481,7 +484,6 @@ CMyFont::CMyFont(STSStyle& style)
             m_descent = f.descent;
             m_gen = cache.gen;
             cache.gen->users++;
-            LeaveCriticalSection(&cache.cs);
             return;
         }
     }
@@ -519,7 +521,6 @@ CMyFont::CMyFont(STSStyle& style)
         m_gen = cache.gen;
         cache.gen->users++;
     }
-    LeaveCriticalSection(&cache.cs);
 }
 
 CMyFont::~CMyFont()
@@ -596,11 +597,10 @@ namespace
     bool TextCacheWidth(const TextKey& key, int& width)
     {
         TextCache& c = GetTextCache();
-        AcquireSRWLockShared(&c.lock);
+        vsfm::HeldShared held(c.lock);
         auto it = c.map.find(key);
         const bool ok = it != c.map.end() && it->second.hasWidth;
         if(ok) width = it->second.width;
-        ReleaseSRWLockShared(&c.lock);
         return ok;
     }
 
@@ -608,11 +608,10 @@ namespace
     template<class F> bool TextCachePath(const TextKey& key, F f)
     {
         TextCache& c = GetTextCache();
-        AcquireSRWLockShared(&c.lock);
+        vsfm::HeldShared held(c.lock);
         auto it = c.map.find(key);
         const bool ok = it != c.map.end() && it->second.hasPath;
         if(ok) f(it->second.types.data(), it->second.points.data(), it->second.points.size());
-        ReleaseSRWLockShared(&c.lock);
         return ok;
     }
 
@@ -620,7 +619,7 @@ namespace
     void TextCachePut(const TextKey& key, int width, const BYTE* types, const POINT* points, size_t n)
     {
         TextCache& c = GetTextCache();
-        AcquireSRWLockExclusive(&c.lock);
+        vsfm::Held held(c.lock);
         if(c.bytes > kTextCacheBytes)
         {
             c.map.clear();
@@ -641,7 +640,6 @@ namespace
             t.points.assign(points, points + n);
             c.bytes += n * (sizeof(BYTE) + sizeof(POINT));
         }
-        ReleaseSRWLockExclusive(&c.lock);
     }
 }
 
@@ -1754,6 +1752,7 @@ bool CText::CreatePath()
     HFONT hOldFont = SelectFont(TextDC(), font);
 
     int width = 0;
+    bool whole = true; // every outline came: Windows may be out of memory for one
 
     if(m_style.fontSpacing || (long)GetVersion() < 0)
     {
@@ -1772,7 +1771,7 @@ bool CText::CreatePath()
             PartialBeginPath(TextDC(), bFirstPath);
             bFirstPath = false;
             TextOutW(TextDC(), 0, 0, s, 1);
-            PartialEndPath(TextDC(), width, 0);
+            whole = PartialEndPath(TextDC(), width, 0) && whole;
 
             width += extent.cx + (int)m_style.fontSpacing;
         }
@@ -1789,12 +1788,12 @@ bool CText::CreatePath()
 
         BeginPath(TextDC());
         TextOutW(TextDC(), 0, 0, m_str, m_str.GetLength());
-        EndPath(TextDC());
+        whole = EndPath(TextDC());
     }
 
     SelectFont(TextDC(), hOldFont);
 
-    TextCachePut(key, 0, mpPathTypes ? mpPathTypes : (const BYTE*)"", mpPathPoints, mPathPoints);
+    if(whole) TextCachePut(key, 0, mpPathTypes ? mpPathTypes : (const BYTE*)"", mpPathPoints, mPathPoints);
 
     return(true);
 }
@@ -3531,6 +3530,12 @@ struct SSATagBlock
     std::vector<SSATagSplit> tags;
 };
 
+// a tag's number
+static double TagNumber(LPCWSTR s)
+{
+    return vsfm::Bounded(wcstod(s, NULL));
+}
+
 // a split's parameters as ParseSSATag reads them (GetCount() and [] as the CAtlArray they were), the first n
 class SSATagParams
 {
@@ -3846,17 +3851,13 @@ std::shared_ptr<const SSATagBlock> GetSSATagBlock(const CStringW& str)
     for(int i = 0; i < n; i++) h = (h ^ (unsigned short)q[i]) * 1099511628211ull;
     SSATagShard& s = TagShards()[h >> 60 & (kTagShards - 1)];
     auto same = [&](const SSATagBlock& b) { return b.text.GetLength() == n && !wmemcmp(b.text, q, n); };
-    AcquireSRWLockShared(&s.lock);
-    auto it = s.map.find(h);
-    if(it != s.map.end())
-        for(size_t k = 0; k < it->second.size(); k++)
-            if(same(*it->second[k]))
-            {
-                std::shared_ptr<const SSATagBlock> r = it->second[k];
-                ReleaseSRWLockShared(&s.lock);
-                return r;
-            }
-    ReleaseSRWLockShared(&s.lock);
+    {
+        vsfm::HeldShared held(s.lock);
+        auto it = s.map.find(h);
+        if(it != s.map.end())
+            for(size_t k = 0; k < it->second.size(); k++)
+                if(same(*it->second[k])) return it->second[k];
+    }
 
     std::shared_ptr<SSATagBlock> b = std::make_shared<SSATagBlock>();
     b->text = str;
@@ -3868,7 +3869,7 @@ std::shared_ptr<const SSATagBlock> GetSSATagBlock(const CStringW& str)
         bytes += sizeof(SSATagSplit) + StrBytes(t.name.GetLength()) + StrBytes(t.cmd.GetLength()) + 32 + t.nameA.GetLength();
         for(size_t m = 0; m < t.params.size(); m++) bytes += sizeof(CStringW) + StrBytes(t.params[m].GetLength());
     }
-    AcquireSRWLockExclusive(&s.lock);
+    vsfm::Held held(s.lock);
     // full: started afresh
     if(s.bytes + bytes > kTagShardBytes)
     {
@@ -3880,13 +3881,10 @@ std::shared_ptr<const SSATagBlock> GetSSATagBlock(const CStringW& str)
         if(same(*v[k]))
         {
             // another thread put it in meanwhile
-            std::shared_ptr<const SSATagBlock> r = v[k];
-            ReleaseSRWLockExclusive(&s.lock);
-            return r;
+            return v[k];
         }
     v.push_back(b);
     s.bytes += bytes;
-    ReleaseSRWLockExclusive(&s.lock);
     return b;
 }
 }
@@ -4063,9 +4061,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
                 if(params.GetCount() >= 4) // [,angle[,xscale[,yscale]]]: turns and scales the texture, animatable with \t
                 {
-                    const double na = params.Given(3) ? wcstod(params[3], NULL) : im.angle;
-                    const double nsx = params.Given(4) ? wcstod(params[4], NULL) : 100.0;
-                    const double nsy = params.Given(5) ? wcstod(params[5], NULL) : nsx;
+                    const double na = params.Given(3) ? TagNumber(params[3]) : im.angle;
+                    const double nsx = params.Given(4) ? TagNumber(params[4]) : 100.0;
+                    const double nsy = params.Given(5) ? TagNumber(params[5]) : nsx;
                     im.setTransform(CalcAnimation(na, im.angle, fAnimate),
                                     CalcAnimation(nsx, im.xscale, fAnimate),
                                     CalcAnimation(nsy, im.yscale, fAnimate));
@@ -4077,7 +4075,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             // the line's light, times SDR white; animatable
             if(params.Given(0))
             {
-                const double g = CalcAnimation(wcstod(params[0], NULL), style.mod_grad.hdr, fAnimate);
+                const double g = CalcAnimation(TagNumber(params[0]), style.mod_grad.hdr, fAnimate);
                 style.mod_grad.hdr = (float)(g > 1 ? g : 1);
             }
             else if(!fAnimate)
@@ -4089,18 +4087,18 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             if(params.GetCount() >= 1)
             {
                 if(params.Given(0))
-                    style.mod_grad.glass = (float)CalcAnimation(wcstod(params[0], NULL), style.mod_grad.glass, fAnimate);
+                    style.mod_grad.glass = (float)CalcAnimation(TagNumber(params[0]), style.mod_grad.glass, fAnimate);
                 if(params.Given(1))
-                    style.mod_grad.glassHi = (float)CalcAnimation(wcstod(params[1], NULL), style.mod_grad.glassHi, fAnimate);
+                    style.mod_grad.glassHi = (float)CalcAnimation(TagNumber(params[1]), style.mod_grad.glassHi, fAnimate);
                 if(params.Given(2))
                 {
-                    const float bv = (float)CalcAnimation(wcstod(params[2], NULL), style.mod_grad.glassBevel, fAnimate);
+                    const float bv = (float)CalcAnimation(TagNumber(params[2]), style.mod_grad.glassBevel, fAnimate);
                     style.mod_grad.glassBevel = bv > 0 ? bv : 0;
                 }
                 if(params.Given(3))
-                    style.mod_grad.glassBody = (float)CalcAnimation(wcstod(params[3], NULL) / 100, style.mod_grad.glassBody, fAnimate);
+                    style.mod_grad.glassBody = (float)CalcAnimation(TagNumber(params[3]) / 100, style.mod_grad.glassBody, fAnimate);
                 if(params.Given(4))
-                    style.mod_grad.glassAngle = (float)CalcAnimation(wcstod(params[4], NULL), style.mod_grad.glassAngle, fAnimate);
+                    style.mod_grad.glassAngle = (float)CalcAnimation(TagNumber(params[4]), style.mod_grad.glassAngle, fAnimate);
             }
             else if(!fAnimate)
             {
@@ -4118,13 +4116,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             if(params.GetCount() >= 1)
             {
                 if(params.Given(0))
-                    g.bloomR = (float)CalcAnimation(wcstod(params[0], NULL), g.bloomR, fAnimate);
+                    g.bloomR = (float)CalcAnimation(TagNumber(params[0]), g.bloomR, fAnimate);
                 if(params.Given(1))
-                    g.bloomK = (float)CalcAnimation(wcstod(params[1], NULL), g.bloomK, fAnimate);
+                    g.bloomK = (float)CalcAnimation(TagNumber(params[1]), g.bloomK, fAnimate);
                 if(params.Given(2) && !fAnimate)
-                    g.bloomLv = max(1, min(8, (int)wcstod(params[2], NULL)));
+                    g.bloomLv = max(1, min(8, (int)TagNumber(params[2])));
                 if(params.Given(3))
-                    g.bloomFall = (float)CalcAnimation(wcstod(params[3], NULL), g.bloomFall, fAnimate);
+                    g.bloomFall = (float)CalcAnimation(TagNumber(params[3]), g.bloomFall, fAnimate);
             }
             else if(!fAnimate)
             {
@@ -4145,17 +4143,17 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             if(n >= 1)
             {
                 if(params.Given(0))
-                    g.raysL = (float)max(0.0, CalcAnimation(wcstod(params[0], NULL), g.raysL, fAnimate));
+                    g.raysL = (float)max(0.0, CalcAnimation(TagNumber(params[0]), g.raysL, fAnimate));
                 if(params.Given(1))
-                    g.raysK = (float)max(0.0, CalcAnimation(wcstod(params[1], NULL), g.raysK, fAnimate));
+                    g.raysK = (float)max(0.0, CalcAnimation(TagNumber(params[1]), g.raysK, fAnimate));
                 else if(!fAnimate && g.raysK <= 0)
                     g.raysK = 1;
                 if(params.Given(2))
-                    g.raysEdge = (float)max(0.0, CalcAnimation(wcstod(params[2], NULL), g.raysEdge, fAnimate));
+                    g.raysEdge = (float)max(0.0, CalcAnimation(TagNumber(params[2]), g.raysEdge, fAnimate));
                 if(params.Given(3) && params.Given(4) && !fAnimate)
                 {
-                    g.raysX = (float)wcstod(params[3], NULL);
-                    g.raysY = (float)wcstod(params[4], NULL);
+                    g.raysX = (float)TagNumber(params[3]);
+                    g.raysY = (float)TagNumber(params[4]);
                     g.raysPt = 1;
                 }
             }
@@ -4177,7 +4175,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 for(size_t k = 0; k < 14; k++)
                 {
                     has[k] = params.Given(k);
-                    if(has[k]) num[k] = wcstod(params[k], NULL);
+                    if(has[k]) num[k] = TagNumber(params[k]);
                 }
                 MOD_NOISE& n = g.mask;
                 if(!fAnimate)
@@ -4243,16 +4241,16 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     has = true;
                 }
                 for(int k = 0; k < 3; k++)
-                    if(params.Given(k)) v[k] = (float)CalcAnimation(wcstod(params[k], NULL), v[k], fAnimate);
+                    if(params.Given(k)) v[k] = (float)CalcAnimation(TagNumber(params[k]), v[k], fAnimate);
             }
         }
         else if(cmd == L"croll")
         {
-            if(!p.IsEmpty()) sub->m_cam.roll = (float)CalcAnimation(wcstod(p, NULL), sub->m_cam.roll, fAnimate);
+            if(!p.IsEmpty()) sub->m_cam.roll = (float)CalcAnimation(TagNumber(p), sub->m_cam.roll, fAnimate);
         }
         else if(cmd == L"fov")
         {
-            if(!p.IsEmpty()) sub->m_cam.fov = (float)CalcAnimation(wcstod(p, NULL), sub->m_cam.fov, fAnimate);
+            if(!p.IsEmpty()) sub->m_cam.fov = (float)CalcAnimation(TagNumber(p), sub->m_cam.fov, fAnimate);
         }
         else if(cmd == L"shutter")
         {
@@ -4260,10 +4258,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             // for angle/360 of a frame from phase/360 of a frame on (phase by default -angle/2, about the frame's
             // time). The camera's moves are read from its lines one frame before and one after.
             Cam3DParams& c = sub->m_cam;
-            if(params.Given(0)) c.shutter = (float)max(0.0, min(720.0, CalcAnimation(wcstod(params[0], NULL), c.shutter, fAnimate)));
+            if(params.Given(0)) c.shutter = (float)max(0.0, min(720.0, CalcAnimation(TagNumber(params[0]), c.shutter, fAnimate)));
             if(params.Given(1))
             {
-                c.phase = (float)CalcAnimation(wcstod(params[1], NULL), c.phase, fAnimate);
+                c.phase = (float)CalcAnimation(TagNumber(params[1]), c.phase, fAnimate);
                 c.hasPhase = true;
             }
         }
@@ -4273,19 +4271,19 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             // k2 bend straight lines, outward below 0 (barrel) and inward above (pincushion)
             Cam3DParams& c = sub->m_cam;
             if(params.Given(0) && !fAnimate) c.lens = max(0, min(4, (int)wcstol(params[0], NULL, 10)));
-            if(params.Given(1)) c.k1 = (float)CalcAnimation(wcstod(params[1], NULL), c.k1, fAnimate);
-            if(params.Given(2)) c.k2 = (float)CalcAnimation(wcstod(params[2], NULL), c.k2, fAnimate);
+            if(params.Given(1)) c.k1 = (float)CalcAnimation(TagNumber(params[1]), c.k1, fAnimate);
+            if(params.Given(2)) c.k2 = (float)CalcAnimation(TagNumber(params[2]), c.k2, fAnimate);
         }
         else if(cmd == L"dof")
         {
             // \dof(focus,aperture[,blades[,angle[,gain]]]): the distance in focus (0: the target's), the blur in pixels
             // of what is far away, the iris (0 round, else its blades) and its turn, and a gain on what is blurred
             Cam3DParams& c = sub->m_cam;
-            if(params.Given(0)) c.focus = (float)CalcAnimation(wcstod(params[0], NULL), c.focus, fAnimate);
-            if(params.Given(1)) c.aperture = (float)CalcAnimation(wcstod(params[1], NULL), c.aperture, fAnimate);
+            if(params.Given(0)) c.focus = (float)CalcAnimation(TagNumber(params[0]), c.focus, fAnimate);
+            if(params.Given(1)) c.aperture = (float)CalcAnimation(TagNumber(params[1]), c.aperture, fAnimate);
             if(params.Given(2) && !fAnimate) c.blades = max(0, min(16, (int)wcstol(params[2], NULL, 10)));
-            if(params.Given(3)) c.bladeAngle = (float)CalcAnimation(wcstod(params[3], NULL), c.bladeAngle, fAnimate);
-            if(params.Given(4)) c.gain = (float)CalcAnimation(wcstod(params[4], NULL), c.gain, fAnimate);
+            if(params.Given(3)) c.bladeAngle = (float)CalcAnimation(TagNumber(params[3]), c.bladeAngle, fAnimate);
+            if(params.Given(4)) c.gain = (float)CalcAnimation(TagNumber(params[4]), c.gain, fAnimate);
         }
         else if(cmd == L"light")
         {
@@ -4314,13 +4312,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     has = true;
                 }
                 for(int k = 0; k < 3; k++)
-                    if(params.Given(k)) v[k] = (float)CalcAnimation(wcstod(params[k], NULL), v[k], fAnimate);
+                    if(params.Given(k)) v[k] = (float)CalcAnimation(TagNumber(params[k]), v[k], fAnimate);
             }
         }
         else if(cmd == L"lint")
         {
             // \lint<percent>: the light's intensity; below 0 it takes light away
-            if(!p.IsEmpty()) sub->m_light.intensity = (float)CalcAnimation(wcstod(p, NULL), sub->m_light.intensity, fAnimate);
+            if(!p.IsEmpty()) sub->m_light.intensity = (float)CalcAnimation(TagNumber(p), sub->m_light.intensity, fAnimate);
         }
         else if(cmd == L"lfall")
         {
@@ -4329,18 +4327,18 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             // distance beyond. The ray radius and distance are the same for the light's \rays (left out: the light's)
             Light3DParams& c = sub->m_light;
             if(params.Given(0) && !fAnimate) c.fall = max(0, min(2, (int)wcstol(params[0], NULL, 10)));
-            if(params.Given(1)) c.radius = (float)CalcAnimation(wcstod(params[1], NULL), c.radius, fAnimate);
-            if(params.Given(2)) c.distance = (float)CalcAnimation(wcstod(params[2], NULL), c.distance, fAnimate);
-            if(params.Given(3)) c.rayRadius = (float)CalcAnimation(wcstod(params[3], NULL), c.rayRadius, fAnimate);
-            if(params.Given(4)) c.rayDistance = (float)CalcAnimation(wcstod(params[4], NULL), c.rayDistance, fAnimate);
+            if(params.Given(1)) c.radius = (float)CalcAnimation(TagNumber(params[1]), c.radius, fAnimate);
+            if(params.Given(2)) c.distance = (float)CalcAnimation(TagNumber(params[2]), c.distance, fAnimate);
+            if(params.Given(3)) c.rayRadius = (float)CalcAnimation(TagNumber(params[3]), c.rayRadius, fAnimate);
+            if(params.Given(4)) c.rayDistance = (float)CalcAnimation(TagNumber(params[4]), c.rayDistance, fAnimate);
         }
         else if(cmd == L"lcone")
         {
             // \lcone(angle[,feather]): a spot light's cone, in degrees across, and how much of it fades to its edge, in
             // percent
             Light3DParams& c = sub->m_light;
-            if(params.Given(0)) c.cone = (float)CalcAnimation(wcstod(params[0], NULL), c.cone, fAnimate);
-            if(params.Given(1)) c.feather = (float)CalcAnimation(wcstod(params[1], NULL), c.feather, fAnimate);
+            if(params.Given(0)) c.cone = (float)CalcAnimation(TagNumber(params[0]), c.cone, fAnimate);
+            if(params.Given(1)) c.feather = (float)CalcAnimation(TagNumber(params[1]), c.feather, fAnimate);
         }
         else if(cmd == L"mat")
         {
@@ -4349,15 +4347,15 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             Mat3D& m = sub->m_mat;
             float* v[6] = {&m.ambient, &m.diffuse, &m.specular, &m.shininess, &m.metal, &m.transmission};
             for(size_t k = 0, n = min((size_t)6, params.GetCount()); k < n; k++)
-                if(params.Given(k)) *v[k] = (float)CalcAnimation(wcstod(params[k], NULL) / 100, *v[k], fAnimate);
+                if(params.Given(k)) *v[k] = (float)CalcAnimation(TagNumber(params[k]) / 100, *v[k], fAnimate);
         }
         else if(cmd == L"lshadow")
         {
             // \lshadow(darkness[,diffusion]): the light casts shadows of \cast cards, darkness in percent (0: none), and
             // is this many pixels across, softening them
             Light3DParams& c = sub->m_light;
-            if(params.Given(0)) c.shadowDark = (float)CalcAnimation(wcstod(params[0], NULL), c.shadowDark, fAnimate);
-            if(params.Given(1)) c.shadowDiff = (float)CalcAnimation(wcstod(params[1], NULL), c.shadowDiff, fAnimate);
+            if(params.Given(0)) c.shadowDark = (float)CalcAnimation(TagNumber(params[0]), c.shadowDark, fAnimate);
+            if(params.Given(1)) c.shadowDiff = (float)CalcAnimation(TagNumber(params[1]), c.shadowDiff, fAnimate);
         }
         else if(cmd == L"occl")
         {
@@ -4368,7 +4366,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             if(params.Enough(3))
             {
                 for(size_t q = 0; q < 5; q++)
-                    if(params.Given(q)) sub->m_occl[q] = (float)CalcAnimation(wcstod(params[q], NULL), sub->m_occl[q], fAnimate);
+                    if(params.Given(q)) sub->m_occl[q] = (float)CalcAnimation(TagNumber(params[q]), sub->m_occl[q], fAnimate);
                 sub->m_fOccl = true;
             }
             else if(!fAnimate) sub->m_fOccl = false;
@@ -4391,7 +4389,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 op.given = 0;
                 for(int q = 0; q < 6; q++)
                 {
-                    op.v[q] = params.Given(q) ? (float)wcstod(params[q], NULL) : 0.0f;
+                    op.v[q] = params.Given(q) ? (float)TagNumber(params[q]) : 0.0f;
                     if(params.Given(q)) op.given |= 1 << q;
                 }
                 sub->m_smoke.push_back(op);
@@ -4422,7 +4420,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 op.given = 0;
                 for(int q = 0; q < 6; q++)
                 {
-                    op.v[q] = params.Given(q) ? (float)wcstod(params[q], NULL) : 0.0f;
+                    op.v[q] = params.Given(q) ? (float)TagNumber(params[q]) : 0.0f;
                     if(params.Given(q)) op.given |= 1 << q;
                 }
                 sub->m_ink.push_back(op);
@@ -4451,7 +4449,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 op.given = 0;
                 for(int q = 0; q < 5; q++)
                 {
-                    op.v[q] = params.Given(q) ? (float)wcstod(params[q], NULL) : 0.0f;
+                    op.v[q] = params.Given(q) ? (float)TagNumber(params[q]) : 0.0f;
                     if(params.Given(q)) op.given |= 1 << q;
                 }
                 sub->m_liquid.push_back(op);
@@ -4510,7 +4508,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     {
                         // one left empty keeps its place among the numbers
                         has[nn] = !q.IsEmpty();
-                        num[nn++] = wcstod(q, NULL);
+                        num[nn++] = TagNumber(q);
                     }
                 }
                 if(!fAnimate)
@@ -4657,7 +4655,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"blur")
         {
-            double dst = wcstod(p, NULL);
+            double dst = TagNumber(p);
             double nx = CalcAnimation(dst, style.fGaussianBlurX, fAnimate);
             style.fGaussianBlurX = !p.IsEmpty()
                                   ? (nx < 0 ? 0 : nx)
@@ -4669,7 +4667,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"bord")
         {
-            double dst = wcstod(p, NULL);
+            double dst = TagNumber(p);
             double nx = CalcAnimation(dst, style.outlineWidthX, fAnimate);
             style.outlineWidthX = !p.IsEmpty()
                                   ? (nx < 0 ? 0 : nx)
@@ -4783,8 +4781,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 for(int j = 0; j < 3; j++)
                 {
-                    if(params.Given(j*2)) style.mod_distort.pointsx[j] = CalcAnimation(wcstod(params[j*2], NULL), style.mod_distort.pointsx[j], fAnimate);
-                    if(params.Given(j*2+1)) style.mod_distort.pointsy[j] = CalcAnimation(wcstod(params[j*2+1], NULL), style.mod_distort.pointsy[j], fAnimate);
+                    if(params.Given(j*2)) style.mod_distort.pointsx[j] = CalcAnimation(TagNumber(params[j*2]), style.mod_distort.pointsx[j], fAnimate);
+                    if(params.Given(j*2+1)) style.mod_distort.pointsy[j] = CalcAnimation(TagNumber(params[j*2+1]), style.mod_distort.pointsy[j], fAnimate);
                 }
                 style.mod_distort.enabled = true;
             }
@@ -4821,13 +4819,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(cmd == L"fax")
         {
             style.fontShiftX = !p.IsEmpty()
-                               ? CalcAnimation(wcstod(p, NULL), style.fontShiftX, fAnimate)
+                               ? CalcAnimation(TagNumber(p), style.fontShiftX, fAnimate)
                                : org.fontShiftX;
         }
         else if(cmd == L"fay")
         {
             style.fontShiftY = !p.IsEmpty()
-                               ? CalcAnimation(wcstod(p, NULL), style.fontShiftY, fAnimate)
+                               ? CalcAnimation(TagNumber(p), style.fontShiftY, fAnimate)
                                : org.fontShiftY;
         }
         else if(cmd == L"fe")
@@ -4846,7 +4844,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 #ifdef _VSMOD // patch m007. symbol rotating
         else if(cmd == L"frs")
         {
-            double dst = wcstod(p, NULL) * 10;
+            double dst = TagNumber(p) * 10;
 
             style.mod_fontOrient = !p.IsEmpty()
                                    ? CalcAnimation(dst, style.mod_fontOrient, fAnimate)
@@ -4856,19 +4854,19 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(cmd == L"frx")
         {
             style.fontAngleX = !p.IsEmpty()
-                               ? CalcAnimation(wcstod(p, NULL), style.fontAngleX, fAnimate)
+                               ? CalcAnimation(TagNumber(p), style.fontAngleX, fAnimate)
                                : org.fontAngleX;
         }
         else if(cmd == L"fry")
         {
             style.fontAngleY = !p.IsEmpty()
-                               ? CalcAnimation(wcstod(p, NULL), style.fontAngleY, fAnimate)
+                               ? CalcAnimation(TagNumber(p), style.fontAngleY, fAnimate)
                                : org.fontAngleY;
         }
         else if(cmd == L"frz" || cmd == L"fr")
         {
             style.fontAngleZ = !p.IsEmpty()
-                               ? CalcAnimation(wcstod(p, NULL), style.fontAngleZ, fAnimate)
+                               ? CalcAnimation(TagNumber(p), style.fontAngleZ, fAnimate)
                                : org.fontAngleZ;
         }
         else if(cmd == L"fscx")
@@ -4888,7 +4886,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(cmd == L"fsc")
         {
 #ifdef _VSMOD // patch f004. \fsc(%f) is working
-            double dst = wcstod(p, NULL);
+            double dst = TagNumber(p);
             double nx = CalcAnimation(dst, style.fontScaleX, fAnimate);
             style.fontScaleX = !p.IsEmpty()
                                ? (nx < 0 ? 0 : nx)
@@ -4905,20 +4903,20 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(cmd == L"fsp")
         {
             style.fontSpacing = !p.IsEmpty()
-                                ? CalcAnimation(wcstod(p, NULL), style.fontSpacing, fAnimate)
+                                ? CalcAnimation(TagNumber(p), style.fontSpacing, fAnimate)
                                 : org.fontSpacing;
         }
 #ifdef _VSMOD // patch m001. Vertical fontspacing
         else if(cmd == L"fsvp")
         {
-            double dst = wcstod(p, NULL) * 8;
+            double dst = TagNumber(p) * 8;
             double nx = CalcAnimation(dst, style.mod_verticalSpace, fAnimate);
             style.mod_verticalSpace = !p.IsEmpty() ? nx : org.mod_verticalSpace;
         }
         // vpatch v002. Horizontal fontspacing
         else if (cmd == L"fshp")
         {
-            double dst = wcstod(p, NULL) * 8;
+            double dst = TagNumber(p) * 8;
             double nx = CalcAnimation(dst, style.mod_horizontalSpace, fAnimate);
             style.mod_horizontalSpace = !p.IsEmpty() ? nx : org.mod_horizontalSpace;
         }
@@ -5072,14 +5070,14 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 if(Effect* e = new Effect)
                 {
                     e->param[0] = 1; // Radial move
-                    e->param[1] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8); // x1
-                    e->param[2] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8); // y1
-                    e->param[3] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8); // x2
-                    e->param[4] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8); // y2
-                    e->param[5] = (int)(wcstod(params[4], NULL) * 10000); // alp1
-                    e->param[6] = (int)(wcstod(params[5], NULL) * 10000); // alp2
-                    e->param[7] = (int)(sub->m_scalex * wcstod(params[6], NULL) * 8); // r1
-                    e->param[8] = (int)(sub->m_scaley * wcstod(params[7], NULL) * 8); // r2
+                    e->param[1] = (int)(sub->m_scalex * TagNumber(params[0]) * 8); // x1
+                    e->param[2] = (int)(sub->m_scaley * TagNumber(params[1]) * 8); // y1
+                    e->param[3] = (int)(sub->m_scalex * TagNumber(params[2]) * 8); // x2
+                    e->param[4] = (int)(sub->m_scaley * TagNumber(params[3]) * 8); // y2
+                    e->param[5] = (int)(TagNumber(params[4]) * 10000); // alp1
+                    e->param[6] = (int)(TagNumber(params[5]) * 10000); // alp2
+                    e->param[7] = (int)(sub->m_scalex * TagNumber(params[6]) * 8); // r1
+                    e->param[8] = (int)(sub->m_scaley * TagNumber(params[7]) * 8); // r2
 
                     e->t[0] = t[0];
                     e->t[1] = t[1];
@@ -5095,12 +5093,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 if(Effect* e = new Effect)
                 {
                     e->param[0] = 2; // square spline
-                    e->param[1] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8); // x1
-                    e->param[2] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8); // y1
-                    e->param[3] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8); // x2
-                    e->param[4] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8); // y2
-                    e->param[5] = (int)(sub->m_scalex * wcstod(params[4], NULL) * 8); // x3
-                    e->param[6] = (int)(sub->m_scaley * wcstod(params[5], NULL) * 8); // y3
+                    e->param[1] = (int)(sub->m_scalex * TagNumber(params[0]) * 8); // x1
+                    e->param[2] = (int)(sub->m_scaley * TagNumber(params[1]) * 8); // y1
+                    e->param[3] = (int)(sub->m_scalex * TagNumber(params[2]) * 8); // x2
+                    e->param[4] = (int)(sub->m_scaley * TagNumber(params[3]) * 8); // y2
+                    e->param[5] = (int)(sub->m_scalex * TagNumber(params[4]) * 8); // x3
+                    e->param[6] = (int)(sub->m_scaley * TagNumber(params[5]) * 8); // y3
                     e->t[0] = t[0];
                     e->t[1] = t[1];
                     sub->m_effects[EF_MOVE] = e;
@@ -5115,14 +5113,14 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 if(Effect* e = new Effect)
                 {
                     e->param[0] = 3; // cubic spline
-                    e->param[1] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8); // x1
-                    e->param[2] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8); // y1
-                    e->param[3] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8); // x2
-                    e->param[4] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8); // y2
-                    e->param[5] = (int)(sub->m_scalex * wcstod(params[4], NULL) * 8); // x3
-                    e->param[6] = (int)(sub->m_scaley * wcstod(params[5], NULL) * 8); // y3
-                    e->param[7] = (int)(sub->m_scalex * wcstod(params[6], NULL) * 8); // x4
-                    e->param[8] = (int)(sub->m_scaley * wcstod(params[7], NULL) * 8); // y4
+                    e->param[1] = (int)(sub->m_scalex * TagNumber(params[0]) * 8); // x1
+                    e->param[2] = (int)(sub->m_scaley * TagNumber(params[1]) * 8); // y1
+                    e->param[3] = (int)(sub->m_scalex * TagNumber(params[2]) * 8); // x2
+                    e->param[4] = (int)(sub->m_scaley * TagNumber(params[3]) * 8); // y2
+                    e->param[5] = (int)(sub->m_scalex * TagNumber(params[4]) * 8); // x3
+                    e->param[6] = (int)(sub->m_scaley * TagNumber(params[5]) * 8); // y3
+                    e->param[7] = (int)(sub->m_scalex * TagNumber(params[6]) * 8); // x4
+                    e->param[8] = (int)(sub->m_scaley * TagNumber(params[7]) * 8); // y4
                     e->t[0] = t[0];
                     e->t[1] = t[1];
                     sub->m_effects[EF_MOVE] = e;
@@ -5139,15 +5137,15 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 if(Effect* e = new Effect)
                 {
-                    e->param[0] = e->param[2] = (int)(sub->m_scalex * wcstod(params[0], NULL));
-                    e->param[1] = e->param[3] = (int)(sub->m_scaley * wcstod(params[1], NULL));
+                    e->param[0] = e->param[2] = (int)(sub->m_scalex * TagNumber(params[0]));
+                    e->param[1] = e->param[3] = (int)(sub->m_scaley * TagNumber(params[1]));
                     e->t[0] = t[0];
                     e->t[1] = t[1];
 
                     if(n == 4)
                     {
-                        e->param[2] = (int)(sub->m_scalex * wcstod(params[2], NULL));
-                        e->param[3] = (int)(sub->m_scaley * wcstod(params[3], NULL));
+                        e->param[2] = (int)(sub->m_scalex * TagNumber(params[2]));
+                        e->param[3] = (int)(sub->m_scaley * TagNumber(params[3]));
                     }
                     sub->m_effects[EF_VECTCLP] = e;
                 }
@@ -5162,15 +5160,15 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 {
 #ifdef _VSMOD // patch m005. add some move types
                     e->param[0] = 0; // обычный мов
-                    e->param[1] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[2] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
-                    e->param[3] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8);
-                    e->param[4] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8);
+                    e->param[1] = (int)(sub->m_scalex * TagNumber(params[0]) * 8);
+                    e->param[2] = (int)(sub->m_scaley * TagNumber(params[1]) * 8);
+                    e->param[3] = (int)(sub->m_scalex * TagNumber(params[2]) * 8);
+                    e->param[4] = (int)(sub->m_scaley * TagNumber(params[3]) * 8);
 #else
-                    e->param[0] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[1] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
-                    e->param[2] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8);
-                    e->param[3] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8);
+                    e->param[0] = (int)(sub->m_scalex * TagNumber(params[0]) * 8);
+                    e->param[1] = (int)(sub->m_scaley * TagNumber(params[1]) * 8);
+                    e->param[2] = (int)(sub->m_scalex * TagNumber(params[2]) * 8);
+                    e->param[3] = (int)(sub->m_scaley * TagNumber(params[3]) * 8);
 #endif
                     e->t[0] = e->t[1] = -1;
 
@@ -5193,15 +5191,15 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 if(Effect* e = new Effect)
                 {
-                    e->param[0] = e->param[2] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[1] = e->param[3] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
+                    e->param[0] = e->param[2] = (int)(sub->m_scalex * TagNumber(params[0]) * 8);
+                    e->param[1] = e->param[3] = (int)(sub->m_scaley * TagNumber(params[1]) * 8);
                     e->t[0] = t[0];
                     e->t[1] = t[1];
 
                     if(n == 4)
                     {
-                        e->param[2] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8);
-                        e->param[3] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8);
+                        e->param[2] = (int)(sub->m_scalex * TagNumber(params[2]) * 8);
+                        e->param[3] = (int)(sub->m_scaley * TagNumber(params[3]) * 8);
                     }
                     sub->m_effects[EF_ORG] = e;
                 }
@@ -5211,8 +5209,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 if(Effect* e = DNew Effect)
                 {
-                    e->param[0] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[1] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
+                    e->param[0] = (int)(sub->m_scalex * TagNumber(params[0]) * 8);
+                    e->param[1] = (int)(sub->m_scaley * TagNumber(params[1]) * 8);
 
                     sub->m_effects[EF_ORG] = e;
                 }
@@ -5231,11 +5229,11 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 {
 #ifdef _VSMOD // patch m005. add some move types
                     e->param[0] = 0; // usual move
-                    e->param[1] = e->param[3] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[2] = e->param[4] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
+                    e->param[1] = e->param[3] = (int)(sub->m_scalex * TagNumber(params[0]) * 8);
+                    e->param[2] = e->param[4] = (int)(sub->m_scaley * TagNumber(params[1]) * 8);
 #else
-                    e->param[0] = e->param[2] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[1] = e->param[3] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
+                    e->param[0] = e->param[2] = (int)(sub->m_scalex * TagNumber(params[0]) * 8);
+                    e->param[1] = e->param[3] = (int)(sub->m_scaley * TagNumber(params[1]) * 8);
 #endif
                     e->t[0] = e->t[1] = 0;
 
@@ -5248,12 +5246,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 if(Effect* e = DNew Effect)
                 {
                     e->param[0] = 0; // usual move
-                    e->param[1] = e->param[3] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[2] = e->param[4] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
+                    e->param[1] = e->param[3] = (int)(sub->m_scalex * TagNumber(params[0]) * 8);
+                    e->param[2] = e->param[4] = (int)(sub->m_scaley * TagNumber(params[1]) * 8);
                     e->t[0] = e->t[1] = 0;
 
                     sub->m_effects[EF_MOVE] = e;
-                    style.mod_z = wcstod(params[2], NULL) * 80; // as \z does
+                    style.mod_z = TagNumber(params[2]) * 80; // as \z does
                 }
             }
 #endif
@@ -5279,25 +5277,25 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"rndx")
         {
-            double dst = wcstod(p, NULL) * 64;
+            double dst = TagNumber(p) * 64;
             double nx = CalcAnimation(dst, style.mod_rand.X, fAnimate);
             style.mod_rand.X = !p.IsEmpty() ? nx : org.mod_rand.X;
         }
         else if(cmd == L"rndy")
         {
-            double dst = wcstod(p, NULL) * 64;
+            double dst = TagNumber(p) * 64;
             double nx = CalcAnimation(dst, style.mod_rand.Y, fAnimate);
             style.mod_rand.Y = !p.IsEmpty() ? nx : org.mod_rand.Y;
         }
         else if(cmd == L"rndz")
         {
-            double dst = wcstod(p, NULL) * 64;
+            double dst = TagNumber(p) * 64;
             double nx = CalcAnimation(dst, style.mod_rand.Z, fAnimate);
             style.mod_rand.Z = !p.IsEmpty() ? nx : org.mod_rand.Z;
         }
         else if(cmd == L"rnd")
         {
-            double dst = wcstod(p, NULL) * 64;
+            double dst = TagNumber(p) * 64;
             style.mod_rand.X = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.X, fAnimate) : org.mod_rand.X;
             style.mod_rand.Y = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.Y, fAnimate) : org.mod_rand.Y;
             style.mod_rand.Z = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.Z, fAnimate) : org.mod_rand.Z;
@@ -5310,7 +5308,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"shad")
         {
-            double dst = wcstod(p, NULL);
+            double dst = TagNumber(p);
             double nx = CalcAnimation(dst, style.shadowDepthX, fAnimate);
             style.shadowDepthX = !p.IsEmpty()
                                  ? (nx < 0 ? 0 : nx)
@@ -5340,20 +5338,20 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             }
             else if(params.GetCount() == 2)
             {
-                m_animAccel = wcstod(params[0], NULL);
+                m_animAccel = TagNumber(params[0]);
                 p = params[1];
             }
             else if(params.GetCount() == 3)
             {
-                m_animStart = (int)wcstod(params[0], NULL);
-                m_animEnd = (int)wcstod(params[1], NULL);
+                m_animStart = (int)TagNumber(params[0]);
+                m_animEnd = (int)TagNumber(params[1]);
                 p = params[2];
             }
             else if(params.GetCount() == 4)
             {
                 m_animStart = wcstol(params[0], NULL, 10);
                 m_animEnd = wcstol(params[1], NULL, 10);
-                m_animAccel = wcstod(params[2], NULL);
+                m_animAccel = TagNumber(params[2]);
                 p = params[3];
             }
 
@@ -5370,7 +5368,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"xbord")
         {
-            double dst = wcstod(p, NULL);
+            double dst = TagNumber(p);
             double nx = CalcAnimation(dst, style.outlineWidthX, fAnimate);
             style.outlineWidthX = !p.IsEmpty()
                                   ? (nx < 0 ? 0 : nx)
@@ -5378,7 +5376,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"xshad")
         {
-            double dst = wcstod(p, NULL);
+            double dst = TagNumber(p);
             double nx = CalcAnimation(dst, style.shadowDepthX, fAnimate);
             style.shadowDepthX = !p.IsEmpty()
                                  ? nx
@@ -5386,7 +5384,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"ybord")
         {
-            double dst = wcstod(p, NULL);
+            double dst = TagNumber(p);
             double ny = CalcAnimation(dst, style.outlineWidthY, fAnimate);
             style.outlineWidthY = !p.IsEmpty()
                                   ? (ny < 0 ? 0 : ny)
@@ -5394,7 +5392,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"yshad")
         {
-            double dst = wcstod(p, NULL);
+            double dst = TagNumber(p);
             double ny = CalcAnimation(dst, style.shadowDepthY, fAnimate);
             style.shadowDepthY = !p.IsEmpty()
                                  ? ny
@@ -5402,7 +5400,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if (cmd == L"xblur")
         {
-        double dst = wcstod(p, NULL);
+        double dst = TagNumber(p);
         double nx = CalcAnimation(dst, style.fGaussianBlurX, fAnimate);
         style.fGaussianBlurX = !p.IsEmpty()
             ? (nx < 0 ? 0 : nx)
@@ -5410,7 +5408,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if (cmd == L"yblur")
         {
-        double dst = wcstod(p, NULL);
+        double dst = TagNumber(p);
         double nx = CalcAnimation(dst, style.fGaussianBlurY, fAnimate);
         style.fGaussianBlurY = !p.IsEmpty()
             ? (nx < 0 ? 0 : nx)
@@ -5419,7 +5417,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 #ifdef _VSMOD // patch m002. Z-coord
         else if(cmd == L"z")
         {
-            double dst = wcstod(p, NULL) * 80;
+            double dst = TagNumber(p) * 80;
             double nx = CalcAnimation(dst, style.mod_z, fAnimate);
             style.mod_z = !p.IsEmpty() ? nx : org.mod_z;
         }
@@ -5605,7 +5603,7 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
         else if(s <= m_time && m_time < e)
         {
             double t = pow(1.0 * (m_time - s) / (e - s), m_animAccel);
-            dst = (1 - t) * src + t * dst;
+            dst = vsfm::Bounded((1 - t) * src + t * dst); // (t itself has no end where the acceleration is below 0)
         }
 //		else dst = dst;
     }
@@ -5714,6 +5712,10 @@ CRect CRenderedTextSubtitle::DrawSmoke(CSubtitle* s, int entry, const STSEntry& 
         std::vector<Piece>& pieces;
         CPoint org2;
         ~Repaint()
+        {
+            try { PaintBack(); } catch(...) {} // no memory for them: they are not drawn
+        }
+        void PaintBack()
         {
             vsfm::ParallelFor((int)pieces.size(), [&](int k)
             {
@@ -5932,6 +5934,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     {
         if(sub->m_fAnimated && sub->m_frame != m_frames)
         {
+            m_subtitleCache.RemoveKey(entry);
             delete sub;
             sub = NULL;
         }
@@ -5946,6 +5949,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
     sub = DNew CSubtitle();
     if(!sub) return(NULL);
+    std::unique_ptr<CSubtitle> made(sub); // until it is in the cache
     sub->m_frame = m_frames;
 
 #if defined (_VSMOD) && defined(_LUA)
@@ -6145,6 +6149,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     sub->MakeLines(m_size, marginRect);
 
     m_subtitleCache[entry] = sub;
+    made.release();
 
     return(sub);
 }
@@ -6213,7 +6218,40 @@ static int lscomp(const void* ls1, const void* ls2)
     return(ret);
 }
 
+// a frame that runs out of memory keeps what is drawn of it by then
 STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
+{
+    try
+    {
+        return RenderFrame(spd, rt, fps, bbox);
+    }
+    catch(...) // (the program's own exceptions, new's among them; not a fault of the processor)
+    {
+        // what it left half done goes: the next frame begins afresh
+        s_paintNotes = NULL;
+        Rasterizer::s_noting = false;
+#ifdef _VSMOD
+        SetBlendIsolated(false);
+#endif
+        vsfm::Held held(m_renderLock);
+        POSITION pos = m_subtitleCache.GetStartPosition();
+        while(pos)
+        {
+            int i;
+            CSubtitle* s;
+            m_subtitleCache.GetNextAssoc(pos, i, s);
+            delete s;
+        }
+        m_subtitleCache.RemoveAll();
+#ifdef _VSMOD
+        m_groupBufs.clear();
+#endif
+        bbox = CRect(0, 0, spd.w, spd.h);
+        return S_OK;
+    }
+}
+
+HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
 {
     // one render of this script at a time (what it parses and paints is kept in it); renders of other scripts run
     // alongside, each in its own scene
