@@ -38,11 +38,9 @@ The first part is the [wiki page](https://github.com/computerfan/VSFilterMod/wik
 | `\mat` `\lit` | [How a card takes light](#how-a-card-takes-light-mat) | r5.3.1-vmod |  |
 | `\lshadow` `\cast` `\accept` | [Shadows](#shadows-lshadow-cast-accept) | r5.3.1-vmod |  |
 | `\occl` | [Glare hidden by cards](#glare-behind-cards-occl) | r5.3.1-vmod |  |
-| `\smoke` | [Smoke](#smoke-smoke) | r5.3.1-vmod |  |
-| `\ink` | [Ink in water](#ink-in-water-ink) | r5.3.1-vmod |  |
-| `\liquid` | [Melting letters](#melting-letters-liquid) | r5.3.1-vmod |  |
 | `\pos(x,y,z)` | [Position with depth](#position-with-depth) | r5.3.1-vmod |  |
 | `\~vmoe~tag(...)` | [The full form of every tag](#the-full-form-vmoetag) | r5.3.1-vmod |  |
+| `\~name~tag(...)` | [Tags a script brings itself](made-tags.md), such as smoke, ink and melting letters | r5.3.1-vmod |  |
 
 # List of new override tags
 
@@ -666,71 +664,9 @@ Defaults 100, 50, 50, 5, 100, 0. `transmission` lets light from behind shine thr
 
 For the glare you draw around a light. The line fades when a card with `\cast` stands between the point `x,y` and the camera. `z` is the light's distance in front of the camera, `radius` the light's size, `strength` a percent. `\occl` alone turns it off.
 
-## Smoke, ink and liquid
+## Tags a script brings itself
 
-These follow the letters as they move. A frame looks the same whether you play up to it or jump to it. All values animate, and the tag alone turns the effect off. They are the most expensive tags.
-
-### Smoke: `\smoke`
-
-`\smoke(amount[,rise[,life[,swirl[,wind[,glow]]]]])`, line
-
-Smoke comes off the letters and lies under the line. Its colour is `\4c` and `\4a`.
-
-| Value | Default | Meaning |
-|---|---|---|
-| amount | – | percent; 0 stops it, and what is out drifts on |
-| rise | 80 | pixels a second; below 0 it sinks |
-| life | 900 | milliseconds until half of it is gone |
-| swirl | 50 | how much it curls |
-| wind | 0 | pixels a second to the right |
-| glow | 0 | percent that shines instead of covering |
-
-<!-- shot: t=0.6,1.4,2.4 w=470 h=270 -->
-```ass
-{\an5\pos(235,215)\fs84\bord0\shad0\1c&H4870FF&\4c&HE8D8C8&\4a&H00&\smoke(100,70,1800,70)}Smoke
-```
-![Smoke rising from letters](img/smoke.png)
-
-### Ink in water: `\ink`
-
-`\ink(amount[,speed[,life[,size[,sink[,spread]]]]])`, line
-
-Ink comes off the strokes into water. Its colour is `\1c` and `\1a`. Ink from lines side by side flows together.
-
-| Value | Default | Meaning |
-|---|---|---|
-| amount | – | percent; 0 stops it, and what is out goes on |
-| speed | 60 | pixels a second the water carries it |
-| life | 2000 | milliseconds until half of it has faded |
-| size | 60 | size of the swirls |
-| sink | 30 | pixels a second; below 0 it rises |
-| spread | 20 | percent of the flow that pushes it away from the strokes |
-
-<!-- shot: t=0.4,1.5,3 bg=light w=470 h=270 -->
-```ass
-{\an5\pos(235,110)\fs110\bord0\1c&H502010&\ink(120,60,2500,50,35)}Ink
-```
-![Ink spreading in water](img/ink.png)
-
-### Melting letters: `\liquid`
-
-`\liquid(melt[,firm[,gravity[,viscosity[,floor]]]])`, line
-
-The letters themselves become a liquid. Border, shadow and light follow the new shape.
-
-| Value | Default | Meaning |
-|---|---|---|
-| melt | – | percent that has let go; animate it back to 0 and the letters come together again |
-| firm | 100 | how stiff the rest is; less than 100 sways like a jelly |
-| gravity | 800 | below 0 it falls up |
-| viscosity | 35 | percent |
-| floor | the edge of the picture | the height it lands on |
-
-<!-- shot: t=0.6,1.3,2.4 w=470 h=270 -->
-```ass
-{\an5\pos(235,95)\fs96\bord2\1c&HF0B040&\3c&H603010&\liquid(0,100,500,45,240)\t(200,2400,\liquid(100,100,500,45,240))}Liquid
-```
-![Letters that melt and land on a floor](img/liquid.png)
+A script can bring tags of its own. Their code is in its header, and they are used as `\~name~tag(...)`. [Tags a script brings itself](made-tags.md) says how, and has samples to copy: smoke, ink in water, and letters that melt.
 
 ## Position with depth
 
@@ -758,18 +694,19 @@ Keys for `[Script Info]`, new in r5.3.1-vmod:
 
 | Key | Meaning |
 |---|---|
-| `VmoeASS: 1.0` | the version of these tags the script was made with. The filter draws scripts without it too. If a script asks for a newer version than the filter knows, it says so. |
+| `VmoeASS: 1.1` | the version of these tags the script was made with. 1.1 has the tags a script brings itself. The filter draws scripts without it too. If a script asks for a newer version than the filter knows, it says so. |
 | `VideoFPS: 59.94` | the video's frame rate, for `\shutter` in Aegisub |
+| `vmoe tag …`, `vmoe formula …` | the code of [tags the script brings itself](made-tags.md) |
 
 # The full form: `\~vmoe~tag(...)`
 
 Every tag on this page has a second, longer form, new in r5.3.1-vmod:
 
-`\~vmoe~ink(100,60,2000)` is `\ink(100,60,2000)`.
+`\~vmoe~rays(1.2,2.5,3)` is `\rays(1.2,2.5,3)`.
 
-Use it when the script may be opened by other renderers. They read some of the short names as old tags: VSFilter and libass take `\ink` as `\i`, `\smoke` as `\s`, `\rays` as `\r` and `\bloom` as `\b`. They pass over the full form. The value is always in brackets, `\~vmoe~hdr(2)`, and an empty place leaves that value as it is: `\~vmoe~ink(100,,3000)`.
+Use it when the script may be opened by other renderers. They read some of the short names as old tags: VSFilter and libass take `\rays` as `\r`, `\shutter` as `\s` and `\bloom` as `\b`. They pass over the full form. The value is always in brackets, `\~vmoe~hdr(2)`, and an empty place leaves that value as it is: `\~vmoe~rays(1.2,,3)`.
 
-In the short form, an empty value is dropped and the ones after it move up, so `\ink(100,,3000)` means `\ink(100,3000)`.
+In the short form, an empty value is dropped and the ones after it move up, so `\rays(1.2,,3)` means `\rays(1.2,3)`.
 
 # Where the new tags work
 

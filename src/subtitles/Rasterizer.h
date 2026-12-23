@@ -265,7 +265,7 @@ public:
     Lit3D mLit;
     // \cast: the painted coverage (0..1) at a point of the frame, for the body drawn at (ax, ay) in 1/8 pixels
     float CoverageAt(double u, double v, int ax, int ay, bool border) const;
-    // \smoke: the coverage painted (64: full; two bytes a pixel, the second with the border), its size, and where Draw
+    // the coverage painted (64: full; two bytes a pixel, the second with the border), its size, and where Draw
     // puts its top left pixel for the body drawn at (ax, ay) (1/8 pixels); NULL when nothing is painted
     const BYTE* Coverage(int ax, int ay, int& w, int& h, int& x, int& y) const;
     // the box around its outline (no border, shadow or blur) there: left, top, right, bottom, pixels of the frame

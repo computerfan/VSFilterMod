@@ -24,9 +24,6 @@
 #include "STS.h"
 #include "Rasterizer.h"
 #include "..\SubPic\ISubPic.h"
-#include "Smoke.h"
-#include "Liquid.h"
-#include "Ink.h"
 
 // a font for a style, borrowed from a cache of the fonts made so far (it is never deleted through this object)
 struct RenderScene;
@@ -103,17 +100,17 @@ public:
     // \light: how the word takes light, and the camera name of its scene (set with m_cam3d)
     Mat3D m_mat;
     int m_litSpace;
-    // \liquid: an outline to take the place of the glyphs' when the word's outline is next made (64ths of a pixel
-    // from the frame's corner, see Liquid.h); Repath has it made again when next painted
-    bool m_fLiquidPath;
-    std::vector<POINT> m_liquidPts;
-    std::vector<BYTE> m_liquidTypes;
+    // an outline to take the place of the glyphs' when the word's outline is next made, from a tag of the script's own
+    // (64ths of a pixel from the frame's corner, see Trace in MadeTags.h); Repath has it made again when next painted
+    bool m_fShaped;
+    std::vector<POINT> m_shapedPts;
+    std::vector<BYTE> m_shapedTypes;
     void Repath() { m_fDrawn = false; }
     // \jitter: how far the word is moved at a time, in eighths of a pixel of the frame
     CPoint JitterAt(REFERENCE_TIME rt) { return m_style.mod_jitter.getOffset(rt, m_scalex, m_scaley); }
 private:
     void Transform3D(CPoint org);
-    void UseLiquidPath(CPoint p);
+    void UseShapedPath(CPoint p);
 #endif
 };
 
@@ -322,21 +319,10 @@ public:
     // \occl(x,y,z[,radius[,strength]]): drawn as far as the \cast cards nearer the camera than z leave (x, y) seen
     bool m_fOccl;
     float m_occl[5];
-    // \smoke(amount[,rise[,life[,swirl[,wind[,glow]]]]]): smoke given off by the glyphs, drawn beneath the line; its
-    // tags in the order written, the \t ones as they animate, so that its values can be had for any moment of the line
-    bool m_fSmoke;
-    std::vector<SmokeOp> m_smoke;
-    // \liquid(melt[,firm[,gravity[,viscosity[,floor]]]]): the glyphs as a liquid; its tags as \smoke's are kept
     std::shared_ptr<const MOD_MADE> m_layers; // the script's own tags that draw a layer under or over the line; NULL: none
     bool m_fMade;        // tags of the script's own on some of its words
     bool m_fMadeShape;   // ... that give words another outline
     bool m_fMadeVideo;   // ... that read the video
-    bool m_fLiquid;
-    std::vector<LiquidOp> m_liquid;
-    // \ink(amount[,speed[,life[,size[,sink[,spread]]]]]): ink given off by the glyphs into the water about them, drawn
-    // beneath the line; its tags as \smoke's are kept
-    bool m_fInk;
-    std::vector<SmokeOp> m_ink;
 #endif
 
 public:
@@ -412,19 +398,12 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     void ParseMadeTag(CSubtitle* sub, const CStringA& name, const std::vector<CStringW>& params, STSStyle& style, bool fAnimate);
 #ifdef _VSMOD
     bool LoadModImage(const CString& name, MOD_PNGIMAGE& out);
-    // \smoke (\ink when ink): the line's smoke (ink), from its glyphs as the body pass will draw them (the line placed
-    // by p2, org, org2 as Render places it), onto spd
-    CRect DrawSmoke(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2, CPoint org, CPoint org2,
-                    int alpha, bool ink = false);
-    // the script's own tags on the outline: the words' outlines made again where the tags' field passes a half (placed as
-    // for DrawSmoke)
+    // the script's own tags on the outline: the words' outlines made again where the tags' field passes a half; the
+    // line placed by p2, org, org2 as Render places it
     void ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, CPoint org, CPoint org2);
-    // the script's own layers, under the line or over it, with the glyphs as they are in this frame (placed as for
-    // DrawSmoke), inside the rectangles and the clip mask
+    // the script's own layers, under the line or over it, with the glyphs as they are in this frame, inside the rectangles and the clip mask
     CRect DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd, const SubPicDesc& frame, CPoint p2, CPoint org, CPoint org2,
                      int alpha, const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc);
-    // \liquid: the line's words given the outlines the liquid has now (placed as for DrawSmoke)
-    void ShapeLiquid(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2, CPoint org, CPoint org2);
 #endif
     bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org);
 

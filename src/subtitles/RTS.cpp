@@ -680,7 +680,7 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     m_anchor = m_tp = CPoint(0, 0);
     m_mat.clear();
     m_litSpace = 0;
-    m_fLiquidPath = false;
+    m_fShaped = false;
 #endif
 }
 
@@ -746,7 +746,7 @@ void CWord::Paint(CPoint p, CPoint org)
         Transform(CPoint((org.x - p.x) * 8, (org.y - p.y) * 8));
 #endif
 #ifdef _VSMOD
-        if(m_fLiquidPath) UseLiquidPath(p);
+        if(m_fShaped) UseShapedPath(p);
 #endif
 
         if(!ScanConvert()) return;
@@ -802,7 +802,7 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full)
 #endif
         Transform(CPoint((org.x - p.x) * 8, (org.y - p.y) * 8));
 #ifdef _VSMOD
-        if(m_fLiquidPath) UseLiquidPath(p);
+        if(m_fShaped) UseShapedPath(p);
 #endif
 
         if(!ScanConvert()) return;
@@ -825,17 +825,17 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full)
 }
 
 #ifdef _VSMOD
-// \liquid: the outline the liquid gave the word in place of its glyphs', made relative to where it is painted (p, in
+// the outline a tag of the script's own gave the word in place of its glyphs', made relative to where it is painted (p, in
 // eighths of a pixel, as Transform leaves the glyphs' in 64ths); nothing left of it, a point that draws nothing
-void CWord::UseLiquidPath(CPoint p)
+void CWord::UseShapedPath(CPoint p)
 {
-    m_fLiquidPath = false;
+    m_fShaped = false;
     free(mpPathTypes);
     free(mpPathPoints);
     mpPathTypes = NULL;
     mpPathPoints = NULL;
     mPathPoints = 0;
-    const size_t n = m_liquidPts.size(), m = n ? n : 2;
+    const size_t n = m_shapedPts.size(), m = n ? n : 2;
     mpPathTypes = (BYTE*)malloc(m);
     mpPathPoints = (POINT*)malloc(m * sizeof(POINT));
     if(!mpPathTypes || !mpPathPoints)
@@ -850,9 +850,9 @@ void CWord::UseLiquidPath(CPoint p)
     {
         for(size_t k = 0; k < n; k++)
         {
-            mpPathTypes[k] = m_liquidTypes[k];
-            mpPathPoints[k].x = m_liquidPts[k].x - p.x * 8;
-            mpPathPoints[k].y = m_liquidPts[k].y - p.y * 8;
+            mpPathTypes[k] = m_shapedTypes[k];
+            mpPathPoints[k].x = m_shapedPts[k].x - p.x * 8;
+            mpPathPoints[k].y = m_shapedPts[k].y - p.y * 8;
         }
     }
     else
@@ -2652,9 +2652,6 @@ CSubtitle::CSubtitle()
     m_fOccl = false;
     m_occl[0] = m_occl[1] = m_occl[2] = m_occl[3] = 0;
     m_occl[4] = 100;
-    m_fSmoke = false;
-    m_fLiquid = false;
-    m_fInk = false;
     m_fMade = m_fMadeVideo = m_fMadeShape = false;
 #endif
 }
@@ -3533,10 +3530,10 @@ bool HasFullForm(const CStringW& name)
     static const wchar_t* const names[] =
     {
         L"3d", L"accept", L"blend", L"bloom", L"camera", L"cast", L"cpos", L"croll", L"ctarget", L"distort", L"dof",
-        L"fov", L"frs", L"fsc", L"fshp", L"fsvp", L"glass", L"group", L"hdr", L"ink", L"jitter", L"lcone", L"lens",
-        L"lfall", L"light", L"lint", L"liquid", L"lit", L"lpos", L"lshadow", L"ltarget", L"ltype", L"mask", L"mat",
+        L"fov", L"frs", L"fsc", L"fshp", L"fsvp", L"glass", L"group", L"hdr", L"jitter", L"lcone", L"lens",
+        L"lfall", L"light", L"lint", L"lit", L"lpos", L"lshadow", L"ltarget", L"ltype", L"mask", L"mat",
         L"mover", L"moves3", L"moves4", L"movevc", L"occl", L"org", L"ortho", L"pos", L"rays", L"rnd", L"rnds", L"rndx",
-        L"rndy", L"rndz", L"shutter", L"smoke", L"xblur", L"yblur", L"z",
+        L"rndy", L"rndz", L"shutter", L"xblur", L"yblur", L"z",
     };
     LPCWSTR s = name;
     if(s[0] >= L'1' && s[0] <= L'4' && (!wcscmp(s + 1, L"vc") || !wcscmp(s + 1, L"va") || !wcscmp(s + 1, L"img")
@@ -3657,9 +3654,11 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
         else if(StartsWith(cmd, L"1noise") || StartsWith(cmd, L"2noise") || StartsWith(cmd, L"3noise") || StartsWith(cmd, L"4noise"))
             ;
         else if(StartsWith(cmd, L"glass") || StartsWith(cmd, L"bloom") || StartsWith(cmd, L"mask") || StartsWith(cmd, L"group")
-                || StartsWith(cmd, L"rays") || StartsWith(cmd, L"smoke") || StartsWith(cmd, L"liquid")
-                || StartsWith(cmd, L"ink"))
+                || StartsWith(cmd, L"rays"))
             ;
+        // tags of builds before r5.3.1-vmod, samples now (docs/samples): passed over, and not read as \s and \i
+        else if(StartsWith(cmd, L"smoke") || StartsWith(cmd, L"liquid") || StartsWith(cmd, L"ink"))
+            continue;
         else if(StartsWith(cmd, L"hdr"))
         {
             if(cmd.GetLength() > 3) params.Add(cmd.Mid(3));
@@ -4507,96 +4506,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 sub->m_fOccl = true;
             }
             else if(!fAnimate) sub->m_fOccl = false;
-        }
-        else if(cmd == L"smoke")
-        {
-            // \smoke(amount[,rise[,life[,swirl[,wind[,glow]]]]]): smoke given off by the glyphs, drawn beneath the line
-            // (see Smoke.cpp): amount, how much a second (0: none given off, what was goes on); rise, script pixels a
-            // second the hot smoke rises (below 0: cold fog sinking); life, ms for it to fade to half; swirl, how much
-            // it curls (percent); wind, script pixels a second sideways; glow, percent of it added as light rather
-            // than laid over. Its colour is \4c and \4a, faded with the line. \smoke alone: none
-            const size_t n = params.GetCount();
-            if(n >= 1)
-            {
-                SmokeOp op;
-                op.anim = fAnimate ? 1 : 0;
-                op.t1 = m_animStart;
-                op.t2 = m_animEnd;
-                op.accel = m_animAccel;
-                op.given = 0;
-                for(int q = 0; q < 6; q++)
-                {
-                    op.v[q] = params.Given(q) ? (float)TagNumber(params[q]) : 0.0f;
-                    if(params.Given(q)) op.given |= 1 << q;
-                }
-                sub->m_smoke.push_back(op);
-                sub->m_fSmoke = true;
-            }
-            else if(!fAnimate)
-            {
-                sub->m_smoke.clear();
-                sub->m_fSmoke = false;
-            }
-        }
-        else if(cmd == L"ink")
-        {
-            // \ink(amount[,speed[,life[,size[,sink[,spread]]]]]): ink given off by the glyphs into the water about them,
-            // drawn beneath the line (see Ink.cpp): amount, how much a second (percent; 0: none given off, what was goes
-            // on); speed, script pixels a second the water carries it; life, ms for it to fade to half; size, script
-            // pixels of the water's swirls; sink, script pixels a second it sinks (below 0: rises); spread, percent of
-            // the flow that pushes it away from the strokes rather than swirling. Its colour is \1c and \1a, faded with
-            // the line. \ink alone: none
-            const size_t n = params.GetCount();
-            if(n >= 1)
-            {
-                SmokeOp op;
-                op.anim = fAnimate ? 1 : 0;
-                op.t1 = m_animStart;
-                op.t2 = m_animEnd;
-                op.accel = m_animAccel;
-                op.given = 0;
-                for(int q = 0; q < 6; q++)
-                {
-                    op.v[q] = params.Given(q) ? (float)TagNumber(params[q]) : 0.0f;
-                    if(params.Given(q)) op.given |= 1 << q;
-                }
-                sub->m_ink.push_back(op);
-                sub->m_fInk = true;
-            }
-            else if(!fAnimate)
-            {
-                sub->m_ink.clear();
-                sub->m_fInk = false;
-            }
-        }
-        else if(cmd == L"liquid")
-        {
-            // \liquid(melt[,firm[,gravity[,viscosity[,floor]]]]): the glyphs as a liquid (see Liquid.cpp): melt, how
-            // much of them has let go (percent); firm, how stiffly the rest keeps its shape (percent, 100: still);
-            // gravity, script pixels a second squared (below 0: up); viscosity, percent; floor, the script line it
-            // lands on (the frame's bottom, or its top when it falls up, if not given or below 0). \liquid alone: none
-            const size_t n = params.GetCount();
-            if(n >= 1)
-            {
-                LiquidOp op;
-                op.anim = fAnimate ? 1 : 0;
-                op.t1 = m_animStart;
-                op.t2 = m_animEnd;
-                op.accel = m_animAccel;
-                op.given = 0;
-                for(int q = 0; q < 5; q++)
-                {
-                    op.v[q] = params.Given(q) ? (float)TagNumber(params[q]) : 0.0f;
-                    if(params.Given(q)) op.given |= 1 << q;
-                }
-                sub->m_liquid.push_back(op);
-                sub->m_fLiquid = true;
-            }
-            else if(!fAnimate)
-            {
-                sub->m_liquid.clear();
-                sub->m_fLiquid = false;
-            }
         }
         else if(cmd == L"cast")
         {
@@ -5747,174 +5656,6 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
 }
 
 #ifdef _VSMOD
-// The seed of a line's \liquid or \smoke pattern: from its glyphs and the moment the effect sets in (its first \t), and
-// nothing else of the line, so lines laid over each other (a body and its glow) melt as one, and a colour changed or a
-// line put in above leaves the pattern as it was.
-template<class Op>
-static unsigned PatternSeed(CSubtitle* s, int start, const std::vector<Op>& ops)
-{
-    unsigned h = 2166136261u;
-    auto mix = [&](unsigned v) { for(int i = 0; i < 4; i++, v >>= 8) { h ^= v & 0xff; h *= 16777619u; } };
-    for(POSITION lp = s->GetHeadPosition(); lp; )
-    {
-        CLine* l = s->GetNext(lp);
-        for(POSITION wp = l->GetHeadPosition(); wp; )
-        {
-            CWord* w = l->GetNext(wp);
-            if(w->m_fLineBreak || w->m_fWhiteSpaceChar) continue;
-            for(int i = 0; i < w->Text().GetLength(); i++) mix(w->Text()[i]);
-        }
-    }
-    for(size_t i = 0; i < ops.size(); i++)
-        if(ops[i].anim)
-        {
-            start += ops[i].t1;
-            break;
-        }
-    mix((unsigned)start);
-    h ^= h >> 16;
-    h *= 0x85ebca6bu;
-    h ^= h >> 13;
-    h *= 0xc2b2ae35u;
-    return h ^ (h >> 16);
-}
-
-CRect CRenderedTextSubtitle::DrawSmoke(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2,
-                                       CPoint org, CPoint org2, int alpha, bool ink)
-{
-    // the glyphs, where PaintBody puts them
-    struct Piece { CWord* w; int x, y; };
-    std::vector<Piece> pieces;
-    const STSStyle* first = NULL;
-    CPoint p = p2;
-    for(POSITION lp = s->GetHeadPosition(); lp; )
-    {
-        CLine* l = s->GetNext(lp);
-        p.x = (s->m_scrAlignment % 3) == 1 ? org.x
-              : (s->m_scrAlignment % 3) == 0 ? org.x - l->m_width
-              :							   org.x - (l->m_width / 2);
-        int x = p.x;
-        for(POSITION wp = l->GetHeadPosition(); wp; )
-        {
-            CWord* w = l->GetNext(wp);
-            if(w->m_fLineBreak) break;
-            const Piece pc = { w, (int)(x - w->m_style.mod_horizontalSpace),
-                               (int)(p.y - w->m_style.mod_verticalSpace + l->m_ascent - w->m_ascent) };
-            x += w->m_width;
-            if(w->m_fWhiteSpaceChar) continue;
-#ifdef _LUA
-            w->Paint(CPoint(pc.x, pc.y), org2, 1);
-#else
-            w->Paint(CPoint(pc.x, pc.y), org2);
-#endif
-            if(!first) first = &w->m_style;
-            pieces.push_back(pc);
-        }
-        p.y += l->m_ascent + l->m_descent;
-    }
-    if(pieces.empty()) return CRect(0, 0, 0, 0);
-
-    // their coverage painted at a whole pixel (the same in every frame), the eighths of a pixel added back to where
-    // it lies; painted back where they are drawn afterwards
-    const int np = (int)pieces.size();
-    std::vector<SmokePiece> got(np);
-    vsfm::ParallelFor(np, [&](int k)
-    {
-        const Piece& pc = pieces[k];
-#ifdef _LUA
-        pc.w->Paint(CPoint(pc.x & ~7, pc.y & ~7), org2, 1);
-#else
-        pc.w->Paint(CPoint(pc.x & ~7, pc.y & ~7), org2);
-#endif
-        const STSStyle& st = pc.w->m_style;
-        const bool border = st.borderStyle == 0 && st.outlineWidthX + st.outlineWidthY > 0;
-        int bw, bh, bx, by;
-        const BYTE* b = pc.w->Coverage(pc.x & ~7, pc.y & ~7, bw, bh, bx, by);
-        SmokePiece& sp = got[k];
-        sp.cov = b ? b + (border ? 1 : 0) : NULL;
-        sp.w = b ? bw : 0;
-        sp.h = b ? bh : 0;
-        sp.pitch = 2 * bw;
-        sp.step = 2;
-        sp.x = bx + (pc.x & 7) / 8.0;
-        sp.y = by + (pc.y & 7) / 8.0;
-    });
-    std::vector<SmokePiece> painted;
-    for(int k = 0; k < np; k++)
-        if(got[k].cov && got[k].w > 0 && got[k].h > 0) painted.push_back(got[k]);
-    struct Repaint
-    {
-        std::vector<Piece>& pieces;
-        CPoint org2;
-        ~Repaint()
-        {
-            try { PaintBack(); } catch(...) {} // no memory for them: they are not drawn
-        }
-        void PaintBack()
-        {
-            vsfm::ParallelFor((int)pieces.size(), [&](int k)
-            {
-#ifdef _LUA
-                pieces[k].w->Paint(CPoint(pieces[k].x, pieces[k].y), org2, 1);
-#else
-                pieces[k].w->Paint(CPoint(pieces[k].x, pieces[k].y), org2);
-#endif
-            });
-        }
-    } repaint = { pieces, org2 };
-    if(painted.empty()) return CRect(0, 0, 0, 0);
-
-    SmokeLine L;
-    // the line: its text, style, place, length and the frame's size
-    unsigned long long h = 1469598103934665603ULL;
-    auto mix = [&](const void* data, size_t n)
-    {
-        const unsigned char* b = (const unsigned char*)data;
-        for(size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ULL; }
-    };
-    mix((LPCWSTR)stse.str, stse.str.GetLength() * sizeof(WCHAR));
-    mix((LPCTSTR)stse.style, stse.style.GetLength() * sizeof(TCHAR));
-    const int ids[4] = { entry, m_delay, spd.w, spd.h };
-    mix(ids, sizeof(ids));
-    L.seed = PatternSeed(s, stse.start, ink ? s->m_ink : s->m_smoke);
-    mix(&L.seed, sizeof(L.seed));
-    L.key = h;
-    L.time = m_time;
-    L.duration = m_delay;
-    L.ops = ink ? &s->m_ink : &s->m_smoke;
-    L.start = stse.start;
-    L.scalex = s->m_scalex;
-    L.scaley = s->m_scaley;
-    L.pieces = painted.data();
-    L.npieces = (int)painted.size();
-    L.moving = 0;
-    L.mx1 = L.my1 = L.mx2 = L.my2 = 0;
-    L.mt1 = L.mt2 = 0;
-    if(const Effect* e = s->m_effects[EF_MOVE])
-    {
-        if(e->param[0] == 0)
-        {
-            int t1 = min(e->t[0], e->t[1]), t2 = max(e->t[0], e->t[1]);
-            if(t1 <= 0 && t2 <= 0) t1 = 0, t2 = m_delay;
-            L.moving = 1;
-            L.mx1 = e->param[1];
-            L.my1 = e->param[2];
-            L.mx2 = e->param[3];
-            L.my2 = e->param[4];
-            L.mt1 = t1;
-            L.mt2 = t2;
-        }
-    }
-    const int ci = ink ? 0 : 3; // ink: \1c and \1a; smoke: \4c and \4a
-    const COLORREF c = first->colors[ci];
-    const float hk = Rasterizer::HdrFactor(first->mod_grad.hdr); // the HDR passes: its light, not its cover
-    L.r = (int)(GetRValue(c) * hk + 0.5f);
-    L.g = (int)(GetGValue(c) * hk + 0.5f);
-    L.b = (int)(GetBValue(c) * hk + 0.5f);
-    L.opacity = (255 - first->alpha[ci]) / 255.0 * (255 - alpha) / 255.0;
-    return CRect(ink ? InkDraw(spd.bits, spd.pitch, spd.w, spd.h, L) : SmokeDraw(spd.bits, spd.pitch, spd.w, spd.h, L));
-}
-
 // takes a field from the engine
 class FieldRows : public vsfm::made::Rows
 {
@@ -5971,10 +5712,10 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
             {
                 const Use& u = made->uses[k];
                 if(u.tag->on != Tag::Shape) continue;
-                if(!begun && !s->m_fLiquid)
+                if(!begun)
                 {
                     // the word's own outline again, not the last frame's
-                    w->m_fLiquidPath = false;
+                    w->m_fShaped = false;
                     w->Repath();
                 }
                 begun = true;
@@ -6032,15 +5773,15 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
                     }
                 if(same) continue;
                 Trace(&field[0], x0 - 1, y0 - 1, W, H, points, begins);
-                w->m_liquidPts.resize(points.size());
-                w->m_liquidTypes.resize(points.size());
+                w->m_shapedPts.resize(points.size());
+                w->m_shapedTypes.resize(points.size());
                 for(size_t i = 0; i < points.size(); i++)
                 {
-                    w->m_liquidPts[i].x = points[i].first;
-                    w->m_liquidPts[i].y = points[i].second;
-                    w->m_liquidTypes[i] = begins[i] ? PT_MOVETO : PT_LINETO;
+                    w->m_shapedPts[i].x = points[i].first;
+                    w->m_shapedPts[i].y = points[i].second;
+                    w->m_shapedTypes[i] = begins[i] ? PT_MOVETO : PT_LINETO;
                 }
-                w->m_fLiquidPath = true;
+                w->m_fShaped = true;
                 w->Repath();
             }
         }
@@ -6186,128 +5927,6 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
     return drawn;
 }
 
-void CRenderedTextSubtitle::ShapeLiquid(CSubtitle* s, int entry, const STSEntry& stse, SubPicDesc& spd, CPoint p2,
-                                        CPoint org, CPoint org2)
-{
-    if(LiquidIdle(s->m_liquid)) return;
-    // the words with glyphs, where PaintBody puts them, painted afresh from their glyphs
-    struct Piece { CWord* w; int x, y; };
-    std::vector<Piece> pieces;
-    CPoint p = p2;
-    for(POSITION lp = s->GetHeadPosition(); lp; )
-    {
-        CLine* l = s->GetNext(lp);
-        p.x = (s->m_scrAlignment % 3) == 1 ? org.x
-              : (s->m_scrAlignment % 3) == 0 ? org.x - l->m_width
-              :							   org.x - (l->m_width / 2);
-        int x = p.x;
-        for(POSITION wp = l->GetHeadPosition(); wp; )
-        {
-            CWord* w = l->GetNext(wp);
-            if(w->m_fLineBreak) break;
-            const Piece pc = { w, (int)(x - w->m_style.mod_horizontalSpace),
-                               (int)(p.y - w->m_style.mod_verticalSpace + l->m_ascent - w->m_ascent) };
-            x += w->m_width;
-            if(w->m_fWhiteSpaceChar || w->m_style.borderStyle == 1) continue;
-            w->m_fLiquidPath = false;
-            w->Repath();
-#ifdef _LUA
-            w->Paint(CPoint(pc.x, pc.y), org2, 1);
-#else
-            w->Paint(CPoint(pc.x, pc.y), org2);
-#endif
-            pieces.push_back(pc);
-        }
-        p.y += l->m_ascent + l->m_descent;
-    }
-    if(pieces.empty()) return;
-
-    // their bodies' coverage painted at a whole pixel (the same in every frame), the eighths of a pixel added back to
-    // where it lies; a word left as it is is painted where it is drawn when it is drawn
-    const int np = (int)pieces.size();
-    std::vector<LiquidWord> got(np);
-    vsfm::ParallelFor(np, [&](int k)
-    {
-        const Piece& pc = pieces[k];
-#ifdef _LUA
-        pc.w->Paint(CPoint(pc.x & ~7, pc.y & ~7), org2, 1);
-#else
-        pc.w->Paint(CPoint(pc.x & ~7, pc.y & ~7), org2);
-#endif
-        int bw, bh, bx, by;
-        const BYTE* b = pc.w->Coverage(pc.x & ~7, pc.y & ~7, bw, bh, bx, by);
-        LiquidWord& lw = got[k];
-        lw.cov = b;
-        lw.w = b ? bw : 0;
-        lw.h = b ? bh : 0;
-        lw.pitch = 2 * bw;
-        lw.step = 2;
-        lw.x = bx + (pc.x & 7) / 8.0;
-        lw.y = by + (pc.y & 7) / 8.0;
-        lw.changed = false;
-    });
-    std::vector<LiquidWord> words;
-    std::vector<int> of;
-    for(int k = 0; k < np; k++)
-        if(got[k].cov && got[k].w > 0 && got[k].h > 0)
-        {
-            words.push_back(got[k]);
-            of.push_back(k);
-        }
-    if(words.empty()) return;
-
-    LiquidLine L;
-    // the line: its text, style, place, length and the frame's size
-    unsigned long long h = 1469598103934665603ULL;
-    auto mix = [&](const void* data, size_t n)
-    {
-        const unsigned char* b = (const unsigned char*)data;
-        for(size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ULL; }
-    };
-    mix((LPCWSTR)stse.str, stse.str.GetLength() * sizeof(WCHAR));
-    mix((LPCTSTR)stse.style, stse.style.GetLength() * sizeof(TCHAR));
-    const int ids[4] = { entry, m_delay, spd.w, spd.h };
-    mix(ids, sizeof(ids));
-    L.seed = PatternSeed(s, stse.start, s->m_liquid);
-    mix(&L.seed, sizeof(L.seed));
-    L.key = h;
-    L.time = m_time;
-    L.duration = m_delay;
-    L.ops = &s->m_liquid;
-    L.scalex = s->m_scalex;
-    L.scaley = s->m_scaley;
-    L.words = words.data();
-    L.nwords = (int)words.size();
-    L.moving = 0;
-    L.mx1 = L.my1 = L.mx2 = L.my2 = 0;
-    L.mt1 = L.mt2 = 0;
-    if(const Effect* e = s->m_effects[EF_MOVE])
-    {
-        if(e->param[0] == 0)
-        {
-            int t1 = min(e->t[0], e->t[1]), t2 = max(e->t[0], e->t[1]);
-            if(t1 <= 0 && t2 <= 0) t1 = 0, t2 = m_delay;
-            L.moving = 1;
-            L.mx1 = e->param[1];
-            L.my1 = e->param[2];
-            L.mx2 = e->param[3];
-            L.my2 = e->param[4];
-            L.mt1 = t1;
-            L.mt2 = t2;
-        }
-    }
-    if(!LiquidShape(spd.w, spd.h, L)) return;
-    // the words the liquid changed: their outlines made again, from the liquid's
-    for(size_t k = 0; k < words.size(); k++)
-    {
-        if(!words[k].changed) continue;
-        CWord* w = pieces[of[k]].w;
-        w->m_liquidPts.swap(words[k].pts);
-        w->m_liquidTypes.swap(words[k].types);
-        w->m_fLiquidPath = true;
-        w->Repath();
-    }
-}
 #endif
 
 #ifdef _VSMOD
@@ -7423,15 +7042,8 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                                                        s->m_occl[2] * sz, s->m_occl[3] * sz, s->m_occl[4] / 100.0);
             alpha = 255 - (int)((255 - alpha) * vis + 0.5);
         }
-        // \liquid: the words' outlines as the liquid has them in this frame
-        if(s->m_fLiquid && !noting)
-            ShapeLiquid(s, entry, stse, lspd, p2, org, org2);
+        // the words' outlines as the script's own tags have them in this frame
         if(s->m_fMadeShape && !noting) ShapeMade(s, lspd, p2, org, org2);
-        // \ink and \smoke: beneath the line, from its glyphs as they are in this frame
-        if(s->m_fInk && !noting)
-            lbox |= DrawSmoke(s, entry, stse, lspd, p2, org, org2, alpha, true);
-        if(s->m_fSmoke && !noting)
-            lbox |= DrawSmoke(s, entry, stse, lspd, p2, org, org2, alpha);
 #endif
 
         // Rectangles for inverse clip

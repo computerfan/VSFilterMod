@@ -1,0 +1,44 @@
+﻿[Script Info]
+Title: sample tag \~my~liquid
+ScriptType: v4.00+
+VmoeASS: 1.1
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+; Letters that let go in patches and run down as a thick liquid, after \liquid of VSFilterMod's first test builds.
+; \~my~liquid(melt,gravity,thick,far): melt, percent that has let go; gravity, script pixels a second squared; thick,
+; percent; far, how far from the word it is drawn, script pixels
+vmoe tag my~liquid: on shape; reach = far; melt = 0 in 0..100; gravity = 800 in -4000..4000; thick = 35 in 0..100; far = 220 in 20..1000 fixed
+vmoe tag my~liquid: sim free 1/4 every 17; sim push 1/2 every 17; sim gap 1/2 every 17; sim press 1/2 every 17 repeat 16; sim raw 1/2 every 17; sim wide 1/2 every 17; sim flow 1/2 every 17; sim ahead 1/2 every 17; sim pool 1/2 every 17
+; what has let go: patches, the lower parts first
+vmoe formula my~liquid free: n = clamp(noise(bx / 55, by / 75, rand(now - t) * 99, 1) * 1.1 + 0.5, 0, 1); k = clamp(n * 1.1 - 0.17 + (0.5 - by / h) * 0.5, 0, 0.88)
+vmoe formula my~liquid free: out = smoothstep(k, k + 0.12, melt / 100)
+; the liquid's speed, carried along; its weight, and what holds it back
+vmoe formula my~liquid push: f = flow(x, y); a = flow(x - f.r * dt, y - f.g * dt); d = exp(-(0.3 + 50 * (thick / 100) ^ 2) * dt)
+vmoe formula my~liquid push: out = rgba(a.r * d, (a.g + gravity * dt) * d, 0, 0) * free(x, y).r * step(0.02, pool(x, y).g)
+vmoe formula my~liquid gap: out = (push(x + px, y).r - push(x - px, y).r + push(x, y + px).g - push(x, y - px).g) / 2
+vmoe formula my~liquid press: p = (press(x - px, y).r + press(x + px, y).r + press(x, y - px).r + press(x, y + px).r - gap(x, y).r) / 4; out = p * step(0.5, pool(x, y).g)
+vmoe formula my~liquid raw: v = push(x, y); f = pool(x, y).g
+vmoe formula my~liquid raw: out = rgba(v.r - (press(x + px, y).r - press(x - px, y).r) / 2, v.g - (press(x, y + px).r - press(x, y - px).r) / 2, 1, 0) * f
+; the speed goes on a little beyond the surface, and evens out
+vmoe formula my~liquid wide: out = sum(i, -2, 2, raw(x + i * px, y))
+vmoe formula my~liquid flow: s = sum(i, -2, 2, wide(x, y + i * px)); m = s / max(s.b, 0.001); out = rgba(m.r, m.g, 0, 0) * free(x, y).r
+vmoe formula my~liquid ahead: f = flow(x, y); out = pool(x - f.r * dt, y - f.g * dt).r
+; the liquid (r), with the letters that still hold (g), and what had let go (b): what was there before and what lets go now,
+; its surface drawn tight. Where the flow draws it out it grows thin, until it breaks into drops,
+; and far down the drops dry up
+vmoe formula my~liquid pool: f = flow(x, y) * dt; was = pool(x, y); d = ahead(x, y).r + (was.r - ahead(x + f.r, y + f.g).r) / 2; k = free(x, y).r; b = body(x, y); held = b * (1 - k)
+vmoe formula my~liquid pool: e = (ahead(x - px, y).r + ahead(x + px, y).r + ahead(x, y - px).r + ahead(x, y + px).r) / 4; all = mix(clamp(d, 0, 1), e, 0.4) + b * max(0, k - was.b) + held
+vmoe formula my~liquid pool: thin = clamp((flow(x + px, y).r - flow(x - px, y).r + flow(x, y + px).g - flow(x, y - px).g) / px * dt * 0.6, 0, 0.022); dry = smoothstep(far * 0.35, far * 0.85, by - h) * 0.12; all = clamp(0.5 + (all - 0.5 - thin * k - dry) * 1.35, 0, 1); out = rgba(max(0, all - held), all, max(k, was.b), 0)
+vmoe formula my~liquid: out = melt == 0 ? body(x, y) : max(pool(x, y).g, body(x, y) * (1 - free(x, y).r))
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Liquid,Segoe UI Black,120,&H00F6E8FF,&H00FFFFFF,&H00C850E8,&H00000000,0,0,0,0,100,100,0,0,1,4,0,5,60,60,60,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:05.50,Liquid,,0,0,0,,{\pos(960,420)\fad(200,400)\~my~liquid(0,900,30)\t(0,300,\~my~liquid(85))}Melting
+Dialogue: 0,0:00:06.00,0:00:10.50,Liquid,,0,0,0,,{\pos(960,420)\fad(200,400)\~my~liquid(0,500,85)\t(0,600,\~my~liquid(46))}A thick one

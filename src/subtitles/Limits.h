@@ -36,8 +36,6 @@ namespace vsfm
     // over in one bitmap: some seconds' work, which no letters on a frame come near
     const long long kMostWidening = 250000000;
     const double kMostEdgeBlur = 4e9;
-    // \liquid's particles one looks at in a cell of its grid, where there are about four
-    const int kMostNear = 64;
     // a picture's pixels
     const double kMostPicture = 67108864.0;
 }

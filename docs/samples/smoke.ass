@@ -1,0 +1,55 @@
+﻿[Script Info]
+Title: sample tag \~my~smoke
+ScriptType: v4.00+
+VmoeASS: 1.1
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+; Smoke given off by the letters, as \smoke(amount,rise,life,swirl,wind,glow) of VSFilterMod's first test builds drew it.
+; \~my~smoke(amount,rise,life,swirl,wind,glow,colour,opacity)
+; For PlayResY 1080: "1/3" makes the cells 3 script pixels, 360 of them down the frame; at 720 take 1/2. "every 33" in
+; place of 17 is nearly twice as fast and a little fuller.
+vmoe tag my~smoke: on layer behind; reach = abs(rise) * life / 220 + abs(wind) * life / 400 + swirl * 0.3 + 30
+vmoe tag my~smoke: amount = 100 in 0..1000; rise = 80; life = 900 in 50..10000; swirl = 50 in 0..300; wind = 0; glow = 0 in 0..100; tint = &HFFFFFF&; solid = 1 in 0..1
+vmoe tag my~smoke: sim stir 1/12 every 17; sim curl 1/3 every 17; sim push 1/3 every 17; sim gap 1/3 every 17; sim press 1/3 every 17 repeat 20; sim raw 1/3 every 17; sim flow 1/3 every 17; sim ahead 1/3 every 17; sim cloud 1/3 every 17; pass lit 1/3
+; the air's own swirls
+vmoe formula my~smoke stir: g = height / 22.5; q = rand(now - t) * 700; z = t * 0.00035 + q; e = px / g; X = x / g + q; Y = y / g
+vmoe formula my~smoke stir: out = 1.5 / 2 / e * rgba(noise(X, Y + e, z, 2) - noise(X, Y - e, z, 2), noise(X - e, Y, z, 2) - noise(X + e, Y, z, 2), 0, 0)
+; how fast the flow turns
+vmoe formula my~smoke curl: out = (flow(x + px, y).g - flow(x - px, y).g - flow(x, y + px).r + flow(x, y - px).r) / 2 / px
+; the flow carried by itself; the heat's lift, its curls kept up, the stirring, and what slows it down
+vmoe formula my~smoke push: f = flow(x, y); a = flow(x - (f.r + wind) * dt, y - f.g * dt); s = stir(x, y); u = height / 360
+vmoe formula my~smoke push: gx = abs(curl(x + px, y).r) - abs(curl(x - px, y).r); gy = abs(curl(x, y + px).r) - abs(curl(x, y - px).r); k = 0.08 * swirl * u * curl(x, y).r / (length(gx, gy) + 0.00002)
+vmoe formula my~smoke push: e = 0.0072 * swirl * max(max(abs(rise), abs(wind)), 15 * u); d = exp(-1.2 * dt)
+vmoe formula my~smoke push: out = rgba(a.r + (gy * k + e * s.r) * dt, a.g + (e * s.g - gx * k - 4.56 * rise * cloud(x, y).g) * dt, 0, 0) * d
+; the pressure that keeps the air from piling up
+vmoe formula my~smoke gap: out = (push(x + px, y).r - push(x - px, y).r + push(x, y + px).g - push(x, y - px).g) / 2
+vmoe formula my~smoke press: out = (press(x - px, y).r + press(x + px, y).r + press(x, y - px).r + press(x, y + px).r - gap(x, y).r) / 4
+vmoe formula my~smoke raw: v = push(x, y); out = rgba(v.r - (press(x + px, y).r - press(x - px, y).r) / 2, v.g - (press(x, y + px).r - press(x, y - px).r) / 2, 0, 0)
+vmoe formula my~smoke flow: out = raw(x, y) * 0.4 + (raw(x - px, y) + raw(x + px, y) + raw(x, y - px) + raw(x, y + px)) * 0.15
+; the smoke (r) and its heat (g) carried along, kept sharp by a look back; what the letters give off
+vmoe formula my~smoke ahead: f = flow(x, y); out = cloud(x - (f.r + wind) * dt, y - f.g * dt)
+vmoe formula my~smoke cloud: f = flow(x, y); vx = (f.r + wind) * dt; vy = f.g * dt; a = ahead(x, y); d = a.r + (cloud(x, y).r - ahead(x + vx, y + vy).r) / 2
+vmoe formula my~smoke cloud: X = (floor((x - vx) / px - 0.5) + 0.5) * px; Y = (floor((y - vy) / px - 0.5) + 0.5) * px; p = cloud(X, Y).r; q = cloud(X + px, Y).r; r = cloud(X, Y + px).r; s = cloud(X + px, Y + px).r
+vmoe formula my~smoke cloud: d = clamp(d, min(p, q, r, s), max(p, q, r, s)); left = exp(-693.147 * dt / life); e = edge(x, y)
+vmoe formula my~smoke cloud: out = rgba(d * left + e * amount * dt / 40, max(a.g * left ^ 0.667, min(1, 2 * e) * min(1, amount / 100)), 0, 0)
+; its light, from above (r), and fine wisps that the flow carries (g)
+vmoe formula my~smoke lit: u = height / 360; f = flow(x, y); g = height / 14; q = rand(now - t, 1) * 99; k = t / 450; a = fract(k); b = fract(k + 0.5)
+vmoe formula my~smoke lit: n = (1 - abs(2 * a - 1)) * noise((x - (f.r + wind) * a * 0.45) / g, (y - f.g * a * 0.45) / g, floor(k) * 3.7 + q, 3)
+vmoe formula my~smoke lit: n = n + (1 - abs(2 * b - 1)) * noise((x - (f.r + wind) * b * 0.45) / g, (y - f.g * b * 0.45) / g, floor(k + 0.5) * 3.7 + q + 50, 3)
+vmoe formula my~smoke lit: out = rgba(0.55 + 0.45 * exp(-0.6 * sum(i, 1, 60, cloud(x, y - (2 * i - 0.5) * u).r)), max(0, 1 + 0.7 * n), 0, 0)
+; what is seen: a part of it laid over the picture, a part added as light
+vmoe formula my~smoke: l = lit(x, y); d = (1 - exp(-1.1 * cloud(x, y).r * l.g)) * solid; s = d * glow / 100; m = (tint.r + tint.g + tint.b) / 3
+vmoe formula my~smoke: all = 1 - (1 - d + s) * (1 - s * m); c = tint * l.r * d / max(all, 0.0001); out = rgba(c.r, c.g, c.b, all)
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Smoke,Segoe UI Black,120,&H00F4F4F4,&H00FFFFFF,&H00302820,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,60,60,60,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:05.50,Smoke,,0,0,0,,{\pos(960,560)\fad(200,400)\~my~smoke(0,74,650,80,18,60)\t(0,80,\~my~smoke(230))}Letters that smoke
+Dialogue: 0,0:00:06.00,0:00:10.50,Smoke,,0,0,0,,{\pos(960,560)\fad(200,400)\~my~smoke(120,40,1400,60,-20,20,&HF0B080&,0.8)}Slower, in blue
+Dialogue: 0,0:00:11.00,0:00:15.50,Smoke,,0,0,0,,{\pos(960,560)\fad(200,400)\~my~smoke(400,90,700,120)\t(300,600,\~my~smoke(0))}A puff, then none

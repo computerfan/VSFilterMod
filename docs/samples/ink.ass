@@ -1,0 +1,43 @@
+﻿[Script Info]
+Title: sample tag \~my~ink
+ScriptType: v4.00+
+VmoeASS: 1.1
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+; Ink given off by the letters into the water about them, as \ink(amount,speed,life,size,sink,spread) of VSFilterMod's first test builds drew it. \~my~ink(amount,speed,life,size,sink,spread,colour,opacity)
+vmoe tag my~ink: on layer behind; reach = (speed * 1.5 + abs(sink) * 2.5) * life / 1000 + 30
+vmoe tag my~ink: amount = 100 in 0..1000; speed = 60 in 0..1000; life = 2000 in 50..20000; size = 60 in 8..1000; sink = 30; spread = 20 in 0..100; tint = &HFFFFFF&; solid = 1 in 0..1
+vmoe tag my~ink: sim psi 1/6 every 42; sim wide 1/8 every 42; sim tall 1/8 every 42; sim flow 1/6 every 42; sim ahead 1/2 every 42; sim ink 1/2 every 42; pass thin 1/2; pass rim 1/2
+; the water's swirls, the same for every line: it flows along the lines of this height
+vmoe formula my~ink psi: a = x / size; b = y / size; z = now * 0.00012
+vmoe formula my~ink psi: out = noise(a, b, z) + 0.45 * noise(2.13 * a + 17.3, 2.13 * b + 5.1, 1.7 * z + 9.7) + 0.8 * noise(1.9 * a + 71.9, 0.45 * b + 13.7, 1.3 * z + 57.1)
+; the letters blurred wide, across and then down
+vmoe formula my~ink wide: g = size * 0.36; out = sum(i, -9, 9, edge(x + i * g / 3, y) * exp(-i * i / 18)) / 7.52
+vmoe formula my~ink tall: g = size * 0.36; out = sum(i, -9, 9, wide(x, y + i * g / 3).r * exp(-i * i / 18)) / 7.52
+; the flow: the swirls, a push away from the strokes, and the sinking
+vmoe formula my~ink flow: k = size / px / 2 / 1.770; cx = (psi(x, y + px).r - psi(x, y - px).r) * k; cy = (psi(x - px, y).r - psi(x + px, y).r) * k; m = min(1, 2.5 / max(length(cx, cy), 0.001))
+vmoe formula my~ink flow: g = size / 3 / px / (tall(x, y).r + 0.15); ax = (tall(x - px, y).r - tall(x + px, y).r) * g; ay = (tall(x, y - px).r - tall(x, y + px).r) * g; n = 1 / max(length(ax, ay), 1); f = spread / 100
+vmoe formula my~ink flow: out = rgba(speed * (cx * m * (1 - f) + ax * n * f), speed * (cy * m * (1 - f) + ay * n * f) + sink, 0, 0)
+; the ink carried along, kept sharp by a look back; what the letters give off, more at some places than at others
+vmoe formula my~ink ahead: v = flow(x, y); v = flow(x - v.r * dt / 2, y - v.g * dt / 2); out = ink(x - v.r * dt, y - v.g * dt).r
+vmoe formula my~ink ink: v = flow(x, y); v = flow(x - v.r * dt / 2, y - v.g * dt / 2) * dt; d = ahead(x, y).r + (ink(x, y).r - ahead(x + v.r, y + v.g).r) / 2
+vmoe formula my~ink ink: X = (floor((x - v.r) / px - 0.5) + 0.5) * px; Y = (floor((y - v.g) / px - 0.5) + 0.5) * px; p = ink(X, Y).r; q = ink(X + px, Y).r; r = ink(X, Y + px).r; s = ink(X + px, Y + px).r
+vmoe formula my~ink ink: n = smoothstep(0, 1, 0.5 + 0.9 * noise(bx / 12 + 7.7, by / 12 + 3.3, floor(rand(now - t) * 64) + 0.5))
+vmoe formula my~ink ink: out = clamp(d, min(p, q, r, s), max(p, q, r, s)) * exp(-750 * dt / life) + edge(x, y) * min(2, 2 * n) * amount * dt * 0.008
+; a sheet of ink seen edge on is thicker: its change adds to it
+vmoe formula my~ink thin: u = height / 1080; out = (ink(x - u, y - u).r + ink(x + u, y - u).r + ink(x - u, y + u).r + ink(x + u, y + u).r) / 4
+vmoe formula my~ink rim: u = height / 540; a = (thin(x + u, y).r - thin(x - u, y).r) / 2; b = (thin(x, y + u).r - thin(x, y - u).r) / 2; out = a * a + b * b
+vmoe formula my~ink: u = height / 1080; e = (rim(x - u, y - u).r + rim(x + u, y - u).r + rim(x - u, y + u).r + rim(x + u, y + u).r) / 4
+vmoe formula my~ink: out = rgba(tint.r, tint.g, tint.b, (1 - exp(-thin(x, y).r - 2.5 * sqrt(e))) * solid)
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Ink,Segoe UI Black,120,&H00FFF4EC,&H00FFFFFF,&H00302820,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,60,60,60,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:05.50,Ink,,0,0,0,,{\pos(960,560)\fad(200,400)\~my~ink(0,34,1500,70,10,30,&HF0D8C0&)\t(0,200,\~my~ink(110))}Ink in water
+Dialogue: 0,0:00:06.00,0:00:10.50,Ink,,0,0,0,,{\pos(960,560)\fad(200,400)\~my~ink(90,40,1800,64,60,34,&H3C28E0&,0.8)}Red, and sinking

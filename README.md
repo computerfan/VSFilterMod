@@ -1,8 +1,9 @@
 # VSFilterMod, Vmoe mod
 
-A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra override tags for ASS subtitles: gradients, images, blend modes, glass, light rays, 3D scenes with a camera and lights, smoke, ink and more. It works in Aegisub, AviSynth, VapourSynth and DirectShow players.
+A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra override tags for ASS subtitles: gradients, images, blend modes, glass, light rays, 3D scenes with a camera and lights, and more. A script can also bring tags of its own. It works in Aegisub, AviSynth, VapourSynth and DirectShow players.
 
 - **[All tags, with pictures](docs/tags.md)**, and since which version each one is there
+- **[Tags a script brings itself](docs/made-tags.md)**, with samples: smoke, ink, melting letters
 - **[What is new](CHANGELOG.md)**
 - **[Building it](docs/building.md)**
 
@@ -97,7 +98,7 @@ Over HDR footage, a third pass with `hdr=-1` draws every line black where it cov
 ## Known issues
 
 - OpenType fonts such as Source Han Sans come out much smaller when written vertically (`@Source Han Sans`). The filter draws fonts with GDI, as every VSFilter does, and GDI handles such fonts badly.
-- Smoke, ink and big blurs need a lot of time and memory. Use the 64-bit version for heavy scripts.
+- Simulations, such as the smoke and ink samples, and big blurs need a lot of time and memory. Use the 64-bit version for heavy scripts.
 
 ## Where it comes from
 

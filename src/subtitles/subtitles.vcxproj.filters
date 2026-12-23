@@ -71,16 +71,7 @@
     <ClCompile Include="OverlayMix.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Smoke.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="LibassRenderer.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="Liquid.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="Ink.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MadeTags.cpp">
@@ -160,16 +151,7 @@
     <ClInclude Include="Parallel.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="Smoke.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="LibassRenderer.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Liquid.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Ink.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MadeKernels.h">
