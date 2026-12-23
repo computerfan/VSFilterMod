@@ -2,7 +2,7 @@
 
 Each tag is described in [docs/tags.md](docs/tags.md).
 
-A version has the number of the community release it goes with, and `vmod` after it.
+A version has the number of the community release it goes with, and `vmod` after it. Later changes on the same release count up: `vmod.1`, `vmod.2`.
 
 ## r5.3.1-vmod (next release, not out yet)
 
@@ -36,7 +36,8 @@ These draw differently now. [What r5.3.1-vmod changes in old scripts](docs/tags.
 - AviSynth and VapourSynth: `blend_video`, `hdr` and `renderer`
 - DirectShow: draws several frames ahead
 - DirectShow: draws beside madVR, over its 10-bit picture, in SDR and HDR10. The idea comes from XySubFilter
-- DirectShow: follows the script's `YCbCr Matrix`
+- DirectShow: NV12, P010 and P016 video, when drawing ahead is [off](README.md#settings-without-a-button). 10-bit and 16-bit video keeps its depth beneath the subtitles (by Masaiki)
+- CSRI: pictures with alpha (`BGRA`), and lines that are handed over while a film plays (`csri.stream.ass`) (by Masaiki)
 - libass as a second renderer, off unless you choose it. Choosing the renderer by name is after Masaiki's xy-VSFilter
 - The filters are listed as *VSFilterMod*, no longer as *DirectVobSub*
 
@@ -57,6 +58,8 @@ Large scripts also open faster, and several scripts are drawn at the same time i
 
 - An opaque box (`BorderStyle: 3`) turns with its text
 - `<font size=-4>` in SRT files makes the text smaller by 4
+- DirectShow: RGB video is no longer upside down in programs that take it from the bottom up
+- DirectShow: a YUV video no longer crashes or turns black in programs that only take RGB
 - `\$img` looks for its file beside the script first, and opens no files on a network
 - The size, memory and time a script can ask for are limited, so that no single line can stop the program
 
@@ -64,6 +67,8 @@ From Masaiki's VSFilterMod and xy-VSFilter:
 
 - A pixel's coverage is rounded to the nearest, so edges and glows are up to a level or two brighter
 - RGB clips in VapourSynth
+- DirectShow follows the script's `YCbCr Matrix`
+- DirectShow takes YUV video whose format says it is stored from the top down
 - *Apply* in the settings keeps the script's own styles
 - An unknown style is reported in a notification
 - UTF-32LE files are refused instead of misread
@@ -102,11 +107,3 @@ Releases by HolyWu, sorayuki and Masaiki, which this one is built on.
 | r3 | 2016-09-26 | VapourSynth asks for frames in parallel |
 | r2 | 2016-09-18 | no unwanted line breaks with `WrapStyle: 3` |
 | r1 | 2016-09-10 | first release, with the tags of the first VSFilterMod |
-
-## Not taken over from r5.3.1
-
-r5.3.0 (2026-05-10) and r5.3.1 (2026-07-21) are releases of [Masaiki's VSFilterMod](https://github.com/Masaiki/VSFilterMod/releases). r5.3.1-vmod has the fixes listed above from them. It does not have:
-
-- drawing on NV12, P010 and P016 video in DirectShow
-- YUV video stored from the top down in DirectShow
-- the BGRA pixel format and subtitle streaming in CSRI

@@ -90,7 +90,7 @@ Over HDR footage, a third pass with `hdr=-1` draws every line black where it cov
 
 | Value | Meaning |
 |---|---|
-| `General\RenderAhead` | how many frames are drawn at once. By default a quarter of the processor's threads, 2 to 8. 0: off, and then blend modes, glass, bloom and rays do not see the video |
+| `General\RenderAhead` | how many frames are drawn at once. By default a quarter of the processor's threads, 2 to 8. The video then has to come as RGB32. 0: off. The video can then stay NV12, P010 or P016, with all its 10 or 16 bits, but blend modes, glass, bloom and rays do not see it |
 | `General\MadVR` | 0: do not draw beside madVR |
 | `Text\Libass` | 1: libass draws the scripts |
 
@@ -103,10 +103,10 @@ Over HDR footage, a third pass with `hdr=-1` draws every line black where it cov
 
 | Based on | Version |
 |---|---|
-| [Masaiki/VSFilterMod](https://github.com/Masaiki/VSFilterMod) | r5.2.7, with fixes from r5.3.0, r5.3.1 and after, named in the [changelog](CHANGELOG.md) |
+| [Masaiki/VSFilterMod](https://github.com/Masaiki/VSFilterMod) | r5.2.7, with the changes of r5.3.0, r5.3.1 and after, named in the [changelog](CHANGELOG.md) |
 | [sorayuki/VSFilterMod](https://github.com/sorayuki/VSFilterMod) | r5.2.6 |
 | [teplofizik/VSFilterMod](https://github.com/teplofizik/vsfiltermod) | @3651264 (Aug 21, 2014) |
 
-**Version numbers:** the number is that of the newest community release, with `vmod` after it. r5.3.1-vmod goes with Masaiki's r5.3.1. A few things of that release are not in it, see the end of the [changelog](CHANGELOG.md#not-taken-over-from-r531).
+**Version numbers:** the number is that of the newest community release, with `vmod` after it. r5.3.1-vmod has what Masaiki's r5.3.1 has. Later changes on the same release count up: r5.3.1-vmod.1, r5.3.1-vmod.2.
 
 Before them came HolyWu's VapourSynth port, MPC-HC's VSFilter and Gabest's DirectVobSub. The filter is under the [GPL version 3](LICENSE). The libraries in it have licences of their own, listed in [Building it](docs/building.md#libraries).
