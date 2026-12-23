@@ -1,0 +1,112 @@
+# Changelog
+
+Each tag is described in [docs/tags.md](docs/tags.md).
+
+A version has the number of the community release it goes with, and `vmod` after it.
+
+## r5.3.1-vmod (next release, not out yet)
+
+Compared with r5.2.7b.
+
+### Check your old scripts
+
+These draw differently now. [What r5.3.1-vmod changes in old scripts](docs/tags.md#what-r531-vmod-changes-in-old-scripts) says how to keep the old look.
+
+- `\blend(sub)` takes the line from the picture. What it did before is `\blend(rsub)`.
+- `\rnd`, `\rndx`, `\rndy` and `\rndz` count in script pixels, 8 times as far as before.
+- The times in `\org(x1,y1,x2,y2,t1,t2)` are milliseconds.
+- `\z`, `\fsvp`, `\fshp`, `\jitter`, `\$img`, and `\movevc` with times follow the script's size. So do `\blur`, `\xblur` and `\yblur` in scripts with `ScaledBorderAndShadow: yes`. Nothing changes where the video has the script's size.
+- Lua scripts are not read any more. Use r5.2.7b for them.
+
+### New tags
+
+- Fills: `\$noise`, `\mask`, and an angle and scales for `\$img`
+- Blend modes: `rsub`, `isub`, `soft`, `hard`, `color`, `lum`, `dodge`, `burn`, `glass`, `bloom`
+- Light: `\glass`, `\bloom`, `\rays`, `\hdr`, and layer groups with `\group`
+- 3D scenes: `\3d`, `\camera` with lenses, depth of field and motion blur, `\light`, `\mat`, shadows, `\occl`
+- `\smoke`, `\ink` and `\liquid`
+- `\pos(x,y,z)`
+- The full form of every tag, `\~vmoe~tag(...)`, which other renderers pass over
+- `VmoeASS` and `VideoFPS` in the script's header
+
+### New in the programs
+
+- Aegisub: the subtitles provider is `CSRI/vmoe-vsfiltermod_textsub`, so that it can stand beside other builds of VSFilterMod. Choose it once after updating
+- AviSynth: 10-bit and 16-bit YUV 4:2:0, `accurate`, and use with multithreading in AviSynth+ (by Asd-g)
+- AviSynth and VapourSynth: `blend_video`, `hdr` and `renderer`
+- DirectShow: draws several frames ahead
+- DirectShow: draws beside madVR, over its 10-bit picture, in SDR and HDR10. The idea comes from XySubFilter
+- DirectShow: follows the script's `YCbCr Matrix`
+- libass as a second renderer, off unless you choose it. Choosing the renderer by name is after Masaiki's xy-VSFilter
+- The filters are listed as *VSFilterMod*, no longer as *DirectVobSub*
+
+### Faster
+
+Milliseconds for a 1080p frame in the 64-bit version, on a processor with 12 cores:
+
+| Script | r5.2.7b | r5.3.1-vmod |
+|---|---|---|
+| dialogue | 0.6 | 0.4 |
+| karaoke, a line for each letter | 27.0 | 3.4 |
+| 600 small moving drawings | 39.5 | 1.9 |
+| large, blurred, turning text | 153.9 | 13.9 |
+
+Large scripts also open faster, and several scripts are drawn at the same time instead of one after another.
+
+### Fixed
+
+- An opaque box (`BorderStyle: 3`) turns with its text
+- `<font size=-4>` in SRT files makes the text smaller by 4
+- `\$img` looks for its file beside the script first, and opens no files on a network
+- The size, memory and time a script can ask for are limited, so that no single line can stop the program
+
+From Masaiki's VSFilterMod and xy-VSFilter:
+
+- A pixel's coverage is rounded to the nearest, so edges and glows are up to a level or two brighter
+- RGB clips in VapourSynth
+- *Apply* in the settings keeps the script's own styles
+- An unknown style is reported in a notification
+- UTF-32LE files are refused instead of misread
+- The times in SAMI files are read after their tag
+- DVB subtitles have their own colours and places
+- Headers of scripts inside Matroska files are read as UTF-8
+
+## r5.2.7b (2022-07-16)
+
+The first release of the Vmoe mod, a pre-release.
+
+- New tags: `\ortho`, `\xblur`, `\yblur`, `\fshp`, `\blend`
+- The [Lua extension](docs/lua-extension.md) from teplofizik/VSFilterMod
+- `TextSubMod` in AviSynth takes file names in UTF-8
+- Brightness is right for full-range YUV
+- The lowest bits are right in 10-bit and 16-bit clips
+- `\clip` and `\iclip` no longer move the image of `\$img`
+- An opaque box is no longer scaled twice
+- With `\$va`, the part of a border under the letters is not drawn
+
+## Before the Vmoe mod
+
+Releases by HolyWu, sorayuki and Masaiki, which this one is built on.
+
+| Version | Last change | What changed |
+|---|---|---|
+| r5.2.6 | 2022-05-21 | `\iclip` and `\movevc` with large values no longer hide the text |
+| r5.2.5 | 2021-05-17 | subtitles inside a video file are drawn |
+| r5.2.4 | 2021-02-26 | `\org` is right when the video has another size than the script; transparent PNG images; more exact drawings; invalid drawings no longer crash |
+| r5.2.3 | 2020-08-03 | the `YCbCr Matrix` header: TV.601, TV.709, TV.2020 and full range |
+| r5.2.2 | 2020-04-02 | `\frx` and `\fry` turn the right way |
+| r5.2.1 | 2019-07-09 | characters beyond the first 65536, such as emoji |
+| r5.2 | 2018-08-15 | exact 10-bit and 16-bit drawing with `accurate`; file names in any language |
+| r5 | 2017-11-12 | 10-bit and 16-bit clips in VapourSynth; absolute paths and names in any language for `\$img`; `\r` resets gradients; `\mover` stays at its end; fixes for `\movevc` and `\$va` |
+| r4 | 2016-09-28 | RGB32 is exact in the 64-bit version |
+| r3 | 2016-09-26 | VapourSynth asks for frames in parallel |
+| r2 | 2016-09-18 | no unwanted line breaks with `WrapStyle: 3` |
+| r1 | 2016-09-10 | first release, with the tags of the first VSFilterMod |
+
+## Not taken over from r5.3.1
+
+r5.3.0 (2026-05-10) and r5.3.1 (2026-07-21) are releases of [Masaiki's VSFilterMod](https://github.com/Masaiki/VSFilterMod/releases). r5.3.1-vmod has the fixes listed above from them. It does not have:
+
+- drawing on NV12, P010 and P016 video in DirectShow
+- YUV video stored from the top down in DirectShow
+- the BGRA pixel format and subtitle streaming in CSRI

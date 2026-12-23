@@ -1,0 +1,799 @@
+# Override tags of VSFilterMod
+
+The first part is the [wiki page](https://github.com/computerfan/VSFilterMod/wiki/New-Tags) as it stands, with a note under each heading that says since which version the tag is there and what has changed. The second part has the tags that are [new in r5.3.1-vmod](#new-tags-in-r531-vmod). What to check in an old script is in [What r5.3.1-vmod changes in old scripts](#what-r531-vmod-changes-in-old-scripts).
+
+"Since r1" means the first release of this line of builds (2016) or earlier: those tags come from the first VSFilterMod.
+
+| Tag | What it does | Since | Changed |
+|---|---|---|---|
+| `\fsc` | [Font scale](#font-scale) | r1 |  |
+| `\fsvp` `\fshp` | [Moves letters up, or left](#leading) | r1, r5.2.7b | r5.3.1-vmod |
+| `\frs` | [Turns each letter on its baseline](#baseline-obliquity) | r1 |  |
+| `\z` | [Depth](#z-coordinate) | r1 | r5.3.1-vmod |
+| `\distort` | [Moves the corners](#distortion) | r1 |  |
+| `\rnd` `\rndx` `\rndy` `\rndz` `\rnds` | [Roughens the outline](#boundaries-deforming) | r1 | r5.3.1-vmod |
+| `\$vc` `\$va` | [Gradient between four corners](#gradients) | r1 | r5, r5.2.7b |
+| `\$img` | [Image as fill](#images-instead-of-color-fills) | r1 | r5, r5.3.1-vmod |
+| `\mover` | [Moves on an arc or a spiral](#polar-move) | r1 | r5 |
+| `\moves3` `\moves4` | [Moves on a curve](#spline-move) | r1 |  |
+| `\jitter` | [Shakes](#shaking) | r1 | r5.3.1-vmod |
+| `\movevc` | [Moves the clip](#moveable-vector-clip) | r1 | r5.3.1-vmod |
+| `\org` with 4 or 6 values | [Moves the origin](#moving-origin) | r1 | r5.3.1-vmod |
+| `\lua` | [Calls a Lua function](#lua-extension) | r5.2.7b | removed in r5.3.1-vmod |
+| `\ortho` | [Turns without perspective](#orthogonal-projection) | r5.2.7b |  |
+| `\xblur` `\yblur` | [Blurs in one direction](#directional-blur) | r5.2.7b | r5.3.1-vmod |
+| `\blend` | [Blend mode](#blending-mode) | r5.2.7b | r5.3.1-vmod |
+| `\$noise` | [Moving pattern as fill](#moving-pattern-noise) | r5.3.1-vmod |  |
+| `\mask` | [Dissolves](#dissolving-mask) | r5.3.1-vmod |  |
+| `\glass` | [Glass](#glass-glass) | r5.3.1-vmod |  |
+| `\bloom` | [Glow](#glow-bloom) | r5.3.1-vmod |  |
+| `\rays` | [Light rays](#light-rays-rays) | r5.3.1-vmod |  |
+| `\hdr` | [Brighter than white](#brighter-than-white-hdr) | r5.3.1-vmod |  |
+| `\group` | [Layer groups](#layer-groups-group) | r5.3.1-vmod |  |
+| `\3d` `\camera` `\cpos` `\ctarget` `\croll` `\fov` | [Cards in space and the camera](#cards-and-the-camera-3d-camera) | r5.3.1-vmod |  |
+| `\lens` | [Lenses](#lenses-lens) | r5.3.1-vmod |  |
+| `\dof` | [Depth of field](#depth-of-field-dof) | r5.3.1-vmod |  |
+| `\shutter` | [Motion blur](#motion-blur-shutter) | r5.3.1-vmod |  |
+| `\light` `\ltype` `\lpos` `\ltarget` `\lint` `\lcone` `\lfall` | [Lights](#lights-light) | r5.3.1-vmod |  |
+| `\mat` `\lit` | [How a card takes light](#how-a-card-takes-light-mat) | r5.3.1-vmod |  |
+| `\lshadow` `\cast` `\accept` | [Shadows](#shadows-lshadow-cast-accept) | r5.3.1-vmod |  |
+| `\occl` | [Glare hidden by cards](#glare-behind-cards-occl) | r5.3.1-vmod |  |
+| `\smoke` | [Smoke](#smoke-smoke) | r5.3.1-vmod |  |
+| `\ink` | [Ink in water](#ink-in-water-ink) | r5.3.1-vmod |  |
+| `\liquid` | [Melting letters](#melting-letters-liquid) | r5.3.1-vmod |  |
+| `\pos(x,y,z)` | [Position with depth](#position-with-depth) | r5.3.1-vmod |  |
+| `\~vmoe~tag(...)` | [The full form of every tag](#the-full-form-vmoetag) | r5.3.1-vmod |  |
+
+# List of new override tags
+
+##  Font scale 
+
+> Since r1.
+`\fsc<scale>`
+
+Similar to aggregate \fscx<scale>\fscy<scale>. Animatable by \t.
+
+*Example*
+
+`\fsc200` — make the text double size.
+
+##  Leading 
+
+> Since r1. *Changed in r5.3.1-vmod:* counts in script pixels, so it looks the same at any video size.
+`\fsvp<leading>`
+
+Changes text leading. Animatable by \t.
+
+*Example*
+
+`{\r\fsvp0}\fsvp0{\r\fsvp10}\fsvp10{\r\fsvp-10}\fsvp-10`
+
+![fsvp example](https://mirrors.vmoe.info/vsfiltermod/doc/img/1.jpg)
+
+`{\r\fsvp10}\fsvp10{\r\frz10}\frz10{\r\fsvp0}\fsvp0{\r\fsvp-10}\fsvp-10`
+
+![fsvp example 2](https://mirrors.vmoe.info/vsfiltermod/doc/img/2.jpg)
+
+##  Baseline obliquity 
+
+> Since r1.
+ \frs<angle>
+
+Character's baseline obliquity. Rotation anchor depends from style definition and \an tag. Animatable by \t.
+
+*Example*
+
+`{\frs90\frz-90}\frs90\frz-90`
+
+![](https://mirrors.vmoe.info/vsfiltermod/doc/img/3.jpg)
+
+`{\frs45\frz-45\fsp5}\frs45\frz-45\fsp5`
+
+![](https://mirrors.vmoe.info/vsfiltermod/doc/img/4.jpg)
+
+##  Z coordinate 
+
+> Since r1. *Changed in r5.3.1-vmod:* counts in script pixels. On a [`\3d`](#cards-and-the-camera-3d-camera) line it is the depth in the scene.
+`\z<arg>`
+
+Sets z coordinate. It may be signified as a distance from screen to text. It's noticeable in case of using \frx and \fry tags. Animatable by \t.
+
+*Example*
+
+`{\z100\t(\z0\frx360)}a`
+
+`{\z100\t(\z0\fry360)}a`
+
+##  Distortion 
+
+> Since r1.
+`\distort(u1,v1,u2,v2,u3,v3)`
+
+Distorts text by moving corner pins to specifed relative coordinates. Animatable by \t.
+
+![](https://mirrors.vmoe.info/vsfiltermod/doc/img/5.jpg)
+
+*Example*
+
+```
+{\distort(1,0,1.2,1,-0.2,1)}\distort(1,0,1.2,1,-0.2,1)
+{\distort(1,-0.3,1,1.3,0,1)}\distort(1,-0.3,1,1.3,0,1)
+{\distort(1,0,1.1,1,0.1,1)}\distort(1,0,1.1,1,0.1,1)
+```
+
+![](https://mirrors.vmoe.info/vsfiltermod/doc/img/ce9b31019906.png)
+
+
+
+##  Boundaries deforming 
+
+> Since r1. *Changed in r5.3.1-vmod:* the value is in script pixels, where it was in eighths of a video pixel. The same number now moves the points 8 times as far: divide it by 8 for the old amount.
+`\rnd<arg>`
+
+`\rndx<arg>`
+
+`\rndy<arg>`
+
+`\rndz<arg>`
+
+Moves border points on random number of pixels from (-arg,arg) interval in selected direction. Animatable by \t.
+
+*Example*
+
+```
+{\r\rnd1}\rnd1{\r\rndx1}\rndx1{\r\rndy1}\rndy1{\r\rndz1}\rndz1
+{\r\rnd3}\rnd3{\r\rndx3}\rndx3{\r\rndy3}\rndy3{\r\rndz3}\rndz3
+{\r\rnd5}\rnd5{\r\rndx5}\rndx5{\r\rndy5}\rndy5{\r\rndz5}\rndz5
+{\r\rnd10}\rnd10{\r\rndx10}\rndx10{\r\rndy10}\rndy10{\r\rndz10}\rndz10
+{\r\rnd15}\rnd15{\r\rndx15}\rndx15{\r\rndy15}\rndy15{\r\rndz15}\rndz15
+```
+
+![](https://mirrors.vmoe.info/vsfiltermod/doc/img/9.jpg)
+
+##  Gradients 
+
+> Since r1. `$` is 1 to 4, as for `\$c`. *Changed in r5:* `\r` also resets the gradient. *Changed in r5.2.7b:* the part of a border under the letters is not drawn when `\3va` is used.
+`\$vc(left-top-color,right-top-color,left-bottom-color,right-bottom-color)`
+
+`\$va(left-top-transparency,right-top-transparency,left-bottom-transparency,right-bottom-transparency)`
+
+Creates gradients by using anchor colors or opacity levels. May be slow. Animatable by \t.
+
+![](https://mirrors.vmoe.info/vsfiltermod/doc/img/6e0b6374e7f9.png)
+
+*Example*
+
+```
+{\1vc(&H00FFFF&,&HFFFF00&,&HFF00FF&,&H000000&)}\1vc(&H00FFFF&,&HFFFF00&,&HFF00FF&,&H000000&)
+{\1vc(&H00FFFF&,&H000000&,&H00FFFF&,&H000000&)}\1vc(&H00FFFF&,&H000000&,&H00FFFF&,&H000000&)
+{\1vc(&HFFFFFF&,&HFFFFFF&,&H000000&,&H000000&)}\1vc(&HFFFFFF&,&HFFFFFF&,&H000000&,&H000000&)
+{\1vc(&H0000FF&,&H000000&,&H000000&,&H0000FF&)}\1vc(&H0000FF&,&H000000&,&H000000&,&H0000FF&)
+{\3va(&HFF&,&HFF&,&H00&,&H00&)}\3va(&HFF&,&HFF&,&H00&,&H00&)
+{\3va(&HFF&,&H00&,&HFF&,&H00&)}\3va(&HFF&,&H00&,&HFF&,&H00&)
+```
+
+![](https://mirrors.vmoe.info/vsfiltermod/doc/img/fff25b6247fd.png)
+
+##  Images instead of color fills 
+
+> Since r1. *Changed in r5:* absolute paths and file names in any language. *Changed in r5.3.1-vmod:* [turns and scales](#turning-and-scaling-an-image), counts in script pixels, looks beside the script first, and opens no files on a network (`\\server\...`).
+`\$img(path_to_png_file[,xoffset,yoffset])`
+
+Replaces color fill with repeated image pattern. Parameters are slashed (/) path to image and optional fill's base offset. Path may be relative to current subtitle file location. First VSFilterMod loads attached images and if fails trys to find them localy. VSFilterMod supports only 24 or 32 bit truecolor pngs with or without transparency channel. Offset is animatable by \t. Note that \be and \blur tag will not blur image but only mask which is used to place fill.
+
+*Example*
+ 
+![](https://mirrors.vmoe.info/vsfiltermod/doc/img/13.jpg)
+ 
+![](https://mirrors.vmoe.info/vsfiltermod/doc/img/12.png)
+and`{\3vc(&HFF00FF&,&HFFFF00&,&H00FFFF&,&HFFFFFF&)\1img(Z:/subs/as.png,0,0)\pos(300,250)\bord10\p1}m -150 0 b -150 -80 -80 -150 0 -150 80 -150 150 -80 150 -1 150 80 80 150 4 150 -80 150 -150 80 -150 0{\p0}`
+
+##  Polar move 
+
+> Since r1. *Changed in r5:* the line stays at the right place after the movement ends.
+`\mover(x1,y1,x2,y2,angle1,angle2,radius1,radius2[,t1,t2])`
+
+It works like \move but now it's possible to use rounded, oval or spiral trajectories.
+
+*Example*
+
+`\mover(10,10,60,60,0,0,0,0)` — it's equivalent to \move(10,10,60,60).
+   
+`\mover(0,0,0,0,-90,0,150,150)` — moves relatively to upper left screen corner along an arc of a circle (-90,0) with radius 150 points.
+
+##  Spline-move 
+
+> Since r1.
+`\moves3(x1,x2,x2,y2,x3,y3[,t1,t2])`
+
+`\moves4(x1,x2,x2,y2,x3,y3,x4,y4[,t1,t2])`
+ 
+It moves subtitle by spline curve trajectory. Functions with three or four base points are available, they produce cubic or bicubic Bezier curve trajectory.
+
+##  Shaking  
+
+> Since r1. *Changed in r5.3.1-vmod:* the offsets are in script pixels. Without `period` the line shakes at every frame.
+`\jitter(left,right,up,down,period[,seed])`
+
+It performs subtitle position shaking. First four parameters adjust maximum offset in every direction, fifth parameter sets shaking period in milliseconds, sixth parameter sets the initial seed for random number generator so the form shaking will not change upon calls. Animatable by \t.
+
+##  Moveable vector clip 
+
+> Since r1. *Changed in r5.3.1-vmod:* `t1` and `t2` are milliseconds at any video size.
+`\movevc(x1,y1)`
+ 
+`\movevc(x1,y1,x2,y2[,t1,t2])`
+
+It moves vector clips (\clip, \iclip) independently to subtitles (unaffected by \move or \pos). Parameters are same to \move. Pixel precision.
+
+*Example*
+
+`{\pos(80,140)\movevc(0,-60,0,60)\clip(m 46 84 l 120 141 146 206 188 144 268 102 155 130)}Nya`
+
+![](https://mirrors.vmoe.info/vsfiltermod/doc/img/14.gif)
+
+## Lua Extension
+
+> Since r5.2.7b. *Removed in r5.3.1-vmod:* the filter reads no Lua scripts any more.
+
+`\lua(somemethod, args)`
+
+`\somemethod(args)`
+
+Used to custom tag and call _somemethod_ function defined in a Lua file. See [Lua-Extension page](lua-extension.md).
+
+# New tags in Vmoe mod
+
+## Orthogonal projection
+
+> Since r5.2.7b.
+
+`\ortho0` - default perspective projection
+
+`\ortho1` - orthogonal projection
+
+*Example*
+
+`{\ortho1\frx45\fry45\t(\fry405\fry360)}ortho1`
+
+`{\ortho0\frx45\fry45\t(\fry405\fry360)}ortho0`
+
+![ortho_sample](https://user-images.githubusercontent.com/6381290/179325347-0c06f903-36d2-44e4-a4d1-d2f3f26b1d97.gif)
+
+## Directional blur
+
+> Since r5.2.7b. *Changed in r5.3.1-vmod:* scales with the video when the script has `ScaledBorderAndShadow: yes`, as `\blur` does.
+
+`\xblur<arg>`
+
+`\yblur<arg>`
+
+Similar to \blur but only blurs in x or y direction. Animatable by \t.
+
+*Example*
+
+```
+{\yblur20\bord0}\yblur20\bord0{\r\xblur20\bord0} \xblur20\bord0{\r\blur20\bord0} \blur20\bord0
+{\yblur5\bord0}\yblur5\bord0{\r\xblur5\bord0} \xblur5\bord0{\r\blur5\bord0} \blur5\bord0
+{\yblur2\bord0}\yblur2\bord0{\r\xblur2\bord0} \xblur2\bord0{\r\blur2\bord0} \blur2\bord0
+```
+
+![blur_sample](https://user-images.githubusercontent.com/6381290/179325320-a787db20-b13a-4137-8e53-96f71f83bf26.png)
+
+## Indents
+
+> Since r5.2.7b. *Changed in r5.3.1-vmod:* counts in script pixels.
+
+`\fshp<indents>`
+
+Change text indents. Behaviour like \fsvp, but spacing horizontally. Animatable by \t.
+
+## Blending mode
+
+> Since r5.2.7b. *Changed in r5.3.1-vmod:* `sub` takes the line from the picture, where it took the picture from the line (now `rsub`). There are [ten more modes](#more-blend-modes), and they [blend with the video](#where-the-new-tags-work) in more programs than Aegisub.
+
+Available mode: normal, **over**lay, **add**, **sub**stract, **mult**iply, **scr**een, **diff**erence
+
+`\blend<[0-6]>` - [0-6]: index in available mode
+
+`\blend(<bold_part_of_available_mode>)`
+
+Decide how to composit RGB colours instead of just alpha blending. Can be applied on textures defined by \img tags.
+
+Note: Blending colours from video is currently not supported. You should only see blending with video in Aegisub through CSRI.
+
+*Example*
+
+Blend_modes_1.png ([source](https://en.wikipedia.org/wiki/Blend_modes#/media/File:Blend_modes_1.-top-layer.jpg))
+
+![Blend_modes_1](https://user-images.githubusercontent.com/6381290/179326783-80cb4043-9804-4192-bea7-4324e3e439e6.png)
+
+Blend_modes_2.png ([source](https://en.wikipedia.org/wiki/Blend_modes#/media/File:Blend_modes_2.-bottom-layer.jpg))
+
+![Blend_modes_2](https://user-images.githubusercontent.com/6381290/179326789-38ed2b8a-c24d-4398-b568-99fe766b2646.png)
+
+```
+{\fad(1000,1000)\p1\bord0\shad0\1img(Blend_modes_1.png)\fshp-0\fsvp120}m 0 0 l 0 461 l 463 461 l 463 0
+{\fad(1000,1000)\p1\bord0\shad0\1img(Blend_modes_1.png)\fshp-480\fsvp120}m 0 0 l 0 461 l 463 461 l 463 0
+{\fad(1000,1000)\p1\bord0\shad0\1img(Blend_modes_1.png)\fshp-960\fsvp120}m 0 0 l 0 461 l 463 461 l 463 0
+{\fad(1000,1000)\p1\bord0\shad0\1img(Blend_modes_1.png)\fshp-0\fsvp720}m 0 0 l 0 461 l 463 461 l 463 0
+{\fad(1000,1000)\p1\bord0\shad0\1img(Blend_modes_1.png)\fshp-480\fsvp720}m 0 0 l 0 461 l 463 461 l 463 0
+{\fad(1000,1000)\p1\bord0\shad0\1img(Blend_modes_1.png)\fshp-960\fsvp720}m 0 0 l 0 461 l 463 461 l 463 0
+{\blend1\p1\bord0\shad0\1img(Blend_modes_2.png)\fshp-0\fsvp120}m 0 0 l 0 461 l 463 461 l 463 0
+{\blend2\p1\bord0\shad0\1img(Blend_modes_2.png)\fshp-480\fsvp120}m 0 0 l 0 461 l 463 461 l 463 0
+{\blend3\p1\bord0\shad0\1img(Blend_modes_2.png)\fshp-960\fsvp120}m 0 0 l 0 461 l 463 461 l 463 0
+{\blend(mult)\p1\bord0\shad0\1img(Blend_modes_2.png)\fshp-0\fsvp720}m 0 0 l 0 461 l 463 461 l 463 0
+{\blend(scr)\p1\bord0\shad0\1img(Blend_modes_2.png)\fshp-480\fsvp720}m 0 0 l 0 461 l 463 461 l 463 0
+{\blend6\p1\bord0\shad0\1img(Blend_modes_2.png)\fshp-960\fsvp720}m 0 0 l 0 461 l 463 461 l 463 0
+{\fshp-0\fsvp0}overlay\N1
+{\fshp-480\fsvp0}add\N2
+{\fshp-960\fsvp0}substract\N3
+{\fshp-0\fsvp600}multiply\N4
+{\fshp-480\fsvp600}screen\N5
+{\fshp-960\fsvp600}difference\N6
+```
+![img000064](https://user-images.githubusercontent.com/6381290/179327134-14e7f0f2-5a15-4e0b-bec3-ade3405d923e.png)
+
+# New tags in r5.3.1-vmod
+
+Everything from here on is new in r5.3.1-vmod, unless a line says otherwise.
+
+**About the examples.** Each picture is drawn by the filter from the lines above it, at `PlayResX: 960`, `PlayResY: 270`, in Arial 96 bold. Every line of an example is the text of one `Dialogue:` line. The first line is on the lowest layer. A picture with several times shows the same lines at those times, each 470 wide. The backgrounds are not part of the lines.
+
+**About the values.** Values in square brackets may be left out. Lengths are script pixels (`PlayResX`, `PlayResY`), angles are degrees, times are milliseconds. A value animates with `\t` unless its table says *fixed*. A *text* tag works from where it stands to the end of the line or the next `\r`, as `\1c` does. A *line* tag counts for the whole line, as `\pos` does, and `\r` does not undo it.
+
+## Fills
+
+### More blend modes
+
+`\blend(name)` or `\blend<number>`, text, fixed
+
+r5.3.1-vmod adds these to the seven modes of r5.2.7b:
+
+| No. | Name | What it does |
+|---|---|---|
+| 7 | `rsub` | the line minus the picture (what `sub` did in r5.2.7b) |
+| 8 | `isub` | the line minus the inverted picture |
+| 9 | `soft` | soft light |
+| 10 | `hard` | hard light |
+| 11 | `color` | the line's hue and saturation, the picture's brightness |
+| 12 | `lum` | the line's brightness, the picture's hue and saturation |
+| 13 | `dodge` | color dodge |
+| 14 | `burn` | color burn |
+| 15 | `glass` | see [`\glass`](#glass-glass) |
+| 16 | `bloom` | see [`\bloom`](#glow-bloom) |
+
+The name is `scr`, not `screen`. A name the filter doesn't know gives the normal mode.
+
+<!-- shot: t=1 bg=photo -->
+```ass
+{\an5\pos(240,80)\bord0\1c&H50A0FF&\blend(soft)}soft
+{\an5\pos(720,80)\bord0\1c&H50A0FF&\blend(hard)}hard
+{\an5\pos(240,195)\bord0\1c&H50A0FF&\blend(dodge)}dodge
+{\an5\pos(720,195)\bord0\1c&H50A0FF&\blend(burn)}burn
+```
+![Four of the new blend modes](img/blend.png)
+
+Blend modes, glass, bloom and rays need to see the picture under them. [Which programs let them](#where-the-new-tags-work) is listed at the end.
+
+### Turning and scaling an image
+
+`\$img(file[,x,y[,angle[,xscale[,yscale]]]])`, text
+
+| Value | Default | Meaning |
+|---|---|---|
+| x, y | 0, 0 | moves the image left and down, in whole pixels |
+| angle | 0 | turns it counter-clockwise |
+| xscale, yscale | 100 | size in percent; `yscale` is the same as `xscale` if left out |
+
+At 100 percent, one pixel of the image is one script pixel.
+
+### Moving pattern: `\$noise`
+
+`\$noise(scale,speed,octaves,seed,warp,contrast,screen,type,angle,stretch,offset)`, text
+
+Fills with a pattern that moves by itself. `$` is 1 to 4, as for `\$c`. Give as many values as you need from the left, and 2 to 8 colours `&HBBGGRR&` or `&HAABBGGRR&` anywhere among them. Without colours it runs from black to white.
+
+| Value | Default | Meaning |
+|---|---|---|
+| scale | 48 | size of the pattern; for a band, its width |
+| speed | 0.5 | how fast it changes (*fixed*) |
+| octaves | 3 | 1 to 6, more gives finer detail (*fixed*) |
+| seed | 0 | another number gives another pattern (*fixed*) |
+| warp | 0 | how much the pattern is bent; 1 looks like marble |
+| contrast | 1 | |
+| screen | 0 | 0: every word has its own pattern; 1: one pattern over the whole picture (*fixed*) |
+| type | 0 | 0 clouds, 1 veins, 2 one band of light (*fixed*) |
+| angle | 0 | turns the pattern |
+| stretch | 100 | percent, longer in one direction |
+| offset | 0 | moves the pattern |
+
+<!-- shot: t=1 -->
+```ass
+{\an5\pos(180,135)\1noise(60,0.4,3,1,0,1.6,&H8040FF&,&HFFC060&,&HF8F0FF&)}Cloud
+{\an5\pos(500,135)\1noise(70,0.4,4,2,0.8,1.4,0,1,&H301008&,&HF0A040&,&HFFFFFF&)}Vein
+{\an5\pos(790,135)\1noise(70,0,3,0,0,1,0,2,20,&HB08050&,&HFFFFFF&,&HB08050&)}Band
+```
+![The three types of noise](img/noise.png)
+
+To let a band of light sweep over the text once, set `speed` to 0 and animate `offset`.
+
+### Dissolving: `\mask`
+
+`\mask(black,white,gamma,scale,speed,octaves,seed,warp,type,angle,stretch,offset,chan,screen)`, text
+
+Multiplies the opacity by a moving pattern. Where the pattern is darker than `black` the line is gone, where it is lighter than `white` it is whole. `\mask` alone turns it off.
+
+| Value | Default | Meaning |
+|---|---|---|
+| black, white | 0.3, 0.7 | from 0 to 1; raise both and the line dissolves |
+| gamma | 1 | |
+| scale, speed, octaves, seed, warp, type, angle, stretch, offset | 60, 0.6, 4, 0, 0.8, 0, 0, 100, 0 | as for `\$noise` |
+| chan | 0 | 1: colours the text with a pattern of its own for red, green and blue instead (*fixed*) |
+| screen | 1 | as for `\$noise` (*fixed*) |
+
+<!-- shot: t=0,0.8,1.4 w=470 h=270 -->
+```ass
+{\an5\pos(235,135)\fs84\mask(-0.2,0,1,30)\t(0,2000,\mask(1,1.2,1,30))}Dissolve
+```
+![A line that dissolves](img/mask.png)
+
+## Light
+
+### Glass: `\glass`
+
+`\blend(glass)\glass(strength[,highlight[,bevel[,body[,angle]]]])`, text
+
+The line becomes glass: it bends the picture behind it and takes its colour from `\1c`. It needs `\blend(glass)`.
+
+| Value | Default | Meaning |
+|---|---|---|
+| strength | 40 | how far the picture is bent |
+| highlight | 0.5 | light on the edges that face the top left |
+| bevel | 0 | width of the rounded edge |
+| body | 0 | percent of the glass's own colour laid over what is seen through it |
+| angle | 50 | how steep the bevel is, for glass that is lit by a [`\light`](#lights-light) |
+
+<!-- shot: t=1 bg=photo -->
+```ass
+{\an5\pos(480,135)\fs150\bord0\1c&HFFF4E8&\blend(glass)\glass(30,0.6,8,12)}GLASS
+```
+![Letters of glass](img/glass.png)
+
+### Glow: `\bloom`
+
+`\blend(bloom)\bloom(radius[,strength[,levels[,falloff]]])`, text
+
+Draws only the glow of the line, which reaches far beyond the letters. It needs `\blend(bloom)`. Put the line itself above it.
+
+| Value | Default | Meaning |
+|---|---|---|
+| radius | 2.5 | radius of the smallest glow; every level is twice as wide |
+| strength | 1.6 | |
+| levels | 5 | 1 to 8 (*fixed*) |
+| falloff | 1 | weight of each wider level against the one before it |
+
+<!-- shot: t=1 -->
+```ass
+{\an5\pos(480,135)\bord0\1c&HFF9030&\blend(bloom)\bloom(3,2.2,6)}Neon light
+{\an5\pos(480,135)\bord0\1c&HFFF0E0&}Neon light
+```
+![Glowing letters](img/bloom.png)
+
+### Light rays: `\rays`
+
+`\rays(length[,strength[,edge[,x,y]]])`, text
+
+Rays of light stream out from the edges of the letters. `\rays` alone turns it off.
+
+| Value | Default | Meaning |
+|---|---|---|
+| length | – | how far the rays reach |
+| strength | 1 | |
+| edge | 2 | width of the edge that shines; 0: the whole letter |
+| x, y | the middle of the word | where the light is |
+
+On a [`\3d`](#cards-and-the-camera-3d-camera) card with lights behind it, each light sends its own rays in its own colour.
+
+<!-- shot: t=1 -->
+```ass
+{\an5\pos(480,150)\fs110\bord0\1c&H60B8FF&\rays(1.2,2.5,3,480,90)}SUNRISE
+{\an5\pos(480,150)\fs110\bord0\1c&H201008&}SUNRISE
+```
+![Rays behind letters](img/rays.png)
+
+### Brighter than white: `\hdr`
+
+`\hdr<g>`, text
+
+The line shines `g` times as bright as the same colour normally does. 1 is the default. It shows in HDR renders and beside madVR in HDR; everywhere else it changes nothing. How to render HDR is in the [README](../README.md#hdr).
+
+`{\hdr4\1c&H60C0FF&}` – an orange glow four times as bright.
+
+### Layer groups: `\group`
+
+`\group(name[,mode])`, line
+
+Lines with the same name are first drawn together on a clear layer, and that layer goes onto the picture in one piece. Inside the group, blend modes only touch the group. So you can colour a line with another line without touching the video. `mode` is the blend mode of the whole group, given by its first line.
+
+<!-- shot: t=1 bg=photo -->
+```ass
+{\group(a)\an5\pos(480,135)\fs130\bord0\1c&HE0E0E0&}GROUP
+{\group(a)\an5\pos(480,170)\bord0\blur12\blend(mult)\1c&H3040FF&\p1}m 0 0 l 700 0 700 70 0 70
+```
+![A red gradient that only the letters get](img/group.png)
+
+## 3D scenes
+
+A line with `\3d` is a flat card in space. A `\camera` line looks at it, `\light` lines light it. They find each other by name: `\3d(a)` goes with `\camera(a)` and `\light(a)`. Without a name, `\3d` goes with `\camera`. x grows to the right, y down, and z away from the viewer.
+
+### Cards and the camera: `\3d`, `\camera`
+
+`\3d[(name)]`, line, fixed
+
+The card stands at `\pos(x,y,z)`, or at `\pos` with `\z`, and turns with `\frx`, `\fry` and `\frz` about `\org`. Cards in one layer are drawn from the farthest to the nearest.
+
+`\camera[(name)]`, line, fixed
+
+The line draws nothing. If there are several, the last one counts.
+
+| Tag | Default | Meaning |
+|---|---|---|
+| `\cpos(x,y,z)` | in front of the middle | where the camera is |
+| `\ctarget(x,y,z)` | the middle, z 0 | where it looks |
+| `\croll<angle>` | 0 | tilts the picture |
+| `\fov<angle>` | 39.6 | angle of view across the picture |
+
+With the default camera, a card at z 0 has its normal size.
+
+<!-- shot: t=1 -->
+```ass
+{\camera\cpos(860,20,-1100)\ctarget(480,150,150)}
+{\3d\an5\pos(480,135,500)\1c&HB07050&}far
+{\3d\an5\pos(480,135,150)\1c&HE0B080&}middle
+{\3d\an5\pos(480,135,-150)}near
+```
+![Three cards in depth](img/camera.png)
+
+### Lenses: `\lens`
+
+`\lens(type[,k1[,k2]])`, line, on the `\camera` line
+
+| Type (*fixed*) | Lens |
+|---|---|
+| 0 | normal |
+| 1 | fisheye |
+| 2 | equisolid fisheye |
+| 3 | stereographic |
+| 4 | parallel: no perspective |
+
+`k1` and `k2` bend the edges: below 0 a barrel, above 0 a pincushion.
+
+<!-- shot: t=1 -->
+```ass
+{\camera\fov120\lens(1)}
+{\3d\an5\pos(480,135)\fs72}through a fisheye lens
+```
+![A line through a fisheye lens](img/lens.png)
+
+### Depth of field: `\dof`
+
+`\dof(focus,aperture[,blades[,angle[,gain]]])`, line, on the `\camera` line
+
+| Value | Default | Meaning |
+|---|---|---|
+| focus | – | distance from the camera that is sharp; 0: the distance of the target |
+| aperture | – | how much the rest blurs |
+| blades | 0 | shape of the blur: 0 round, 3 to 16 corners (*fixed*) |
+| angle | 0 | turns that shape |
+| gain | 1 | makes the blurred parts brighter |
+
+<!-- shot: t=1 -->
+```ass
+{\camera\cpos(480,135,-1300)\dof(1300,45,6)}
+{\3d\an5\pos(1050,100,900)\bord0\1c&HD09060&}far
+{\3d\an5\pos(480,135,0)\bord0}sharp
+{\3d\an5\pos(290,165,-500)\bord0\1c&H80D0FF&}near
+```
+![A sharp card between two blurred ones](img/dof.png)
+
+### Motion blur: `\shutter`
+
+`\shutter(angle[,phase])`, line, on the `\camera` line
+
+Blurs the cards as a film camera does when the camera moves. 180 is the usual angle, 0 is off, up to 720. Only the camera's movement blurs, not a card's own `\move`.
+
+<!-- shot: t=1 -->
+```ass
+{\camera\cpos(0,135,-1333)\ctarget(0,135,0)\shutter(180)\t(0,2000,\cpos(960,135,-1333)\ctarget(960,135,0))}
+{\3d\an5\pos(480,135)\bord0}Motion blur
+```
+![A line blurred by a moving camera](img/shutter.png)
+
+Aegisub does not tell the filter the frame rate. Write it in the script's header, `VideoFPS: 23.976`, or the blur is that of 25 frames a second.
+
+### Lights: `\light`
+
+`\light[(name)]`, line, fixed
+
+The line draws nothing. Its `\1c` is the colour of the light. A scene with a light in it is dark where no light reaches.
+
+| Tag | Default | Meaning |
+|---|---|---|
+| `\ltype(kind)` | `point` | `point`, `spot`, `parallel` or `ambient` (*fixed*) |
+| `\lpos(x,y,z)` | at the default camera | where it is |
+| `\ltarget(x,y,z)` | the middle, z 0 | where a spot or parallel light shines |
+| `\lint<percent>` | 100 | strength |
+| `\lcone(angle[,feather])` | 90, 50 | a spot's cone, and the percent of it that fades |
+| `\lfall(type[,radius[,distance]])` | 0, 500, 500 | falls off with distance: 0 not at all, 1 smoothly to nothing over `distance`, 2 as real light does; full up to `radius` |
+
+### How a card takes light: `\mat`
+
+`\mat(ambient,diffuse,specular,shininess,metal,transmission)`, line, percent
+
+Defaults 100, 50, 50, 5, 100, 0. `transmission` lets light from behind shine through. `\lit0` leaves a card out of the lighting.
+
+<!-- shot: t=1 -->
+```ass
+{\light\ltype(ambient)\lint15\1c&HFFC090&}
+{\light\lpos(250,60,-160)\lint90\1c&H3090FF&\lfall(2,170)}
+{\light\lpos(740,220,-140)\lint90\1c&HFF7030&\lfall(2,150)}
+{\3d\an5\pos(480,135)\fs120\bord0\mat(60,60,20,20)}Two lights
+```
+![A line lit by an orange and a blue light](img/light.png)
+
+### Shadows: `\lshadow`, `\cast`, `\accept`
+
+| Tag | On | Meaning |
+|---|---|---|
+| `\lshadow(darkness[,size])` | the light | casts shadows, in percent; a larger `size` makes them softer |
+| `\cast1` | a card | casts a shadow |
+| `\cast2` | a card | casts a shadow and is not drawn itself |
+| `\accept0` | a card | takes no shadow |
+
+<!-- shot: t=1 -->
+```ass
+{\light\lpos(330,-60,-420)\lint70\lshadow(85,30)\1c&HFFFFFF&}
+{\light\ltype(ambient)\lint30\1c&HFFE0C0&}
+{\3d\an5\pos(480,135,90)\bord0\mat(100,50,0)\1c&HC8B8A8&\p1}m 0 0 l 1200 0 1200 400 0 400
+{\3d\an5\pos(480,135)\bord0\cast1\mat(100,50,0)\1c&H4060F0&}Shadow
+```
+![Letters that cast a soft shadow on a wall](img/shadow.png)
+
+### Glare behind cards: `\occl`
+
+`\occl(x,y,z[,radius[,strength]])`, line
+
+For the glare you draw around a light. The line fades when a card with `\cast` stands between the point `x,y` and the camera. `z` is the light's distance in front of the camera, `radius` the light's size, `strength` a percent. `\occl` alone turns it off.
+
+## Smoke, ink and liquid
+
+These follow the letters as they move. A frame looks the same whether you play up to it or jump to it. All values animate, and the tag alone turns the effect off. They are the most expensive tags.
+
+### Smoke: `\smoke`
+
+`\smoke(amount[,rise[,life[,swirl[,wind[,glow]]]]])`, line
+
+Smoke comes off the letters and lies under the line. Its colour is `\4c` and `\4a`.
+
+| Value | Default | Meaning |
+|---|---|---|
+| amount | – | percent; 0 stops it, and what is out drifts on |
+| rise | 80 | pixels a second; below 0 it sinks |
+| life | 900 | milliseconds until half of it is gone |
+| swirl | 50 | how much it curls |
+| wind | 0 | pixels a second to the right |
+| glow | 0 | percent that shines instead of covering |
+
+<!-- shot: t=0.6,1.4,2.4 w=470 h=270 -->
+```ass
+{\an5\pos(235,215)\fs84\bord0\shad0\1c&H4870FF&\4c&HE8D8C8&\4a&H00&\smoke(100,70,1800,70)}Smoke
+```
+![Smoke rising from letters](img/smoke.png)
+
+### Ink in water: `\ink`
+
+`\ink(amount[,speed[,life[,size[,sink[,spread]]]]])`, line
+
+Ink comes off the strokes into water. Its colour is `\1c` and `\1a`. Ink from lines side by side flows together.
+
+| Value | Default | Meaning |
+|---|---|---|
+| amount | – | percent; 0 stops it, and what is out goes on |
+| speed | 60 | pixels a second the water carries it |
+| life | 2000 | milliseconds until half of it has faded |
+| size | 60 | size of the swirls |
+| sink | 30 | pixels a second; below 0 it rises |
+| spread | 20 | percent of the flow that pushes it away from the strokes |
+
+<!-- shot: t=0.4,1.5,3 bg=light w=470 h=270 -->
+```ass
+{\an5\pos(235,110)\fs110\bord0\1c&H502010&\ink(120,60,2500,50,35)}Ink
+```
+![Ink spreading in water](img/ink.png)
+
+### Melting letters: `\liquid`
+
+`\liquid(melt[,firm[,gravity[,viscosity[,floor]]]])`, line
+
+The letters themselves become a liquid. Border, shadow and light follow the new shape.
+
+| Value | Default | Meaning |
+|---|---|---|
+| melt | – | percent that has let go; animate it back to 0 and the letters come together again |
+| firm | 100 | how stiff the rest is; less than 100 sways like a jelly |
+| gravity | 800 | below 0 it falls up |
+| viscosity | 35 | percent |
+| floor | the edge of the picture | the height it lands on |
+
+<!-- shot: t=0.6,1.3,2.4 w=470 h=270 -->
+```ass
+{\an5\pos(235,95)\fs96\bord2\1c&HF0B040&\3c&H603010&\liquid(0,100,500,45,240)\t(200,2400,\liquid(100,100,500,45,240))}Liquid
+```
+![Letters that melt and land on a floor](img/liquid.png)
+
+## Position with depth
+
+`\pos(x,y,z)`, line
+
+`\pos` and `\z` in one.
+
+# Older tags the wiki leaves out
+
+### Moving origin
+
+`\org(x1,y1,x2,y2[,t1,t2])`
+
+Moves the point the line turns about, as `\move` moves the line. Since r1. *Changed in r5.3.1-vmod:* `t1` and `t2` are milliseconds at any video size. Before, they were taken far too long, so that the movement hardly began.
+
+### Seed for `\rnd`
+
+`\rnds<seed>`
+
+Another seed gives another shape. The number is hexadecimal. Since r1.
+
+# In the script's header
+
+Keys for `[Script Info]`, new in r5.3.1-vmod:
+
+| Key | Meaning |
+|---|---|
+| `VmoeASS: 1.0` | the version of these tags the script was made with. The filter draws scripts without it too. If a script asks for a newer version than the filter knows, it says so. |
+| `VideoFPS: 59.94` | the video's frame rate, for `\shutter` in Aegisub |
+
+# The full form: `\~vmoe~tag(...)`
+
+Every tag on this page has a second, longer form, new in r5.3.1-vmod:
+
+`\~vmoe~ink(100,60,2000)` is `\ink(100,60,2000)`.
+
+Use it when the script may be opened by other renderers. They read some of the short names as old tags: VSFilter and libass take `\ink` as `\i`, `\smoke` as `\s`, `\rays` as `\r` and `\bloom` as `\b`. They pass over the full form. The value is always in brackets, `\~vmoe~hdr(2)`, and an empty place leaves that value as it is: `\~vmoe~ink(100,,3000)`.
+
+In the short form, an empty value is dropped and the ones after it move up, so `\ink(100,,3000)` means `\ink(100,3000)`.
+
+# Where the new tags work
+
+Blend modes, `\glass`, `\bloom` and `\rays` need the picture under the line:
+
+| Program | They see the video |
+|---|---|
+| Aegisub | yes |
+| AviSynth, VapourSynth | with `blend_video` on an RGB clip |
+| MPC-BE and other DirectShow players | with a script file beside the video, not for subtitles inside a Matroska file |
+| beside madVR | yes |
+
+Elsewhere they can't be drawn right. The other tags work everywhere. With [libass](../README.md#libass) as the renderer, none of the tags on this page work.
+
+# What r5.3.1-vmod changes in old scripts
+
+| Tag | Before | In r5.3.1-vmod | To keep the old look |
+|---|---|---|---|
+| `\blend(sub)`, `\blend3` | the line minus the picture | the picture minus the line | use `\blend(rsub)` |
+| `\rnd`, `\rndx`, `\rndy`, `\rndz` | eighths of a video pixel | script pixels | divide the value by 8: as rough as before, though the random shape is another one |
+| `\org` with times | the times were far too long | milliseconds | – |
+| `\z`, `\fsvp`, `\fshp`, `\jitter`, `\$img` | video pixels | script pixels | the same where the video has the script's size |
+| `\movevc` with times | the times grew with the video | milliseconds | the same where the video has the script's size |
+| `\blur`, `\xblur`, `\yblur` | video pixels | script pixels with `ScaledBorderAndShadow: yes` | the same where the video has the script's size |
+| opaque box (`BorderStyle: 3`) with `\frx`, `\fry` or `\z` | came apart from its text | turns with its text | – |
+| edges and glows | rounded down | rounded to the nearest | up to a level or two brighter |
+| `\lua`, `Lua:` and `LuaLog:` | ran a Lua script | not read any more | use r5.2.7b |

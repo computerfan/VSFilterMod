@@ -1,0 +1,72 @@
+# Building VSFilterMod
+
+Everything the build needs is in the repository, libraries included.
+
+## What you need
+
+Visual Studio 2019 or 2022 with *Desktop development with C++* and these parts from *Individual components*:
+
+- MSVC **v142** C++ x64/x86 build tools (14.29)
+- C++ **ATL** for the v142 build tools
+- C++ **MFC** for the v142 build tools
+- a Windows 10 or 11 SDK
+
+The releases are built with Visual Studio 2022, toolset 14.29 and SDK 10.0.26100.
+
+## Build
+
+In a plain command prompt, in the repository's folder. The path is the one of your Visual Studio.
+
+64-bit:
+
+```bat
+call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.29
+msbuild VSFilterMod.sln /m /t:Rebuild "/p:Configuration=Release (MOD)" /p:Platform=x64
+```
+
+32-bit, in a new command prompt:
+
+```bat
+call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars32.bat" -vcvars_ver=14.29
+msbuild VSFilterMod.sln /m /t:Rebuild "/p:Configuration=Release (MOD)" /p:Platform=Win32
+```
+
+The results:
+
+- `bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll`
+- `bin\Win32\VSFilter\Release (MOD)\VSFilterMod.dll`
+
+A full build takes about half a minute on 12 cores. The DLL links its C++ libraries statically, so it runs without the Visual C++ runtime installed.
+
+**After changing a header, always use `/t:Rebuild`.** With `/t:Build`, some files keep the old layout of a structure, and the filter crashes later in places that have nothing to do with your change. After changing only `.cpp` files, `/t:Build` is enough.
+
+If a player uses the DLL in `bin`, close it before you build.
+
+## Where things are
+
+| Folder | What it holds |
+|---|---|
+| `src/vsfilter` | the ways in: DirectShow, AviSynth, VapourSynth, VirtualDub, CSRI (Aegisub), and the filter beside madVR |
+| `src/subtitles` | reading scripts and drawing them. `RTS.cpp` reads the tags, `STS.cpp` the files |
+| `src/subpic` | pictures and colour conversion |
+| `src/basevideofilter` | the DirectShow filter's video side |
+| `src/libass` | libass and the libraries it needs |
+| `src/luajit` | LuaJIT, no longer built |
+| `docs` | these pages |
+
+## Libraries
+
+| Library | Version | Licence | Folder |
+|---|---|---|---|
+| libass | 0.17.5 | ISC | `src/libass/libass` |
+| FreeType | 2.15.0 | FreeType License or GPLv2 | `src/libass/freetype` |
+| FriBidi | 1.0.18 | LGPL 2.1 or later | `src/libass/fribidi` |
+| HarfBuzz | 15.2.0 | MIT | `src/libass/harfbuzz` |
+| libpng | 1.4.2 | libpng | `src/libpng` |
+| zlib | 1.2.5 | zlib | `src/zlib` |
+
+libass and its three libraries are the files the build needs from the official releases, unchanged. The settings for this build are in `src/libass/msvc`. libass finds fonts through DirectWrite and is built without its assembly.
+
+## Lua
+
+The Lua extension of r5.2.7b is still in the code, under `_LUA`. To build it in, define `_LUA` in the projects `subtitles` and `VSFilter`, add `src/luajit/luajit-2.0/src` to their include folders, build the project `luajit`, and link `lua51.lib` in `VSFilter`. The commit *Build without Lua* shows the lines to put back. This has not been tried since.
