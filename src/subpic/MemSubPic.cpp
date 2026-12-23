@@ -88,6 +88,13 @@ const int(*RANGE)[4] = YUV_TV;
 static CCritSec s_csColorConv;
 static int s_lastYCbCrMatrix = -1;
 static int s_lastYCbCrRange = -1;
+
+// held while the tables are used, so that no other picture's matrix comes in between (from Masaiki's fork, 200d7172)
+CCritSec& GetColorConvLock()
+{
+    return s_csColorConv;
+}
+
 void ColorConvInitOther(int inYCbCrMatrix, int inYCbCrRange)
 {
     CAutoLock lock(&s_csColorConv);
@@ -169,6 +176,30 @@ void ColorConvInit()
     ColorConvInitOther(YCbCrMatrix_BT601, YCbCrRange_TV);
 }
  
+static bool IsYUV(int type)
+{
+    return type == MSP_YUY2 || type == MSP_YV12 || type == MSP_IYUV || type == MSP_AYUV
+        || type == MSP_NV12 || type == MSP_P010 || type == MSP_P016;
+}
+
+// The tables above, held from Hold() to the end of the block
+struct ColorTables
+{
+    bool held;
+    ColorTables() : held(false) {}
+    ~ColorTables() { if(held) s_csColorConv.Unlock(); }
+    void Hold() { s_csColorConv.Lock(); held = true; }
+};
+
+// A sample of P010 or P016, which lie at the top of 16 bits: the video keeps its depth beneath a subtitle, whose own
+// colours have 8 bits
+static __forceinline WORD Sample16(int v, int type)
+{
+    if(type == MSP_P010) v = (v + 32) & ~63;
+    const int most = type == MSP_P010 ? 0xffc0 : 0xffff;
+    return (WORD)(v < 0 ? 0 : v > most ? most : v);
+}
+
 //
 // CMemSubPic
 //
@@ -272,16 +303,19 @@ STDMETHODIMP CMemSubPic::Unlock(RECT* pDirtyRect)
     if(m_rcDirty.IsRectEmpty())
         return S_OK;
 
-    if(m_spd.type == MSP_YUY2 || m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV || m_spd.type == MSP_AYUV)
+    ColorTables tables;
+
+    if(IsYUV(m_spd.type))
     {
+        tables.Hold();
         ColorConvInitOther(m_eYCbCrMatrix, m_eYCbCrRange);
 
-        if(m_spd.type == MSP_YUY2 || m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV)
+        if(m_spd.type != MSP_AYUV)
         {
             m_rcDirty.left &= ~1;
             m_rcDirty.right = (m_rcDirty.right + 1)&~1;
 
-            if(m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV)
+            if(m_spd.type != MSP_YUY2)
             {
                 m_rcDirty.top &= ~1;
                 m_rcDirty.bottom = (m_rcDirty.bottom + 1)&~1;
@@ -320,7 +354,8 @@ STDMETHODIMP CMemSubPic::Unlock(RECT* pDirtyRect)
             }
         }
     }
-    else if(m_spd.type == MSP_YUY2 || m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV)
+    else if(m_spd.type == MSP_YUY2 || m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV
+            || m_spd.type == MSP_NV12 || m_spd.type == MSP_P010 || m_spd.type == MSP_P016)
     {
         for(; top < bottom ; top += m_spd.pitch)
         {
@@ -406,6 +441,14 @@ STDMETHODIMP CMemSubPic::AlphaBlt(RECT* pSrc, RECT* pDst, SubPicDesc* pTarget)
 
     int w = rs.Width(), h = rs.Height();
 
+    // the range this picture was converted to, maybe frames ago
+    ColorTables tables;
+    if(IsYUV(dst.type))
+    {
+        tables.Hold();
+        ColorConvInitOther(m_eYCbCrMatrix, m_eYCbCrRange);
+    }
+
     BYTE* s = (BYTE*)src.bits + src.pitch * rs.top + rs.left * 4;
     BYTE* d = (BYTE*)dst.bits + dst.pitch * rd.top + ((rd.left * dst.bpp) >> 3);
 
@@ -413,11 +456,12 @@ STDMETHODIMP CMemSubPic::AlphaBlt(RECT* pSrc, RECT* pDst, SubPicDesc* pTarget)
     {
         if(dst.type == MSP_RGB32 || dst.type == MSP_RGB24
            || dst.type == MSP_RGB16 || dst.type == MSP_RGB15
-           || dst.type == MSP_YUY2 || dst.type == MSP_AYUV)
+           || dst.type == MSP_YUY2 || dst.type == MSP_AYUV
+           || dst.type == MSP_P010 || dst.type == MSP_P016)
         {
             d = (BYTE*)dst.bits + dst.pitch * (rd.top - 1) + (rd.left * dst.bpp >> 3);
         }
-        else if(dst.type == MSP_YV12 || dst.type == MSP_IYUV)
+        else if(dst.type == MSP_YV12 || dst.type == MSP_IYUV || dst.type == MSP_NV12)
         {
             d = (BYTE*)dst.bits + dst.pitch * (rd.top - 1) + (rd.left * 8 >> 3);
         }
@@ -584,7 +628,7 @@ STDMETHODIMP CMemSubPic::AlphaBlt(RECT* pSrc, RECT* pDst, SubPicDesc* pTarget)
                 }
             }
         }
-        else if(dst.type == MSP_YV12 || dst.type == MSP_IYUV)
+        else if(dst.type == MSP_YV12 || dst.type == MSP_IYUV || dst.type == MSP_NV12)
         {
             BYTE* s2 = s;
             BYTE* s2end = s2 + w * 4;
@@ -596,6 +640,16 @@ STDMETHODIMP CMemSubPic::AlphaBlt(RECT* pSrc, RECT* pDst, SubPicDesc* pTarget)
                     d2[0] = (((d2[0] - RANGE[0][3]) * s2[3]) >> 8) + s2[1];
                 }
             }
+        }
+        else if(dst.type == MSP_P010 || dst.type == MSP_P016)
+        {
+            const BYTE* s2 = s;
+            const BYTE* s2end = s2 + w * 4;
+            WORD* d2 = (WORD*)d;
+            const int zero = RANGE[0][3] << 8;
+            for(; s2 < s2end; s2 += 4, d2++)
+                if(s2[3] < 0xff)
+                    d2[0] = Sample16((d2[0] - zero) * s2[3] / 255 + (s2[1] << 8), dst.type);
         }
         else
         {
@@ -662,6 +716,94 @@ STDMETHODIMP CMemSubPic::AlphaBlt(RECT* pSrc, RECT* pDst, SubPicDesc* pTarget)
                     {
                         *d2 = (((*d2 - RANGE[i+1][3]) * ia) >> 8) + ((s2[0] + s2[src.pitch]) >> 1);
                     }
+                }
+            }
+        }
+    }
+    else if(dst.type == MSP_NV12)
+    {
+        // one plane of U and V in turn (NV12 and the two below from Masaiki's fork of VSFilterMod, fa5335d8)
+        int h2 = h / 2;
+
+        BYTE* ss[2];
+        ss[0] = (BYTE*)src.bits + src.pitch * rs.top + rs.left * 4;
+        ss[1] = ss[0] + 4;
+
+        if(!dst.bitsU)
+        {
+            dst.bitsU = (BYTE*)dst.bits + dst.pitch * dst.h;
+        }
+
+        BYTE* dd[2];
+        dd[0] = dst.bitsU + dst.pitch * rd.top / 2 + rd.left;
+        if(rd.top > rd.bottom)
+        {
+            dd[0] = dst.bitsU + dst.pitch * (rd.top / 2 - 1) + rd.left;
+            dst.pitch = -dst.pitch;
+        }
+        dd[1] = dd[0] + 1;
+
+        for(ptrdiff_t i = 0; i < 2; i++)
+        {
+            s = ss[i];
+            d = dd[i];
+            BYTE* is = ss[1-i];
+            for(ptrdiff_t j = 0; j < h2; j++, s += src.pitch * 2, d += dst.pitch, is += src.pitch * 2)
+            {
+                const BYTE* s2 = s;
+                const BYTE* s2end = s2 + w * 4;
+                BYTE* d2 = d;
+                const BYTE* is2 = is;
+                for(; s2 < s2end; s2 += 8, d2 += 2, is2 += 8)
+                {
+                    unsigned int ia = (s2[3] + s2[3+src.pitch] + is2[3] + is2[3+src.pitch]) >> 2;
+                    if(ia < 0xff)
+                    {
+                        *d2 = (((*d2 - RANGE[i+1][3]) * ia) >> 8) + ((s2[0] + s2[src.pitch]) >> 1);
+                    }
+                }
+            }
+        }
+    }
+    else if(dst.type == MSP_P010 || dst.type == MSP_P016)
+    {
+        int h2 = h / 2;
+
+        BYTE* ss[2];
+        ss[0] = (BYTE*)src.bits + src.pitch * rs.top + rs.left * 4;
+        ss[1] = ss[0] + 4;
+
+        if(!dst.bitsU)
+        {
+            dst.bitsU = (BYTE*)dst.bits + dst.pitch * dst.h;
+        }
+
+        BYTE* dd[2];
+        dd[0] = dst.bitsU + dst.pitch * rd.top / 2 + rd.left * 2;
+        if(rd.top > rd.bottom)
+        {
+            dd[0] = dst.bitsU + dst.pitch * (rd.top / 2 - 1) + rd.left * 2;
+            dst.pitch = -dst.pitch;
+        }
+        dd[1] = dd[0] + 2;
+
+        for(ptrdiff_t i = 0; i < 2; i++)
+        {
+            s = ss[i];
+            d = dd[i];
+            BYTE* is = ss[1-i];
+            for(ptrdiff_t j = 0; j < h2; j++, s += src.pitch * 2, d += dst.pitch, is += src.pitch * 2)
+            {
+                const BYTE* s2 = s;
+                const BYTE* s2end = s2 + w * 4;
+                WORD* d2 = (WORD*)d;
+                const BYTE* is2 = is;
+                const int zero = RANGE[i+1][3] << 8;
+                for(; s2 < s2end; s2 += 8, d2 += 2, is2 += 8)
+                {
+                    const int ia = s2[3] + s2[3+src.pitch] + is2[3] + is2[3+src.pitch]; // of four pixels
+                    if(ia < 4 * 0xff)
+                        d2[0] = Sample16((d2[0] - zero) * ia / (4 * 255) + ((s2[0] + s2[src.pitch]) << 7), dst.type);
                 }
             }
         }

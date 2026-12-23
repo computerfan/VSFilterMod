@@ -23,7 +23,7 @@
 
 #include "ISubPic.h"
 
-enum {MSP_RGB32, MSP_RGB24, MSP_RGB16, MSP_RGB15, MSP_YUY2, MSP_YV12, MSP_IYUV, MSP_AYUV, MSP_RGBA};
+enum {MSP_RGB32, MSP_RGB24, MSP_RGB16, MSP_RGB15, MSP_YUY2, MSP_YV12, MSP_IYUV, MSP_AYUV, MSP_RGBA, MSP_NV12, MSP_P010, MSP_P016};
 enum YCbCrMatrix
 {
     YCbCrMatrix_BT601,
@@ -37,6 +37,13 @@ enum YCbCrRange
     YCbCrRange_TV,
     YCbCrRange_AUTO
 };
+
+// The tables of the conversion between RGB and YUV, one set for the process: held (GetColorConvLock) from the call that
+// chooses the matrix to the last use of them
+CCritSec& GetColorConvLock();
+void ColorConvInitOther(int inYCbCrMatrix, int inYCbCrRange);
+void ColorConvInit();
+
 // CMemSubPic
 
 class CMemSubPic : public ISubPicImpl
@@ -84,5 +91,10 @@ public:
         m_eYCbCrMatrix = inYCbCrMatrix;
         m_eYCbCrRange = inYCbCrRange;
     }
-};
 
+    void GetYCbCrMatrix(int& outYCbCrMatrix, int& outYCbCrRange) const
+    {
+        outYCbCrMatrix = m_eYCbCrMatrix;
+        outYCbCrRange = m_eYCbCrRange;
+    }
+};

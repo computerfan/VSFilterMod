@@ -220,12 +220,17 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
     ExtractBIH(&mt, &bihIn);
 
     bool fYV12 = (mt.subtype == MEDIASUBTYPE_YV12 || mt.subtype == MEDIASUBTYPE_I420 || mt.subtype == MEDIASUBTYPE_IYUV);
-    int bpp = fYV12 ? 8 : bihIn.biBitCount;
-    DWORD black = fYV12 ? 0x10101010 : (bihIn.biCompression == '2YUY') ? 0x80108010 : 0;
+    bool fP010 = (mt.subtype == MEDIASUBTYPE_P010 || mt.subtype == MEDIASUBTYPE_P016);
+    bool fNV12 = (mt.subtype == MEDIASUBTYPE_NV12);
+    int bpp = fYV12 ? 8 : fP010 ? 16 : fNV12 ? 8 : bihIn.biBitCount;
+    DWORD black = fYV12 ? 0x10101010 : fP010 ? 0x10001000 : fNV12 ? 0x10101010 : (bihIn.biCompression == '2YUY') ? 0x80108010 : 0;
+    DWORD blackUV = fYV12 ? 0x80808080 : fP010 ? 0x80008000 : fNV12 ? 0x80808080 : 0;
 
     CSize sub(m_w, m_h);
-    CSize in(bihIn.biWidth, bihIn.biHeight);
+    CSize in(bihIn.biWidth, abs(bihIn.biHeight));
 
+    // YUV pictures are top-down whatever the sign of their height; only RGB's, seen to below, tells the order of the rows
+    // (NV12, P010, P016 and this from Masaiki's fork of VSFilterMod, 56abe1f8 and 200d7172)
     if(FAILED(Copy((BYTE*)m_pTempPicBuff, pDataIn, sub, in, bpp, mt.subtype, black)))
         return E_FAIL;
 
@@ -242,6 +247,14 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
         if(FAILED(Copy(pSubV, pInV, sub, in, bpp, mt.subtype, 0x80808080)))
             return E_FAIL;
         if(FAILED(Copy(pSubU, pInU, sub, in, bpp, mt.subtype, 0x80808080)))
+            return E_FAIL;
+    }
+    else if(fNV12 || fP010)
+    {
+        // one plane of U and V in turn, as wide as Y's and half as high
+        BYTE* pSubUV = (BYTE*)m_pTempPicBuff + (sub.cx * bpp >> 3) * sub.cy;
+        BYTE* pInUV = pDataIn + (in.cx * bpp >> 3) * in.cy;
+        if(FAILED(Copy(pSubUV, pInUV, CSize(sub.cx, sub.cy >> 1), CSize(in.cx, in.cy >> 1), bpp, mt.subtype, blackUV, true)))
             return E_FAIL;
     }
 
@@ -352,7 +365,7 @@ bool CDirectVobSubFilter::TransformAhead(IMediaSample* pIn, CRenderAhead* ra, bo
     CRenderAhead::Frame* f = ra->Acquire();
     if(!f) return true; // flushing or stopping: dropped
 
-    CSize sub(m_w, m_h), in(bihIn.biWidth, bihIn.biHeight);
+    CSize sub(m_w, m_h), in(bihIn.biWidth, abs(bihIn.biHeight));
     const bool fCopied = SUCCEEDED(Copy(f->bits, pDataIn, sub, in, 32, mt.subtype, 0));
 
     BITMAPINFOHEADER bihOut;
@@ -426,7 +439,8 @@ HRESULT CDirectVobSubFilter::CheckInputType(const CMediaType* mtIn)
 {
     if(m_fSteppedAside) return VFW_E_TYPE_NOT_ACCEPTED;
     HRESULT hr = __super::CheckInputType(mtIn);
-    // render-ahead draws onto RGB32 pictures: others are converted upstream
+    // render-ahead draws onto RGB32 pictures, which lines that blend with the video need too: others are converted
+    // upstream
     if(SUCCEEDED(hr) && m_nRenderAhead > 0 && mtIn->subtype != MEDIASUBTYPE_RGB32)
         hr = VFW_E_TYPE_NOT_ACCEPTED;
     return hr;
@@ -816,6 +830,9 @@ void CDirectVobSubFilter::InitSubPicQueue()
     m_spd.type = -1;
     if(subtype == MEDIASUBTYPE_YV12) m_spd.type = MSP_YV12;
     else if(subtype == MEDIASUBTYPE_I420 || subtype == MEDIASUBTYPE_IYUV) m_spd.type = MSP_IYUV;
+    else if(subtype == MEDIASUBTYPE_NV12) m_spd.type = MSP_NV12;
+    else if(subtype == MEDIASUBTYPE_P010) m_spd.type = MSP_P010;
+    else if(subtype == MEDIASUBTYPE_P016) m_spd.type = MSP_P016;
     else if(subtype == MEDIASUBTYPE_YUY2) m_spd.type = MSP_YUY2;
     else if(subtype == MEDIASUBTYPE_RGB32) m_spd.type = MSP_RGB32;
     else if(subtype == MEDIASUBTYPE_RGB24) m_spd.type = MSP_RGB24;
@@ -823,14 +840,16 @@ void CDirectVobSubFilter::InitSubPicQueue()
     else if(subtype == MEDIASUBTYPE_RGB555) m_spd.type = MSP_RGB15;
     m_spd.w = m_w;
     m_spd.h = m_h;
-    m_spd.bpp = (m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV) ? 8 : bihIn.biBitCount;
+    m_spd.bpp = (m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV || m_spd.type == MSP_NV12) ? 8
+             : (m_spd.type == MSP_P010 || m_spd.type == MSP_P016) ? 16
+             : bihIn.biBitCount;
     m_spd.pitch = m_spd.w * m_spd.bpp >> 3;
     m_spd.bits = (void*)m_pTempPicBuff;
 
     m_pSubPicAllocator = new CMemSubPicAllocator(m_spd.type, CSize(m_w, m_h));
     CComPtr<ISubPicAllocator> pSubPicAllocator = m_pSubPicAllocator;
 
-    CSize video(bihIn.biWidth, bihIn.biHeight), window = video;
+    CSize video(bihIn.biWidth, abs(bihIn.biHeight)), window = video;
     if(AdjustFrameSize(window)) video += video;
     ASSERT(window == CSize(m_w, m_h));
 
@@ -1796,6 +1815,9 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
 {
     CAutoLock cAutolock(&m_csQueueLock);
 
+    int ycbcrMatrix = YCbCrMatrix_BT601;
+    int ycbcrRange = YCbCrRange_TV;
+
     if(pSubStream)
     {
         CAutoLock cAutolock(&m_csSubLock);
@@ -1829,12 +1851,8 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
 
             ApplyTextSettings(pRTS, fApplyDefStyle);
 
-            // Honor the script's YCbCr Matrix header on the DirectShow path.
-            // The allocator was previously constructed once with BT601/TV and
-            // never updated, so a script-declared 709/2020 matrix was ignored (from Masaiki's fork of VSFilterMod,
-            // 822c64f9).
-            if(m_pSubPicAllocator)
-                m_pSubPicAllocator->SetYCbCrMatrix(pRTS->m_eYCbCrMatrix, pRTS->m_eYCbCrRange);
+            ycbcrMatrix = pRTS->m_eYCbCrMatrix;
+            ycbcrRange = pRTS->m_eYCbCrRange;
 
             pRTS->Deinit();
         }
@@ -1854,6 +1872,11 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
         m_aheadApplyDefStyle = fApplyDefStyle;
         m_aheadDirty = true;
     }
+
+    // The matrix a script asks for ("YCbCr Matrix"), for its colours on YUV video; that of other subtitles is BT.601, also
+    // after a script (from Masaiki's fork of VSFilterMod, 822c64f9 and 200d7172)
+    if(m_pSubPicAllocator)
+        m_pSubPicAllocator->SetYCbCrMatrix(ycbcrMatrix, ycbcrRange);
 
     if(!fApplyDefStyle)
     {

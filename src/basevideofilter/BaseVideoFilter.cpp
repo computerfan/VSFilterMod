@@ -292,8 +292,17 @@ HRESULT CBaseVideoFilter::CopyBuffer(BYTE* pOut, BYTE** ppIn, int w, int h, int 
     {
         h = -h;
         ppIn[0] += pitchIn * (h - 1);
-        ppIn[1] += (pitchIn >> 1) * ((h >> 1) - 1);
-        ppIn[2] += (pitchIn >> 1) * ((h >> 1) - 1);
+
+        if(subtype == MEDIASUBTYPE_I420 || subtype == MEDIASUBTYPE_IYUV || subtype == MEDIASUBTYPE_YV12)
+        {
+            ppIn[1] += (pitchIn >> 1) * ((h >> 1) - 1);
+            ppIn[2] += (pitchIn >> 1) * ((h >> 1) - 1);
+        }
+        else if(subtype == MEDIASUBTYPE_NV12 || subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016)
+        {
+            ppIn[1] += pitchIn * ((h >> 1) - 1);
+        }
+
         pitchIn = -pitchIn;
     }
 
@@ -329,6 +338,28 @@ HRESULT CBaseVideoFilter::CopyBuffer(BYTE* pOut, BYTE** ppIn, int w, int h, int 
         else if(bihOut.biCompression == '024I' || bihOut.biCompression == 'VUYI' || bihOut.biCompression == '21VY')
         {
             BitBltFromI420ToI420(w, h, pOut, pOutU, pOutV, bihOut.biWidth, pIn, pInU, pInV, pitchIn);
+        }
+        else if(bihOut.biCompression == '21VN')
+        {
+            const int pitchOut = bihOut.biWidth;
+            const int pitchInUV = pitchIn / 2;
+            BYTE* pOutUV = pOut + pitchOut * h;
+
+            for(int y = 0; y < h; y++)
+                memcpy(pOut + pitchOut * y, pIn + pitchIn * y, w);
+
+            for(int y = 0; y < h / 2; y++)
+            {
+                BYTE* dst = pOutUV + pitchOut * y;
+                BYTE* srcU = pInU + pitchInUV * y;
+                BYTE* srcV = pInV + pitchInUV * y;
+
+                for(int x = 0; x < w / 2; x++)
+                {
+                    dst[x * 2] = srcU[x];
+                    dst[x * 2 + 1] = srcV[x];
+                }
+            }
         }
         else if(bihOut.biCompression == BI_RGB || bihOut.biCompression == BI_BITFIELDS)
         {
@@ -375,6 +406,25 @@ HRESULT CBaseVideoFilter::CopyBuffer(BYTE* pOut, BYTE** ppIn, int w, int h, int 
             }
         }
     }
+    else if(subtype == MEDIASUBTYPE_NV12 || subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016)
+    {
+        // Y, then U and V in turn (ppIn[1]); given out as they are (from Masaiki's fork of VSFilterMod, 56abe1f8 and
+        // ffc8c812)
+        int packsize = (subtype == MEDIASUBTYPE_NV12) ? 1 : 2;
+        int pitchOut = bihOut.biWidth * packsize;
+        int rowBytes = w * packsize;
+        int h2 = h / 2;
+
+        BYTE* pInY = ppIn[0];
+        BYTE* pInUV = ppIn[1];
+        BYTE* pOutY = pOut;
+        BYTE* pOutUV = pOut + pitchOut * h;
+
+        for(int y = 0; y < h; ++y, pInY += pitchIn, pOutY += pitchOut)
+            memcpy(pOutY, pInY, rowBytes);
+        for(int y = 0; y < h2; ++y, pInUV += pitchIn, pOutUV += pitchOut)
+            memcpy(pOutUV, pInUV, rowBytes);
+    }
     else
     {
         return VFW_E_TYPE_NOT_ACCEPTED;
@@ -392,6 +442,9 @@ HRESULT CBaseVideoFilter::CheckInputType(const CMediaType* mtIn)
            && (mtIn->subtype == MEDIASUBTYPE_YV12
                || mtIn->subtype == MEDIASUBTYPE_I420
                || mtIn->subtype == MEDIASUBTYPE_IYUV
+               || mtIn->subtype == MEDIASUBTYPE_NV12
+               || mtIn->subtype == MEDIASUBTYPE_P010
+               || mtIn->subtype == MEDIASUBTYPE_P016
                || mtIn->subtype == MEDIASUBTYPE_YUY2
                || mtIn->subtype == MEDIASUBTYPE_ARGB32
                || mtIn->subtype == MEDIASUBTYPE_RGB32
@@ -399,7 +452,7 @@ HRESULT CBaseVideoFilter::CheckInputType(const CMediaType* mtIn)
                || mtIn->subtype == MEDIASUBTYPE_RGB565)
            && (mtIn->formattype == FORMAT_VideoInfo
                || mtIn->formattype == FORMAT_VideoInfo2)
-           && bih.biHeight > 0
+           && bih.biHeight != 0
            ? S_OK
            : VFW_E_TYPE_NOT_ACCEPTED;
 }
@@ -417,6 +470,7 @@ HRESULT CBaseVideoFilter::CheckTransform(const CMediaType* mtIn, const CMediaTyp
         if(mtOut->subtype != MEDIASUBTYPE_YV12
            && mtOut->subtype != MEDIASUBTYPE_I420
            && mtOut->subtype != MEDIASUBTYPE_IYUV
+           && mtOut->subtype != MEDIASUBTYPE_NV12
            && mtOut->subtype != MEDIASUBTYPE_YUY2
 #ifndef _WIN64 // the conversion to RGB (dsutil/vd.cpp) is for 32 bits only
            && mtOut->subtype != MEDIASUBTYPE_ARGB32
@@ -425,6 +479,15 @@ HRESULT CBaseVideoFilter::CheckTransform(const CMediaType* mtIn, const CMediaTyp
            && mtOut->subtype != MEDIASUBTYPE_RGB565
 #endif
            )
+            return VFW_E_TYPE_NOT_ACCEPTED;
+    }
+    else if(mtIn->majortype == MEDIATYPE_Video
+            && (mtIn->subtype == MEDIASUBTYPE_NV12
+                || mtIn->subtype == MEDIASUBTYPE_P010
+                || mtIn->subtype == MEDIASUBTYPE_P016))
+    {
+        // given out as they are
+        if(mtOut->subtype != mtIn->subtype)
             return VFW_E_TYPE_NOT_ACCEPTED;
     }
     else if(mtIn->majortype == MEDIATYPE_Video
@@ -490,6 +553,9 @@ VIDEO_OUTPUT_FORMATS DefaultFormats[] =
     {&MEDIASUBTYPE_YV12, 3, 12, '21VY'},
     {&MEDIASUBTYPE_I420, 3, 12, '024I'},
     {&MEDIASUBTYPE_IYUV, 3, 12, 'VUYI'},
+    {&MEDIASUBTYPE_NV12, 1, 12, '21VN'},
+    {&MEDIASUBTYPE_P010, 1, 24, '010P'},
+    {&MEDIASUBTYPE_P016, 1, 24, '610P'},
     {&MEDIASUBTYPE_YUY2, 1, 16, '2YUY'},
     {&MEDIASUBTYPE_ARGB32, 1, 32, BI_RGB},
     {&MEDIASUBTYPE_RGB32, 1, 32, BI_RGB},
