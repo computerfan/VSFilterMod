@@ -285,17 +285,9 @@ HRESULT CBaseVideoFilter::CopyBuffer(BYTE* pOut, BYTE** ppIn, int w, int h, int 
     int pitchOut = 0;
 
     if(bihOut.biCompression == BI_RGB || bihOut.biCompression == BI_BITFIELDS)
-    {
         pitchOut = bihOut.biWidth * bihOut.biBitCount >> 3;
 
-        if(bihOut.biHeight > 0)
-        {
-            pOut += pitchOut * (h - 1);
-            pitchOut = -pitchOut;
-            if(h < 0) h = -h;
-        }
-    }
-
+    // h below 0: the rows are turned over, where the two pictures' orders differ (the caller sees to that)
     if(h < 0)
     {
         h = -h;
@@ -426,20 +418,20 @@ HRESULT CBaseVideoFilter::CheckTransform(const CMediaType* mtIn, const CMediaTyp
            && mtOut->subtype != MEDIASUBTYPE_I420
            && mtOut->subtype != MEDIASUBTYPE_IYUV
            && mtOut->subtype != MEDIASUBTYPE_YUY2
+#ifndef _WIN64 // the conversion to RGB (dsutil/vd.cpp) is for 32 bits only
            && mtOut->subtype != MEDIASUBTYPE_ARGB32
            && mtOut->subtype != MEDIASUBTYPE_RGB32
            && mtOut->subtype != MEDIASUBTYPE_RGB24
-           && mtOut->subtype != MEDIASUBTYPE_RGB565)
+           && mtOut->subtype != MEDIASUBTYPE_RGB565
+#endif
+           )
             return VFW_E_TYPE_NOT_ACCEPTED;
     }
     else if(mtIn->majortype == MEDIATYPE_Video
             && (mtIn->subtype == MEDIASUBTYPE_YUY2))
     {
-        if(mtOut->subtype != MEDIASUBTYPE_YUY2
-           && mtOut->subtype != MEDIASUBTYPE_ARGB32
-           && mtOut->subtype != MEDIASUBTYPE_RGB32
-           && mtOut->subtype != MEDIASUBTYPE_RGB24
-           && mtOut->subtype != MEDIASUBTYPE_RGB565)
+        // (to RGB: Windows' own converter, which the graph puts after this filter)
+        if(mtOut->subtype != MEDIASUBTYPE_YUY2)
             return VFW_E_TYPE_NOT_ACCEPTED;
     }
     else if(mtIn->majortype == MEDIATYPE_Video
