@@ -88,24 +88,51 @@ Fills with a pattern that moves by itself. `$` is 1 to 4, as for `\$c`. Give as 
 
 To let a band of light sweep over the text once, set `speed` to 0 and animate `offset`.
 
-## Dissolving: `\mask`
+## Soft matte: `\mask`
 
 > Since r5.3.1-vmod.
 
 `\mask(black,white,gamma,scale,speed,octaves,seed,warp,type,angle,stretch,offset,chan,screen)`, text
 
-Multiplies the opacity by a moving pattern. Where the pattern is darker than `black` the line is gone, where it is lighter than `white` it is whole. `\mask` alone turns it off.
+Multiplies the opacity by a pattern, for the letters, their border and their shadow alike. Where the pattern is darker than `black` the line is gone, where it is lighter than `white` it is whole. It is good for [dissolving](#dissolve), for [soft wipes](#soft-wipe) and for [rough texture](#texture). `\mask` alone turns it off.
 
 | Value | Default | Meaning |
 |---|---|---|
-| black, white | 0.3, 0.7 | from 0 to 1; raise both and the line dissolves |
+| black, white | 0.3, 0.7 | where the line is gone and where it is whole, on the pattern's scale from 0 to 1; `black` above `white` turns the matte around |
 | gamma | 1 | |
 | scale, speed, octaves, seed, warp, type, angle, stretch, offset | 60, 0.6, 4, 0, 0.8, 0, 0, 100, 0 | as for `\$noise` |
 | chan | 0 | 1: colours the text with a pattern of its own for red, green and blue instead (*fixed*) |
 | screen | 1 | as for `\$noise` (*fixed*) |
+
+### Dissolve
+
+Raise `black` and `white` together, from below the pattern to above it. `scale` is the size of the patches.
 
 <!-- shot: t=0,0.8,1.4 w=470 h=270 -->
 ```ass
 {\an5\pos(235,135)\fs84\mask(-0.2,0,1,30)\t(0,2000,\mask(1,1.2,1,30))}Dissolve
 ```
 ![A line that dissolves](../img/mask.png)
+
+Most of the line goes in the middle of that time, as the pattern is seldom very dark or very light. The tag `\~my~dissolve` in the [samples](../samples/README.md) goes evenly from 0 to 100 percent, and its edge can glow like burning paper.
+
+### Soft wipe
+
+`type` 2 is a single step from dark to light. With `black` 1 and `white` 0 the line is there on the left of it and gone on the right. `offset` is where the step is, counted from the left of the picture, and `scale` how wide and soft it is. `speed` is 0, so that only `offset` moves it. `angle` turns it, for a wipe in another direction.
+
+<!-- shot: t=0.5,1,1.5 w=470 h=270 -->
+```ass
+{\an5\pos(235,135)\fs84\mask(1,0,1,80,0,1,0,0,2,0,100,30)\t(0,2000,\mask(1,0,1,80,0,1,0,0,2,0,100,440))}Soft wipe
+```
+![A line that a soft edge uncovers](../img/mask-wipe.png)
+
+### Texture
+
+A small `scale` and `speed` 0 give the letters a rough surface that stands still.
+
+<!-- shot: t=1 -->
+```ass
+{\an5\pos(240,135)\bord0\mask(0.2,0.55,1,7,0,1,8,0)}Grain
+{\an5\pos(720,135)\bord0\mask(0.35,0.6,1,30,0,4,3,0,0,0,600)}Brush
+```
+![Letters with a grainy and a brushed surface](../img/mask-texture.png)

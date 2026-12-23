@@ -7,7 +7,7 @@ A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra overr
 | [Installing](docs/install.md) | Aegisub, MPC-BE and other players, madVR, settings |
 | [AviSynth and VapourSynth](docs/avisynth-vapoursynth.md) | the functions and their parameters |
 | [All tags](docs/tags.md) | with pictures, and since which version each one is there |
-| [Tags a script brings itself](docs/made-tags.md) | how to write one, with [samples](docs/samples/README.md): smoke, ink, melting letters, sand, water |
+| [Tags a script brings itself](docs/made-tags.md) | how to write one, with [samples](docs/samples/README.md): smoke, ink, sand, water, melting and dissolving letters |
 | [Old scripts](docs/old-scripts.md) | what draws differently since r5.2.7b |
 | [HDR](docs/hdr.md) | lines brighter than white, and how to render them |
 | [libass](docs/libass.md) | the second renderer in the DLL |

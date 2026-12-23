@@ -6,7 +6,7 @@ A script can bring tags of its own, such as a new kind of glow, smoke or ink. Th
 
 A renderer that does not know this passes over the code and the tags, and draws the line without the effect.
 
-To use one that is there already, copy it from the [samples](samples/README.md): smoke, ink, melting letters, sand and water. This page is about writing one.
+To use one that is there already, copy it from the [samples](samples/README.md): smoke, ink, sand, water, melting and dissolving letters. This page is about writing one.
 
 ## A first tag
 

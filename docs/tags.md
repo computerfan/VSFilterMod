@@ -35,7 +35,7 @@ Every tag this filter adds to ASS, with the version it came in. The links go to 
 | `\$vc` `\$va` | [Gradient between four corners](tags/fills.md#gradients) | r1 | r5, r5.2.7b |
 | `\$img` | [Image as fill](tags/fills.md#images-instead-of-color-fills) | r1 | r5, r5.3.1-vmod |
 | `\$noise` | [Moving pattern as fill](tags/fills.md#moving-pattern-noise) | r5.3.1-vmod |  |
-| `\mask` | [Dissolves](tags/fills.md#dissolving-mask) | r5.3.1-vmod |  |
+| `\mask` | [Soft matte: dissolves, wipes, gives texture](tags/fills.md#soft-matte-mask) | r5.3.1-vmod |  |
 
 ## Blending
 
@@ -70,7 +70,7 @@ Every tag this filter adds to ASS, with the version it came in. The links go to 
 
 | Tag | What it does | Since | Changed |
 |---|---|---|---|
-| `\~name~tag(...)` | [Tags a script brings itself](made-tags.md), such as smoke, ink, melting letters, sand and water | r5.3.1-vmod |  |
+| `\~name~tag(...)` | [Tags a script brings itself](made-tags.md), such as smoke, ink, sand, water, melting and dissolving letters | r5.3.1-vmod |  |
 | `\~vmoe~tag(...)` | [The full form of every tag](#the-full-form-vmoetag) | r5.3.1-vmod |  |
 | `\lua` | [Calls a Lua function](lua-extension.md) | r5.2.7b | removed in r5.3.1-vmod |
 
