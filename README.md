@@ -3,7 +3,7 @@
 A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra override tags for ASS subtitles: gradients, images, blend modes, glass, light rays, 3D scenes with a camera and lights, and more. A script can also bring tags of its own. It works in Aegisub, AviSynth, VapourSynth and DirectShow players.
 
 - **[All tags, with pictures](docs/tags.md)**, and since which version each one is there
-- **[Tags a script brings itself](docs/made-tags.md)**, with samples: smoke, ink, melting letters
+- **[Tags a script brings itself](docs/made-tags.md)**, with samples: smoke, ink, melting letters, sand, water
 - **[What is new](CHANGELOG.md)**
 - **[Building it](docs/building.md)**
 

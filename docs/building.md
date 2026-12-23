@@ -51,6 +51,7 @@ If a player uses the DLL in `bin`, close it before you build.
 | `src/subpic` | pictures and colour conversion |
 | `src/basevideofilter` | the DirectShow filter's video side |
 | `src/libass` | libass and the libraries it needs |
+| `src/wamr` | WebAssembly Micro Runtime, which runs the programs of [points](made-tags.md#points) |
 | `src/luajit` | LuaJIT, no longer built |
 | `docs` | these pages |
 
@@ -62,10 +63,14 @@ If a player uses the DLL in `bin`, close it before you build.
 | FreeType | 2.15.0 | FreeType License or GPLv2 | `src/libass/freetype` |
 | FriBidi | 1.0.18 | LGPL 2.1 or later | `src/libass/fribidi` |
 | HarfBuzz | 15.2.0 | MIT | `src/libass/harfbuzz` |
+| WebAssembly Micro Runtime | 2.4.6 | Apache 2.0 with LLVM exception | `src/wamr/core` |
+| AsmJit | 1.10.0 | zlib | `src/wamr/asmjit` |
 | libpng | 1.4.2 | libpng | `src/libpng` |
 | zlib | 1.2.5 | zlib | `src/zlib` |
 
 libass and its three libraries are the files the build needs from the official releases, unchanged. The settings for this build are in `src/libass/msvc`. libass finds fonts through DirectWrite and is built without its assembly.
+
+WebAssembly Micro Runtime is cut down to what running a module needs: no threads, no files, no sockets, no WASI. The 64-bit filter uses its Fast JIT with AsmJit, the 32-bit one its fast interpreter. Its Fast JIT is made for Linux; the changes that make it work on Windows, and those that keep its machine code from being writable while it runs, are marked `VSFilterMod` or `_WIN32` in the code. `src/wamr/vsfm` holds the few functions the filter calls. What a module may contain is decided before that, in `src/subtitles/MadeCode.cpp`.
 
 ## Lua
 

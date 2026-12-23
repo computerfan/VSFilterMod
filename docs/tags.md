@@ -40,7 +40,7 @@ The first part is the [wiki page](https://github.com/computerfan/VSFilterMod/wik
 | `\occl` | [Glare hidden by cards](#glare-behind-cards-occl) | r5.3.1-vmod |  |
 | `\pos(x,y,z)` | [Position with depth](#position-with-depth) | r5.3.1-vmod |  |
 | `\~vmoe~tag(...)` | [The full form of every tag](#the-full-form-vmoetag) | r5.3.1-vmod |  |
-| `\~name~tag(...)` | [Tags a script brings itself](made-tags.md), such as smoke, ink and melting letters | r5.3.1-vmod |  |
+| `\~name~tag(...)` | [Tags a script brings itself](made-tags.md), such as smoke, ink, melting letters, sand and water | r5.3.1-vmod |  |
 
 # List of new override tags
 
@@ -666,7 +666,7 @@ For the glare you draw around a light. The line fades when a card with `\cast` s
 
 ## Tags a script brings itself
 
-A script can bring tags of its own. Their code is in its header, and they are used as `\~name~tag(...)`. [Tags a script brings itself](made-tags.md) says how, and has samples to copy: smoke, ink in water, and letters that melt.
+A script can bring tags of its own. Their code is in its header, and they are used as `\~name~tag(...)`. [Tags a script brings itself](made-tags.md) says how, and has samples to copy: smoke, ink in water, letters that melt, crumble to sand, or fall as water.
 
 ## Position with depth
 
@@ -696,7 +696,7 @@ Keys for `[Script Info]`, new in r5.3.1-vmod:
 |---|---|
 | `VmoeASS: 1.1` | the version of these tags the script was made with. 1.1 has the tags a script brings itself. The filter draws scripts without it too. If a script asks for a newer version than the filter knows, it says so. |
 | `VideoFPS: 59.94` | the video's frame rate, for `\shutter` in Aegisub |
-| `vmoe tag …`, `vmoe formula …` | the code of [tags the script brings itself](made-tags.md) |
+| `vmoe tag …`, `vmoe formula …`, `vmoe code …` | the code of [tags the script brings itself](made-tags.md) |
 
 # The full form: `\~vmoe~tag(...)`
 

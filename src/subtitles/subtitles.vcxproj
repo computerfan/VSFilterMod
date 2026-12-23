@@ -162,6 +162,10 @@
     <ClCompile Include="GFN.cpp" />
     <ClCompile Include="HdmvSub.cpp" />
     <ClCompile Include="OverlayMix.cpp" />
+    <ClCompile Include="MadeCode.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <FloatingPointModel>Precise</FloatingPointModel>
+    </ClCompile>
     <ClCompile Include="MadeTags.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <FloatingPointModel>Precise</FloatingPointModel>
@@ -208,6 +212,7 @@
     <ClInclude Include="Limits.h" />
     <ClInclude Include="Parallel.h" />
     <ClInclude Include="MadeKernels.h" />
+    <ClInclude Include="MadeCode.h" />
     <ClInclude Include="MadeTags.h" />
     <ClInclude Include="LibassRenderer.h" />
     <ClInclude Include="Rasterizer.h" />

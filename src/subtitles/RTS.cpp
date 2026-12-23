@@ -5782,7 +5782,7 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
                 to.x0 = x0 - 1;
                 to.y0 = y0 - 1;
                 to.pitch = W;
-                PaintLayer(u, scene, word, x0, y0, x1 - x0, y1 - y0, to);
+                if(!PaintLayer(u, scene, word, x0, y0, x1 - x0, y1 - y0, to)) continue;
 
                 // the glyphs as they are: they keep their own outline, which is finer
                 bool same = true;

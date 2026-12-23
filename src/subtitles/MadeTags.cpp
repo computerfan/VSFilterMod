@@ -1,6 +1,7 @@
 // Tags made by the script: reading the formulas, making them ready to run, and running them. See MadeTags.h.
 
 #include "MadeTags.h"
+#include "MadeCode.h"
 #include "MadeKernels.h"
 #include "Parallel.h"
 #ifndef DNew // of the project's headers, which this file goes without
@@ -1269,10 +1270,11 @@ void Tag::Declare(const std::string& s)
             blend = t[1];
             forLayer = "blend";
         }
-        else if((t[0] == "pass" || t[0] == "sim") && t.size() > 1 && t[1] != "=")
+        else if((t[0] == "pass" || t[0] == "sim" || t[0] == "points") && t.size() > 1 && t[1] != "=")
         {
             Pass p;
             p.sim = t[0] == "sim";
+            p.points = t[0] == "points";
             if(t.size() < 3 || !IsName(t[1])) throw unread;
             p.name = t[1];
             double part = 1;
@@ -1282,14 +1284,17 @@ void Tag::Declare(const std::string& s)
             for(size_t k = 3; k < t.size(); k += 2)
             {
                 double v = 0;
-                if(!p.sim || k + 1 >= t.size() || !Whole(t[k + 1], v) || v != floor(v)) throw unread;
+                if((!p.sim && !p.points) || k + 1 >= t.size() || !Whole(t[k + 1], v) || v != floor(v)) throw unread;
                 if(t[k] == "every" && v >= 16 && v <= 10000) p.every = (int)v;
-                else if(t[k] == "repeat" && v >= 1 && v <= 100) p.repeat = (int)v;
+                else if(t[k] == "repeat" && v >= 1 && v <= 100 && p.sim) p.repeat = (int)v;
                 else throw unread;
             }
-            if(p.sim && !p.every) throw Bad("a sim needs \"every\" and a time of 16 ms or more");
+            if((p.sim || p.points) && !p.every) throw Bad(t[0] + " needs \"every\" and a time of 16 ms or more");
             for(size_t k = 0; k < passes.size(); k++)
+            {
                 if(p.sim && passes[k].sim && passes[k].every != p.every) throw Bad("all sims of a tag go by the same time");
+                if(p.points && passes[k].points) throw Bad("a tag has points once");
+            }
             if((int)passes.size() == kMostPasses) throw Bad("12 passes and sims at most");
             passes.push_back(p);
         }
@@ -1359,6 +1364,15 @@ void Tag::Read()
     std::map<std::string, int> known;
     for(size_t i = 0; i < passes.size(); i++) known[passes[i].name] = 1;
     known[""] = 1;
+    bool moved = false;
+    for(size_t i = 0; i < passes.size(); i++)
+    {
+        if(!passes[i].points) continue;
+        moved = true;
+        if(lines.count(passes[i].name)) throw Bad("\"" + passes[i].name + "\" comes from the tag's code, not from formulas");
+    }
+    if(moved && module.empty()) throw Bad("its points have no code");
+    if(!moved && !module.empty()) throw Bad("its code needs \"points\" and a name");
     for(std::map<std::string, std::vector<std::string> >::const_iterator i = lines.begin(); i != lines.end(); ++i)
         if(!known.count(i->first)) throw Bad("\"" + i->first + "\" is not one of its passes");
 
@@ -1388,8 +1402,10 @@ void Tag::Read()
         pics["edge"] = pEdge;
         if(!sim) pics["video"] = pVideo;
         for(size_t k = 0; k < passes.size(); k++)
-            if(!sim || passes[k].sim) pics[passes[k].name] = pPasses + (int)k; // passes are made after the sims
-        const std::vector<std::string>& text = lines[end ? "" : passes[i].name];
+            if(!sim || passes[k].sim) pics[passes[k].name] = pPasses + (int)k; // passes are made after the sims and points
+        // (points have no formulas; an empty program stands in their place)
+        const std::vector<std::string> nothing(1, "out = 0");
+        const std::vector<std::string>& text = !end && passes[i].points ? nothing : lines[end ? "" : passes[i].name];
         Parser p(pics);
         for(size_t k = 0; k < params.size(); k++) p.Known(params[k].name);
         const bool paint = end && on == Fill;
@@ -1429,11 +1445,15 @@ void Tag::Read()
         c.Emit(v, *r);
         code.push_back(r);
     }
+    if(!moved) return;
+    std::string why;
+    points = Module::Read(module, why);
+    if(!points) throw Bad(why);
 }
 
 bool Tag::Sims() const
 {
-    for(size_t i = 0; i < passes.size(); i++) if(passes[i].sim) return true;
+    for(size_t i = 0; i < passes.size(); i++) if(passes[i].sim || passes[i].points) return true;
     return false;
 }
 
@@ -1449,7 +1469,7 @@ const std::string& Tag::Error() const
     {
         done = true;
         id = 14695981039346656037ULL;
-        const std::string all = name + "\n" + decl;
+        const std::string all = name + "\n" + decl + "\n" + module;
         for(size_t k = 0; k < all.size(); k++) id = (id ^ (unsigned char)all[k]) * 1099511628211ULL;
         for(std::map<std::string, std::vector<std::string> >::const_iterator i = lines.begin(); i != lines.end(); ++i)
             for(size_t q = 0; q <= i->second.size(); q++)
@@ -1463,6 +1483,7 @@ const std::string& Tag::Error() const
         {
             code.clear();
             reach.reset();
+            const_cast<Tag*>(this)->points.reset();
         }
     }
     return error;
@@ -1495,7 +1516,7 @@ float Tag::Reach(const float* values) const
 bool Library::Add(const std::string& key, const std::string& text)
 {
     const std::vector<std::string> w = Words(key);
-    if(w.size() < 3 || w[0] != "vmoe" || (w[1] != "tag" && w[1] != "formula" && w[1] != "logic")) return false;
+    if(w.size() < 3 || w[0] != "vmoe" || (w[1] != "tag" && w[1] != "formula" && w[1] != "code" && w[1] != "logic")) return false;
     std::shared_ptr<Tag>& t = tags[w[2]];
     if(!t)
     {
@@ -1506,6 +1527,14 @@ bool Library::Add(const std::string& key, const std::string& text)
         }
         t.reset(new Tag());
         t->name = w[2];
+    }
+    if(w[1] == "code")
+    {
+        if(w.size() > 3) t->error = "cannot read \"" + Shown(w[3], 0) + "\"";
+        modules += text.size();
+        if(modules > kMostModules) t->error = "more than 1 MB of modules in the script";
+        else t->module += text;
+        return true;
     }
     size += text.size();
     if(size > kMostCode)
@@ -1665,6 +1694,10 @@ struct Lock
     ~Lock() { ReleaseSRWLockExclusive(l); }
 };
 
+// the cells' cover at the line's start
+struct Glyphs { int part, w, h; double x0, y0; std::vector<float> body, edge; };
+static void Cover(Glyphs& g, const Scene& s, const Piece* pieces, int npieces);
+
 // the sims of a tag on a word, kept from frame to frame. Their cells lie on a grid from the frame's corner. A state is
 // known by its step alone, so a frame has the same picture however it was come to
 class SimRun
@@ -1689,7 +1722,6 @@ private:
         Floats1 now, next;           // the kept channels, one after another
         int glyphs;                  // which of the pictures below
     };
-    struct Glyphs { int part, w, h; double x0, y0; Floats1 body, edge; }; // the cells' cover at the line's start
     std::vector<One> sims;           // by pass; w = 0: not a sim, or nothing of it on the frame
     std::vector<Glyphs> glyphs;
     int every, step;
@@ -1699,7 +1731,6 @@ private:
 
     static int Count(int mask) { return (mask & 1) + (mask >> 1 & 1) + (mask >> 2 & 1) + (mask >> 3 & 1); }
     static size_t At(const One& o, int mask, int c) { return o.size * Count(mask & ((1 << c) - 1)); }
-    void Cover(Glyphs& g, const Scene& s, const Word& word, const Piece* pieces, int npieces);
     Picture Pic(const One& o, const float* from, int mask) const;
     void Step(const Use& u, const Scene& s, const Word& word);
     void Save(Floats1& to, int One::* mask) const;
@@ -1762,7 +1793,7 @@ SimRun::SimRun(const Use& u, const Scene& s, const Word& word, const Piece* piec
         if(o.glyphs < (int)glyphs.size()) continue;
         glyphs.push_back(Glyphs());
         glyphs.back().part = o.part;
-        Cover(glyphs.back(), s, word, pieces, npieces);
+        Cover(glyphs.back(), s, pieces, npieces);
     }
     Floats1 none;
     Save(none, &One::shown);
@@ -1770,7 +1801,7 @@ SimRun::SimRun(const Use& u, const Scene& s, const Word& word, const Piece* piec
 }
 
 // how much of each cell the glyphs cover where they are at the line's start
-void SimRun::Cover(Glyphs& g, const Scene& s, const Word& word, const Piece* pieces, int npieces)
+static void Cover(Glyphs& g, const Scene& s, const Piece* pieces, int npieces)
 {
     g.w = g.h = 0;
     const double cx = g.part * s.sx, cy = g.part * s.sy; // a cell, pixels
@@ -1798,7 +1829,7 @@ void SimRun::Cover(Glyphs& g, const Scene& s, const Word& word, const Piece* pie
         sum.resize(p.w + 2);
         for(int c = 0; c < 2; c++)
         {
-            Floats1& to = c ? g.edge : g.body;
+            std::vector<float>& to = c ? g.edge : g.body;
             for(int y = 0; y < p.h; y++)
             {
                 const unsigned char* const row = p.cover + p.pitch * y;
@@ -2038,27 +2069,283 @@ void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* sho
     }
 }
 
-// the runs that are kept, by what makes them
-static SRWLOCK s_runsLock = SRWLOCK_INIT;
-static std::map<unsigned long long, std::shared_ptr<SimRun> > s_runs;
-static unsigned long long s_runsClock = 0;
-#ifdef _M_X64
-static const size_t kMostKept = (size_t)768 << 20;
-#else
-static const size_t kMostKept = (size_t)160 << 20;
-#endif
-
-static void ShowSims(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics)
+// the points of a tag on a word: the tag's code goes on from step to step. What it has made is known by the step alone, as
+// with the sims, so a frame has the same picture however it was come to
+class PointRun
 {
-    Piece whole = { word.cover, word.pitch, word.w, word.h, 0, 0 };
-    const Piece* pieces = word.pieces;
-    int np = word.npieces;
+public:
+    PointRun(const Use& u, const Scene& s, const Word& word, const Piece* pieces, int npieces);
+    // the points of the frame's time, on their way from the last whole step to the next. False: the code has failed by then
+    bool Show(const Use& u, const Scene& s, const Word& word, std::vector<float>& points);
+    size_t Bytes() const { return bytes; }
+
+    SRWLOCK lock;
+    unsigned long long used;
+
+private:
+    typedef std::vector<float> Floats1;
+    void Tell(const Use& u, int n) const;
+    bool Within(int n);
+    bool Step(const Use& u, const Scene& s, const Word& word, int n);
+    void Begin(const Use& u, const Scene& s, const Word& word);
+    const Floats1* Seen(int k) const
+    {
+        for(size_t i = 0; i < seen.size(); i++) if(seen[i].first == k) return &seen[i].second;
+        return NULL;
+    }
+    Glyphs glyphs;               // the letters, in the code's cells
+    std::unique_ptr<Mover> mover;
+    float* told;                 // in its memory
+    int pass, every, step;
+    int failed;                  // the first step that it cannot make
+    int between;                 // steps from mark to mark
+    bool broken;
+    std::vector<std::pair<int, Mover::State> > marks;
+    std::vector<std::pair<int, Floats1> > seen;
+    std::vector<long long> work; // up to each step
+    size_t bytes;
+};
+
+PointRun::PointRun(const Use& u, const Scene& s, const Word& word, const Piece* pieces, int npieces)
+    : used(0), told(NULL), pass(0), every(16), step(-1), failed(kMostTimes + 1), between(60), broken(false), bytes(0)
+{
+    InitializeSRWLock(&lock);
+    while(!u.tag->passes[pass].points) pass++;
+    every = u.tag->passes[pass].every;
+    // where the code has no room for so many cells, they are made twice as wide
+    for(int part = u.tag->passes[pass].part; !told && part <= 256; part *= 2)
+    {
+        glyphs.part = part;
+        glyphs.body.clear();
+        glyphs.edge.clear();
+        Cover(glyphs, s, pieces, npieces);
+        if(!glyphs.w || (double)glyphs.w * glyphs.h > kMostCells) continue;
+        mover.reset(new Mover(u.tag->Points()));
+        told = mover->Cells(glyphs.w, glyphs.h);
+        if(!mover->Error().empty()) break;
+    }
+    if(told) return;
+    failed = 0;
+    Tell(u, 0);
+}
+
+// whether a line's work up to a step just made is no more than it may be, so that a jump to a late frame ends in time
+bool PointRun::Within(int n)
+{
+    if((int)work.size() <= n) work.push_back((n ? work[n - 1] : 0) + mover->Spent());
+    return work[n] <= kMostLine;
+}
+
+// a tag that is off from a step on says why to those who look at it with a debugger or DebugView
+void PointRun::Tell(const Use& u, int n) const
+{
+    const std::string why = !mover ? "no letters, or too many cells" : !mover->Error().empty() ? mover->Error() : n ? "more than 50 billion instructions in a line" : "it has no room for the letters";
+    OutputDebugStringA(("VSFilterMod: the code of \\~" + u.tag->name + ", step " + std::to_string((long long)n) + ": " + why + "\n").c_str());
+}
+
+// makes a step; what the code is told of it stands in its memory
+bool PointRun::Step(const Use& u, const Scene& s, const Word& word, int n)
+{
+    const double time = (double)n * every;
+    double x, y, nx, ny, box[4];
+    Gone(s, time, x, y);
+    Gone(s, s.t, nx, ny);
+    SimArea(u, s, word, box);
+    float f[tCount] = {};
+    f[tVersion] = 1;
+    f[tCols] = (float)glyphs.w;
+    f[tRows] = (float)glyphs.h;
+    f[tCell] = (float)glyphs.part;
+    f[tX0] = (float)glyphs.x0;
+    f[tY0] = (float)glyphs.y0;
+    f[tWidth] = (float)s.width;
+    f[tHeight] = (float)s.height;
+    f[tW] = (float)(word.across / s.sx);
+    f[tH] = (float)(word.down / s.sy);
+    f[tDt] = every * 0.001f;
+    f[tDur] = s.dur;
+    for(int k = 0; k < 4; k++) f[tLeft + k] = (float)box[k];
+    f[tT] = (float)time;
+    f[tNow] = (float)((double)s.now - s.t + time);
+    f[tBoxX] = (float)((word.left - nx + x) / s.sx);
+    f[tBoxY] = (float)((word.top - ny + y) / s.sy);
+    f[tGoneX] = (float)(x / s.sx);
+    f[tGoneY] = (float)(y / s.sy);
+    ValuesAt(u, time, s.dur, f + tValues);
+    memcpy(told, f, sizeof(f));
+    return mover->Step(n);
+}
+
+void PointRun::Begin(const Use& u, const Scene& s, const Word& word)
+{
+    marks.clear();
+    seen.clear();
+    step = -1;
+    mover.reset(new Mover(u.tag->Points()));
+    told = mover->Cells(glyphs.w, glyphs.h);
+    if(!told)
+    {
+        failed = 0;
+        return;
+    }
+    memcpy(told + tCount, &glyphs.body[0], glyphs.body.size() * sizeof(float));
+    memcpy(told + tCount + glyphs.body.size(), &glyphs.edge[0], glyphs.edge.size() * sizeof(float));
+}
+
+bool PointRun::Show(const Use& u, const Scene& s, const Word& word, std::vector<float>& points)
+{
+    const int kLast = 8; // how many of the last steps are at hand
+    const size_t kMostMarks = (size_t)64 << 20;
+    const double at = std::max(0.0, std::min((double)s.t / every, (double)kMostTimes));
+    const int k = std::min((int)at + 1, kMostTimes);
+    const float share = (float)(at - (k - 1));
+    points.clear();
+    if(k < failed && (broken || !Seen(k) || !Seen(k - 1)))
+    {
+        if(broken || step < 0) Begin(u, s, word);
+        broken = true; // should memory run out on the way
+        if(step > k - 1)
+        {
+            // back to a mark from which both are made: the first is step 0
+            size_t best = 0;
+            for(size_t i = 1; i < marks.size(); i++)
+                if(marks[i].first <= k - 1 && marks[i].first > marks[best].first) best = i;
+            step = marks[best].first;
+            mover->Load(marks[best].second);
+            seen.clear();
+            seen.push_back(std::make_pair(step, Floats1()));
+            mover->Points(seen.back().second);
+        }
+        while(step < k && step + 1 < failed)
+        {
+            if(!Step(u, s, word, step + 1) || !Within(step + 1))
+            {
+                failed = step + 1;
+                Tell(u, failed);
+                break;
+            }
+            step++;
+            if(seen.size() >= (size_t)kLast) seen.erase(seen.begin());
+            seen.push_back(std::make_pair(step, Floats1()));
+            mover->Points(seen.back().second);
+            if(step % between || (!marks.empty() && marks.back().first >= step)) continue;
+            marks.push_back(std::make_pair(step, Mover::State()));
+            mover->Save(marks.back().second);
+            size_t all = 0;
+            for(size_t i = 0; i < marks.size(); i++) all += marks[i].second.Bytes();
+            if(all <= kMostMarks || marks.size() < 3) continue;
+            // every second one is enough
+            between *= 2;
+            size_t n = 0;
+            for(size_t i = 0; i < marks.size(); i++)
+                if(marks[i].first % between == 0)
+                {
+                    if(n != i) std::swap(marks[n], marks[i]);
+                    n++;
+                }
+            marks.resize(n);
+        }
+        // (a module that has failed is good again from a mark on)
+        if(failed == step + 1 && !marks.empty())
+        {
+            mover->Load(marks[0].second);
+            step = 0;
+            // the steps that were seen last stay at hand, in case the frame before the failure is drawn again
+            std::vector<std::pair<int, Floats1> > first(1);
+            mover->Points(first[0].second);
+            first[0].first = 0;
+            if(!Seen(0)) seen.insert(seen.begin(), first[0]);
+        }
+        broken = false;
+        bytes = mover->Bytes() + (glyphs.body.size() + glyphs.edge.size()) * sizeof(float);
+        for(size_t i = 0; i < marks.size(); i++) bytes += marks[i].second.Bytes();
+        for(size_t i = 0; i < seen.size(); i++) bytes += seen[i].second.size() * sizeof(float);
+    }
+    if(k >= failed) return false;
+    const Floats1& a = *Seen(k - 1);
+    const Floats1& b = *Seen(k);
+    const float most = 1e6f;
+    points.reserve(std::max(a.size(), b.size()));
+    for(size_t i = 0; i < std::max(a.size(), b.size()); i += kPoint)
+    {
+        const float* const p = i < a.size() && a[i + 2] > 0 ? &a[i] : NULL;
+        const float* const q = i < b.size() && b[i + 2] > 0 ? &b[i] : NULL;
+        if(!p && !q) continue;
+        // one that comes or goes does so where it is, and grows or shrinks
+        float v[kPoint];
+        bool good = true;
+        for(int c = 0; c < kPoint; c++)
+        {
+            v[c] = !p ? c == 2 ? q[c] * share : q[c] : !q ? c == 2 ? p[c] * (1 - share) : p[c] : p[c] + (q[c] - p[c]) * share;
+            good = good && v[c] >= -most && v[c] <= most; // (a number that is none does not compare)
+        }
+        if(good && v[2] > 0) points.insert(points.end(), v, v + kPoint);
+    }
+    return true;
+}
+
+// the runs that are kept, by what makes them
+#ifdef _M_X64
+static const size_t kMostSims = (size_t)560 << 20, kMostPointRuns = (size_t)208 << 20;
+#else
+static const size_t kMostSims = (size_t)112 << 20, kMostPointRuns = (size_t)48 << 20;
+#endif
+template<class R> class Kept
+{
+    SRWLOCK lock;
+    std::map<unsigned long long, std::shared_ptr<R> > runs;
+    unsigned long long clock;
+    size_t most; // bytes
+public:
+    explicit Kept(size_t bytes) : clock(0), most(bytes) { InitializeSRWLock(&lock); }
+    std::shared_ptr<R> Get(unsigned long long h, const Use& u, const Scene& s, const Word& word, const Piece* pieces, int np)
+    {
+        Lock hold(lock);
+        std::shared_ptr<R>& r = runs[h];
+        if(!r)
+        {
+            try { r = std::make_shared<R>(u, s, word, pieces, np); }
+            catch(...)
+            {
+                runs.erase(h);
+                throw;
+            }
+        }
+        r->used = ++clock;
+        return r;
+    }
+    // lets go of those that were used longest ago
+    void Trim(const std::shared_ptr<R>& run)
+    {
+        Lock hold(lock);
+        for(;;)
+        {
+            size_t total = 0;
+            typename std::map<unsigned long long, std::shared_ptr<R> >::iterator oldest = runs.end();
+            for(typename std::map<unsigned long long, std::shared_ptr<R> >::iterator i = runs.begin(); i != runs.end(); ++i)
+            {
+                total += i->second->Bytes();
+                if(i->second != run && (oldest == runs.end() || i->second->used < oldest->second->used)) oldest = i;
+            }
+            if((total <= most && runs.size() <= 256) || oldest == runs.end()) break;
+            runs.erase(oldest);
+        }
+    }
+};
+static Kept<SimRun> s_sims(kMostSims);
+static Kept<PointRun> s_points(kMostPointRuns);
+
+// the glyphs that a run starts from, and a number for all that it depends on
+static unsigned long long RunOf(const Use& u, const Scene& s, const Word& word, Piece& whole, const Piece*& pieces, int& np)
+{
+    pieces = word.pieces;
+    np = word.npieces;
     if(!pieces)
     {
         double x, y;
         Gone(s, s.t, x, y);
-        whole.x8 = word.x * 8 - (int)floor(x * 8 + 0.5);
-        whole.y8 = word.y * 8 - (int)floor(y * 8 + 0.5);
+        const Piece all = { word.cover, word.pitch, word.w, word.h, word.x * 8 - (int)floor(x * 8 + 0.5), word.y * 8 - (int)floor(y * 8 + 0.5) };
+        whole = all;
         pieces = &whole;
         np = word.cover ? 1 : 0;
     }
@@ -2087,33 +2374,39 @@ static void ShowSims(const Use& u, const Scene& s, const Word& word, const int* 
         Hash(h, q, sizeof(q));
         for(int y = 0; y < p.h; y++) Hash(h, p.cover + p.pitch * y, (size_t)p.w * 2);
     }
+    return h;
+}
 
-    std::shared_ptr<SimRun> run;
-    {
-        Lock hold(s_runsLock);
-        std::shared_ptr<SimRun>& r = s_runs[h];
-        if(!r) r = std::make_shared<SimRun>(u, s, word, pieces, np);
-        r->used = ++s_runsClock;
-        run = r;
-    }
+static void ShowSims(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics)
+{
+    Piece whole;
+    const Piece* pieces;
+    int np;
+    const unsigned long long h = RunOf(u, s, word, whole, pieces, np);
+    const std::shared_ptr<SimRun> run = s_sims.Get(h, u, s, word, pieces, np);
     {
         Lock hold(run->lock);
         run->Show(u, s, word, shown, stores, pics);
     }
-    Lock hold(s_runsLock);
-    for(;;)
-    {
-        size_t total = 0;
-        std::map<unsigned long long, std::shared_ptr<SimRun> >::iterator oldest = s_runs.end();
-        for(std::map<unsigned long long, std::shared_ptr<SimRun> >::iterator i = s_runs.begin(); i != s_runs.end(); ++i)
-        {
-            total += i->second->Bytes();
-            if(i->second != run && (oldest == s_runs.end() || i->second->used < oldest->second->used)) oldest = i;
-        }
-        if((total <= kMostKept && s_runs.size() <= 256) || oldest == s_runs.end()) break;
-        s_runs.erase(oldest);
-    }
+    s_sims.Trim(run);
 }
+
+static bool ShowPoints(const Use& u, const Scene& s, const Word& word, std::vector<float>& points)
+{
+    Piece whole;
+    const Piece* pieces;
+    int np;
+    const unsigned long long h = RunOf(u, s, word, whole, pieces, np);
+    const std::shared_ptr<PointRun> run = s_points.Get(h, u, s, word, pieces, np);
+    bool good;
+    {
+        Lock hold(run->lock);
+        good = run->Show(u, s, word, points);
+    }
+    s_points.Trim(run);
+    return good;
+}
+
 
 // ---- drawing
 // what a tag's formulas are given and read for a word: the values, the glyphs, the frame and the passes, which are made here
@@ -2135,6 +2428,7 @@ private:
     std::unique_ptr<Memory> still;
     void Glyphs(int q, const Scene& s, const Word& word);
     void Make(int i, const Use& u, const Scene& s, const int area[4], int marginX, int marginY, int wanted);
+    bool Dots(int i, const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, int wanted);
 };
 
 Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY)
@@ -2162,7 +2456,7 @@ Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], in
     for(int q = 0; q < pPasses + kMostPasses; q++) wanted[q] = q < pPasses + n ? end->Channels(q) : 0;
     for(int i = n - 1; i >= 0; i--)
     {
-        if(!wanted[pPasses + i] || u.tag->passes[i].sim) continue;
+        if(!wanted[pPasses + i] || u.tag->passes[i].sim || u.tag->passes[i].points) continue;
         const Program* const p = u.tag->Code(i);
         for(int q = 0; q < pPasses + i; q++) wanted[q] |= p->Channels(q);
     }
@@ -2184,7 +2478,10 @@ Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], in
     for(int i = 0; i < n; i++) sims = sims || (u.tag->passes[i].sim && wanted[pPasses + i]);
     if(sims) ShowSims(u, s, word, wanted, stores, &pics[0]);
     for(int i = 0; i < n; i++)
-        if(wanted[pPasses + i] && !u.tag->passes[i].sim) Make(i, u, s, area, marginX, marginY, wanted[pPasses + i]);
+        if(wanted[pPasses + i] && u.tag->passes[i].points && !Dots(i, u, s, word, area, marginX, marginY, wanted[pPasses + i])) return;
+    for(int i = 0; i < n; i++)
+        if(wanted[pPasses + i] && !u.tag->passes[i].sim && !u.tag->passes[i].points)
+            Make(i, u, s, area, marginX, marginY, wanted[pPasses + i]);
     still.reset(new Memory(end->Cells() * 8));
     Floats rules;
     end->Start(still->get(), given, u.value, &pics[0]);
@@ -2300,6 +2597,117 @@ void Made::Make(int i, const Use& u, const Scene& s, const int area[4], int marg
     stores[i].swap(store);
 }
 
+// the picture of the tag's points, over the same area as a pass's. A point is a soft dot, (1 - d * d)^2 with d = 1 at its
+// radius, times its values; dots add up. One that is smaller than the pixels is drawn wider and as much fainter
+bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, int wanted)
+{
+    std::vector<float> points;
+    if(!ShowPoints(u, s, word, points)) return false;
+    const float kLeast = 1.5f;
+    struct Dot { float x, y, ix, iy, amount; int x0, x1, y0, y1; };
+    std::vector<Dot> dots;
+    const size_t n = points.size() / kPoint;
+    double part = u.tag->passes[i].part, c0, c1, r0, r1, work;
+    for(;; part *= 2)
+    {
+        c0 = marginX < 0 ? 0 : floor(std::max(0.0, -(double)marginX - area[0]) / part);
+        r0 = marginY < 0 ? 0 : floor(std::max(0.0, -(double)marginY - area[1]) / part);
+        c1 = ceil((marginX < 0 ? (double)area[2] - area[0] : std::min((double)area[2], (double)s.frameW + marginX) - area[0]) / part);
+        r1 = ceil((marginY < 0 ? (double)area[3] - area[1] : std::min((double)area[3], (double)s.frameH + marginY) - area[1]) / part);
+        if(c1 <= c0 || r1 <= r0) return true;
+        if((c1 - c0) * (r1 - r0) > kMostPixels) continue;
+        work = 0;
+        dots.clear();
+        for(size_t k = 0; k < n; k++)
+        {
+            const float* const p = &points[k * kPoint];
+            const double x = (p[0] * s.sx - area[0]) / part - c0 - 0.5, y = (p[1] * s.sy - area[1]) / part - r0 - 0.5;
+            const double rx = p[2] * s.sx / part, ry = p[2] * s.sy / part, wx = std::max(rx, (double)kLeast), wy = std::max(ry, (double)kLeast);
+            const double x0 = std::max(0.0, ceil(x - wx)), x1 = std::min(c1 - c0 - 1, floor(x + wx));
+            const double y0 = std::max(0.0, ceil(y - wy)), y1 = std::min(r1 - r0 - 1, floor(y + wy));
+            const Dot d = { (float)x, (float)y, (float)(1 / wx), (float)(1 / wy), (float)(rx / wx * (ry / wy)), 0, 0, 0, 0 };
+            dots.push_back(d);
+            if(x1 < x0 || y1 < y0)
+            {
+                dots.back().y1 = -1;
+                continue;
+            }
+            dots.back().x0 = (int)x0;
+            dots.back().x1 = (int)x1;
+            dots.back().y0 = (int)y0;
+            dots.back().y1 = (int)y1;
+            work += (x1 - x0 + 4) * (y1 - y0 + 1);
+        }
+        if(work <= kMostDots || part >= 4096) break;
+    }
+    const int w = (int)(c1 - c0), h = (int)(r1 - r0);
+    const size_t pitch = (size_t)w + 2, size = pitch * (h + 2);
+    int planes = 0;
+    for(int c = 0; c < 4; c++) planes += wanted >> c & 1;
+    std::unique_ptr<float[]> store(new float[size * planes]);
+    float* to[4] = {};
+    int from[4] = {}, many = 0;
+    for(int c = 0; c < 4; c++)
+        if(wanted >> c & 1)
+        {
+            to[many] = store.get() + size * many;
+            from[many++] = 4 + c;
+        }
+    ParallelRows(h + 2, w + 1 + (int)std::min(1e6, work / (h + 2)), [&](int a0, int a1)
+    {
+        Floats rules;
+        for(int c = 0; c < many; c++) memset(to[c] + pitch * a0, 0, pitch * (a1 - a0) * sizeof(float));
+        const __m128 none = _mm_setzero_ps(), four = _mm_set1_ps(4);
+        for(size_t k = 0; k < dots.size(); k++)
+        {
+            const Dot& d = dots[k];
+            const float* const v = &points[k * kPoint];
+            for(int r = std::max(d.y0, a0 - 1), e = std::min(d.y1, a1 - 2); r <= e; r++)
+            {
+                const float dy = (r - d.y) * d.iy, rest = 1 - dy * dy;
+                if(!(rest > 0)) continue;
+                // (a row's last few pixels are done with the ones beside them; there is room, and those get nothing)
+                __m128 x = _mm_mul_ps(_mm_sub_ps(_mm_add_ps(_mm_set1_ps((float)d.x0), _mm_setr_ps(0, 1, 2, 3)), _mm_set1_ps(d.x)), _mm_set1_ps(d.ix));
+                const __m128 dx = _mm_mul_ps(four, _mm_set1_ps(d.ix)), top = _mm_set1_ps(rest), amount = _mm_set1_ps(d.amount);
+                int q = d.x0;
+                for(; q + 3 < w; q += 4)
+                {
+                    if(q > d.x1) break;
+                    __m128 g = _mm_max_ps(_mm_sub_ps(top, _mm_mul_ps(x, x)), none);
+                    g = _mm_mul_ps(_mm_mul_ps(g, g), amount);
+                    for(int c = 0; c < many; c++)
+                    {
+                        float* const t = to[c] + pitch * (r + 1) + 1 + q;
+                        _mm_storeu_ps(t, _mm_add_ps(_mm_loadu_ps(t), _mm_mul_ps(g, _mm_set1_ps(v[from[c]]))));
+                    }
+                    x = _mm_add_ps(x, dx);
+                }
+                float at[4];
+                _mm_storeu_ps(at, x);
+                for(int z = 0; q <= d.x1; q++, z++)
+                {
+                    float g = std::max(rest - at[z] * at[z], 0.0f);
+                    g = g * g * d.amount;
+                    for(int c = 0; c < many; c++) to[c][pitch * (r + 1) + 1 + q] += g * v[from[c]];
+                }
+            }
+        }
+    }, 16, 65536);
+
+    Picture& q = pics[pPasses + i];
+    for(int c = 0, k = 0; c < 4; c++) q.plane[c] = (wanted >> c & 1 ? to[k++] : to[0]) + pitch + 1;
+    q.pitch = pitch;
+    q.loX = q.loY = -1;
+    q.hiX = w;
+    q.hiY = h;
+    q.x0 = (float)((area[0] + (c0 + 0.5) * part) / s.sx);
+    q.y0 = (float)((area[1] + (r0 + 0.5) * part) / s.sy);
+    q.sx = (float)(s.sx / part);
+    q.sy = (float)(s.sy / part);
+    stores[i].swap(store);
+    return true;
+}
+
 void LayerArea(const Use& u, const Scene& s, const Word& word, int box[4])
 {
     const float reach = u.tag ? u.tag->Reach(u.value) : 0;
@@ -2319,13 +2727,13 @@ void LayerArea(const Use& u, const Scene& s, const Word& word, int box[4])
     box[3] = std::max(box[3], (int)ceil(a[3] * s.sy));
 }
 
-void PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, Rows& to)
+bool PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, Rows& to)
 {
-    if(w <= 0 || h <= 0 || word.w <= 0 || word.h <= 0 || !u.tag || u.tag->on == Tag::None || u.tag->on == Tag::Fill) return;
+    if(w <= 0 || h <= 0 || word.w <= 0 || word.h <= 0 || !u.tag || u.tag->on == Tag::None || u.tag->on == Tag::Fill) return false;
     int area[4];
     LayerArea(u, s, word, area);
     const Made made(u, s, word, area, word.x - area[0], word.y - area[1]);
-    if(!made.last) return;
+    if(!made.last) return false;
     const Program* const last = made.last;
     ParallelRows(h, w, [&](int r0, int r1)
     {
@@ -2343,6 +2751,7 @@ void PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, in
                 to.Run(x + a, y + r, n, po);
             }
     }, 4, 2048);
+    return true;
 }
 
 void Trace(const float* F, int X0, int Y0, int NX, int NY, std::vector<std::pair<int, int> >& points, std::vector<char>& first)

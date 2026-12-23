@@ -2,7 +2,8 @@
 
 // Tags made by the script (section 16 of the vmoe ASS document): a tag's formulas are read here, turned into a list of
 // operations on runs of pixels, and run. What a script can ask for is limited by counts, never by time, and no formula
-// can fail while it runs, read outside a picture or reach anything but its own values.
+// can fail while it runs, read outside a picture or reach anything but its own values. Points, which a tag's own code
+// moves (MadeCode.h), are drawn into pictures for the formulas here.
 //
 // This file and MadeTags.cpp know nothing of the rest of the filter, so that they can be tested by themselves.
 
@@ -33,6 +34,8 @@ namespace made
     const int kMostCells = 524288;        // of a sim; beyond that the cells of all of the tag's sims are made twice as wide
     const int kMostTimes = 1800;          // after so many a sim stays as it is
     const double kMostGlyphs = 67108864;  // pixels of a word that body() and edge() can read; in a bigger one they give 0
+
+    const double kMostDots = 67108864;    // pixels under the points of a picture, where those are twice as wide too
 
     const int kRun = 128;                 // pixels worked on at a time
 
@@ -118,11 +121,13 @@ namespace made
         std::string name;
         int part;            // 1 to 16: its pixels are this many of the frame's wide, a sim's cells this many script pixels
         bool sim;
+        bool points;         // drawn from what the tag's code gives; its cells are this many script pixels
         int every, repeat;
-        Pass() : part(1), sim(false), every(0), repeat(1) {}
+        Pass() : part(1), sim(false), points(false), every(0), repeat(1) {}
     };
 
     struct Ast;
+    class Module;
 
     // a tag that the script declares
     class Tag
@@ -142,8 +147,9 @@ namespace made
         const Program* Code(size_t i) const;
         // how far a layer draws beyond the word's box, script pixels
         float Reach(const float* params) const;
-        // whether one of its passes is a sim
+        // whether one of its passes goes on from step to step: a sim or points
         bool Sims() const;
+        const std::shared_ptr<const Module>& Points() const { return points; }
         // its code as a number: the same for the same code
         unsigned long long Id() const { return id; }
         // what is wrong with the tag; empty: nothing
@@ -155,7 +161,7 @@ namespace made
         void Read();
         void Declare(const std::string& s);
 
-        std::string decl, reachText;
+        std::string decl, reachText, module; // its code, base64
         bool declared;
         std::map<std::string, std::vector<std::string> > lines; // by the pass's name; "" for the last
         mutable void* lock;  // an SRWLOCK (<mutex> does not go with the project's stdint.h)
@@ -164,13 +170,14 @@ namespace made
         mutable unsigned long long id;
         mutable std::vector<std::shared_ptr<Program> > code;
         mutable std::shared_ptr<Program> reach;
+        std::shared_ptr<const Module> points;
     };
 
     // the tags of a script
     class Library
     {
     public:
-        Library() : size(0) {}
+        Library() : size(0), modules(0) {}
         // a line "vmoe KIND NAME [PASS]: TEXT" of the script; key is what stands before the colon. False: not one
         bool Add(const std::string& key, const std::string& text);
         const Tag* Find(const std::string& name) const;
@@ -180,7 +187,7 @@ namespace made
 
     private:
         std::map<std::string, std::shared_ptr<Tag> > tags;
-        size_t size;
+        size_t size, modules;
     };
 
     // a tag as a word has it
@@ -260,8 +267,8 @@ namespace made
     protected:
         ~Rows() {}
     };
-    // the layer's pixels from (x, y) of the frame on
-    void PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, Rows& to);
+    // the layer's pixels from (x, y) of the frame on. False: nothing was drawn, as the tag's code has failed
+    bool PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, Rows& to);
 
     // on shape: the outline where a field passes a half, from the values at the middles of w * h pixels, the first at
     // (x, y) of the frame, a pixel of nothing all round them included. 64ths of a pixel; first: where each closed line
