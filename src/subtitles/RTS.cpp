@@ -1613,6 +1613,9 @@ bool CWord::CreateOpaqueBox()
 
     m_pOpaqueBox = DNew CPolygon(style, str, 0, 0, 0, 1.0 / 8, 1.0 / 8, 0);
     m_pOpaqueBox->isOpaqueBox = true;
+    // the drawing above is in eighths of a pixel; seen in perspective, the box goes by the scale of the word it backs
+    static_cast<CWord*>(m_pOpaqueBox)->m_scalex = m_scalex;
+    static_cast<CWord*>(m_pOpaqueBox)->m_scaley = m_scaley;
 
     return(!!m_pOpaqueBox);
 }
