@@ -109,20 +109,17 @@ HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
             pRTS->m_dstScreenSize = CSize(384, 288);
             pRTS->CreateDefaultStyle(DEFAULT_CHARSET);
 
-            if(dwOffset > 0 && m_mt.cbFormat - dwOffset > 0)
+            if(dwOffset > 0 && m_mt.cbFormat > dwOffset)
             {
-                CMediaType mt = m_mt;
-                if(mt.pbFormat[dwOffset+0] != 0xef
-                   && mt.pbFormat[dwOffset+1] != 0xbb
-                   && mt.pbFormat[dwOffset+2] != 0xfb)
-                {
-                    dwOffset -= 3;
-                    mt.pbFormat[dwOffset+0] = 0xef;
-                    mt.pbFormat[dwOffset+1] = 0xbb;
-                    mt.pbFormat[dwOffset+2] = 0xbf;
-                }
-
-                pRTS->Open(mt.pbFormat + dwOffset, mt.cbFormat - dwOffset, DEFAULT_CHARSET, pRTS->m_name);
+                // the header is UTF-8: marked as such for the reader, unless it has its whole mark already
+                // (from Masaiki/xy-VSFilter@b9962219)
+                static const BYTE bom[] = {0xef, 0xbb, 0xbf};
+                const BYTE* p = m_mt.pbFormat + dwOffset;
+                const size_t n = m_mt.cbFormat - dwOffset;
+                std::vector<BYTE> header;
+                if(n < sizeof(bom) || memcmp(p, bom, sizeof(bom))) header.assign(bom, bom + sizeof(bom));
+                header.insert(header.end(), p, p + n);
+                pRTS->Open(&header[0], (int)header.size(), DEFAULT_CHARSET, pRTS->m_name);
             }
 
         }
