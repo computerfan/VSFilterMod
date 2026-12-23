@@ -46,11 +46,10 @@ typedef struct csri_vsfilter_inst csri_inst;
 #include "csri.h"
 #ifdef _VSMOD
 static csri_rend csri_vsfilter = "vsfiltermod";
-static csri_rend csri_libass = "vsfiltermod_libass"; // the same scripts, drawn by libass
 #else
 static csri_rend csri_vsfilter = "vsfilter";
-static csri_rend csri_libass = "vsfilter_libass"; // the same scripts, drawn by libass
 #endif
+static csri_rend csri_libass = "libass"; // the same scripts, drawn by libass
 
 CSRIAPI csri_inst *csri_open_file(csri_rend *renderer, const char *filename, struct csri_openflag *flags)
 {
@@ -212,14 +211,14 @@ static struct csri_info csri_vsfilter_info =
 {
 #ifdef _DEBUG
 #ifdef _VSMOD
-    "vsfiltermod_textsub_debug", // name
+    "vmoe-vsfiltermod_textsub_debug", // name
 #else
     "vsfilter_textsub_debug", // name
 #endif
     "2.39", // version (assumed version number, svn revision, patchlevel)
 #else
 #ifdef _VSMOD
-    "vsfiltermod_textsub", // name
+    "vmoe-vsfiltermod_textsub", // name
 #else
     "vsfilter_textsub", // name
 #endif
@@ -232,34 +231,23 @@ static struct csri_info csri_vsfilter_info =
     // 2.38-0611-4 fixes be1-dots and ugly-fade bugs and adds xbord/ybord/xshad/yshad/blur tags and extends be
     // 2.39 merges with guliverkli2 fork
 #ifdef _VSMOD
-    "VSFilterMod/TextSub (guliverkli2)", // longname
+    "VSFilterMod, Vmoe mod/TextSub (guliverkli2)", // longname
 #else
     "VSFilter/TextSub (guliverkli2)", // longname
 #endif
     "Gabest", // author
     "Copyright (c) 2003-2008 by Gabest and others" // copyright
 };
+// Not named after VSFilterMod, as it draws none of the mod's tags
 static struct csri_info csri_libass_info =
 {
 #ifdef _DEBUG
-#ifdef _VSMOD
-    "vsfiltermod_libass_debug", // name
+    "libass_textsub_debug", // name
 #else
-    "vsfilter_libass_debug", // name
-#endif
-#else
-#ifdef _VSMOD
-    "vsfiltermod_libass", // name
-#else
-    "vsfilter_libass", // name
-#endif
+    "libass_textsub", // name
 #endif
     "0.17.5", // version (libass's)
-#ifdef _VSMOD
-    "VSFilterMod/libass", // longname
-#else
-    "VSFilter/libass", // longname
-#endif
+    "libass/TextSub", // longname
     "libass contributors", // author
     "Copyright (c) 2006-2026 libass contributors" // copyright
 };
@@ -267,14 +255,20 @@ CSRIAPI struct csri_info *csri_renderer_info(csri_rend *rend)
 {
     return rend == &csri_libass ? &csri_libass_info : &csri_vsfilter_info;
 }
-// The filter's own renderer, or libass
+// The filter's own renderer, or libass. Every build of VSFilterMod is listed as vsfiltermod_textsub, so a host cannot tell
+// them apart; this one has a name of its own (as pinterf's xy-VSFilter has), and is still found under the common one.
 CSRIAPI csri_rend *csri_renderer_byname(const char *name, const char *specific)
 {
     csri_rend *rends[] = { &csri_vsfilter, &csri_libass };
+#ifdef _VSMOD
+    const char *common = "vsfiltermod_textsub";
+#else
+    const char *common = "vsfilter_textsub";
+#endif
     for(int i = 0; i < 2; i++)
     {
         const struct csri_info *info = csri_renderer_info(rends[i]);
-        if(!strcmp(name, info->name) && (!specific || !strcmp(specific, info->specific)))
+        if((!strcmp(name, info->name) || (i == 0 && !strcmp(name, common))) && (!specific || !strcmp(specific, info->specific)))
             return rends[i];
     }
     return 0;
