@@ -22,6 +22,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "libpng", "src\libpng\libpng
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "luajit", "src\luajit\luajit.vcxproj", "{7D8B3C09-A91E-4C14-93AF-059F314C601F}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "libass", "src\libass\libass.vcxproj", "{B6E2B0B5-6D0B-4C1D-9B0E-3C1F6A5D7E21}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug (MOD)|Win32 = Debug (MOD)|Win32
@@ -30,6 +32,14 @@ Global
 		Release (MOD)|x64 = Release (MOD)|x64
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B6E2B0B5-6D0B-4C1D-9B0E-3C1F6A5D7E21}.Debug (MOD)|Win32.ActiveCfg = Debug|Win32
+		{B6E2B0B5-6D0B-4C1D-9B0E-3C1F6A5D7E21}.Debug (MOD)|Win32.Build.0 = Debug|Win32
+		{B6E2B0B5-6D0B-4C1D-9B0E-3C1F6A5D7E21}.Debug (MOD)|x64.ActiveCfg = Debug|x64
+		{B6E2B0B5-6D0B-4C1D-9B0E-3C1F6A5D7E21}.Debug (MOD)|x64.Build.0 = Debug|x64
+		{B6E2B0B5-6D0B-4C1D-9B0E-3C1F6A5D7E21}.Release (MOD)|Win32.ActiveCfg = Release|Win32
+		{B6E2B0B5-6D0B-4C1D-9B0E-3C1F6A5D7E21}.Release (MOD)|Win32.Build.0 = Release|Win32
+		{B6E2B0B5-6D0B-4C1D-9B0E-3C1F6A5D7E21}.Release (MOD)|x64.ActiveCfg = Release|x64
+		{B6E2B0B5-6D0B-4C1D-9B0E-3C1F6A5D7E21}.Release (MOD)|x64.Build.0 = Release|x64
 		{F671100C-469F-4723-AAC4-B7FE4F5B8DC4}.Debug (MOD)|Win32.ActiveCfg = Debug (MOD)|Win32
 		{F671100C-469F-4723-AAC4-B7FE4F5B8DC4}.Debug (MOD)|Win32.Build.0 = Debug (MOD)|Win32
 		{F671100C-469F-4723-AAC4-B7FE4F5B8DC4}.Debug (MOD)|x64.ActiveCfg = Debug (MOD)|x64
