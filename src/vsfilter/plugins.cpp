@@ -262,6 +262,7 @@ class CTextSubFilter : virtual public CFilter
 
 protected:
     CRenderedTextSubtitle* m_rts; // the script, when it is one
+    bool m_libass; // drawn by libass
 
 public:
     // hdr above 1: the HDR pass (the \hdr lines' light beyond SDR white); below 0: the occluder pass; false when the
@@ -274,8 +275,8 @@ public:
         return true;
     }
 
-    CTextSubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET, float fps = -1)
-        : m_CharSet(CharSet), m_rts(NULL)
+    CTextSubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET, float fps = -1, bool libass = false)
+        : m_CharSet(CharSet), m_rts(NULL), m_libass(libass)
     {
         m_fps = fps;
         if(!fn.IsEmpty()) Open(fn, CharSet);
@@ -305,6 +306,7 @@ public:
         {
             if(CRenderedTextSubtitle* rts = new CRenderedTextSubtitle(&m_csSubLock))
             {
+                rts->UseLibass(m_libass);
                 m_pSubPicProvider = (ISubPicProvider*)rts;
                 if(rts->Open(CString(fn), CharSet)) SetFileName(fn), m_rts = rts;
                 else m_pSubPicProvider = NULL;
@@ -1118,8 +1120,8 @@ AVSValue __cdecl VobSubCreateS(AVSValue args, void* user_data, IScriptEnvironmen
 class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
 {
 public:
-    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false, bool blend_video = false, float hdr = 0) //vfr patch
-        : CTextSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : AnsiFileName(fn), CharSet, fps)
+    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false, bool blend_video = false, float hdr = 0, bool libass = false) //vfr patch
+        : CTextSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : AnsiFileName(fn), CharSet, fps, libass)
         , CAvisynthFilter(c, env, vfr, accurate, blend_video)
     {
         if(!m_pSubPicProvider)
@@ -1149,6 +1151,12 @@ AVSValue __cdecl TextSubCreateGeneral(AVSValue args, void* user_data, IScriptEnv
     if (args[5].Defined())
         utf8 = args[5].AsBool(false);
 
+    // who draws the script: this filter, or libass (plain ASS and other formats; it knows none of this filter's tags)
+    const CStringA renderer(args[9].AsString("vsfiltermod"));
+    const bool libass = !renderer.CompareNoCase("libass");
+    if(!libass && renderer.CompareNoCase("vsfiltermod"))
+        env->ThrowError("TextSubMod: renderer must be \"vsfiltermod\" or \"libass\"");
+
     return(new CTextSubAvisynthFilter(
                args[0].AsClip(),
                env,
@@ -1159,7 +1167,8 @@ AVSValue __cdecl TextSubCreateGeneral(AVSValue args, void* user_data, IScriptEnv
                utf8,
                args[6].AsBool(false),
                args[7].AsBool(false),
-               (float)args[8].AsFloat(0)));
+               (float)args[8].AsFloat(0),
+               libass));
 }
 
 AVSValue __cdecl TextSubSwapUV(AVSValue args, void* user_data, IScriptEnvironment* env)
@@ -1232,7 +1241,7 @@ const char* __stdcall AvisynthPluginInit3(IScriptEnvironment * env, const AVS_Li
 
     env->AddFunction("VobSub", "cs[utf8]b[accurate]b", VobSubCreateS, 0);
 #ifdef _VSMOD
-    env->AddFunction("TextSubMod", "c[file]s[charset]i[fps]f[vfr]s[utf8]b[accurate]b[blend_video]b[hdr]f", TextSubCreateGeneral, 0);
+    env->AddFunction("TextSubMod", "c[file]s[charset]i[fps]f[vfr]s[utf8]b[accurate]b[blend_video]b[hdr]f[renderer]s", TextSubCreateGeneral, 0);
     env->AddFunction("TextSubModSwapUV", "b", TextSubSwapUV, 0);
     env->AddFunction("MaskSubMod", "[file]s[width]i[height]i[fps]f[length]i[charset]i[vfr]s[utf8]b[accurate]b", MaskSubCreate, 0);
 #else
@@ -1255,7 +1264,7 @@ namespace VapourSynth {
 
     class CTextSubVapourSynthFilter : public CTextSubFilter {
     public:
-        CTextSubVapourSynthFilter(const wchar_t * file, const int charset, const float fps, int * error) : CTextSubFilter(CString(file), charset, fps) {
+        CTextSubVapourSynthFilter(const wchar_t * file, const int charset, const float fps, const bool libass, int * error) : CTextSubFilter(CString(file), charset, fps, libass) {
             *error = !m_pSubPicProvider ? 1 : 0;
         }
     };
@@ -1725,8 +1734,21 @@ namespace VapourSynth {
             return;
         }
 
+        bool libass = false; // who draws the script: this filter, or libass
+        if (filterName == "TextSubMod") {
+            const char * renderer = vsapi->propGetData(in, "renderer", 0, &err);
+            if (!err && renderer) {
+                libass = !_stricmp(renderer, "libass");
+                if (!libass && _stricmp(renderer, "vsfiltermod")) {
+                    vsapi->setError(out, (filterName + ": renderer must be \"vsfiltermod\" or \"libass\"").c_str());
+                    vsapi->freeNode(d.node);
+                    return;
+                }
+            }
+        }
+
         if (filterName == "TextSubMod")
-            d.textsub = new CTextSubVapourSynthFilter { file.get(), charset, fps, &err };
+            d.textsub = new CTextSubVapourSynthFilter { file.get(), charset, fps, libass, &err };
         else
             d.vobsub = new CVobSubVapourSynthFilter { file.get(), &err };
         if (err) {
@@ -1776,7 +1798,8 @@ namespace VapourSynth {
                      "vfr:data:opt;"
                      "accurate:int:opt;"
                      "blend_video:int:opt;"
-                     "hdr:float:opt;",
+                     "hdr:float:opt;"
+                     "renderer:data:opt;",
                      vsfilterCreate, const_cast<char *>("TextSubMod"), plugin);
         registerFunc("VobSub",
                      "clip:clip;"

@@ -28,6 +28,7 @@
 #include "Parallel.h"
 #include "BigBlocks.h"
 #include "Limits.h"
+#include "LibassRenderer.h"
 #include <vector>
 #include <algorithm>
 #include <string>
@@ -3083,9 +3084,12 @@ CRect CScreenLayoutAllocator::AllocRect(CSubtitle* s, int segment, int entry, in
 
 // CRenderedTextSubtitle
 
+bool CRenderedTextSubtitle::s_useLibass = false;
+
 CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOverride, bool doOverride)
     : ISubPicProviderImpl(pLock), m_doOverrideStyle(doOverride), m_pStyleOverride(styleOverride)
 {
+    m_libass = s_useLibass ? new CLibassRenderer() : NULL;
     m_size = CSize(0, 0);
     m_hdrPass = 0;
     m_frames = 0;
@@ -3098,7 +3102,20 @@ CRenderedTextSubtitle::~CRenderedTextSubtitle()
 {
     Deinit();
 
+    delete m_libass;
     delete m_scene;
+}
+
+void CRenderedTextSubtitle::UseLibass(bool use)
+{
+    if(use == (m_libass != NULL)) return;
+    delete m_libass;
+    m_libass = use ? new CLibassRenderer() : NULL;
+}
+
+void CRenderedTextSubtitle::OnOpened()
+{
+    if(m_libass && m_exttype == EXTSSA && m_mode == TIME) m_libass->SetFile(m_path, GetCount());
 }
 
 void CRenderedTextSubtitle::Copy(CSimpleTextSubtitle& sts)
@@ -3110,12 +3127,15 @@ void CRenderedTextSubtitle::Copy(CSimpleTextSubtitle& sts)
     if(CRenderedTextSubtitle* pRTS = dynamic_cast<CRenderedTextSubtitle*>(&sts))
     {
         m_size = pRTS->m_size;
+        UseLibass(pRTS->m_libass != NULL);
     }
+    if(m_libass) m_libass->Clear(); // its styles and lines are the copied ones
 }
 
 void CRenderedTextSubtitle::Empty()
 {
     Deinit();
+    if(m_libass) m_libass->Clear();
 
     __super::Empty();
 }
@@ -3123,6 +3143,7 @@ void CRenderedTextSubtitle::Empty()
 void CRenderedTextSubtitle::OnChanged()
 {
     __super::OnChanged();
+    if(m_libass) m_libass->Changed(GetCount());
 
     POSITION pos = m_subtitleCache.GetStartPosition();
     while(pos)
@@ -6219,6 +6240,12 @@ static int lscomp(const void* ls1, const void* ls2)
 // a frame that runs out of memory keeps what is drawn of it by then
 STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
 {
+    if(m_libass)
+    {
+        vsfm::Held held(m_renderLock);
+        try { return m_libass->Render(*this, spd, rt, fps, m_hdrPass != 0, bbox); }
+        catch(...) { bbox = CRect(0, 0, spd.w, spd.h); return S_OK; }
+    }
     try
     {
         return RenderFrame(spd, rt, fps, bbox);

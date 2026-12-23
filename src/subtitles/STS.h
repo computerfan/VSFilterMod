@@ -416,6 +416,7 @@ class CSimpleTextSubtitle : public CAtlArray<STSEntry>
 protected:
     CAtlArray<STSSegment> m_segments;
     virtual void OnChanged() {}
+    virtual void OnOpened() {} // a file (m_path) was read whole
 
 public:
     CString m_name;

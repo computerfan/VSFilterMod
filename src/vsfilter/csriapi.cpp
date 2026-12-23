@@ -40,13 +40,16 @@ extern "C" struct csri_vsfilter_inst
     CRect video_rect;
     enum csri_pixfmt pixfmt;
     size_t readorder;
+    bool libass;
 };
 typedef struct csri_vsfilter_inst csri_inst;
 #include "csri.h"
 #ifdef _VSMOD
 static csri_rend csri_vsfilter = "vsfiltermod";
+static csri_rend csri_libass = "vsfiltermod_libass"; // the same scripts, drawn by libass
 #else
 static csri_rend csri_vsfilter = "vsfilter";
+static csri_rend csri_libass = "vsfilter_libass"; // the same scripts, drawn by libass
 #endif
 
 CSRIAPI csri_inst *csri_open_file(csri_rend *renderer, const char *filename, struct csri_openflag *flags)
@@ -64,6 +67,8 @@ CSRIAPI csri_inst *csri_open_file(csri_rend *renderer, const char *filename, str
     csri_inst *inst = new csri_inst();
     inst->cs = new CCritSec();
     inst->rts = new CRenderedTextSubtitle(inst->cs);
+    inst->libass = renderer == &csri_libass;
+    inst->rts->UseLibass(inst->libass);
     if(inst->rts->Open(CString(namebuf), DEFAULT_CHARSET))
     {
         delete[] namebuf;
@@ -88,6 +93,8 @@ CSRIAPI csri_inst *csri_open_mem(csri_rend *renderer, const void *data, size_t l
     csri_inst *inst = new csri_inst();
     inst->cs = new CCritSec();
     inst->rts = new CRenderedTextSubtitle(inst->cs);
+    inst->libass = renderer == &csri_libass;
+    inst->rts->UseLibass(inst->libass);
     if(inst->rts->Open((BYTE*)data, (int)length, DEFAULT_CHARSET, _T("CSRI memory subtitles")))
     {
         inst->readorder = 0;
@@ -118,6 +125,10 @@ CSRIAPI int csri_request_fmt(csri_inst *inst, const struct csri_fmt *fmt)
     if(!inst) return -1;
 
     if(!fmt->width || !fmt->height)
+        return -1;
+
+    // libass's pictures are drawn onto RGB32 only
+    if(inst->libass && fmt->pixfmt != CSRI_F_BGR_)
         return -1;
 
     // Check if pixel format is supported
@@ -228,27 +239,52 @@ static struct csri_info csri_vsfilter_info =
     "Gabest", // author
     "Copyright (c) 2003-2008 by Gabest and others" // copyright
 };
+static struct csri_info csri_libass_info =
+{
+#ifdef _DEBUG
+#ifdef _VSMOD
+    "vsfiltermod_libass_debug", // name
+#else
+    "vsfilter_libass_debug", // name
+#endif
+#else
+#ifdef _VSMOD
+    "vsfiltermod_libass", // name
+#else
+    "vsfilter_libass", // name
+#endif
+#endif
+    "0.17.5", // version (libass's)
+#ifdef _VSMOD
+    "VSFilterMod/libass", // longname
+#else
+    "VSFilter/libass", // longname
+#endif
+    "libass contributors", // author
+    "Copyright (c) 2006-2026 libass contributors" // copyright
+};
 CSRIAPI struct csri_info *csri_renderer_info(csri_rend *rend)
 {
-    return &csri_vsfilter_info;
+    return rend == &csri_libass ? &csri_libass_info : &csri_vsfilter_info;
 }
-// Only one supported, obviously
+// The filter's own renderer, or libass
 CSRIAPI csri_rend *csri_renderer_byname(const char *name, const char *specific)
 {
-    if(strcmp(name, csri_vsfilter_info.name))
-        return 0;
-    if(specific && strcmp(specific, csri_vsfilter_info.specific))
-        return 0;
-    return &csri_vsfilter;
+    csri_rend *rends[] = { &csri_vsfilter, &csri_libass };
+    for(int i = 0; i < 2; i++)
+    {
+        const struct csri_info *info = csri_renderer_info(rends[i]);
+        if(!strcmp(name, info->name) && (!specific || !strcmp(specific, info->specific)))
+            return rends[i];
+    }
+    return 0;
 }
-// Still just one
 CSRIAPI csri_rend *csri_renderer_default()
 {
     return &csri_vsfilter;
 }
-// And no further
 CSRIAPI csri_rend *csri_renderer_next(csri_rend *prev)
 {
-    return 0;
+    return prev == &csri_vsfilter ? &csri_libass : 0;
 }
 

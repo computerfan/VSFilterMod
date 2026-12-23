@@ -22,6 +22,7 @@
 #include "stdafx.h"
 #include "DirectVobSub.h"
 #include "VSFilter.h"
+#include "..\subtitles\RTS.h"
 
 CDirectVobSub::CDirectVobSub()
 {
@@ -42,6 +43,8 @@ CDirectVobSub::CDirectVobSub()
         m_nRenderAhead = max(2, min(8, (int)si.dwNumberOfProcessors / 4));
     }
     m_nRenderAhead = min(m_nRenderAhead, 32);
+    // Text\Libass: 1, scripts opened from now on are drawn by libass
+    CRenderedTextSubtitle::s_useLibass = !!theApp.GetProfileInt(ResStr(IDS_R_TEXT), _T("Libass"), 0);
     m_fOverridePlacement = !!theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_OVERRIDEPLACEMENT), 0);
     m_PlacementXperc = theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_XPERC), 50);
     m_PlacementYperc = theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_YPERC), 90);

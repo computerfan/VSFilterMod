@@ -367,6 +367,8 @@ public:
     CRect AllocRect(CSubtitle* s, int segment, int entry, int layer, int collisions);
 };
 
+class CLibassRenderer;
+
 [uuid("537DCACA-2812-4a4f-B2C6-1A34C17ADEB0")]
 class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProviderImpl, public ISubStream
 {
@@ -424,8 +426,16 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
 
 protected:
     virtual void OnChanged();
+    virtual void OnOpened();
+
+    CLibassRenderer* m_libass; // draws the script in this renderer's place; NULL: it does not
 
 public:
+    // whether libass draws the script (LibassRenderer.h): called before Open. New scripts begin with s_useLibass,
+    // the DirectShow filter's setting
+    void UseLibass(bool use);
+    static bool s_useLibass;
+
     // the HDR pass (TextSubMod's hdr): above 1, Render draws only the light beyond SDR white of the \hdr lines,
     // (g-1)/(this-1) of it, and every other line as an occluder; below 0, every line as an occluder
     float m_hdrPass;

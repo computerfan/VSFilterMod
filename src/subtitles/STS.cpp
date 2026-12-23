@@ -3320,6 +3320,8 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
 
         if(m_dstScreenSize == CSize(0, 0)) m_dstScreenSize = CSize(384, 288);
 
+        OnOpened();
+
         return(true);
     }
 
