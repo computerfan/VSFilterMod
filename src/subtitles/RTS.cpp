@@ -5526,7 +5526,7 @@ bool CRenderedTextSubtitle::LoadModImage(const CString& name, MOD_PNGIMAGE& out)
     }
     if(IsNetworkName(name)) return false;
     MOD_PNGIMAGE t_temp;
-    if(t_temp.initImage(name) || t_temp.initImage(fpath + name))
+    if(t_temp.initImage(fpath + name) || t_temp.initImage(name)) // beside the script, then as it is named
     {
         out = t_temp;
         mod_images.Add(t_temp);
