@@ -5500,10 +5500,8 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
                 }
                 else if(attribs[i] == L"size")
                 {
-                    if(params[i][0] == '+')
+                    if(params[i][0] == '+' || params[i][0] == '-') // (the number has its sign)
                         style.fontSize += wcstol(params[i], NULL, 10);
-                    else if(params[i][0] == '-')
-                        style.fontSize -= wcstol(params[i], NULL, 10);
                     else
                         style.fontSize = wcstol(params[i], NULL, 10);
                 }
