@@ -185,7 +185,8 @@ CSRIAPI void csri_render(csri_inst *inst, struct csri_frame *frame, double time)
     }
     spd.vidrect = inst->video_rect;
 
-    inst->rts->Render(spd, (REFERENCE_TIME)(time * 10000000), framerate, inst->video_rect);
+    RECT bbox; // what was drawn on; the video stays where it is
+    inst->rts->Render(spd, (REFERENCE_TIME)(time * 10000000), framerate, bbox);
 }
 
 
