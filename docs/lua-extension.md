@@ -1,4 +1,12 @@
-> Only in r5.2.7b. *Removed in r5.3.1-vmod:* the filter reads no Lua scripts any more. Below is the [wiki page](https://github.com/computerfan/VSFilterMod/wiki/Lua-Extension) as it stands.
+# Lua extension
+
+> Only in r5.2.7b. *Removed in r5.3.1-vmod:* the filter reads no Lua scripts any more. Below is the [wiki page](https://github.com/computerfan/VSFilterMod/wiki/Lua-Extension) as it stands, after what the wiki's page on tags says.
+
+`\lua(somemethod, args)`
+
+`\somemethod(args)`
+
+Used to custom tag and call _somemethod_ function defined in a Lua file.
 
 ## Introduction
 Lua extension allows:

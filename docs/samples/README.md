@@ -1,0 +1,50 @@
+# Samples of tags a script brings itself
+
+> New in r5.3.1-vmod.
+
+Copy the lines that begin with `vmoe` from a sample into the header of your script, and use the tag. Rename it if you change it.
+
+| Script | Tag | What it does |
+|---|---|---|
+| [smoke.ass](smoke.ass) | `\~my~smoke(amount,rise,life,swirl,wind,glow,colour,opacity)` | smoke comes off the letters |
+| [ink.ass](ink.ass) | `\~my~ink(amount,speed,life,size,sink,spread,colour,opacity)` | ink comes off the letters into water |
+| [liquid.ass](liquid.ass) | `\~my~liquid(melt,gravity,thick,far)` | the letters melt, draw threads and drip |
+| [melt.ass](melt.ass) | `\~my~melt(amount,gravity,thick,begin)` | the letters sag; quick, also for letters that turn or grow |
+| [sand.ass](sand.ass) | `\~my~crumble(begin,sweep)` `\~my~sand(begin,sweep,wind,rise,swirl,life,colour)` | the letters crumble, and the wind carries the grains off |
+| [splash.ass](splash.ass) | `\~my~splash(begin,sweep,gravity,thick,ground)` | the letters turn to water, fall and splash |
+
+![Smoke rising from letters](../img/smoke.png)
+
+![Ink spreading in water](../img/ink.png)
+
+![Letters that melt and drip](../img/liquid.png)
+
+![Letters that begin to melt](../img/melt.png)
+
+![Letters that crumble to sand](../img/sand.png)
+
+![Letters that fall as water](../img/splash.png)
+
+All values can be left out, and all of them animate in `\t` except `far`, `ground`, and `begin`, `sweep` and `life` of the last two:
+
+```ass
+{\~my~smoke(0,74,650)\t(0,80,\~my~smoke(230))}Letters that smoke
+```
+
+| Value | Meaning |
+|---|---|
+| amount, melt | percent; 0 stops it |
+| rise, speed, sink, wind | script pixels a second |
+| life | milliseconds until half of it is gone |
+| swirl, spread, glow, thick | percent |
+| size | size of the swirls, script pixels |
+| gravity | script pixels a second squared |
+| far | how far from the word the liquid may go, script pixels |
+| begin | when it begins, milliseconds from the line's start |
+| sweep | milliseconds until the last letter follows |
+| ground | how far below the word the water lands, script pixels |
+| opacity | 0 to 1 |
+
+Sand and splash take about 10 to 15 milliseconds for a frame at 1080 in the 64-bit filter. Smoke, ink and liquid are simulations: the samples are made for `PlayResY: 1080`, and take roughly 5 to 25 milliseconds more for a frame of that size. For smaller scripts, write larger parts, such as `1/2` in place of `1/3` at 720.
+
+How to write a tag is in [Tags a script brings itself](../made-tags.md). The programs of sand and splash are in [code](code), and [Points](../points.md) says how they work.

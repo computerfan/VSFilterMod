@@ -10,7 +10,7 @@ Compared with r5.2.7b.
 
 ### Check your old scripts
 
-These draw differently now. [What r5.3.1-vmod changes in old scripts](docs/tags.md#what-r531-vmod-changes-in-old-scripts) says how to keep the old look.
+These draw differently now. [Old scripts](docs/old-scripts.md) says how to keep the old look.
 
 - `\blend(sub)` takes the line from the picture. What it did before is `\blend(rsub)`.
 - `\rnd`, `\rndx`, `\rndy` and `\rndz` count in script pixels, 8 times as far as before.
@@ -24,7 +24,7 @@ These draw differently now. [What r5.3.1-vmod changes in old scripts](docs/tags.
 - Blend modes: `rsub`, `isub`, `soft`, `hard`, `color`, `lum`, `dodge`, `burn`, `glass`, `bloom`
 - Light: `\glass`, `\bloom`, `\rays`, `\hdr`, and layer groups with `\group`
 - 3D scenes: `\3d`, `\camera` with lenses, depth of field and motion blur, `\light`, `\mat`, shadows, `\occl`
-- [Tags a script brings itself](docs/made-tags.md), written as formulas in its header, with [samples](docs/samples): smoke, ink in water, melting letters. A small WebAssembly program in the header can move points as well: sand, splashing water. The first builds had `\smoke`, `\ink` and `\liquid` in the filter; these are passed over now
+- [Tags a script brings itself](docs/made-tags.md), written as formulas in its header, with [samples](docs/samples/README.md): smoke, ink in water, melting letters. A small WebAssembly program in the header can move points as well: sand, splashing water. The first builds had `\smoke`, `\ink` and `\liquid` in the filter; these are passed over now
 - `\pos(x,y,z)`
 - The full form of every tag, `\~vmoe~tag(...)`, which other renderers pass over
 - `VmoeASS` and `VideoFPS` in the script's header
@@ -36,7 +36,7 @@ These draw differently now. [What r5.3.1-vmod changes in old scripts](docs/tags.
 - AviSynth and VapourSynth: `blend_video`, `hdr` and `renderer`
 - DirectShow: draws several frames ahead
 - DirectShow: draws beside madVR, over its 10-bit picture, in SDR and HDR10. The idea comes from XySubFilter
-- DirectShow: NV12, P010 and P016 video, when drawing ahead is [off](README.md#settings-without-a-button). 10-bit and 16-bit video keeps its depth beneath the subtitles (by Masaiki)
+- DirectShow: NV12, P010 and P016 video, when drawing ahead is [off](docs/install.md#settings-without-a-button). 10-bit and 16-bit video keeps its depth beneath the subtitles (by Masaiki)
 - CSRI: pictures with alpha (`BGRA`), and lines that are handed over while a film plays (`csri.stream.ass`) (by Masaiki)
 - libass as a second renderer, off unless you choose it. Choosing the renderer by name is after Masaiki's xy-VSFilter
 - The filters are listed as *VSFilterMod*, no longer as *DirectVobSub*
