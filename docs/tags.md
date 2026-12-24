@@ -80,6 +80,8 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 
 **About the examples.** Each picture is drawn by the filter from the lines above it, at `PlayResX: 960`, `PlayResY: 270`, in Arial 96 bold; the small pictures are 470 wide. Every line of an example is the text of one `Dialogue:` line. The first line is on the lowest layer. A picture that moves plays the lines from their start and then begins again. The backgrounds are not part of the lines.
 
+**About pictures made of cells.** Where a tag takes several values, a picture made of cells shows what each of them does. The example under it has one line for every cell, alike but for the values, and under each cell stands the tag as its line writes it. A cell is drawn by that one line and by the lines of the example that do not have the tag, at `PlayResX: 320`, `PlayResY: 150`, or 240 by 130 where there are four in a row.
+
 **About the values.** Values in square brackets may be left out. Lengths are script pixels (`PlayResX`, `PlayResY`), angles are degrees, times are milliseconds. A value animates with `\t` unless its table says *fixed*. A *text* tag works from where it stands to the end of the line or the next `\r`, as `\1c` does. A *line* tag counts for the whole line, as `\pos` does, and `\r` does not undo it.
 
 **About `$`.** In `\$vc`, `\$va`, `\$img` and `\$noise` the `$` stands for a number from 1 to 4. It says which of the line's four colours the tag takes the place of, as in `\1c` to `\4c`: 1 the letters, 2 the karaoke colour, 3 the border, 4 the shadow. So `\1noise(...)` fills the letters and `\3noise(...)` their border.
@@ -305,6 +307,18 @@ It works like \move but now it's possible to use rounded, oval or spiral traject
 
 Once round the point 235,100, at 60 pixels from it.
 
+Other paths:
+
+<!-- shot: cells=mover cols=3 anim=0:3 -->
+```ass
+{\an5\mover(160,75,160,75,0,720,5,60,0,3000)\fs30\1c&H80D0FF&}mover
+{\an5\mover(160,35,160,35,180,360,70,70,0,3000)\fs30\1c&H80D0FF&}mover
+{\an5\mover(50,75,270,75,0,720,25,25,0,3000)\fs30\1c&H80D0FF&}mover
+```
+![A word that moves in a spiral, along half a circle, and in loops from left to right](img/mover-values.webp)
+
+Twice round while the radius grows from 5 to 60, a spiral; half a circle, from 180 to 360 degrees; and twice round a middle that moves from the left to the right itself.
+
 ### Spline-move
 
 > Since r1.
@@ -336,6 +350,16 @@ It performs subtitle position shaking. First four parameters adjust maximum offs
 {\an5\pos(235,100)\jitter(12,12,6,6,60)\fs60}jitter
 ```
 ![A word that shakes](img/jitter.webp)
+
+<!-- shot: cells=jitter cols=3 anim=0:3 ms=60 -->
+```ass
+{\an5\pos(160,75)\jitter(24,24,0,0,60)\fs50}jitter
+{\an5\pos(160,75)\jitter(0,0,14,14,60)\fs50}jitter
+{\an5\pos(160,75)\jitter(14,14,14,14,400)\fs50}jitter
+```
+![A word that shakes from side to side, up and down, and slowly](img/jitter-values.webp)
+
+To the sides only, up and down only, and with a `period` of 400: a new place every 400 milliseconds.
 
 ### Moveable vector clip
 
@@ -454,6 +478,24 @@ The pattern is the soft random noise that computer graphics uses for clouds, smo
 {\an5\pos(790,135)\1noise(70,0,3,0,0,1,0,2,20,&HB08050&,&HFFFFFF&,&HB08050&)}Band
 ```
 ![The three types of noise: clouds and veins that change, and a band of light](img/noise.webp)
+
+What the values do, on a box that fills the cell:
+
+<!-- shot: cells=1noise cols=3 h=110 -->
+```ass
+{\an7\pos(0,0)\bord0\1noise(48)\p1}m 0 0 l 320 0 320 110 0 110
+{\an7\pos(0,0)\bord0\1noise(12)\p1}m 0 0 l 320 0 320 110 0 110
+{\an7\pos(0,0)\bord0\1noise(48,0.5,1)\p1}m 0 0 l 320 0 320 110 0 110
+{\an7\pos(0,0)\bord0\1noise(48,0.5,6)\p1}m 0 0 l 320 0 320 110 0 110
+{\an7\pos(0,0)\bord0\1noise(48,0.5,3,0,1)\p1}m 0 0 l 320 0 320 110 0 110
+{\an7\pos(0,0)\bord0\1noise(48,0.5,3,0,0,3)\p1}m 0 0 l 320 0 320 110 0 110
+{\an7\pos(0,0)\bord0\1noise(48,0.5,3,0,0,1,0,1)\p1}m 0 0 l 320 0 320 110 0 110
+{\an7\pos(0,0)\bord0\1noise(48,0.5,3,0,0,1,0,0,30,400)\p1}m 0 0 l 320 0 320 110 0 110
+{\an7\pos(0,0)\bord0\1noise(48,&H8040FF&,&HFFC060&,&HF8F0FF&)\p1}m 0 0 l 320 0 320 110 0 110
+```
+![The pattern nine times: large and small, with one and six octaves, warped, with more contrast, as veins, stretched at an angle, and in three colours](img/noise-values.png)
+
+The first row: a `scale` of 48 and of 12, and one octave, which is smooth. The second row: six `octaves`, fine detail; a `warp` of 1; a `contrast` of 3. The third row: `type` 1, veins; the pattern turned by 30 degrees and stretched to four times its length; and three colours in place of black and white.
 
 To let a band of light sweep over the text once, set `speed` to 0 and animate `offset`.
 
@@ -584,6 +626,24 @@ A group that is only there to be read has `hide` where its blend mode would stan
 
 A colour counts as far as the group covers the place. Where the group has drawn nothing, every channel is 0. The same holds while no line of the group is on the screen.
 
+What each value reads. The matte is a soft box that is red on the left and blue on the right, and the line that reads it is a white box as large as the cell, so each cell shows how much of the line is left at each place:
+
+<!-- shot: cells=mask cols=4 w=240 h=130 -->
+```ass
+{\group(m,hide)\an5\pos(120,65)\bord0\blur10\1vc(&H0000FF&,&HFF0000&,&H0000FF&,&HFF0000&)\p1}m 0 0 l 170 0 170 84 0 84
+{\an7\pos(0,0)\bord0\mask(m)\p1}m 0 0 l 240 0 240 130 0 130
+{\an7\pos(0,0)\bord0\mask(m,l)\p1}m 0 0 l 240 0 240 130 0 130
+{\an7\pos(0,0)\bord0\mask(m,r)\p1}m 0 0 l 240 0 240 130 0 130
+{\an7\pos(0,0)\bord0\mask(m,rgb)\p1}m 0 0 l 240 0 240 130 0 130
+{\an7\pos(0,0)\bord0\mask(m,r,0.4,0.6)\p1}m 0 0 l 240 0 240 130 0 130
+{\an7\pos(0,0)\bord0\mask(m,r,1,0)\p1}m 0 0 l 240 0 240 130 0 130
+{\an7\pos(0,0)\bord0\mask(m,a,0,1,3)\p1}m 0 0 l 240 0 240 130 0 130
+{\an7\pos(0,0)\bord0\mask(m,a,0,1,0.3)\p1}m 0 0 l 240 0 240 130 0 130
+```
+![One matte read eight ways: by its coverage, its brightness, its red, its colours, with narrow levels, turned around, and with a high and a low gamma](img/mask-values.png)
+
+The first row: the matte's coverage; its brightness, where red counts for more than blue; its red alone; and all three colours. The second row: the red with `black` and `white` close together, which makes a hard edge where the red is a half; with `black` above `white`, which turns the matte around, so that the line is whole wherever the matte has no red, outside the box too; and a `gamma` of 3 and of 0.3 on the soft edge of the coverage.
+
 <!-- shot: t=1 bg=photo -->
 ```ass
 {\group(t,hide)\an5\pos(480,135)\fs170\bord0}OPEN
@@ -686,6 +746,33 @@ The line becomes glass: it bends the picture behind it and takes its colour from
 ```
 ![Letters of glass that go round over a picture and bend it](img/glass.webp)
 
+What each value does:
+
+<!-- shot: cells=glass cols=3 bg=photo -->
+```ass
+{\an5\pos(160,75)\fs84\bord0\1c&HFFF4E8&\glass(10)}Glass
+{\an5\pos(160,75)\fs84\bord0\1c&HFFF4E8&\glass(60)}Glass
+{\an5\pos(160,75)\fs84\bord0\1c&HFFF4E8&\glass(40,0)}Glass
+{\an5\pos(160,75)\fs84\bord0\1c&HFFF4E8&\glass(40,2)}Glass
+{\an5\pos(160,75)\fs84\bord0\1c&HFFF4E8&\glass(40,0.5,10)}Glass
+{\an5\pos(160,75)\fs84\bord0\1c&HFFF4E8&\glass(40,0.5,10,50)}Glass
+```
+![One word of glass six times: bent a little, bent much, without a highlight, with a strong one, with a bevel, and with a bevel and a body](img/glass-values.png)
+
+The first row: a `strength` of 10 and of 60, and glass with no `highlight`. The second row: a `highlight` of 2, a `bevel` of 10, which rounds the edges, and the same with a `body` of 50, where half of what is seen is the glass's own colour.
+
+On a `\3d` card with a [`\light`](#lights-light) the lights take the highlight's place, and `angle` says how steep the bevel is for them:
+
+<!-- shot: cells=glass cols=3 bg=photo -->
+```ass
+{\light\lpos(40,10,-150)\lint60\1c&HFFFFFF&}
+{\light\ltype(ambient)\lint20\1c&HFFFFFF&}
+{\3d\an5\pos(160,75)\fs84\bord0\1c&HFFE0C0&\glass(40,0.5,10,15,20)}Glass
+{\3d\an5\pos(160,75)\fs84\bord0\1c&HFFE0C0&\glass(40,0.5,10,15,50)}Glass
+{\3d\an5\pos(160,75)\fs84\bord0\1c&HFFE0C0&\glass(40,0.5,10,15,75)}Glass
+```
+![Lit glass with a flat, a middling and a steep bevel](img/glass-lit.png)
+
 ### Glow: `\bloom`
 
 `\bloom(radius[,strength[,levels[,falloff]]])`, text
@@ -705,6 +792,24 @@ Draws only the glow of the line, which reaches far beyond the letters. Put the l
 {\an5\pos(235,100)\fs76\bord0\1c&HFFF0E0&}Neon light
 ```
 ![Letters whose glow grows and fades](img/bloom.webp)
+
+What each value does. The last line is the word itself, above its glow in every cell:
+
+<!-- shot: cells=bloom cols=4 w=240 h=130 -->
+```ass
+{\an5\pos(120,65)\fs44\bord0\1c&HFF9030&\bloom(1,1.6,3)}Neon
+{\an5\pos(120,65)\fs44\bord0\1c&HFF9030&\bloom(6,1.6,3)}Neon
+{\an5\pos(120,65)\fs44\bord0\1c&HFF9030&\bloom(2.5,0.4)}Neon
+{\an5\pos(120,65)\fs44\bord0\1c&HFF9030&\bloom(2.5,5)}Neon
+{\an5\pos(120,65)\fs44\bord0\1c&HFF9030&\bloom(2.5,1.6,1)}Neon
+{\an5\pos(120,65)\fs44\bord0\1c&HFF9030&\bloom(2.5,1.6,7)}Neon
+{\an5\pos(120,65)\fs44\bord0\1c&HFF9030&\bloom(2.5,1.6,5,0.4)}Neon
+{\an5\pos(120,65)\fs44\bord0\1c&HFF9030&\bloom(2.5,1.6,5,2)}Neon
+{\an5\pos(120,65)\fs44\bord0\1c&HFFF0E0&}Neon
+```
+![One glowing word eight times: a small and a large radius, a weak and a strong glow, few and many levels, a short and a long falloff](img/bloom-values.png)
+
+The first row: a `radius` of 1 and of 6 with three levels each, then a weak and a strong `strength`. The second row: one level, a glow that stays at the letters, and seven, which reach across the cell; then a `falloff` of 0.4 and of 2, which keeps the light near the letters or sends it far out.
 
 ### Light rays: `\rays`
 
@@ -727,6 +832,24 @@ On a [`\3d`](#cards-and-the-camera-3d-camera) card with lights behind it, each l
 {\an5\pos(235,110)\fs84\bord0\1c&H201008&}SUNRISE
 ```
 ![Rays behind letters, from a light that moves](img/rays.webp)
+
+What each value does. The last line is the dark word in front of its rays:
+
+<!-- shot: cells=rays cols=4 w=240 h=130 -->
+```ass
+{\an5\pos(120,65)\fs56\bord0\1c&H60B8FF&\rays(0.4)}RAYS
+{\an5\pos(120,65)\fs56\bord0\1c&H60B8FF&\rays(1.6)}RAYS
+{\an5\pos(120,65)\fs56\bord0\1c&H60B8FF&\rays(1,0.6)}RAYS
+{\an5\pos(120,65)\fs56\bord0\1c&H60B8FF&\rays(1,4)}RAYS
+{\an5\pos(120,65)\fs56\bord0\1c&H60B8FF&\rays(1,2,1)}RAYS
+{\an5\pos(120,65)\fs56\bord0\1c&H60B8FF&\rays(1,2,0)}RAYS
+{\an5\pos(120,65)\fs56\bord0\1c&H60B8FF&\rays(1,2,2,20,10)}RAYS
+{\an5\pos(120,65)\fs56\bord0\1c&H60B8FF&\rays(1,2,2,220,120)}RAYS
+{\an5\pos(120,65)\fs56\bord0\1c&H201008&}RAYS
+```
+![One word with rays eight times: short and long, weak and strong, from a thin edge and from the whole letter, from a light at the top left and at the bottom right](img/rays-values.png)
+
+The first row: a short and a long `length`, a weak and a strong `strength`. The second row: an `edge` of 1, where only a thin rim shines, and of 0, where the whole letter does; then the light at the top left and at the bottom right of the cell.
 
 ### Brighter than white: `\hdr`
 
@@ -794,6 +917,26 @@ With the default camera, a card at z 0 has its normal size.
 
 The two bars are straight and the words stand in a straight row between them. The camera moves along them, to the right and back. The lens belongs to the camera, not to a line: it bends everything the camera sees, the same way all the time. So the bars keep their curve while the words pass through the middle, where this lens shows things largest. What the camera does not see is not bent: lines without `\3d`, and the video behind the subtitles.
 
+The same grid, turned a little away, through each lens:
+
+<!-- shot: cells=lens cols=4 w=240 h=130 -->
+```ass
+{\camera\fov80\lens(0)}
+{\camera\fov80\lens(1)}
+{\camera\fov80\lens(2)}
+{\camera\fov80\lens(3)}
+{\camera\fov80\lens(4)}
+{\camera\fov80\lens(0,-0.1)}
+{\camera\fov80\lens(0,0.15)}
+{\camera\fov80\lens(1,0.15)}
+{\3d\an5\pos(120,65)\fry20\bord0\1c&H907050&\p1}m 0 0 l 300 0 300 4 0 4 m 0 40 l 300 40 300 44 0 44 m 0 80 l 300 80 300 84 0 84 m 0 120 l 300 120 300 124 0 124 m 0 160 l 300 160 300 164 0 164
+{\3d\an5\pos(120,65)\fry20\bord0\1c&H907050&\p1}m 0 0 l 4 0 4 164 0 164 m 74 0 l 78 0 78 164 74 164 m 148 0 l 152 0 152 164 148 164 m 222 0 l 226 0 226 164 222 164 m 296 0 l 300 0 300 164 296 164
+{\3d\an5\pos(120,65)\fry20\fs44}Lens
+```
+![A grid with a word on it through eight lenses: normal, three fisheyes, parallel, and lenses whose edges are bent](img/lens-values.png)
+
+The first row: the normal lens and the three fisheyes. The second row: the parallel lens, which has no perspective, so the far side of the grid is as large as the near side; then `k1` below and above 0 on the normal lens, a barrel and a pincushion, and `k1` on a fisheye.
+
 ### Depth of field: `\dof`
 
 `\dof(focus,aperture[,blades[,angle[,gain]]])`, line, on the `\camera` line
@@ -814,6 +957,25 @@ The two bars are straight and the words stand in a straight row between them. Th
 {\3d\an5\pos(290,165,-500)\bord0\1c&H80D0FF&}near
 ```
 ![The focus goes from the near card to the far one and back](img/dof.webp)
+
+What each value does. The camera stands 444 in front of the middle card, 324 from the near one and 764 from the far one and the dots:
+
+<!-- shot: cells=dof cols=3 -->
+```ass
+{\camera\dof(444,10)}
+{\camera\dof(324,10)}
+{\camera\dof(764,10)}
+{\camera\dof(324,3)}
+{\camera\dof(324,30,6)}
+{\camera\dof(324,30,6,30,2)}
+{\3d\an5\pos(160,-25,320)\fs90\bord0\1c&HFFFFFF&}. . . .
+{\3d\an5\pos(260,50,320)\fs60\bord0\1c&HD09060&}far
+{\3d\an5\pos(160,80,0)\fs40\bord0}middle
+{\3d\an5\pos(100,102,-120)\fs34\bord0\1c&H80D0FF&}near
+```
+![Three cards in depth six times: the focus on the middle, the near and the far card, a small aperture, and blur shaped by six blades, plain and brighter](img/dof-values.png)
+
+The first row: the `focus` on the middle card, on the near one and on the far one. The second row, with the focus on the near card: a small `aperture`, where everything is nearly sharp; then a large aperture with six `blades`, which give the blurred dots at the top six corners, and the same turned by 30 degrees with a `gain` of 2, which makes what is blurred shine.
 
 ### Motion blur: `\shutter`
 
@@ -851,6 +1013,24 @@ The line draws nothing. Its `\1c` is the colour of the light. A scene with a lig
 | `\lcone(angle[,feather])` | 90, 50 | a spot's cone, and the percent of it that fades |
 | `\lfall(type[,radius[,distance]])` | 0, 500, 500 | falls off with distance: 0 not at all, 1 smoothly to nothing over `distance`, 2 as real light does; full up to `radius` |
 
+One light in front of a wall and a word, with other values:
+
+<!-- shot: cells=lpos show=lint+lfall+ltype+lcone cols=3 -->
+```ass
+{\light\lpos(160,75,-150)\1c&HC0E0FF&\lint30}
+{\light\lpos(160,75,-150)\1c&HC0E0FF&\lint90}
+{\light\lpos(160,75,-150)\1c&HC0E0FF&\lint90\lfall(1,60,140)}
+{\light\lpos(160,75,-150)\1c&HC0E0FF&\lint90\lfall(2,150)}
+{\light\lpos(160,75,-150)\1c&HC0E0FF&\lint90\ltype(spot)\ltarget(160,75,0)\lcone(50,10)}
+{\light\lpos(160,75,-150)\1c&HC0E0FF&\lint90\ltype(spot)\ltarget(160,75,0)\lcone(50,100)}
+{\light\ltype(ambient)\lint10\1c&HFFFFFF&}
+{\3d\an5\pos(160,75,30)\bord0\mat(100,70,0)\1c&HC8B8A8&\p1}m 0 0 l 700 0 700 400 0 400
+{\3d\an5\pos(160,75)\fs70\bord0\mat(80,60,30,20)\1c&H4060F0&}Light
+```
+![A lit wall six times: a weak and a strong light, light that fades smoothly and as real light does, and a spot with a hard and a soft rim](img/light-values.png)
+
+The first row: `\lint` 30 and 90, and the light of 90 fading smoothly: full up to 60 from the light and gone 140 further. The second row: the same light falling off as real light does beyond 150, and as a spot of 50 degrees whose rim is hard, then soft.
+
 ### How a card takes light: `\mat`
 
 `\mat(ambient,diffuse,specular,shininess,metal,transmission)`, line, percent
@@ -865,6 +1045,24 @@ Defaults 100, 50, 50, 5, 100, 0. `transmission` lets light from behind shine thr
 {\3d\an5\pos(480,135)\fs120\bord0\mat(60,60,20,20)}Two lights
 ```
 ![An orange and a blue light that pass over a line and cross](img/light.webp)
+
+What each value of `\mat` does. A white light stands at the top left, close to the word, and a blue one behind it:
+
+<!-- shot: cells=mat cols=3 -->
+```ass
+{\light\lpos(70,20,-120)\lint70\1c&HFFFFFF&}
+{\light\lpos(250,75,200)\lint150\1c&HFFA040&}
+{\light\ltype(ambient)\lint25\1c&HFFFFFF&}
+{\3d\an5\pos(160,75)\fs80\bord0\1c&H5070E0&\mat(100,50,50,5)}Matter
+{\3d\an5\pos(160,75)\fs80\bord0\1c&H5070E0&\mat(0,50,50,5)}Matter
+{\3d\an5\pos(160,75)\fs80\bord0\1c&H5070E0&\mat(100,100,0)}Matter
+{\3d\an5\pos(160,75)\fs80\bord0\1c&H5070E0&\mat(100,20,100,60)}Matter
+{\3d\an5\pos(160,75)\fs80\bord0\1c&H5070E0&\mat(100,20,100,60,0)}Matter
+{\3d\an5\pos(160,75)\fs80\bord0\1c&H5070E0&\mat(100,50,50,5,100,80)}Matter
+```
+![One lit word six times: the defaults, without ambient light, matt, with a narrow gloss, with a white gloss, and with light shining through from behind](img/mat-values.png)
+
+The first row: the defaults; an `ambient` of 0, where the card takes nothing of the light that is everywhere and is dark away from the lamp; and `diffuse` alone, a matt surface. The second row: little `diffuse` and much `specular` with a `shininess` of 60, a narrow gloss near the lamp; the same with `metal` at 0, where the gloss has the light's colour and not the card's; and a `transmission` of 80, which lets the light behind the card shine through it.
 
 ### Shadows: `\lshadow`, `\cast`, `\accept`
 
@@ -883,6 +1081,21 @@ Defaults 100, 50, 50, 5, 100, 0. `transmission` lets light from behind shine thr
 {\3d\an5\pos(480,135)\bord0\cast1\mat(100,50,0)\1c&H4060F0&}Shadow
 ```
 ![Letters whose soft shadow on a wall moves as the light does](img/shadow.webp)
+
+The two values of `\lshadow`:
+
+<!-- shot: cells=lshadow cols=3 -->
+```ass
+{\light\lpos(60,-40,-200)\lint80\1c&HFFFFFF&\lshadow(40,8)}
+{\light\lpos(60,-40,-200)\lint80\1c&HFFFFFF&\lshadow(95,8)}
+{\light\lpos(60,-40,-200)\lint80\1c&HFFFFFF&\lshadow(95,24)}
+{\light\ltype(ambient)\lint30\1c&HFFE0C0&}
+{\3d\an5\pos(160,75,40)\bord0\mat(100,50,0)\1c&HC8B8A8&\p1}m 0 0 l 700 0 700 400 0 400
+{\3d\an5\pos(160,75)\fs70\bord0\cast1\mat(100,50,0)\1c&H4060F0&}Shade
+```
+![A word that casts a shadow on a wall three times: a light shadow, a dark one, and a dark soft one](img/lshadow-values.png)
+
+A `darkness` of 40 and of 95, and the dark shadow with a `size` of 24, which makes it soft.
 
 ### Glare behind cards: `\occl`
 
@@ -903,6 +1116,21 @@ For the glare you draw around a light. The line fades when a card with `\cast` s
 ![Two lamps with a glare, and a word that passes in front of them: the right glare goes out while a letter hides its lamp](img/occl.webp)
 
 Two lamps (the first two lines), a word that passes in front of them as a card with `\cast1`, and a glare for each lamp, drawn above everything so that it can shine over the word's edges. The left glare knows nothing of the word and stays lit in front of the letters. The right one has `\occl` with its lamp's place, and a distance behind the card: it goes out while a letter covers the lamp and comes back in the gaps.
+
+What each value does:
+
+<!-- shot: cells=occl cols=4 w=240 h=130 anim=0:4 ms=80 -->
+```ass
+{\an5\pos(120,65)\bord0\blur3\p1}m 0 0 l 10 0 10 10 0 10
+{\3d\an5\move(430,65,-190,65,0,4000)\fs90\bord0\cast1\1c&H584030&}ECLIPSE
+{\an5\pos(120,65)\bord0\blur26\1c&H70D0FF&\blend(add)\occl(120,65,2000,6)\p1}m 0 0 l 60 0 60 60 0 60
+{\an5\pos(120,65)\bord0\blur26\1c&H70D0FF&\blend(add)\occl(120,65,2000,45)\p1}m 0 0 l 60 0 60 60 0 60
+{\an5\pos(120,65)\bord0\blur26\1c&H70D0FF&\blend(add)\occl(120,65,2000,6,50)\p1}m 0 0 l 60 0 60 60 0 60
+{\an5\pos(120,65)\bord0\blur26\1c&H70D0FF&\blend(add)\occl(120,65,100,6)\p1}m 0 0 l 60 0 60 60 0 60
+```
+![A word passes in front of a lamp four times: the glare goes out behind every stroke, only gets weaker, goes half out, and stays](img/occl-values.webp)
+
+A small `radius` is a point of light: the glare goes out as soon as a stroke of a letter covers it, and comes back in every gap. A `radius` of 45 is a wide lamp, of which the strokes cover only a part at a time: the glare gets weaker while the word passes and never goes out. A `strength` of 50 takes half of the glare away behind a stroke. In the last cell `z` is 100, nearer to the camera than the card, so the word passes behind the light and hides nothing.
 
 ## Old scripts
 
