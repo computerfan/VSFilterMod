@@ -796,6 +796,16 @@ void CWord::Paint(CPoint p, CPoint org)
 
     m_p = p;
 
+#ifdef _VSMOD
+    if(m_pOpaqueBox)
+    {
+        // on a \3d card the box is in the scene with its text, and takes light as it does
+        m_pOpaqueBox->m_cam3d = m_cam3d;
+        m_pOpaqueBox->m_anchor = m_anchor;
+        m_pOpaqueBox->m_mat = m_mat;
+        m_pOpaqueBox->m_litSpace = m_litSpace;
+    }
+#endif
     if(m_pOpaqueBox)
 #if defined (_VSMOD) && defined(_LUA)
         m_pOpaqueBox->Paint(p, org, 5);
@@ -1077,6 +1087,38 @@ void CWord::Transform3D(CPoint org)
     const double ox = m_tp.x * 8.0 + org.x, oy = m_tp.y * 8.0 + org.y;
     const double ax = m_anchor.x * 8.0, ay = m_anchor.y * 8.0;
     const double z0 = m_style.mod_z / 80 * (m_scalex + m_scaley) / 2; // \z and \pos(x,y,z) keep it times 80
+    // \distort moves the corners of the word's box, \rnd each point by chance, \ortho turns without depth: all three
+    // as Transform does them for a flat line, and in its order, so that a card seen straight on is that line
+    const bool ortho = m_style.mod_ortho;
+    const bool distort = m_style.mod_distort.enabled;
+    double dminx = 0, dminy = 0, dxsz = 0, dysz = 0;
+    if(distort)
+    {
+        LONG lox = LONG_MAX, loy = LONG_MAX, hix = LONG_MIN, hiy = LONG_MIN;
+        for(int i = 0; i < mPathPoints; i++)
+        {
+            lox = min(lox, mpPathPoints[i].x);
+            loy = min(loy, mpPathPoints[i].y);
+            hix = max(hix, mpPathPoints[i].x);
+            hiy = max(hiy, mpPathPoints[i].y);
+        }
+        if(mPathPoints > 0)
+        {
+            dminx = lox;
+            dminy = loy;
+            dxsz = max((double)hix - lox, 0.0);
+            dysz = max((double)hiy - loy, 0.0);
+        }
+    }
+    const double d1x = m_style.mod_distort.pointsx[0], d1y = m_style.mod_distort.pointsy[0];
+    const double d2x = m_style.mod_distort.pointsx[1], d2y = m_style.mod_distort.pointsy[1];
+    const double d3x = m_style.mod_distort.pointsx[2], d3y = m_style.mod_distort.pointsy[2];
+    auto most = [](double r) { return r > 0 ? min(r, 64000.0) : 0.0; };
+    const double xrnd = most(m_style.mod_rand.X) * m_scalex;
+    const double yrnd = most(m_style.mod_rand.Y) * m_scaley;
+    const double zrnd = most(m_style.mod_rand.Z) * (m_scalex + m_scaley) / 2;
+    auto chance = [](double r) { return r > 0 ? r * (1 - 2.0 * rand() / RAND_MAX) : 0.0; };
+    srand(m_style.mod_rand.Seed);
 
     const size_t n = mPathPoints;
     std::vector<double> pc(n * 3); // the points as the camera sees them
@@ -1086,14 +1128,24 @@ void CWord::Transform3D(CPoint org)
     for(size_t i = 0; i < n; i++)
     {
         double x = mpPathPoints[i].x, y = mpPathPoints[i].y;
+        if(distort && dxsz > 0 && dysz > 0)
+        {
+            const double u = (x - dminx) / dxsz, v = (y - dminy) / dysz;
+            x = dminx + (d1x * u + d3x * v + (d2x - d1x - d3x) * u * v) * dxsz;
+            y = dminy + (d1y * u + d3y * v + (d2y - d1y - d3y) * u * v) * dysz;
+        }
+        x += chance(xrnd);
+        y += chance(yrnd);
+        const double zr = chance(zrnd); // out of the card's plane, before it is turned
         const double _x = x;
         x = scalex * (x + m_style.fontShiftX * y) + ax - ox;
         y = scaley * (y + m_style.fontShiftY * _x) + ay - oy;
         // \frz, \frx, \fry, as for a flat line, the card's own depth starting at 0
         const double xx = x * caz + y * saz;
         const double yy = -(x * saz - y * caz);
-        const double y2 = yy * cax, z2 = yy * sax;
-        const double x3 = xx * cay + z2 * say, z3 = xx * say - z2 * cay;
+        const double y2 = yy * cax + zr * sax, z2 = yy * sax - zr * cax;
+        // \ortho: the turned card is pressed flat again, to the depth it stands at
+        const double x3 = xx * cay + z2 * say, z3 = ortho ? 0 : xx * say - z2 * cay;
         double* q = &pc[3 * i];
         const double wp[3] = {(x3 + ox) / 64, (y2 + oy) / 64, z3 / 64 + z0};
         for(int k = 0; k < 3; k++) wps[3 * i + k] = wp[k];
@@ -1234,8 +1286,9 @@ void CWord::Transform3D(CPoint org)
         L.zoom = (float)cam.zoom;
         L.ortho = (float)cam.ortho;
         // the card's right and down as \frz \frx \fry turn them; its normal is their cross product
-        const double ux[3] = {caz * cay - saz * sax * say, -saz * cax, caz * say + saz * sax * cay};
-        const double uy[3] = {saz * cay + caz * sax * say, caz * cax, saz * say - caz * sax * cay};
+        // (\ortho leaves them no depth: the card faces along z)
+        const double ux[3] = {caz * cay - saz * sax * say, -saz * cax, ortho ? 0 : caz * say + saz * sax * cay};
+        const double uy[3] = {saz * cay + caz * sax * say, caz * cax, ortho ? 0 : saz * say - caz * sax * cay};
         double nn[3] = {ux[1] * uy[2] - ux[2] * uy[1], ux[2] * uy[0] - ux[0] * uy[2], ux[0] * uy[1] - ux[1] * uy[0]};
         const double nl = sqrt(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]);
         for(int k = 0; k < 3; k++) L.n[k] = (float)(nn[k] / (nl > 0 ? nl : 1));
@@ -2419,7 +2472,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
     {
         CWord* w = GetNext(pos);
 #ifdef _VSMOD
-        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent);
+        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent) + w->JitterAt(rt);
 #endif
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
@@ -2496,7 +2549,7 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
     {
         CWord* w = GetNext(pos);
 #ifdef _VSMOD
-        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent);
+        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent) + w->JitterAt(rt);
 #endif
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
@@ -2570,7 +2623,7 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
     {
         CWord* w = GetNext(pos);
 #ifdef _VSMOD
-        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent);
+        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent) + w->JitterAt(rt);
 #endif
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks

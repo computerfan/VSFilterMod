@@ -184,7 +184,7 @@ Character's baseline obliquity. Rotation anchor depends from style definition an
 
 ### Z coordinate
 
-> Since r1. *Changed in r5.3.1-vmod:* counts in script pixels. On a [`\3d`](#cards-and-the-camera-3d-camera) line it is the depth in the scene.
+> Since r1. *Changed in r5.3.1-vmod:* follows the script's size. On a [`\3d`](#cards-and-the-camera-3d-camera) line it is the depth in the scene, [in script pixels](#old-tags-on-a-card).
 
 `\z<arg>`
 
@@ -198,7 +198,7 @@ Sets z coordinate. It may be signified as a distance from screen to text. It's n
 
 ### Orthogonal projection
 
-> Since r5.2.7b.
+> Since r5.2.7b. On a [`\3d` card](#old-tags-on-a-card) it takes the depth out of the card's own turn.
 
 `\ortho0` - default perspective projection
 
@@ -214,7 +214,7 @@ Sets z coordinate. It may be signified as a distance from screen to text. It's n
 
 ### Distortion
 
-> Since r1.
+> Since r1. Works on [`\3d` cards](#old-tags-on-a-card) too.
 
 `\distort(u1,v1,u2,v2,u3,v3)`
 
@@ -234,7 +234,7 @@ Distorts text by moving corner pins to specifed relative coordinates. Animatable
 
 ### Boundaries deforming
 
-> Since r1. *Changed in r5.3.1-vmod:* the value is in script pixels, where it was in eighths of a video pixel. The same number now moves the points 8 times as far: divide it by 8 for the old amount.
+> Since r1. *Changed in r5.3.1-vmod:* the value is in script pixels, where it was in eighths of a video pixel. The same number now moves the points 8 times as far: divide it by 8 for the old amount. Works on [`\3d` cards](#old-tags-on-a-card) too.
 
 `\rnd<arg>`
 
@@ -391,6 +391,8 @@ Moves the point the line turns about, as `\move` moves the line. Since r1. *Chan
 `\pos(x,y,z)`, line
 
 `\pos` and `\z` in one.
+
+For a move in depth, put `\z` in a `\t` beside the `\move`: `{\3d\move(100,100,500,300)\t(\z600)}` takes the card across and 600 pixels deeper at the same time.
 
 ### The way a `\t` goes: `\~vmoe~curve`
 
@@ -912,11 +914,11 @@ A line with `\3d` is a flat card in space. A `\camera` line looks at it, `\light
 
 `\3d[(name)]`, line, fixed
 
-The card stands at `\pos(x,y,z)`, or at `\pos` with `\z`, and turns with `\frx`, `\fry` and `\frz` about `\org`. Cards in one layer are drawn from the farthest to the nearest.
+The card stands at `\pos(x,y,z)`, or at `\pos` with `\z`, and turns with `\frx`, `\fry` and `\frz` about `\org`. Cards in one layer are drawn from the farthest to the nearest. A higher layer is drawn over a lower one, however deep its cards stand.
 
 `\camera[(name)]`, line, fixed
 
-The line draws nothing. If there are several, the last one counts.
+The line draws nothing, and tags other than the camera's own do nothing on it. If there are several, the last one counts.
 
 | Tag | Default | Meaning |
 |---|---|---|
@@ -935,6 +937,42 @@ With the default camera, a card at z 0 has its normal size.
 {\3d\an5\pos(480,135,-150)}near
 ```
 ![Three cards in depth, and a camera that goes from their right to their left and back](img/camera.webp)
+
+### Old tags on a card
+
+A card is the line itself, put into the scene. With the default camera, a card at z 0 that is not turned by `\frx` or `\fry` is drawn as the same line without `\3d`, whatever other tags it has. So every tag of ASS and of the first VSFilterMod can be used on a card. What changes is who looks at it:
+
+| Tags | On a card |
+|---|---|
+| Fonts, `\fs`, `\fscx`, `\fscy`, `\fsp`, `\fax`, `\fay`, `\fsc`, `\fsvp`, `\fshp`, `\frs`, `\distort`, `\rnd`, drawings, karaoke, `\N` and wrapping | shape the card, as they shape a flat line |
+| `\an`, `\pos`, margins | place the card in the plane at z 0; `\z` or the third number of `\pos` takes it deeper |
+| `\move`, `\mover`, `\moves3`, `\moves4`, `\jitter` | move the card in the scene, at its depth |
+| `\frx`, `\fry`, `\frz`, `\org` | turn the card in the scene, about `\org` at the card's depth |
+| `\ortho1` | the card's own turn gives it no depth: it is turned, pressed flat again where it stands, and then seen by the camera |
+| Colours, alphas, `\fad`, `\fade`, `\$vc`, `\$va`, `\blend`, `\t` with or without a [curve](#the-way-a-t-goes-vmoecurve) | as on a flat line |
+| `\bord`, `\shad`, `\blur`, `\be`, `\xblur`, `\yblur`, the patches of `\$img` and `\$noise` | are measured on the picture. They do not get smaller when the card is far away |
+| `BorderStyle: 3` | the box is part of the card. Its margin, which is the border's width, is in the scene and gets smaller with distance |
+| `\clip`, `\iclip`, `\movevc` | are on the picture, not in the scene. The camera does not move them |
+
+<!-- shot: anim=0:4 h=200 -->
+```ass
+{\an5\pos(170,100)\fs54\t(0,4000,\fry360)}flat line
+{\3d\an5\pos(480,100)\fs54\1c&H80D0FF&\t(0,4000,\fry360)}card
+{\3d\an5\pos(790,100)\fs54\1c&HFFC080&\ortho1\t(0,4000,\fry360)}ortho
+```
+![The same turn three times: a flat line, a card, and a card with ortho](img/card-old-tags.webp)
+
+The same `\fry` three times. The flat line shows the most perspective, the card less, the card with `\ortho1` none. Here is why.
+
+**A flat line has an eye of its own.** VSFilter looks at a line turned by `\frx` or `\fry` from 312.5 script pixels in front of its `\org`, which is close: the near side grows a lot. A card is seen by the camera, and the default camera stands much farther away (1333 pixels for a script 960 wide), so the same turn looks calmer. A camera at the flat line's place gives its look back: `\cpos(x,y,-312.5)\ctarget(x,y,0)` with the line's `\org` as x and y, and `\fov` of 2 atan(half the script's width / 312.5), which is 113.9 for 960.
+
+**`\ortho1` or `\lens(4)`.** `\ortho1` takes the depth out of one card's turn. The camera still makes the card smaller when it stands deeper. `\lens(4)` is the parallel lens for the whole scene: depth changes no size at all. With the default camera, a card at z 0 with `\ortho1` is the flat line with `\ortho1`.
+
+**Depth.** On a card one unit of `\z` is one script pixel into the scene. On a flat line it is 1.25 pixels, as it always was, and it goes back along the line's own turned axis.
+
+**Borders and blur do not shrink.** A card twice as far away is drawn as the flat line with `\fscx50\fscy50`: the letters are half as large, a `\bord8` is still 8 pixels wide. For a border that follows the distance, set it for each line, or change it in the `\t` that moves the card. For a blur that grows with depth there is [`\dof`](#depth-of-field-dof), and for shadows that fall on other cards [`\lshadow`](#shadows-lshadow-cast-accept).
+
+**A shadow and a turn.** A flat line with `\shad` turns its letters about a point that lies off `\org` by the shadow's depth. VSFilter has always done so, and old scripts count on it. A card turns about `\org` itself.
 
 ### Lenses: `\lens`
 
