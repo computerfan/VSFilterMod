@@ -2093,6 +2093,7 @@ private:
     std::vector<One> sims;           // by pass; w = 0: not a sim, or nothing of it on the frame
     std::vector<Glyphs> glyphs;
     int every, step;
+    int between;                 // steps from mark to mark
     bool broken;
     std::vector<std::pair<int, Floats1> > marks, seen; // the carried channels every so many steps; the shown of the last few
     size_t bytes;
@@ -2110,7 +2111,7 @@ private:
 };
 
 SimRun::SimRun(const Use& u, const Scene& s, const Word& word, const Piece* pieces, int npieces)
-    : used(0), every(16), step(0), broken(false), bytes(0)
+    : used(0), every(16), step(0), between(60), broken(false), bytes(0)
 {
     InitializeSRWLock(&lock);
     const Tag& t = *u.tag;
@@ -2355,7 +2356,8 @@ void SimRun::Step(const Use& u, const Scene& s, const Word& word)
 
 void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics)
 {
-    const int kBetween = 60, kLast = 8; // steps from mark to mark; how many of the last are at hand
+    const int kLast = 8; // how many of the last steps are at hand
+    const size_t kMostMarks = (size_t)64 << 20;
     const double at = std::max(0.0, std::min((double)s.t / every, (double)kMostTimes));
     const int k = std::min((int)at + 1, kMostTimes);
     const float share = (float)(at - (k - 1));
@@ -2404,12 +2406,25 @@ void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* sho
                 else seen.push_back(std::make_pair(step, Floats1()));
                 Save(seen.back().second, &One::shown);
             }
-            if(step % kBetween) continue;
+            if(step % between) continue;
             bool have = false;
             for(size_t i = 0; i < marks.size(); i++) have = have || marks[i].first == step;
             if(have) continue;
             marks.push_back(std::make_pair(step, Floats1()));
             Save(marks.back().second, &One::carried);
+            size_t all = 0;
+            for(size_t i = 0; i < marks.size(); i++) all += marks[i].second.size() * sizeof(float);
+            if(all <= kMostMarks || marks.size() < 3) continue;
+            // every second one is enough, as for points
+            between *= 2;
+            size_t n = 0;
+            for(size_t i = 0; i < marks.size(); i++)
+                if(marks[i].first % between == 0)
+                {
+                    if(n != i) std::swap(marks[n], marks[i]);
+                    n++;
+                }
+            marks.resize(n);
         }
         broken = false;
         bytes = 0;
