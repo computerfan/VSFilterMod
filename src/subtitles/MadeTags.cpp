@@ -2462,6 +2462,10 @@ public:
     // the points of the frame's time, on their way from the last whole step to the next. False: the code has failed by then
     bool Show(const Use& u, const Scene& s, const Word& word, std::vector<float>& points);
     size_t Bytes() const { return bytes; }
+    // the first step it cannot make; beyond kMostTimes: none yet
+    int Failed() const { return failed; }
+    // a run made again for one that failed is off from the start: its work up to the failure is not done twice
+    void Off() { if(step < 0) failed = 0; }
 
     SRWLOCK lock;
     unsigned long long used;
@@ -2725,6 +2729,9 @@ public:
 };
 static Kept<SimRun> s_sims(kMostSims);
 static Kept<PointRun> s_points(kMostPointRuns);
+// the points runs that have failed (on too much work, or a mistake), which stay so when they are let go of
+static SRWLOCK s_failedLock = SRWLOCK_INIT;
+static std::map<vsfm::Key128, int> s_failed;
 
 // the glyphs that a run starts from, and a number for all that it depends on: every part of a length that can change
 // comes after that length, so that the same bytes cannot stand for two runs
@@ -2810,10 +2817,24 @@ static bool ShowPoints(const Use& u, const Scene& s, const Word& word, std::vect
     int np;
     const vsfm::Key128 h = RunOf(u, s, word, whole, pieces, np);
     const std::shared_ptr<PointRun> run = s_points.Get(h, u, s, word, pieces, np);
+    bool known;
+    {
+        Lock hold(s_failedLock);
+        known = s_failed.count(h) > 0;
+    }
     bool good;
+    int failed;
     {
         Lock hold(run->lock);
+        if(known) run->Off();
         good = run->Show(u, s, word, points);
+        failed = run->Failed();
+    }
+    if(failed <= kMostTimes && !known)
+    {
+        Lock hold(s_failedLock);
+        if(s_failed.size() >= 65536) s_failed.clear();
+        s_failed[h] = failed;
     }
     s_points.Trim(run);
     return good;
