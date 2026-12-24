@@ -62,6 +62,7 @@ Large scripts also open faster, and several scripts are drawn at the same time i
 ### Fixed
 
 - An opaque box (`BorderStyle: 3`) turns with its text
+- A turned line with `\jitter` is drawn the same wherever playing starts
 - `<font size=-4>` in SRT files makes the text smaller by 4
 - DirectShow: RGB video is no longer upside down in programs that take it from the bottom up
 - DirectShow: a YUV video no longer crashes or turns black in programs that only take RGB

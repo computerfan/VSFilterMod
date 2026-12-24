@@ -340,7 +340,7 @@ From the first point to the third. The second pulls the path towards it and is n
 
 ### Shaking
 
-> Since r1. *Changed in r5.3.1-vmod:* the offsets are in script pixels. Without `period` the line shakes at every frame.
+> Since r1. *Changed in r5.3.1-vmod:* the offsets are in script pixels. Without `period` the line shakes at every frame. A turned line that shakes is drawn the same wherever playing starts.
 
 `\jitter(left,right,up,down,period[,seed])`
 

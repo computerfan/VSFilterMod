@@ -290,6 +290,9 @@ public:
     int m_scrAlignment;
     int m_wrapStyle;
     bool m_fAnimated;
+#ifdef _VSMOD
+    bool m_fShaken; // a word shaken by \jitter and turned: made anew for every frame, though it keeps its place among the lines
+#endif
     int m_relativeTo;
 
     Effect* m_effects[EF_NUMBEROFEFFECTS];

@@ -6192,7 +6192,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     CSubtitle* sub;
     if(m_subtitleCache.Lookup(entry, sub))
     {
-        if(sub->m_fAnimated && sub->m_frame != m_frames)
+        if((sub->m_fAnimated || sub->m_fShaken) && sub->m_frame != m_frames)
         {
             m_subtitleCache.RemoveKey(entry);
             delete sub;
@@ -6264,6 +6264,9 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     sub->m_scrAlignment = -stss.scrAlignment;
     sub->m_wrapStyle = m_defaultWrapStyle;
     sub->m_fAnimated = false;
+#ifdef _VSMOD
+    sub->m_fShaken = false;
+#endif
     sub->m_relativeTo = stss.relativeTo;
     // this whole conditional is a work-around for what happens in STS.cpp:
     // in CSimpleTextSubtitle::Open, we have m_dstScreenSize = CSize(384, 288)
@@ -6379,6 +6382,14 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
 #ifdef _VSMOD
     if(sub->m_fLight) sub->m_light.color = stss.colors[0];
+    // a word that is shaken (\jitter) is shaken before it is turned. Turned too, it is made anew for every frame:
+    // kept from another frame it stood where that frame's shake had put it
+    for(POSITION wp = sub->m_words.GetHeadPosition(); wp && !sub->m_fShaken; )
+    {
+        const STSStyle& ws = sub->m_words.GetNext(wp)->m_style;
+        sub->m_fShaken = ws.mod_jitter.enabled
+                         && (ws.fontAngleX != 0 || ws.fontAngleY != 0 || ws.fontAngleZ != 0 || ws.mod_z != 0 || ws.mod_rand.Z > 0);
+    }
 #endif
 
     // just a "work-around" solution... in most cases nobody will want to use \org together with moving but without rotating the subs
