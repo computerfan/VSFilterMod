@@ -29,7 +29,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\movevc` | [Moves the clip](#moveable-vector-clip) | r1 | r5.3.1-vmod |
 | `\org` with 4 or 6 values | [Moves the origin](#moving-origin) | r1 | r5.3.1-vmod |
 | `\pos(x,y,z)` | [Position with depth](#position-with-depth) | r5.3.1-vmod |  |
-| `\~vmoe~curve(formula)` | [A formula for the way a `\t` goes](#the-way-a-t-goes-vmoecurve): slower at its ends, too far and back, a spring, steps | r5.3.1-vmod |  |
+| `\~vmoe~curve(formula)` | [A formula for the way a `\t`, a move or a fade goes](#the-way-a-t-goes-vmoecurve): slower at its ends, too far and back, a spring, steps | r5.3.1-vmod |  |
 
 **[Fills](#fills-gradients-images-and-patterns)**
 
@@ -430,13 +430,94 @@ The numbers and functions are those of the [formulas in a script's own tags](mad
 - **Beyond the ends.** The formula may give less than 0 or more than 1, from −100 to 100. The values then go beyond the old or the new ones, which is what a spring does. A colour or an alpha stops at the ends of its range, and every tag keeps its values within their limits.
 - **There and back.** After the end of the `\t` the values stay where the formula ends, at `p` = 1. If it ends at 0, they are the old ones again: `\t(0,400,\1c&HFFFFFF&\~vmoe~curve(sin(p*180)))` flashes white once.
 - **Several formulas** are parted by `;`, and one of them sets `out`: `\~vmoe~curve(q = 1 - p; out = 1 - q * q * q)`.
-- One curve works on all tags of its `\t` and takes the place of the acceleration. Of two curves, the last counts. Outside a `\t` a curve does nothing.
+- One curve works on all tags of its `\t` and takes the place of the acceleration. Of two curves, the last counts. Outside a `\t` a curve works on the [move or fade it stands behind](#a-curve-for-a-move-or-a-fade), and does nothing anywhere else.
 - A formula has at most 2000 characters, of ASCII. One with a mistake is passed over, and the `\t` goes by its acceleration. [DebugView](https://learn.microsoft.com/sysinternals/downloads/debugview) shows the reason.
 - In a template line of Aegisub's karaoke templater, `!` begins code. Write `p < 1` there and not `p != 1`, or give the curve a name.
 
 **Write the curve as the last tag of its `\t`.** VSFilter and libass take the first `)` for the end of a `\t`, and pass over what they don't know. With the curve last, they bring the tags before it to their values evenly, or by the acceleration if the `\t` has one as well: `\t(0,600,0.5,\fscx120\~vmoe~curve(1-(1-p)^2))`. Tags that stand after the curve they would set at once. There is no short form `\curve`, because they would read it as `\c`.
 
 A curve that many lines use can have a name and values of its own: see [Curves](made-tags.md#curves).
+
+#### A curve for a move or a fade
+
+`\move(x1,y1,x2,y2[,t1,t2])\~vmoe~curve(formula)`
+
+`\fad(t1,t2)\~vmoe~curve(formula)`
+
+`\move` and `\fad` go evenly. A curve that stands right behind one of them, as the next tag in the same `{}`, says how it goes instead. It works behind every tag that goes from one place or value to another by itself:
+
+| Behind | `out` 0 | `out` 1 |
+|---|---|---|
+| `\move`, [`\mover`](#polar-move), [`\moves3`, `\moves4`](#spline-move) | the first place | the last place |
+| `\org(x1,y1,x2,y2)`, `\movevc(x1,y1,x2,y2)` | the first place | the second |
+| `\fad`, `\fade` | where a part begins | where it ends |
+
+<!-- shot: anim=0:3 ms=50 -->
+```ass
+{\an5\fs44\move(190,50,770,50,300,1800)\~vmoe~curve(1+2.7*(p-1)^3+1.7*(p-1)^2)}a little too far
+{\an5\fs44\pos(480,135)\fade(255,0,255,0,1200,1800,3000)\~vmoe~curve(p^3)\1c&H80D0FF&}late
+{\3d\an5\fs44\move(190,220,770,220,300,1800)\~vmoe~curve(1-(1-p)^3)\t(300,1800,\z600\~vmoe~curve(1-(1-p)^3))\1c&HE0B080&}across and deeper
+```
+![Three words: the first goes right, a little beyond its place and back; the second stays faint for most of its fade-in and goes out quickly at first; the third goes right and away, quick at first and slower at the end](img/curvemove.webp)
+
+The first line goes a little beyond its last place and comes back. The second has a fade-in and a fade-out of 1.2 seconds each, and stays faint for most of both. The third gives its move and its `\t` the same formula, so the card goes across and into the depth along a straight line.
+
+- **`p`** is 0 at `t1` and before, and 1 at `t2` and after. Without times it runs over the whole line. `span` is the length in milliseconds. The rest is as [in a `\t`](#the-way-a-t-goes-vmoecurve): the same names and functions, the same limits, and a formula with a mistake is passed over, so that the tag goes evenly.
+- **Beyond the ends** the line goes on the same way: along the straight line of `\move`, the arc of `\mover`, the curve of `\moves3` and `\moves4`. Before `t1` it stands where the formula puts it at `p` = 0, and after `t2` where it puts it at `p` = 1. So `\~vmoe~curve(sin(p*180))` goes there and comes back.
+- **A fade has two parts,** in and out, and each has a `p` of its own. `part` is 1 in the first and 2 in the second, for a formula that wants to tell them apart: `\~vmoe~curve(part == 1 ? 1-(1-p)^2 : p^2)`. The fade-out starts from where the fade-in has left the line. An alpha stops at the ends of its range.
+- **One curve for one tag.** A line with `\move` and `\fad` can give each its own. A `\move` that does not count, because the line has one already, takes its curve with it.
+- **A named curve** goes there in the same way: `\move(120,135,840,135)\~my~spring(3)`.
+- **Other renderers** pass over the curve and go evenly. It cannot stand inside the brackets of `\move`: they would then drop the whole `\move`.
+
+#### A curve that gives the place
+
+`\move(x1,y1,x2,y2[,t1,t2])\~vmoe~curve(x = formula; y = formula)`
+
+With `out`, a curve says how far the line is on a way that the tag has laid down: a straight line, an arc, a spline. A curve can also lay down the way itself. Behind a move it may set **`x`** and **`y`**, the line's place in script pixels, and on a [card](#cards-and-the-camera-3d-camera) **`z`**, how deep the card is. So the way can be any that a formula can say, and the ways of [`\mover`](#polar-move), [`\moves3` and `\moves4`](#spline-move) are three of them.
+
+| Name | Meaning |
+|---|---|
+| `x` `y` | the line's place. At the start they are where the tag has the line at `p`, going evenly |
+| `z` | a card's depth, as [`\z`](#z-coordinate) counts it. At the start it is the depth the card has |
+| `x1` `y1` `x2` `y2` | the tag's first place and its last |
+
+What the formula does not set stays as it starts. `y = y - 120 * sin(p * 180)` leaves `x` alone: the line goes across evenly, and on its way it is lifted over a hill.
+
+<!-- shot: anim=0:3 ms=50 -->
+```ass
+{\an5\fs40\move(110,225,850,225,0,2600)\~vmoe~curve(y = y - 170 * sin(p * 180))}over the hill
+{\an5\fs40\move(480,120,480,120,0,3000)\~vmoe~curve(x = x + 330 * cos(p * 360); y = y + 75 * sin(p * 360))\1c&H80D0FF&}round
+{\an5\fs40\move(90,30,870,240,0,2600)\~vmoe~curve(e = 1 - (1 - p)^2; x = mix(x1, x2, e); y = y2 - (y2 - y1) * abs(cos(e * 450)) * (1 - e))\1c&HE0B080&}bounce
+```
+![Three words on ways of their own: one goes across over a hill, one goes round an ellipse, one falls and bounces to the right, each bounce lower](img/curveplace.webp)
+
+- The first line's formula sets `y` alone, so it goes across evenly while it is lifted and let down again.
+- The second line has a `\move` from a place to the same place. That is a `\pos` which a formula moves: here once round an ellipse.
+- The third falls from `y1` and bounces on the height of `y2`, each time less high. `e` is a name of the formula's own: a time that slows down, which `x` and `y` both go by.
+
+On a card the formula has the depth too:
+
+<!-- shot: anim=0:3 ms=50 layer=0 -->
+```ass
+{\3d\an5\pos(480,135)\fs80\1c&H80D0FF&}middle
+{\3d\3dsbas1\an5\fs46\bord3\move(480,135,480,135,0,3000)\~vmoe~curve(x = x + 340 * cos(p * 360); z = 340 * sin(p * 360))}orbit
+```
+![A small word goes round a large one: to the right in front of it, larger, and back to the left behind it, smaller and hidden while it passes](img/curveorbit.webp)
+
+`x` takes the card right and left while `z` takes it behind and in front of its place, so it goes round a circle that lies flat in the scene: smaller at the back, where the word in the middle hides it, and larger at the front. With `\3dsbas1` its border follows. (Both lines are in one layer: there the card further away is drawn first.)
+
+And the rest:
+
+- **`\moves3` is one of these.** A spline pulls the straight way towards its middle point, most at half time. `\moves3(100,220,480,-60,860,220)` goes the same way as
+
+  `\move(100,220,860,220)\~vmoe~curve(k = 2 * p * (1 - p); x = x + k * (480 - (x1 + x2) / 2); y = y + k * (-60 - (y1 + y2) / 2))`
+
+  Written as a curve, the pull can be anything, and a script can give it a name: see [Curves](made-tags.md#curves).
+- **A curve that sets a place does not use `out`.** To go a way of your own and slow down on it, work the slower time out under a name of your own, as `e` above.
+- **Behind the other moves** `x` and `y` start on their way: the arc of `\mover`, the spline of `\moves3` and `\moves4`. `y = y + 12 * sin(p * 1800)` makes any of them wavy. Behind `\org(x1,y1,x2,y2)` the place is the origin's, and behind `\movevc` the clip's.
+- **Depth** counts on a card's `\move`, `\mover`, `\moves3` and `\moves4`. The whole card goes deeper by what the formula adds to `z`, and with [`\3dsbas1`](#sizes-in-the-scene-3dsbas) its border follows.
+- **Before `t1`** the line stands where the formula puts it at `p` = 0, and after `t2` where it puts it at `p` = 1. These need not be the tag's own two places.
+- **In a `\t` and behind a fade** nothing has a place. There `out` counts as ever, and a curve that sets none goes evenly.
 
 ## Fills: gradients, images and patterns
 

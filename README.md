@@ -2,7 +2,7 @@
 
 ![VSFilterMod, Vmoe Mod: a lens of clear glass glides over the name and bends its letters, and glass labels with the names of tags float beside it](docs/img/banner.webp)
 
-A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra override tags for ASS subtitles: gradients, images, blend modes, glass, light rays, 3D scenes with a camera and lights, curves for `\t`, and more. A script can also bring tags of its own. It works in Aegisub, AviSynth, VapourSynth and DirectShow players.
+A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra override tags for ASS subtitles: gradients, images, blend modes, glass, light rays, 3D scenes with a camera and lights, curves for `\t`, moves and fades, and more. A script can also bring tags of its own. It works in Aegisub, AviSynth, VapourSynth and DirectShow players.
 
 **Why more tags:** ASS comes from a time when a computer could do little more than draw letters with a border while the video played. Today's computers are far stronger. They can blur, light and move many letters in real time, and even run a small simulation of smoke or water. Effect subtitles, as for concerts and opening songs, need such things. Without these tags they are made in a video editor, or written out frame by frame as thousands of lines. With them an effect is a few tags in a script that stays text: easy to change, and still a softsub for those who have this filter.
 

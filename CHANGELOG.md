@@ -27,6 +27,8 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 - 3D scenes: `\3d`, `\camera` with lenses, depth of field and motion blur, `\light`, `\mat`, shadows, `\occl`. The tags of ASS and of the first VSFilterMod [work on the cards](docs/tags.md#old-tags-on-a-card), `\ortho`, `\distort`, `\rnd`, `\jitter` and the box of `BorderStyle: 3` among them
 - [Tags a script brings itself](docs/made-tags.md), written as formulas in its header, with [samples](docs/samples/README.md): smoke, ink in water, melting and dissolving letters. A small WebAssembly program in the header can move points as well: sand, splashing water. The first builds had `\smoke`, `\ink` and `\liquid` in the filter; these are passed over now
 - [Curves for `\t`](docs/tags.md#the-way-a-t-goes-vmoecurve): a formula says how a `\t` goes from its old values to its new ones, written in the line as `\~vmoe~curve(formula)` or with a name in the header, so it can slow down at both ends, go too far and come back, swing, bounce or go in steps
+- Curves for moves and fades: a curve right behind `\move`, `\mover`, `\moves3`, `\moves4`, a moving `\org`, `\movevc`, `\fad` or `\fade` says how it goes
+- A curve behind a move may give the place itself (`x`, `y`, and `z` on a card), so the way can be any that a formula can say
 - `\3dsbas1`: the border, shadow and blur of a `\3d` card get smaller with distance, as its letters do
 - On a `\camera` line, `\ortho1` chooses the parallel lens and `\jitter` shakes the camera
 - `\pos(x,y,z)`

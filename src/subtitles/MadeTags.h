@@ -152,7 +152,14 @@ namespace made
         // of a curve (on curve): how far a \t has brought its values, 0 for not at all and 1 for all the way, when p
         // of its time has gone, 0 to 1. span: the \t's length, t: the line's time, now: the script's, dur: the line's
         // length, ms. Kept within kMostEased either way
-        double Eased(const float* params, double p, double span, double t, double now, double dur) const;
+        // part: of a fade behind which the curve stands, 1 its way in and 2 its way out; 0 anywhere else
+        double Eased(const float* params, double p, double span, double t, double now, double dur, int part = 0) const;
+        // of a curve behind a move: whether its formulas set the place (x, y, or z) and not how far the move has come
+        bool Places() const;
+        // ... and the place then. place: x and y, script pixels, and z, as \z counts, as the move has them at p going
+        // evenly; they come back as the formulas leave them. ends: the move's first and last place, x1 y1 x2 y2
+        bool Placed(const float* params, double p, double span, double t, double now, double dur, double* place,
+                    const double* ends) const;
         // whether one of its passes goes on from step to step: a sim or points
         bool Sims() const;
         const std::shared_ptr<const Module>& Points() const { return points; }
@@ -163,7 +170,7 @@ namespace made
 
     private:
         friend class Library;
-        Tag() : on(None), fill(0), blend("normal"), logic(false), declared(false), own(false), lock(NULL), done(false), id(0) {}
+        Tag() : on(None), fill(0), blend("normal"), logic(false), declared(false), own(false), lock(NULL), done(false), places(false), id(0) {}
         void Read();
         void Declare(const std::string& s);
 
@@ -173,6 +180,9 @@ namespace made
         std::map<std::string, std::vector<std::string> > lines; // by the pass's name; "" for the last
         mutable void* lock;  // an SRWLOCK (<mutex> does not go with the project's stdint.h)
         mutable bool done;
+        mutable bool places; // of a curve: its formulas set x, y or z
+        bool RunCurve(const float* params, double p, double span, double t, double now, double dur, int part,
+                      const double* in, float* o) const;
         mutable std::string error;
         mutable unsigned long long id;
         mutable std::vector<std::shared_ptr<Program> > code;
@@ -236,6 +246,10 @@ namespace made
     {
         bool moving;
         int x1, y1, x2, y2, t1, t2;
+        std::shared_ptr<const Tag> curve; // the curve behind the \move: the way it goes (none: evenly)
+        std::vector<float> curveValue;    // ... its values
+        double start, dur;                // the line's start in the script's time and its length, ms, for the curve
+        double ux, uy;                    // eighths of a frame's pixel in a script pixel, across and down
         void At(double t, int& x, int& y) const;
     };
     // where and when a word is drawn

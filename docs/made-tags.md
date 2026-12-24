@@ -85,7 +85,7 @@ The items are parted by `;`.
 | a layer | the colour with its opacity, `rgba(r,g,b,a)`, each from 0 to 1 |
 | a shape | a number: the outline runs where it passes a half, and the letters are where it is more. `body(x, y)` is the letters as they are |
 | a pass or a sim | anything, also below 0 and above 1 |
-| a curve | a number: how far the `\t` has brought its values. 0 is the old ones, 1 the new ones |
+| a curve | a number: how far the `\t` has brought its values. 0 is the old ones, 1 the new ones. Behind a move it may set a place instead: `x`, `y`, and `z` on a card |
 
 **What there is to work with:**
 
@@ -99,6 +99,8 @@ The items are parted by `;`.
 | `video(x,y)` | the video there. It needs a program where [the tags see the video](tags.md#where-the-new-tags-work) |
 | `NAME(x,y)` | a pass, a sim or the points there |
 | `p` `span` | in a [curve](#curves): how much of the `\t`'s time is over, from 0 to 1, and the length of the `\t`, milliseconds |
+| `part` | in a curve behind a fade: 1 on its way in, 2 on its way out |
+| `x1` `y1` `x2` `y2` `z` | in a curve behind a move: the move's first and last place, and a card's depth |
 
 - Numbers: `+ - * / %`, `^` for powers, `== != < <= > >=`, `&& || !`, `a ? b : c`
 - Functions: `abs sign floor fract round sqrt exp log sin cos atan2 min max clamp mix step smoothstep length`. Angles are degrees
@@ -209,8 +211,25 @@ vmoe formula my~spring: out = 1 - exp(-damp * p) * cos(p * 360 * swings)
 
 - `p` is how much of the `\t`'s time is over, from 0 to 1. `out` says how far the values are on their way: 0 is the old ones, 1 the new ones, and more than 1 is beyond them.
 - `cos(p * 360 * swings)` swings between 1 and −1, three times here. `exp(-damp * p)` is 1 at first and nearly 0 at the end, so the swings die away. One minus the two starts at 0 and comes to rest at 1.
-- The tag stands in the `\t` it works on, as its [last tag](tags.md#the-way-a-t-goes-vmoecurve), and works on all tags of that `\t`. Its own values are those the line gives; a `\t` does not change them.
-- A curve is one number for the whole line. It has no passes, sims or points and no place: of the names above, only `t`, `now` and `dur` are there, with `p` and `span`.
+- The tag stands in the `\t` it works on, as its [last tag](tags.md#the-way-a-t-goes-vmoecurve), and works on all tags of that `\t`. Right behind a `\move` or a `\fad` it works on [that tag](tags.md#a-curve-for-a-move-or-a-fade): `\move(120,135,840,135)\~my~spring(3)`. Its own values are those the line gives; a `\t` does not change them.
+- A curve is worked out once for the whole line, not for each pixel. It has no passes, sims or points. Of the names above, `t`, `now` and `dur` are there, with `p`, `span` and `part`, and `x` and `y` are the line's place.
+
+**A way with a name.** Behind a move, a curve may [give the place](tags.md#a-curve-that-gives-the-place) instead of `out`: it sets `x` and `y`, and `z` on a card. They start where the move has the line at `p`, going evenly, and `x1` `y1` `x2` `y2` are the move's first and last place:
+
+```ass
+vmoe tag my~hill: on curve; rise = 100 in -2000..2000
+vmoe formula my~hill: y = y - rise * sin(p * 180)
+vmoe tag my~pull: on curve; cx = 0 in -100000..100000; cy = 0 in -100000..100000
+vmoe formula my~pull: k = 2 * p * (1 - p); x = x + k * (cx - (x1 + x2) / 2); y = y + k * (cy - (y1 + y2) / 2)
+```
+
+`{\an5\move(120,200,840,200)\~my~hill(120)}over the hill`
+
+`{\an5\move(100,220,860,220)\~my~pull(480,-60)}the way of \moves3(100,220,480,-60,860,220)`
+
+- `my~hill` leaves `x` alone, so the line goes across evenly while `sin(p * 180)` lifts it: nothing at both ends, `rise` at half time. (`height` would not do as its name: that is the script's height already.)
+- `my~pull` is the spline move as a formula. `k` is 0 at both ends and a half in the middle, and it pulls the line from the middle of its straight way towards the point (`cx`, `cy`).
+- A curve tag cannot call a value of its own `p`, `span`, `part`, `x1`, `y1`, `x2`, `y2` or `z`.
 
 [curves.ass](samples/curves.ass) has more of them, ready to copy.
 

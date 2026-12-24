@@ -2818,6 +2818,7 @@ CSubtitle::CSubtitle()
     m_fSized = false;
     m_camHash = 0;
     m_cam.clear();
+    m_deeper = m_deepened = 0;
     m_fLight = false;
     m_light.clear();
     m_mat.clear();
@@ -4111,9 +4112,13 @@ std::shared_ptr<const SSATagBlock> GetSSATagBlock(const CStringW& str)
 }
 
 // the line's \move, for the sims of its tags
-static vsfm::made::Move MoveOf(CSubtitle* s, int delay)
+static vsfm::made::Move MoveOf(CSubtitle* s, int delay, double start)
 {
     vsfm::made::Move m = { false, 0, 0, 0, 0, 0, 0 };
+    m.start = start;
+    m.dur = delay;
+    m.ux = 8 * s->m_scalex;
+    m.uy = 8 * s->m_scaley;
     const Effect* const e = s->m_effects[EF_MOVE];
     if(!e || e->param[0] != 0) return m;
     m.t1 = min(e->t[0], e->t[1]);
@@ -4124,6 +4129,11 @@ static vsfm::made::Move MoveOf(CSubtitle* s, int delay)
     m.y1 = e->param[2];
     m.x2 = e->param[3];
     m.y2 = e->param[4];
+    if(e->curve)
+    {
+        m.curve = e->curve;
+        m.curveValue.assign(e->curveValue, e->curveValue + e->curve->params.size() * 4);
+    }
     return m;
 }
 
@@ -4220,15 +4230,85 @@ void CRenderedTextSubtitle::ParseMadeTag(CSubtitle* sub, const CStringA& name, c
     }
 }
 
+// the curve a tag is, with its values: \~vmoe~curve(formula), or a tag of the script's own that is declared on curve.
+// One with a mistake is none
+static bool CurveOf(const SSATagSplit& t, const std::shared_ptr<vsfm::made::Library>& made,
+                    std::shared_ptr<const vsfm::made::Tag>& curve, float* values)
+{
+    using namespace vsfm::made;
+    if(!t.curve.IsEmpty())
+    {
+        // written in the line: it has no values of its own
+        const std::shared_ptr<const Tag> c = Library::Inline(std::string((LPCSTR)t.curve, t.curve.GetLength()));
+        if(!c) return false;
+        curve = c;
+        memset(values, 0, sizeof(float) * kMostParams * 4);
+        return true;
+    }
+    if(!t.made || !made || t.nameA.IsEmpty()) return false;
+    const std::shared_ptr<const Tag> tag = made->Share((LPCSTR)t.nameA + 1); // after its first tilde
+    if(!tag || !tag->Error().empty() || tag->on != Tag::Curve) return false;
+    Use u;
+    Defaults(*tag, u);
+    for(size_t k = 0; k < tag->params.size() && k < t.params.size(); k++)
+    {
+        const Param& q = tag->params[k];
+        if(t.params[k].IsEmpty()) continue;
+        float* const v = u.value + k * 4;
+        if(q.colour)
+        {
+            CStringW col = t.params[k];
+            const DWORD bgr = wcstoul(col.Trim(L"&Hh"), NULL, 16);
+            for(int j = 0; j < 3; j++) v[j] = (bgr >> (8 * j) & 0xff) / 255.0f;
+        }
+        else v[0] = v[1] = v[2] = v[3] = (float)TagNumber(t.params[k]);
+        Bound(q, v);
+    }
+    curve = tag;
+    memcpy(values, u.value, sizeof(float) * kMostParams * 4);
+    return true;
+}
+
+// the tags that go from one place or value to another by themselves, which a curve right behind them bends
+static bool GoesByItself(const CStringW& cmd)
+{
+    return cmd == L"move" || cmd == L"mover" || cmd == L"moves3" || cmd == L"moves4" || cmd == L"org" || cmd == L"movevc"
+           || cmd == L"fad" || cmd == L"fade";
+}
+
 bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate)
 {
     if(!sub) return(false);
 
     const std::shared_ptr<const SSATagBlock> block = GetSSATagBlock(str);
+#ifdef _VSMOD
+    Effect* was[EF_NUMBEROFEFFECTS];
+    memcpy(was, sub->m_effects, sizeof(was));
+#endif
 
     for(size_t tagi = 0; tagi < block->tags.size(); tagi++)
     {
         const SSATagSplit& tag = block->tags[tagi];
+#ifdef _VSMOD
+        // a curve right behind a move or a fade is the way that tag goes. The tag before this one has just made its
+        // effect; one that did not count, because the line had one already, made none and takes its curve with it
+        if(!fAnimate)
+        {
+            Effect* fresh = NULL;
+            for(int k = 0; k < EF_NUMBEROFEFFECTS; k++)
+                if(sub->m_effects[k] != was[k]) fresh = was[k] = sub->m_effects[k];
+            if(fresh && tagi > 0 && (tag.made || !tag.curve.IsEmpty()) && GoesByItself(block->tags[tagi - 1].cmd))
+            {
+                std::shared_ptr<const vsfm::made::Tag> curve;
+                float values[vsfm::made::kMostParams * 4];
+                if(CurveOf(tag, m_made, curve, values))
+                {
+                    fresh->curve = curve;
+                    memcpy(fresh->curveValue, values, sizeof(values));
+                }
+            }
+        }
+#endif
 #ifdef _LUA
         // Direct function call!
         bool luaFunction;
@@ -5923,45 +6003,104 @@ double CRenderedTextSubtitle::CalcChannel(double dst, double src, bool fAnimate,
     return v < 0 ? 0 : v > top ? top : v;
 }
 
+// where a curve has brought a place, in whole eighths of a pixel as the even way has them: cut off, but for the
+// little by which a curve, whose p is a single-precision number, falls short of a whole one
+static int Whole(double v) { return vsfm::ToInt(v + (v < 0 ? -0.004 : 0.004)); }
+
+// a move or a fade with a curve behind it: how far the curve has brought it at the line's time, between t1 and t2
+// (part: of a fade, 1 and 2; a move is still at its first place at t1, a fade's part is over when it has no length)
+bool CRenderedTextSubtitle::Bent(const Effect* e, int t1, int t2, int part, double& out)
+{
+    if(!e->curve) return false;
+    const double p = (part ? m_time < t1 : m_time <= t1) ? 0 : m_time < t2 ? 1.0 * (m_time - t1) / (t2 - t1) : 1;
+    out = vsfm::Bounded(e->curve->Eased(e->curveValue, p, t2 - t1, m_time, m_absTime, m_delay, part)); // (not a number: 0)
+    return true;
+}
+
+// a card's depth as \z counts it: that of its first word, without what a curve behind its move has added for this frame
+static double CardDepth(const CSubtitle* s)
+{
+    if(s->IsEmpty() || s->GetHead()->IsEmpty()) return 0;
+    return s->GetHead()->GetHead()->m_style.mod_z / 80 - s->m_deepened;
+}
+
+// a tag that goes from one place to another, with a curve behind it: where the curve has brought the place at the
+// line's time. way(f, to): the tag's own way, where it has the place when f of it is done, not yet cut to whole
+// numbers; unit: of that place, how many in a pixel of the frame. A curve that sets out goes along that way, as far as it says. One that sets a place lays
+// the way itself: x and y, and where deep (a card's own move) z, by which the card then goes deeper (m_deeper)
+bool CRenderedTextSubtitle::Curved(CSubtitle* s, const Effect* e, int t1, int t2, int unit, bool deep,
+                                   const std::function<void(double, double*)>& way, CPoint& p)
+{
+    if(!e->curve) return false;
+    const double f = m_time <= t1 ? 0 : m_time < t2 ? 1.0 * (m_time - t1) / (t2 - t1) : 1;
+    double at[2], a[2], b[2];
+    if(!e->curve->Places())
+    {
+        way(vsfm::Bounded(e->curve->Eased(e->curveValue, f, t2 - t1, m_time, m_absTime, m_delay)), at); // (not a number: 0)
+        p.x = Whole(at[0]);
+        p.y = Whole(at[1]);
+        return true;
+    }
+    deep = deep && s->m_f3d;
+    const double ux = unit * s->m_scalex, uy = unit * s->m_scaley, depth = deep ? CardDepth(s) : 0;
+    way(f, at);
+    way(0, a);
+    way(1, b);
+    double place[3] = { at[0] / ux, at[1] / uy, depth };
+    const double ends[4] = { a[0] / ux, a[1] / uy, b[0] / ux, b[1] / uy };
+    e->curve->Placed(e->curveValue, f, t2 - t1, m_time, m_absTime, m_delay, place, ends);
+    p.x = Whole(place[0] * ux);
+    p.y = Whole(place[1] * uy);
+    if(deep) s->m_deeper = place[2] - depth;
+    return true;
+}
+
+// a line's move with a curve behind it: where the line is at the frame's time, eighths of a frame's pixel. False: the
+// move has no curve and goes its even way, as RenderFrame works it out
+bool CRenderedTextSubtitle::CurvedMove(CSubtitle* s, CPoint& p)
+{
+    const Effect* const e = s->m_effects[EF_MOVE];
+    if(!e || !e->curve) return false;
+    int t1 = min(e->t[0], e->t[1]), t2 = max(e->t[0], e->t[1]);
+    if(t1 <= 0 && t2 <= 0) t1 = 0, t2 = m_delay;
+    const CPoint p1(e->param[1], e->param[2]), p2(e->param[3], e->param[4]), p3(e->param[5], e->param[6]), p4(e->param[7], e->param[8]);
+    std::function<void(double, double*)> way;
+    if(e->param[0] == 1) // \mover: the middle goes straight, and the line round it
+    {
+        const double alp1 = e->param[5] * PI / 1800000, alp2 = e->param[6] * PI / 1800000;
+        way = [=](double f, double* to)
+        {
+            const double alp = (1 - f) * alp1 + f * alp2, rad = (1 - f) * p4.x + f * p4.y;
+            // (the two are cut to whole eighths each, as the even way cuts them)
+            to[0] = Whole((1 - f) * p1.x + f * p2.x) + Whole(cos(alp) * rad);
+            to[1] = Whole((1 - f) * p1.y + f * p2.y) - Whole(sin(alp) * rad);
+        };
+    }
+    else if(e->param[0] == 2) // \moves3
+        way = [=](double t, double* to)
+        {
+            to[0] = (1 - t) * (1 - t) * p1.x + 2 * t * (1 - t) * p2.x + t * t * p3.x;
+            to[1] = (1 - t) * (1 - t) * p1.y + 2 * t * (1 - t) * p2.y + t * t * p3.y;
+        };
+    else if(e->param[0] == 3) // \moves4
+        way = [=](double t, double* to)
+        {
+            const double u = 1 - t;
+            to[0] = u * u * u * p1.x + 3 * t * u * u * p2.x + 3 * t * t * u * p3.x + t * t * t * p4.x;
+            to[1] = u * u * u * p1.y + 3 * t * u * u * p2.y + 3 * t * t * u * p3.y + t * t * t * p4.y;
+        };
+    else
+        way = [=](double f, double* to) { to[0] = (1 - f) * p1.x + f * p2.x, to[1] = (1 - f) * p1.y + f * p2.y; };
+    return Curved(s, e, t1, t2, 8, true, way, p);
+}
+
 void CRenderedTextSubtitle::ReadCurve(const CStringW& tags)
 {
     using namespace vsfm::made;
     m_animCurve.reset();
     const std::shared_ptr<const SSATagBlock> block = GetSSATagBlock(tags);
-    for(size_t i = 0; i < block->tags.size(); i++)
-    {
-        const SSATagSplit& t = block->tags[i];
-        if(!t.curve.IsEmpty())
-        {
-            // written in the line: it has no values of its own. One with a mistake is passed over
-            const std::shared_ptr<const Tag> c = Library::Inline(std::string((LPCSTR)t.curve, t.curve.GetLength()));
-            if(!c) continue;
-            m_animCurve = c;
-            memset(m_animCurveValue, 0, sizeof(m_animCurveValue));
-            continue;
-        }
-        if(!t.made || !m_made || t.nameA.IsEmpty()) continue;
-        const std::shared_ptr<const Tag> tag = m_made->Share((LPCSTR)t.nameA + 1); // after its first tilde
-        if(!tag || !tag->Error().empty() || tag->on != Tag::Curve) continue;
-        Use u;
-        Defaults(*tag, u);
-        for(size_t k = 0; k < tag->params.size() && k < t.params.size(); k++)
-        {
-            const Param& q = tag->params[k];
-            if(t.params[k].IsEmpty()) continue;
-            float* const v = u.value + k * 4;
-            if(q.colour)
-            {
-                CStringW col = t.params[k];
-                const DWORD bgr = wcstoul(col.Trim(L"&Hh"), NULL, 16);
-                for(int j = 0; j < 3; j++) v[j] = (bgr >> (8 * j) & 0xff) / 255.0f;
-            }
-            else v[0] = v[1] = v[2] = v[3] = (float)TagNumber(t.params[k]);
-            Bound(q, v);
-        }
-        m_animCurve = tag;
-        memcpy(m_animCurveValue, u.value, sizeof(m_animCurveValue));
-    }
+    for(size_t i = 0; i < block->tags.size(); i++) // the last one counts
+        CurveOf(block->tags[i], m_made, m_animCurve, m_animCurveValue);
     if(!m_animCurve) return;
     // as CalcAnimation has the \t's time; p stays 0 before it and 1 after it
     const int s = m_animStart ? m_animStart : 0;
@@ -5989,7 +6128,7 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
     using namespace vsfm::made;
     const int kBeyond = 64; // how far beyond the frame an outline goes, so that its border there is not seen
     vsfm::made::Scene scene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time, (float)m_absTime,
-                    (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay) };
+                    (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
     int nowX, nowY, atX, atY;
     scene.move.At(m_time, nowX, nowY);
     scene.move.At(0, atX, atY);
@@ -6194,7 +6333,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
     }
 
     vsfm::made::Scene scene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time, (float)m_absTime,
-                    (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay) };
+                    (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
     const float light = Rasterizer::s_hdrPass > 1 || Rasterizer::s_hdrPass < 0 ? Rasterizer::HdrFactor(first->mod_grad.hdr) : -1.0f;
     CRect drawn(0, 0, 0, 0);
     std::vector<DWORD> video;
@@ -6844,7 +6983,10 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                 x = ((1 - f) * e->param[1] + f * e->param[3]) / 8;
                 y = ((1 - f) * e->param[2] + f * e->param[4]) / 8;
             }
-            const double z = s->GetHead()->GetHead()->m_style.mod_z / 80 * (s->m_scalex + s->m_scaley) / 2;
+            // a curve behind the move: the card is where the curve has it, and as deep
+            CPoint curved;
+            if(CurvedMove(s, curved)) x = curved.x / 8.0, y = curved.y / 8.0;
+            const double z = (CardDepth(s) + s->m_deeper) * (s->m_scalex + s->m_scaley) / 2;
             double xc, yc, zc;
             cam.view(x, y, z, xc, yc, zc);
             const double depth = cam.lens == 0 || cam.lens == 4 ? zc : sqrt(xc * xc + yc * yc + zc * zc);
@@ -7126,7 +7268,8 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             {
                 CPoint p;
 #ifdef _VSMOD // patch m005. add some move types
-                if(s->m_effects[k]->param[0] == 0)
+                if(CurvedMove(s, p)) {} // a curve behind the move says where the line is
+                else if(s->m_effects[k]->param[0] == 0)
                 {
                     CPoint p1(s->m_effects[k]->param[1], s->m_effects[k]->param[2]);
                     CPoint p2(s->m_effects[k]->param[3], s->m_effects[k]->param[4]);
@@ -7299,7 +7442,9 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                     to2 = m_delay;
                 }
 
-                if(m_time <= to1) org2 = orgA;
+                if(Curved(s, s->m_effects[k], to1, to2, 8, false, [&](double f, double* to)
+                   { to[0] = (1 - f) * orgA.x + f * orgB.x, to[1] = (1 - f) * orgA.y + f * orgB.y; }, org2)) {}
+                else if(m_time <= to1) org2 = orgA;
                 else if(to1 == to2) org2 = orgA;  // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
                 else if(to1 < m_time && m_time < to2)
                 {
@@ -7328,6 +7473,17 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                     t4 = m_delay;
                 }
 
+#ifdef _VSMOD
+                double wayIn, wayOut;
+                if(Bent(s->m_effects[k], t1, t2, 1, wayIn) && Bent(s->m_effects[k], t3, t4, 2, wayOut))
+                {
+                    // each part has a p of its own, and the second starts from where the first has left the line
+                    double a = s->m_effects[k]->param[0] * (1 - wayIn) + s->m_effects[k]->param[1] * wayIn;
+                    a = a * (1 - wayOut) + s->m_effects[k]->param[2] * wayOut;
+                    alpha = a <= 0 ? 0 : a >= 255 ? 255 : (int)a;
+                }
+                else
+#endif
                 if(m_time < t1) alpha = s->m_effects[k]->param[0];
                 else if(m_time >= t1 && m_time < t2)
                 {
@@ -7400,7 +7556,9 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                     to2 = m_delay;
                 }
 
-                if(m_time <= to1) mod_vc.pos = vcpos1;
+                if(Curved(s, s->m_effects[k], to1, to2, 1, false, [&](double f, double* to)
+                   { to[0] = (1 - f) * vcpos1.x + f * vcpos2.x, to[1] = (1 - f) * vcpos1.y + f * vcpos2.y; }, mod_vc.pos)) {}
+                else if(m_time <= to1) mod_vc.pos = vcpos1;
                 else if(to1 == to2) mod_vc.pos = vcpos1;  // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
                 else if(to1 < m_time && m_time < to2)
                 {
@@ -7432,6 +7590,19 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         org.x = (s->m_scrAlignment % 3) == 1 ? r.left : (s->m_scrAlignment % 3) == 2 ? r.CenterPoint().x : r.right;
         org.y = s->m_scrAlignment <= 3 ? r.bottom : s->m_scrAlignment <= 6 ? r.CenterPoint().y : r.top;
 
+#ifdef _VSMOD
+        // a curve behind the card's move that gives a depth: every word goes that much deeper, before any is painted
+        if(s->m_f3d && s->m_deeper != s->m_deepened)
+        {
+            const double more = (s->m_deeper - s->m_deepened) * 80; // (\z keeps it times 80)
+            for(POSITION lp = s->GetHeadPosition(); lp; )
+            {
+                CLine* const l = s->GetNext(lp);
+                for(POSITION wp = l->GetHeadPosition(); wp; ) l->GetNext(wp)->m_style.mod_z += more;
+            }
+            s->m_deepened = s->m_deeper;
+        }
+#endif
         if(!fOrgOverride) org2 = org;
 #ifdef _VSMOD
         // \3dsbas1, on the card or on its camera's line: once for the frame, before the card is first painted
@@ -7507,7 +7678,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             lbox |= DrawLayers(s, false, lspd, spd, p2, org, org2, alpha, s->m_clipInverse ? iclipRect : &clipRect,
                                s->m_clipInverse ? 4 : 1, pAlphaMask, mod_vc);
         vsfm::made::Scene madeScene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time,
-                                        (float)m_absTime, (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay) };
+                                        (float)m_absTime, (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
         if(s->m_fMadeVideo && !noting) CopyFrame(spd, madeVideo, madeScene);
         struct MadeScene // until the line is drawn, however that ends
         {

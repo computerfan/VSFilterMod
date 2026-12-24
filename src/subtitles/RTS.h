@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <functional>
 #include "STS.h"
 #include "Rasterizer.h"
 #include "..\SubPic\ISubPic.h"
@@ -218,6 +219,11 @@ public:
     enum eftype type;
     int param[9];
     int t[4];
+#ifdef _VSMOD
+    // \~vmoe~curve(...) or a curve of the script's own right behind the tag: the way it goes (none: evenly)
+    std::shared_ptr<const vsfm::made::Tag> curve;
+    float curveValue[vsfm::made::kMostParams * 4];
+#endif
 };
 
 #ifdef _VSMOD
@@ -325,6 +331,9 @@ public:
     int m_size3d;           // \3dsbas on the line: 0, 1, or -1 where it has none
     bool m_fSized;          // the card's lengths have been brought to its distance for this frame
     // \light: a light of the scene of the camera m_camHash names, which draws nothing; \mat \lit: how its \3d
+    // by a curve behind a card's move: how much deeper it has the card at the frame's time, as \z counts, and how much
+    // of that the card's words have been given
+    double m_deeper, m_deepened;
     // cards take light
     bool m_fLight;
     Light3DParams m_light;
@@ -432,6 +441,10 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     double CalcChannel(double dst, double src, bool fAnimate, double top = 255);
     // the curve among a \t's tags (the last of them), and how far it has brought the values
     void ReadCurve(const CStringW& tags);
+    bool Bent(const Effect* e, int t1, int t2, int part, double& out);
+    bool Curved(CSubtitle* s, const Effect* e, int t1, int t2, int unit, bool deep, const std::function<void(double, double*)>& way,
+                CPoint& p);
+    bool CurvedMove(CSubtitle* s, CPoint& p);
 
     CSubtitle* GetSubtitle(int entry);
 
