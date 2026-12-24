@@ -1116,14 +1116,25 @@ void Rasterizer::DeleteOutlines()
 void Rasterizer::SubdividePath(int step)
 {
     if(mPathPoints < 2 || step <= 0) return;
+    // the points added, at most a million in all: a drawing whose edges are longer than that takes them further apart
+    // (its edges reach far beyond the frame)
+    const double kMostAdded = 1 << 20;
+    double length = 0;
+    for(size_t i = 1; i < mPathPoints; i++)
+    {
+        const double dx = (double)mpPathPoints[i].x - mpPathPoints[i - 1].x, dy = (double)mpPathPoints[i].y - mpPathPoints[i - 1].y;
+        length += sqrt(dx * dx + dy * dy);
+    }
+    // each figure's closing edge is no longer than the way round it: twice the length is enough for all
+    const double apart = (std::max)((double)step, 2 * length / kMostAdded);
     std::vector<BYTE> t;
     std::vector<POINT> p;
     t.reserve(mPathPoints * 2);
     p.reserve(mPathPoints * 2);
     auto split = [&](POINT a, POINT b)
     {
-        const double dx = b.x - a.x, dy = b.y - a.y;
-        const int k = (int)(sqrt(dx * dx + dy * dy) / step);
+        const double dx = (double)b.x - a.x, dy = (double)b.y - a.y;
+        const int k = (int)(sqrt(dx * dx + dy * dy) / apart);
         for(int i = 1; i <= k; i++)
         {
             const double f = (double)i / (k + 1);
