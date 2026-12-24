@@ -1357,12 +1357,13 @@ static bool SparseGaussian(byte* buf, int plane, int w, int h, const GaussianKer
 }
 
 // \shutter, with AVX2: a band of sums (rows d0..d1, columns from xb0, cwp a row; the columns are wide enough for
-// every step that lands in the band, those outside the overlay are let go)
+// every step that lands in the band within the overlay, those that land anywhere else are let go)
 struct MotionBand
 {
     float* acc;
     int cwp, xb0, d0, d1;
     float* row(int y) const { return y >= d0 && y < d1 ? acc + (size_t)(y - d0) * cwp - xb0 : nullptr; }
+    bool col(int x) const { return x >= xb0 && x - xb0 < cwp; }
 };
 
 // What row sy of a plane's copy (covered from sx0 to sx1) puts into a band at one step, where the pixel at sx goes by
@@ -1401,28 +1402,42 @@ static void MotionRow_AVX2(const MotionBand& b, const byte* row, int sx0, int sx
         const __m256 fe = _mm256_floor_ps(e), fg = _mm256_floor_ps(g);
         const __m256 v = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)&bytes))), wkv);
         const __m256 fx = _mm256_sub_ps(e, fe), fy = _mm256_sub_ps(g, fg);
+        // the steps as whole pixels, held within +-2^24 (and a NaN at the low end) so that they stay ints when added
+        // to sx and sy: one held there lands far outside every band and is let go
+        const __m256 hi = _mm256_set1_ps(16777216.0f), lo = _mm256_set1_ps(-16777216.0f);
+        const __m256 ie = _mm256_min_ps(_mm256_max_ps(fe, lo), hi), ig = _mm256_min_ps(_mm256_max_ps(fg, lo), hi);
+        const int x0 = sx + (int)_mm256_cvtss_f32(ie), y0 = sy + (int)_mm256_cvtss_f32(ig);
         const __m256 same = _mm256_and_ps(_mm256_cmp_ps(fe, _mm256_broadcastss_ps(_mm256_castps256_ps128(fe)), _CMP_EQ_OQ),
                                           _mm256_cmp_ps(fg, _mm256_broadcastss_ps(_mm256_castps256_ps128(fg)), _CMP_EQ_OQ));
-        if(_mm256_movemask_ps(same) != 0xff)
+        // eight in a row are written at once only where all nine columns they touch (x0..x0 + 8) are in the band
+        if(_mm256_movemask_ps(same) != 0xff || !b.col(x0) || !b.col(x0 + 8))
         {
             flush();
             alignas(32) float va[8], fea[8], fga[8], fxa[8], fya[8];
             _mm256_store_ps(va, v);
-            _mm256_store_ps(fea, fe);
-            _mm256_store_ps(fga, fg);
+            _mm256_store_ps(fea, ie);
+            _mm256_store_ps(fga, ig);
             _mm256_store_ps(fxa, fx);
             _mm256_store_ps(fya, fy);
             for(int k = 0; k < 8 && k < n; k++)
             {
                 if(va[k] == 0) continue;
-                const int x0 = sx + k + (int)fea[k], y0 = sy + (int)fga[k];
+                const int xk = sx + k + (int)fea[k], yk = sy + (int)fga[k];
                 const float vv = va[k], fxk = fxa[k], fyk = fya[k];
-                if(float* a = b.row(y0)) { a[x0] += vv * (1 - fxk) * (1 - fyk); a[x0 + 1] += vv * fxk * (1 - fyk); }
-                if(float* a = b.row(y0 + 1)) { a[x0] += vv * (1 - fxk) * fyk; a[x0 + 1] += vv * fxk * fyk; }
+                const bool l = b.col(xk), r = b.col(xk + 1);
+                if(float* a = b.row(yk))
+                {
+                    if(l) a[xk] += vv * (1 - fxk) * (1 - fyk);
+                    if(r) a[xk + 1] += vv * fxk * (1 - fyk);
+                }
+                if(float* a = b.row(yk + 1))
+                {
+                    if(l) a[xk] += vv * (1 - fxk) * fyk;
+                    if(r) a[xk + 1] += vv * fxk * fyk;
+                }
             }
             continue;
         }
-        const int x0 = sx + (int)_mm256_cvtss_f32(fe), y0 = sy + (int)_mm256_cvtss_f32(fg);
         float* const a0 = b.row(y0);
         float* const a1 = b.row(y0 + 1);
         if(!a0 && !a1) continue;
