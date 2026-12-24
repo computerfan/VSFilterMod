@@ -61,6 +61,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | Tag | What it does | Since | Changed |
 |---|---|---|---|
 | `\3d` `\camera` `\cpos` `\ctarget` `\croll` `\fov` | [Cards in space and the camera](#cards-and-the-camera-3d-camera) | r5.3.1-vmod |  |
+| `\3dsbas` | [Borders, shadows and blur that get smaller with distance](#sizes-in-the-scene-3dsbas) | r5.3.1-vmod |  |
 | `\lens` | [Lenses](#lenses-lens) | r5.3.1-vmod |  |
 | `\dof` | [Depth of field](#depth-of-field-dof) | r5.3.1-vmod |  |
 | `\shutter` | [Motion blur](#motion-blur-shutter) | r5.3.1-vmod |  |
@@ -950,7 +951,7 @@ A card is the line itself, put into the scene. With the default camera, a card a
 | `\frx`, `\fry`, `\frz`, `\org` | turn the card in the scene, about `\org` at the card's depth |
 | `\ortho1` | the card's own turn gives it no depth: it is turned, pressed flat again where it stands, and then seen by the camera |
 | Colours, alphas, `\fad`, `\fade`, `\$vc`, `\$va`, `\blend`, `\t` with or without a [curve](#the-way-a-t-goes-vmoecurve) | as on a flat line |
-| `\bord`, `\shad`, `\blur`, `\be`, `\xblur`, `\yblur`, the patches of `\$img` and `\$noise` | are measured on the picture. They do not get smaller when the card is far away |
+| `\bord`, `\shad`, `\blur`, `\be`, `\xblur`, `\yblur`, the patches of `\$img` and `\$noise` | are measured on the picture. They do not get smaller when the card is far away, unless the card has [`\3dsbas1`](#sizes-in-the-scene-3dsbas) |
 | `BorderStyle: 3` | the box is part of the card. Its margin, which is the border's width, is in the scene and gets smaller with distance |
 | `\clip`, `\iclip`, `\movevc` | are on the picture, not in the scene. The camera does not move them |
 
@@ -970,9 +971,40 @@ The same `\fry` three times. The flat line shows the most perspective, the card 
 
 **Depth.** On a card one unit of `\z` is one script pixel into the scene. On a flat line it is 1.25 pixels, as it always was, and it goes back along the line's own turned axis.
 
-**Borders and blur do not shrink.** A card twice as far away is drawn as the flat line with `\fscx50\fscy50`: the letters are half as large, a `\bord8` is still 8 pixels wide. For a border that follows the distance, set it for each line, or change it in the `\t` that moves the card. For a blur that grows with depth there is [`\dof`](#depth-of-field-dof), and for shadows that fall on other cards [`\lshadow`](#shadows-lshadow-cast-accept).
+**Borders and blur do not shrink.** A card twice as far away is drawn as the flat line with `\fscx50\fscy50`: the letters are half as large, a `\bord8` is still 8 pixels wide. For a border that follows the distance there is [`\3dsbas1`](#sizes-in-the-scene-3dsbas). For a blur that grows with depth there is [`\dof`](#depth-of-field-dof), and for shadows that fall on other cards [`\lshadow`](#shadows-lshadow-cast-accept).
 
 **A shadow and a turn.** A flat line with `\shad` turns its letters about a point that lies off `\org` by the shadow's depth. VSFilter has always done so, and old scripts count on it. A card turns about `\org` itself.
+
+### Sizes in the scene: `\3dsbas`
+
+`\3dsbas<0|1>`, line, fixed
+
+A card's border, shadow and blur are measured on the picture: `\bord8` is 8 pixels wide however far away the card stands. That is right for a glow or a halo, and scripts count on it. With `\3dsbas1` they are measured in the scene instead, so they get smaller with distance as the letters do. The name is that of the header line `ScaledBorderAndShadow`, which makes them follow the size of the video: this tag makes them follow the distance from the camera.
+
+<!-- shot: anim=0:4 ms=80 -->
+```ass
+{\camera\cpos(480,135,-1400)\t(0,2000,\cpos(480,135,-650))\t(2000,4000,\cpos(480,135,-1400))}
+{\3d\an5\pos(250,135,300)\fs60\bord6\blur3\3c&H3060FF&}picture
+{\3d\3dsbas1\an5\pos(710,135,300)\fs60\bord6\blur3\3c&H3060FF&}scene
+```
+![A camera goes towards two words and back: the left word's red border stays as wide as it is while the letters grow, the right word's border grows and shrinks with its letters](img/3dsbas.webp)
+
+The camera goes towards two cards and back. The left one keeps a border of 6 pixels the whole time. The right one's border and blur grow and shrink with its letters.
+
+| With `\3dsbas1` | |
+|---|---|
+| `\bord`, `\xbord`, `\ybord`, `\shad`, `\xshad`, `\yshad`, `\blur`, `\xblur`, `\yblur` | follow the distance |
+| the patches of `\$img` and `\$noise` | follow it: the pattern stays the same on the letters |
+| the bend and the bevel of `\glass`, the radius of `\bloom`, the edge of `\rays` | follow it |
+| `\be` | stays: it counts passes, not pixels |
+| the box of `BorderStyle: 3` | stays as it is: it is in the scene already |
+| `\clip`, `\iclip`, `\dof`, lights and shadows of lights | as before |
+
+- **How much.** One number for the whole card: how many times larger or smaller the camera draws a small thing where the card stands, at its `\pos` with its depth, `\move` and `\jitter`. It is 1 for a card at z 0 under the default camera, and 0.5 for a card twice as far away. So with `\3dsbas1` a card twice as far away is drawn as the flat line with `\fscx50\fscy50` and with half the `\bord`, `\shad` and `\blur`.
+- **A turn does not change it.** The border of a card turned by `\fry` is as wide on its far side as on its near side.
+- **For a whole scene,** write it on the `\camera` line: it then counts for every card that camera sees. A card's own `\3dsbas0` or `\3dsbas1` comes first.
+- Close to the camera the sizes grow, up to the limits of their tags.
+- Other renderers pass over the tag. The full form is `\~vmoe~3dsbas(1)`.
 
 ### Lenses: `\lens`
 

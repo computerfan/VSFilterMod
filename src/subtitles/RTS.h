@@ -97,6 +97,7 @@ public:
     // the word was first painted (1/8 pixels). The word is seen at its body's place; a shadow moves it on screen.
     int m_cam3d;
     CPoint m_anchor, m_tp;
+    double m_sizes; // \3dsbas1: what the word's lengths have been multiplied by for its distance (1: nothing)
     // \light: how the word takes light, and the camera name of its scene (set with m_cam3d)
     Mat3D m_mat;
     int m_litSpace;
@@ -108,6 +109,7 @@ public:
     void Repath() { m_fDrawn = false; }
     // \jitter: how far the word is moved at a time, in eighths of a pixel of the frame
     CPoint JitterAt(REFERENCE_TIME rt) { return m_style.mod_jitter.getOffset(rt, m_scalex, m_scaley); }
+    double SceneDepth() const { return m_style.mod_z / 80 * (m_scalex + m_scaley) / 2; } // \z and \pos(x,y,z) keep it times 80
 private:
     void Transform3D(CPoint org);
     void UseShapedPath(CPoint p);
@@ -230,9 +232,11 @@ struct Cam3DParams
     int lens, blades;
     float shutter, phase;       // \shutter: degrees of a frame
     bool hasPos, hasTgt, hasPhase;
+    bool sizes;                 // \3dsbas1 on the line: for every card it draws
 
     void clear()
     {
+        sizes = false;
         for(int k = 0; k < 3; k++) pos[k] = tgt[k] = 0;
         roll = 0;
         fov = 39.6f; // a 50 mm lens on a 36 mm wide frame
@@ -314,6 +318,8 @@ public:
     bool m_f3d, m_fCamera;
     int m_camHash;
     Cam3DParams m_cam;
+    int m_size3d;           // \3dsbas on the line: 0, 1, or -1 where it has none
+    bool m_fSized;          // the card's lengths have been brought to its distance for this frame
     // \light: a light of the scene of the camera m_camHash names, which draws nothing; \mat \lit: how its \3d
     // cards take light
     bool m_fLight;

@@ -61,6 +61,7 @@ struct Cam3D
     float bladeAngle, gain;
     int lens, blades;
     double sh0, sh1;               // \shutter: when it opens and closes, frames from the frame's time (equal: none)
+    bool sizes;                    // \3dsbas1 on its line
 
     bool bends() const { return (lens >= 1 && lens <= 3) || k1 != 0 || k2 != 0; }
     void view(double x, double y, double z, double& xc, double& yc, double& zc) const
@@ -107,6 +108,69 @@ struct Cam3D
         return aperture > 0 ? 0.5 * aperture * fabs(zc - focus) / max(zc, 1.0) : 0;
     }
 };
+// \3dsbas1: how many times larger or smaller the camera draws a short step across its view where a card stands. The
+// card's place is its \pos point (pos, eighths of a frame pixel, shaken as its words are) at its depth, turned about
+// \org (org) as its first word is. 1 for a card at z 0 under the default camera, 0.5 twice as far away
+static double CardScale(const Cam3D& cam, const CWord* w, CPoint pos, CPoint org)
+{
+    const STSStyle& st = w->m_style;
+    const double caz = cos(CAM_PI / 180 * st.fontAngleZ), saz = sin(CAM_PI / 180 * st.fontAngleZ);
+    const double cax = cos(CAM_PI / 180 * st.fontAngleX), sax = sin(CAM_PI / 180 * st.fontAngleX);
+    const double cay = cos(CAM_PI / 180 * st.fontAngleY), say = sin(CAM_PI / 180 * st.fontAngleY);
+    // as CWord::Transform3D turns a point of the card, in 1/64 pixels about \org
+    const double x = (pos.x - org.x) * 8.0, y = (pos.y - org.y) * 8.0;
+    const double xx = x * caz + y * saz, yy = -(x * saz - y * caz);
+    const double y2 = yy * cax, z2 = yy * sax;
+    const double x3 = xx * cay + z2 * say, z3 = st.mod_ortho ? 0 : xx * say - z2 * cay;
+    const double z0 = w->SceneDepth();
+    double q[3], u0, v0, u1, v1, u2, v2;
+    cam.view(x3 / 64 + org.x / 8.0, y2 / 64 + org.y / 8.0, z3 / 64 + z0, q[0], q[1], q[2]);
+    if(cam.lens == 0 && q[2] < 1) return 1; // behind the camera: not drawn
+    cam.project(q[0], q[1], q[2], u0, v0);
+    cam.project(q[0] + 1, q[1], q[2], u1, v1);
+    cam.project(q[0], q[1] + 1, q[2], u2, v2);
+    const double m = (sqrt((u1 - u0) * (u1 - u0) + (v1 - v0) * (v1 - v0)) + sqrt((u2 - u0) * (u2 - u0) + (v2 - v0) * (v2 - v0))) / 2;
+    return m > 1e-6 && m < 1e30 ? min(m, 1000.0) : 1; // (very close to the camera the lengths stop growing)
+}
+
+// ... and the lengths of the card's dressing multiplied by it: borders, shadows, blur, the patches of pictures and
+// patterns, the bend and bevel of glass, the glow's radius and the rim that sends rays. \be counts passes and stays
+static void CardSizes(CSubtitle* s, double m)
+{
+    for(POSITION lp = s->GetHeadPosition(); lp; )
+    {
+        CLine* l = s->GetNext(lp);
+        for(POSITION wp = l->GetHeadPosition(); wp; )
+        {
+            CWord* w = l->GetNext(wp);
+            STSStyle& st = w->m_style;
+            st.outlineWidthX *= m;
+            st.outlineWidthY *= m;
+            st.shadowDepthX *= m;
+            st.shadowDepthY *= m;
+            st.fGaussianBlurX *= m;
+            st.fGaussianBlurY *= m;
+            MOD_GRADIENT& g = st.mod_grad;
+            for(int k = 0; k < 4; k++)
+            {
+                g.b_images[k].xscale = (float)(g.b_images[k].xscale * m);
+                g.b_images[k].yscale = (float)(g.b_images[k].yscale * m);
+                g.b_images[k].xoffset = vsfm::ToInt(g.b_images[k].xoffset * m);
+                g.b_images[k].yoffset = vsfm::ToInt(g.b_images[k].yoffset * m);
+                g.noise[k].scale = (float)(g.noise[k].scale * m);
+                g.noise[k].offset = (float)(g.noise[k].offset * m);
+            }
+            g.mask.scale = (float)(g.mask.scale * m);
+            g.mask.offset = (float)(g.mask.offset * m);
+            g.glass = (float)(g.glass * m);
+            g.glassBevel = (float)(g.glassBevel * m);
+            g.bloomR = (float)(g.bloomR * m);
+            g.raysEdge = (float)(g.raysEdge * m);
+            w->m_sizes = m;
+        }
+    }
+}
+
 // \shutter: the frame's cameras as their lines put them one frame before (p) and one after (n), in cams' order
 struct CamMotion { int prev, next; Cam3D p, n; };
 
@@ -237,6 +301,7 @@ static Cam3D MakeCam3D(const Cam3DParams& p, double sx, double sy, CSize playRes
     Cam3D c;
     const double sz = (sx + sy) / 2, halfW = playRes.cx / 2.0;
     Cam3DParams q = p;
+    c.sizes = q.sizes;
     if(!q.hasPos) CamDefaults(q, true, playRes);
     if(!q.hasTgt) CamDefaults(q, false, playRes);
     c.c[0] = q.pos[0] * sx;
@@ -701,6 +766,7 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     m_width = 0;
 #ifdef _VSMOD
     m_cam3d = -1;
+    m_sizes = 1;
     m_anchor = m_tp = CPoint(0, 0);
     m_mat.clear();
     m_litSpace = 0;
@@ -1706,8 +1772,9 @@ bool CWord::CreateOpaqueBox()
     style.colors[0] = m_style.colors[2];
     style.alpha[0] = m_style.alpha[2];
 
-    int w = (int)(m_style.outlineWidthX + 0.5);
-    int h = (int)(m_style.outlineWidthY + 0.5);
+    // (the box is in the scene, where \3dsbas1 has nothing to bring it to: its margin is the border as written)
+    int w = (int)(m_style.outlineWidthX / m_sizes + 0.5);
+    int h = (int)(m_style.outlineWidthY / m_sizes + 0.5);
 
     CStringW str;
     str.Format(L"m %d %d l %d %d %d %d %d %d",
@@ -2733,6 +2800,8 @@ CSubtitle::CSubtitle()
     m_frame = -1;
 #ifdef _VSMOD
     m_f3d = m_fCamera = false;
+    m_size3d = -1;
+    m_fSized = false;
     m_camHash = 0;
     m_cam.clear();
     m_fLight = false;
@@ -3620,7 +3689,7 @@ bool HasFullForm(const CStringW& name)
 {
     static const wchar_t* const names[] =
     {
-        L"3d", L"accept", L"blend", L"bloom", L"camera", L"cast", L"cpos", L"croll", L"ctarget", L"curve", L"distort", L"dof",
+        L"3d", L"3dsbas", L"accept", L"blend", L"bloom", L"camera", L"cast", L"cpos", L"croll", L"ctarget", L"curve", L"distort", L"dof",
         L"fov", L"frs", L"fsc", L"fshp", L"fsvp", L"glass", L"group", L"hdr", L"jitter", L"lcone", L"lens",
         L"lfall", L"light", L"lint", L"lit", L"lpos", L"lshadow", L"ltarget", L"ltype", L"mask", L"mat",
         L"mover", L"moves3", L"moves4", L"movevc", L"occl", L"org", L"ortho", L"pos", L"rays", L"rnd", L"rnds", L"rndx",
@@ -3757,6 +3826,8 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
         }
 #endif
 #ifdef _VSMOD // 3D camera
+        else if(StartsWith(cmd, L"3dsbas"))
+            params.Add(cmd.Mid(6)), cmd = cmd.Left(6);
         else if(StartsWith(cmd, L"camera") || StartsWith(cmd, L"cpos") || StartsWith(cmd, L"ctarget") || StartsWith(cmd, L"lens")
                 || StartsWith(cmd, L"dof") || StartsWith(cmd, L"3d"))
             ;
@@ -4515,6 +4586,16 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             sub->m_f3d = true;
             sub->m_camHash = CamHash(p);
             sub->m_fAnimated = true;
+        }
+        else if(cmd == L"3dsbas")
+        {
+            // \3dsbas1: the lengths of a card's dressing are lengths in the scene (CardSizes). On a \camera line it
+            // counts for every card the camera draws, and a card's own \3dsbas0 or \3dsbas1 comes first
+            if(!fAnimate && !p.IsEmpty())
+            {
+                sub->m_size3d = wcstol(p, NULL, 10) != 0;
+                sub->m_cam.sizes = sub->m_size3d != 0;
+            }
         }
         else if(cmd == L"camera")
         {
@@ -7335,6 +7416,21 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         org.y = s->m_scrAlignment <= 3 ? r.bottom : s->m_scrAlignment <= 6 ? r.CenterPoint().y : r.top;
 
         if(!fOrgOverride) org2 = org;
+#ifdef _VSMOD
+        // \3dsbas1, on the card or on its camera's line: once for the frame, before the card is first painted
+        if(s->m_f3d && !s->m_fSized)
+        {
+            s->m_fSized = true;
+            CLine* const l0 = s->GetCount() > 0 ? s->GetHead() : NULL;
+            CWord* const w0 = l0 && l0->GetCount() > 0 ? l0->GetHead() : NULL;
+            if(w0 && w0->m_cam3d >= 0 && w0->m_cam3d < (int)Scene().cams.size())
+            {
+                const Cam3D& cam = Scene().cams[w0->m_cam3d];
+                if(s->m_size3d >= 0 ? s->m_size3d != 0 : cam.sizes)
+                    CardSizes(s, CardScale(cam, w0, org + w0->JitterAt(rt), org2));
+            }
+        }
+#endif
 
         CPoint p, p2(0, r.top);
 
