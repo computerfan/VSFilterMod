@@ -285,7 +285,7 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
     //
 
     BITMAPINFOHEADER bihOut;
-    ExtractBIH(&m_pOutput->CurrentMediaType(), &bihOut);
+    OutputBIH(&bihOut); // the delivery thread may be changing the type
 
     bool fInputFlipped = bihIn.biHeight >= 0 && bihIn.biCompression <= 3;
     bool fOutputFlipped = bihOut.biHeight >= 0 && bihOut.biCompression <= 3;
@@ -376,7 +376,7 @@ bool CDirectVobSubFilter::TransformAhead(IMediaSample* pIn, CRenderAhead* ra, bo
     const bool fCopied = SUCCEEDED(Copy(f->bits, pDataIn, sub, in, 32, mt.subtype, 0));
 
     BITMAPINFOHEADER bihOut;
-    ExtractBIH(&m_pOutput->CurrentMediaType(), &bihOut);
+    OutputBIH(&bihOut); // the delivery thread may be changing the type
     bool fInputFlipped = bihIn.biHeight >= 0 && bihIn.biCompression <= 3;
     bool fOutputFlipped = bihOut.biHeight >= 0 && bihOut.biCompression <= 3;
     bool fFlip = fInputFlipped != fOutputFlipped;

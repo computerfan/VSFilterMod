@@ -51,12 +51,18 @@ private:
     DWORD ColorFlagsForOutput(const CMediaType& mtOut);
     HRESULT UpdateColorInfo(IMediaSample* pOut);
 
+    // the output's media type, as the thread that hands frames on changes it: held while it is changed, and by a
+    // thread that reads it from beside (OutputBIH)
+    CCritSec m_csOutputType;
+
 protected:
     CCritSec m_csReceive;
 
     int m_w, m_h, m_arx, m_ary;
 
     HRESULT GetDeliveryBuffer(int w, int h, IMediaSample** ppOut);
+    // the output's bitmap header, from any thread
+    void OutputBIH(BITMAPINFOHEADER* bih);
     HRESULT CopyBuffer(BYTE* pOut, BYTE* pIn, int w, int h, int pitchIn, const GUID& subtype, bool fInterlaced = false);
     HRESULT CopyBuffer(BYTE* pOut, BYTE** ppIn, int w, int h, int pitchIn, const GUID& subtype, bool fInterlaced = false);
 

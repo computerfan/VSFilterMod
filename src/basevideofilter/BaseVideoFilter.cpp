@@ -190,7 +190,10 @@ HRESULT CBaseVideoFilter::GetDeliveryBuffer(int w, int h, IMediaSample** ppOut)
     if(SUCCEEDED((*ppOut)->GetMediaType(&pmt)) && pmt)
     {
         CMediaType mt = *pmt;
-        m_pOutput->SetMediaType(&mt);
+        {
+            CAutoLock cAutoLock(&m_csOutputType);
+            m_pOutput->SetMediaType(&mt);
+        }
         DeleteMediaType(pmt);
     }
 
@@ -254,7 +257,14 @@ HRESULT CBaseVideoFilter::UpdateColorInfo(IMediaSample* pOut)
     if(FAILED(hr))
         return hr;
 
+    CAutoLock cAutoLock(&m_csOutputType);
     return m_pOutput->SetMediaType(&updated);
+}
+
+void CBaseVideoFilter::OutputBIH(BITMAPINFOHEADER* bih)
+{
+    CAutoLock cAutoLock(&m_csOutputType);
+    ExtractBIH(&m_pOutput->CurrentMediaType(), bih);
 }
 
 HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h, bool bSendSample, int realWidth, int realHeight)
@@ -298,6 +308,7 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h, bool bSendSample, int re
 
         BITMAPINFOHEADER* bmi = NULL;
 
+        m_csOutputType.Lock(); // the type is changed in place
         if(mt.formattype == FORMAT_VideoInfo)
         {
             VIDEOINFOHEADER* vih = (VIDEOINFOHEADER*)mt.Format();
@@ -336,6 +347,7 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h, bool bSendSample, int re
         bmi->biWidth = m_w;
         bmi->biHeight = m_h;
         bmi->biSizeImage = m_w * m_h * bmi->biBitCount >> 3;
+        m_csOutputType.Unlock();
 
         hr = m_pOutput->GetConnected()->QueryAccept(&mt);
         ASSERT(SUCCEEDED(hr)); // should better not fail, after all "mt" is the current media type, just with a different resolution
@@ -348,6 +360,7 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h, bool bSendSample, int re
                 if(SUCCEEDED(hr2 = m_pOutput->GetDeliveryBuffer(&pOut, NULL, NULL, 0)))
                 {
                     AM_MEDIA_TYPE* pmt;
+                    CAutoLock cAutoLock(&m_csOutputType);
                     if(SUCCEEDED(pOut->GetMediaType(&pmt)) && pmt)
                     {
                         CMediaType mt = *pmt;
