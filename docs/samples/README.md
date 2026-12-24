@@ -51,3 +51,9 @@ All values can be left out, and all of them animate in `\t` except `far`, `groun
 Dissolve takes about 2 milliseconds more for a frame at 1080, and melt about 5. Sand and splash take about 10 to 15 milliseconds for a frame at 1080 in the 64-bit filter. Smoke, ink and liquid are simulations: the samples are made for `PlayResY: 1080`, and take roughly 5 to 25 milliseconds more for a frame of that size. For smaller scripts, write larger parts, such as `1/2` in place of `1/3` at 720.
 
 How to write a tag is in [Tags a script brings itself](../made-tags.md). The programs of sand and splash are in [code](code), and [Points](../made-tags.md#points-tags-with-a-program) says how they work.
+
+## A whole scene
+
+[banner.ass](banner.ass) is not a tag but a finished scene, the picture on the [front page](../../README.md). It brings no tags of its own: it uses the filter's [`\glass`](../tags.md#glass-glass) on [`\3d`](../tags.md#cards-and-the-camera-3d-camera) cards, two [`\light`](../tags.md#lights-light) lines, a camera with [`\dof`](../tags.md#depth-of-field-dof), and blurred circles on [`\mover`](../tags.md#polar-move) for the colours. Its comments say what each part does.
+
+![VSFilterMod, Vmoe Mod: a lens of clear glass glides over the name, and glass labels with the names of tags float beside it](../img/banner.webp)

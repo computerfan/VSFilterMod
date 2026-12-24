@@ -1,0 +1,58 @@
+﻿[Script Info]
+Title: the picture on the front page
+ScriptType: v4.00+
+VmoeASS: 1.1
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+; The picture on the front page: soft colours that drift, white type, and clear glass that bends what is under it.
+; The filter draws all of it. The colours are one pattern, \1noise, over the whole picture. The glass pieces are \3d cards
+; with \glass, lit by two \light lines that pass above and below, so their rims glint. A \camera sways a little and is
+; sharp at the title (\dof), so the far labels are soft. The labels float on \mover, and the lens over the title is one
+; more glass card, on \move.
+; It plays 6 seconds and ends as it began. \t moves in a straight line, so the camera, the lights and the pattern go their
+; rounds in 12 short \t steps each. A frame of 1920x1080 takes about 60 milliseconds.
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Banner,Segoe UI,60,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Comment: 0,0:00:01.00,0:00:07.00,Banner,,0,0,0,,the ground: one soft pattern of five colours over the whole picture, pushed along and back
+Dialogue: 0,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\an7\pos(0,0)\bord0\shad0\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0,&HFF5A2E&,&HF65C8B&,&HE04CC8&,&H9D4DFF&,&H3D8AFF&)\t(0,500,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0.017))\t(500,1000,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0.062))\t(1000,1500,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0.125))\t(1500,2000,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0.187))\t(2000,2500,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0.233))\t(2500,3000,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0.25))\t(3000,3500,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0.233))\t(3500,4000,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0.188))\t(4000,4500,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0.125))\t(4500,5000,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0.062))\t(5000,5500,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0.017))\t(5500,6000,\1noise(900,0,1,4,0.35,1.25,1,0,0,100,0))\p1}m 0 0 l 1920 0 1920 1080 0 1080
+Comment: 0,0:00:01.00,0:00:07.00,Banner,,0,0,0,,the camera sways a little and is sharp at the title; two white lights pass above and below
+Dialogue: 0,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\camera\cpos(960,500,-2667)\t(0,500,\cpos(1035,505.4,-2667))\t(500,1000,\cpos(1089.9,520,-2667))\t(1000,1500,\cpos(1110,540,-2667))\t(1500,2000,\cpos(1089.9,560,-2667))\t(2000,2500,\cpos(1035,574.6,-2667))\t(2500,3000,\cpos(960,580,-2667))\t(3000,3500,\cpos(885,574.6,-2667))\t(3500,4000,\cpos(830.1,560,-2667))\t(4000,4500,\cpos(810,540,-2667))\t(4500,5000,\cpos(830.1,520,-2667))\t(5000,5500,\cpos(885,505.4,-2667))\t(5500,6000,\cpos(960,500,-2667))\ctarget(960,540,0)\dof(0,14)}
+Dialogue: 0,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\light\ltype(ambient)\lint60\1c&HFFFFFF&}
+Dialogue: 0,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\light\lpos(-40,-260,-380)\t(0,500,\lpos(94,-260,-380))\t(500,1000,\lpos(460,-260,-380))\t(1000,1500,\lpos(960,-260,-380))\t(1500,2000,\lpos(1460,-260,-380))\t(2000,2500,\lpos(1826,-260,-380))\t(2500,3000,\lpos(1960,-260,-380))\t(3000,3500,\lpos(1826,-260,-380))\t(3500,4000,\lpos(1460,-260,-380))\t(4000,4500,\lpos(960,-260,-380))\t(4500,5000,\lpos(460,-260,-380))\t(5000,5500,\lpos(94,-260,-380))\t(5500,6000,\lpos(-40,-260,-380))\lint95\1c&HFFFFFF&}
+Dialogue: 0,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\light\lpos(1960,1340,-380)\t(0,500,\lpos(1826,1340,-380))\t(500,1000,\lpos(1460,1340,-380))\t(1000,1500,\lpos(960,1340,-380))\t(1500,2000,\lpos(460,1340,-380))\t(2000,2500,\lpos(94,1340,-380))\t(2500,3000,\lpos(-40,1340,-380))\t(3000,3500,\lpos(94,1340,-380))\t(3500,4000,\lpos(460,1340,-380))\t(4000,4500,\lpos(960,1340,-380))\t(4500,5000,\lpos(1460,1340,-380))\t(5000,5500,\lpos(1826,1340,-380))\t(5500,6000,\lpos(1960,1340,-380))\lint55\1c&HFFF0E0&}
+Comment: 0,0:00:01.00,0:00:07.00,Banner,,0,0,0,,the words, cards that take no light
+Dialogue: 2,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an4\pos(150,500)\fnSegoe UI\b1\fs228\fsp-4\bord0\shad0\1c&HFFFFFF&}VSFilterMod
+Dialogue: 2,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an4\pos(160,668)\fnSegoe UI\b0\fs48\bord0\shad0\1c&HFFFFFF&\1a&H30&}ASS subtitles with glass, light, depth, and tags of your own
+Comment: 0,0:00:01.00,0:00:07.00,Banner,,0,0,0,,the name of the mod on a glass badge over the title
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\pos(299,340)\bord0\shad0\blur30\1c&H180A04&\1a&HA8&\p1}m 34 0 l 252 0 b 270.8 0 286 15.2 286 34 l 286 34 b 286 52.8 270.8 68 252 68 l 34 68 b 15.2 68 0 52.8 0 34 l 0 34 b 0 15.2 15.2 0 34 0
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\an5\pos(299,324)\bord0\shad0\1c&HFFFFFF&\mat(60,10,260,60,0,0)\glass(30,0.6,10.9,9,48)\p1}m 34 0 l 252 0 b 270.8 0 286 15.2 286 34 l 286 34 b 286 52.8 270.8 68 252 68 l 34 68 b 15.2 68 0 52.8 0 34 l 0 34 b 0 15.2 15.2 0 34 0
+Dialogue: 5,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\pos(299,322)\fnSegoe UI Semibold\b0\fs40\fsp1\bord0\shad0\1c&HFFFFFF&}Vmoe Mod
+Comment: 0,0:00:01.00,0:00:07.00,Banner,,0,0,0,,a lens of glass glides over the title
+Dialogue: 3,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\an5\move(280,508,980,508,0,6000)\z-30\fad(600,600)\bord0\shad0\1c&HFFFFFF&\mat(60,10,260,60,0,0)\glass(40,0.6,26,3,48)\p1}m 131 0 l 269 0 b 341.4 0 400 58.6 400 131 l 400 131 b 400 203.4 341.4 262 269 262 l 131 262 b 58.6 262 0 203.4 0 131 l 0 131 b 0 58.6 58.6 0 131 0
+Comment: 0,0:00:01.00,0:00:07.00,Banner,,0,0,0,,glass labels with the names of tags, afloat at several depths
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1500,346,1500,346,0,360,9,9,0,6000)\z-160\bord0\shad0\blur30\1c&H180A04&\1a&HA8&\p1}m 44 0 l 209.4 0 b 233.7 0 253.4 19.7 253.4 44 l 253.4 44 b 253.4 68.3 233.7 88 209.4 88 l 44 88 b 19.7 88 0 68.3 0 44 l 0 44 b 0 19.7 19.7 0 44 0
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\an5\mover(1500,330,1500,330,0,360,9,9,0,6000)\z-160\bord0\shad0\1c&HFFFFFF&\mat(60,10,260,60,0,0)\glass(30,0.6,14.1,7,48)\p1}m 44 0 l 209.4 0 b 233.7 0 253.4 19.7 253.4 44 l 253.4 44 b 253.4 68.3 233.7 88 209.4 88 l 44 88 b 19.7 88 0 68.3 0 44 l 0 44 b 0 19.7 19.7 0 44 0
+Dialogue: 5,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1500,330,1500,330,0,360,9,9,0,6000)\z-160\fnConsolas\b0\fs52.8\bord0\shad0\1c&HFFFFFF&}\glass
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1810,426,1810,426,90,450,9,9,0,6000)\z260\bord0\shad0\blur30\1c&H180A04&\1a&HA8&\p1}m 42 0 l 199.9 0 b 223.1 0 241.9 18.8 241.9 42 l 241.9 42 b 241.9 65.2 223.1 84 199.9 84 l 42 84 b 18.8 84 0 65.2 0 42 l 0 42 b 0 18.8 18.8 0 42 0
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\an5\mover(1810,410,1810,410,90,450,9,9,0,6000)\z260\bord0\shad0\1c&HFFFFFF&\mat(60,10,260,60,0,0)\glass(30,0.6,13.4,7,48)\p1}m 42 0 l 199.9 0 b 223.1 0 241.9 18.8 241.9 42 l 241.9 42 b 241.9 65.2 223.1 84 199.9 84 l 42 84 b 18.8 84 0 65.2 0 42 l 0 42 b 0 18.8 18.8 0 42 0
+Dialogue: 5,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1810,410,1810,410,90,450,9,9,0,6000)\z260\fnConsolas\b0\fs50.4\bord0\shad0\1c&HFFFFFF&}\light
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1540,526,1540,526,200,560,9,9,0,6000)\z60\bord0\shad0\blur30\1c&H180A04&\1a&HA8&\p1}m 42 0 l 227.6 0 b 250.8 0 269.6 18.8 269.6 42 l 269.6 42 b 269.6 65.2 250.8 84 227.6 84 l 42 84 b 18.8 84 0 65.2 0 42 l 0 42 b 0 18.8 18.8 0 42 0
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\an5\mover(1540,510,1540,510,200,560,9,9,0,6000)\z60\bord0\shad0\1c&HFFFFFF&\mat(60,10,260,60,0,0)\glass(30,0.6,13.4,7,48)\p1}m 42 0 l 227.6 0 b 250.8 0 269.6 18.8 269.6 42 l 269.6 42 b 269.6 65.2 250.8 84 227.6 84 l 42 84 b 18.8 84 0 65.2 0 42 l 0 42 b 0 18.8 18.8 0 42 0
+Dialogue: 5,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1540,510,1540,510,200,560,9,9,0,6000)\z60\fnConsolas\b0\fs50.4\bord0\shad0\1c&HFFFFFF&}\camera
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1870,631,1870,631,300,660,9,9,0,6000)\z520\bord0\shad0\blur30\1c&H180A04&\1a&HA8&\p1}m 42 0 l 172.2 0 b 195.4 0 214.2 18.8 214.2 42 l 214.2 42 b 214.2 65.2 195.4 84 172.2 84 l 42 84 b 18.8 84 0 65.2 0 42 l 0 42 b 0 18.8 18.8 0 42 0
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\an5\mover(1870,615,1870,615,300,660,9,9,0,6000)\z520\bord0\shad0\1c&HFFFFFF&\mat(60,10,260,60,0,0)\glass(30,0.6,13.4,7,48)\p1}m 42 0 l 172.2 0 b 195.4 0 214.2 18.8 214.2 42 l 214.2 42 b 214.2 65.2 195.4 84 172.2 84 l 42 84 b 18.8 84 0 65.2 0 42 l 0 42 b 0 18.8 18.8 0 42 0
+Dialogue: 5,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1870,615,1870,615,300,660,9,9,0,6000)\z520\fnConsolas\b0\fs50.4\bord0\shad0\1c&HFFFFFF&}\rays
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1470,706,1470,706,140,500,9,9,0,6000)\z-60\bord0\shad0\blur30\1c&H180A04&\1a&HA8&\p1}m 40 0 l 190.4 0 b 212.5 0 230.4 17.9 230.4 40 l 230.4 40 b 230.4 62.1 212.5 80 190.4 80 l 40 80 b 17.9 80 0 62.1 0 40 l 0 40 b 0 17.9 17.9 0 40 0
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\an5\mover(1470,690,1470,690,140,500,9,9,0,6000)\z-60\bord0\shad0\1c&HFFFFFF&\mat(60,10,260,60,0,0)\glass(30,0.6,12.8,7,48)\p1}m 40 0 l 190.4 0 b 212.5 0 230.4 17.9 230.4 40 l 230.4 40 b 230.4 62.1 212.5 80 190.4 80 l 40 80 b 17.9 80 0 62.1 0 40 l 0 40 b 0 17.9 17.9 0 40 0
+Dialogue: 5,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1470,690,1470,690,140,500,9,9,0,6000)\z-60\fnConsolas\b0\fs48\bord0\shad0\1c&HFFFFFF&}\bloom
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1800,806,1800,806,30,390,9,9,0,6000)\z380\bord0\shad0\blur30\1c&H180A04&\1a&HA8&\p1}m 42 0 l 172.2 0 b 195.4 0 214.2 18.8 214.2 42 l 214.2 42 b 214.2 65.2 195.4 84 172.2 84 l 42 84 b 18.8 84 0 65.2 0 42 l 0 42 b 0 18.8 18.8 0 42 0
+Dialogue: 4,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\an5\mover(1800,790,1800,790,30,390,9,9,0,6000)\z380\bord0\shad0\1c&HFFFFFF&\mat(60,10,260,60,0,0)\glass(30,0.6,13.4,7,48)\p1}m 42 0 l 172.2 0 b 195.4 0 214.2 18.8 214.2 42 l 214.2 42 b 214.2 65.2 195.4 84 172.2 84 l 42 84 b 18.8 84 0 65.2 0 42 l 0 42 b 0 18.8 18.8 0 42 0
+Dialogue: 5,0:00:01.00,0:00:07.00,Banner,,0,0,0,,{\3d\lit0\an5\mover(1800,790,1800,790,30,390,9,9,0,6000)\z380\fnConsolas\b0\fs50.4\bord0\shad0\1c&HFFFFFF&}\mask

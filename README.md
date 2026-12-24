@@ -1,5 +1,7 @@
 # VSFilterMod, Vmoe mod
 
+![VSFilterMod, Vmoe Mod: a lens of clear glass glides over the name and bends its letters, and glass labels with the names of tags float beside it](docs/img/banner.webp)
+
 A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra override tags for ASS subtitles: gradients, images, blend modes, glass, light rays, 3D scenes with a camera and lights, and more. A script can also bring tags of its own. It works in Aegisub, AviSynth, VapourSynth and DirectShow players.
 
 **Why more tags:** ASS comes from a time when a computer could do little more than draw letters with a border while the video played. Today's computers are far stronger. They can blur, light and move many letters in real time, and even run a small simulation of smoke or water. Effect subtitles, as for concerts and opening songs, need such things. Without these tags they are made in a video editor, or written out frame by frame as thousands of lines. With them an effect is a few tags in a script that stays text: easy to change, and still a softsub for those who have this filter.
@@ -13,7 +15,7 @@ A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra overr
 | [What is new](CHANGELOG.md) | the changes of each version |
 | [Building it](docs/building.md) | from the source, and the libraries in it |
 
-![Letters whose soft shadow on a wall moves as the light does](docs/img/shadow.webp)
+The picture at the top is drawn by the filter itself, from the script [docs/samples/banner.ass](docs/samples/banner.ass).
 
 **About softsubs:** only this filter draws all of these tags. Other players leave them out or misread them. Give a softsub with such tags only to people who play it with this filter, and offer everyone else a plain script or a hardsub. Heavy effects may also be too slow to play in real time.
 
