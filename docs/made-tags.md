@@ -107,6 +107,7 @@ The items are parted by `;`.
 - `noise(x,y,z,octaves)`: a smooth random field from about −1 to 1. [How to read it](#reading-the-formulas)
 - `rand(a,b,c)`: a random number from 0 to 1, always the same for the same numbers
 - `sum(i, 1, 9, ...)`: adds up for each whole `i`
+- Ready-made curves, for a [curve](#curves) and anywhere else: `ease(p, power)`, `easein`, `easeout`, `back(p, pull)`, `spring(p, swings, damp)`, `bounce(p, times)`, `steps(p, count)`, `cubicbezier(p, x1, y1, x2, y2)`; and through numbers `bezier(p, a, b, …)` and `spline(p, a, b, …)`. [What each does](tags.md#ready-made-curves)
 - A colour has the parts `c.r`, `c.g`, `c.b` and `c.a`
 
 Nothing stops a formula: a division by 0 gives 0. `//` begins a note.

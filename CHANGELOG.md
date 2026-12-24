@@ -29,6 +29,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 - [Curves for `\t`](docs/tags.md#the-way-a-t-goes-vmoecurve): a formula says how a `\t` goes from its old values to its new ones, written in the line as `\~vmoe~curve(formula)` or with a name in the header, so it can slow down at both ends, go too far and come back, swing, bounce or go in steps
 - Curves for moves and fades: a curve right behind `\move`, `\mover`, `\moves3`, `\moves4`, a moving `\org`, `\movevc`, `\fad` or `\fade` says how it goes
 - A curve behind a move may give the place itself (`x`, `y`, and `z` on a card), so the way can be any that a formula can say
+- Ready-made curves for any formula: `ease`, `easein`, `easeout`, `back`, `spring`, `bounce`, `steps`, `cubicbezier`, and `bezier` and `spline` through numbers
 - `\3dsbas1`: the border, shadow and blur of a `\3d` card get smaller with distance, as its letters do
 - On a `\camera` line, `\ortho1` chooses the parallel lens and `\jitter` shakes the camera
 - `\pos(x,y,z)`

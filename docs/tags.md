@@ -438,6 +438,70 @@ The numbers and functions are those of the [formulas in a script's own tags](mad
 
 A curve that many lines use can have a name and values of its own: see [Curves](made-tags.md#curves).
 
+#### Ready-made curves
+
+The ways that are wanted most often are there as functions, so that a line need not spell them out:
+
+| Function | The way it goes | Left out |
+|---|---|---|
+| `ease(p, power)` | slow at both ends. A greater power: more so | power 2 |
+| `easein(p, power)` `easeout(p, power)` | slow at the start; slow at the end | power 2 |
+| `back(p, pull)` | too far and back. A pull of 1.7 goes a tenth too far, one of 3 a quarter | pull 1.7 |
+| `spring(p, swings, damp)` | too far, back, and to rest, as a spring. More damping: it comes to rest sooner | 2 swings, damping 5 |
+| `bounce(p, times)` | falls, and bounces that many times, each bounce a quarter as high as the one before | 3 times |
+| `steps(p, count)` | in that many steps | |
+| `cubicbezier(p, x1, y1, x2, y2)` | the curve with two handles that CSS calls `cubic-bezier` and After Effects shows as the graph of a keyframe | |
+
+<!-- shot: anim=0:3 ms=50 h=300 -->
+```ass
+{\an4\fs32\bord2\move(30,24,520,24,300,2200)}even
+{\an4\fs32\bord2\move(30,66,520,66,300,2200)\~vmoe~curve(ease(p, 3))\1c&H80D0FF&}ease(p, 3)
+{\an4\fs32\bord2\move(30,108,520,108,300,2200)\~vmoe~curve(back(p))\1c&HE0B080&}back(p)
+{\an4\fs32\bord2\move(30,150,520,150,300,2200)\~vmoe~curve(spring(p, 3))\1c&H90E090&}spring(p, 3)
+{\an4\fs32\bord2\move(30,192,520,192,300,2200)\~vmoe~curve(bounce(p))\1c&HB0A0FF&}bounce(p)
+{\an4\fs32\bord2\move(30,234,520,234,300,2200)\~vmoe~curve(steps(p, 5))\1c&HC0C0C0&}steps(p, 5)
+{\an4\fs32\bord2\move(30,276,520,276,300,2200)\~vmoe~curve(cubicbezier(p, 0.9, 0, 0.1, 1))\1c&H60C0C0&}cubicbezier(p, 0.9, 0, 0.1, 1)
+```
+![Seven words go from left to right in the same time: one evenly, one slow at both ends, one a little too far and back, one swinging to rest, one bouncing off its end, one in five steps, one slow, quick and slow](img/readycurves.webp)
+
+Seven words make the same `\move` in the same time, each by another way: the first without a curve, the others by the function their name says.
+
+They go wherever a curve goes, in a `\t` and behind a fade too:
+
+```ass
+{\an5\pos(480,135)\fscx30\fscy30\t(0,1500,\fscx100\fscy100\~vmoe~curve(spring(p, 3)))}spring
+{\an5\move(480,40,480,220,0,1500)\~vmoe~curve(bounce(p))}dropped
+```
+
+And two for a [way through places](#a-curve-that-gives-the-place), which take numbers and give the one that belongs to `p`:
+
+| Function | The way it goes |
+|---|---|
+| `bezier(p, a, b, c, …)` | from `a` to the last value, pulled towards those between, which it does not touch. Three values are the way of `\moves3`, four the way of `\moves4` |
+| `spline(p, a, b, c, …)` | through all the values in turn, smoothly, each after the same time |
+
+<!-- shot: anim=0:3 ms=50 -->
+```ass
+{\an5\fs30\bord2\1c&H707070&\pos(100,220)}1
+{\an5\fs30\bord2\1c&H707070&\pos(330,50)}2
+{\an5\fs30\bord2\1c&H707070&\pos(600,225)}3
+{\an5\fs30\bord2\1c&H707070&\pos(860,70)}4
+{\an5\fs36\move(100,220,860,70,200,2600)\~vmoe~curve(x = bezier(p, 100, 330, 600, 860); y = bezier(p, 220, 50, 225, 70))\1c&HE0B080&}bezier
+{\an5\fs36\move(100,220,860,70,200,2600)\~vmoe~curve(x = spline(p, 100, 330, 600, 860); y = spline(p, 220, 50, 225, 70))\1c&H80D0FF&}spline
+```
+![Two words go from place 1 to place 4 by the same four numbers: the one by spline passes through places 2 and 3, the one by bezier is only pulled towards them and takes a flatter way](img/bezierspline.webp)
+
+Both words get the same four places. `spline` goes through each of them; `bezier` starts at the first, ends at the last, and is only pulled towards the two between.
+
+```ass
+{\an5\move(120,200,840,200)\~vmoe~curve(e = ease(p, 3); x = mix(x1, x2, e); y = y1 - 120 * sin(e * 180))}over the hill, slow at both ends
+```
+
+- They are functions like `sin`, for any formula: `back(p) * 0.5`, `ease(bx / w)` in a fill of the script's own.
+- For the ways of going, `p` is held between 0 and 1. They end with their swing or bounce. To begin with it, turn them round: `1 - spring(1 - p)`.
+- `bezier` and `spline` take from 2 to 8 values. A `p` beyond 0 and 1 goes on along the curve.
+- Each is worked out as the same few operations a formula would spell out, so a ready-made curve costs no more than a written one, and less where it is used twice.
+
 #### A curve for a move or a fade
 
 `\move(x1,y1,x2,y2[,t1,t2])\~vmoe~curve(formula)`

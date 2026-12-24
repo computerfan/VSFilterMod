@@ -210,6 +210,10 @@ static const Function s_functions[] =
     { "atan2", 2, 2, 4 }, { "min", 2, 9, 1 }, { "max", 2, 9, 1 }, { "clamp", 3, 3, 2 }, { "mix", 3, 3, 2 },
     { "step", 2, 2, 1 }, { "smoothstep", 3, 3, 4 }, { "length", 2, 3, 2 }, { "noise", 3, 4, 25 }, { "rand", 1, 3, 8 },
     { "rgba", 4, 4, 0 }, { "sum", 4, 4, 1 },
+    // ready-made curves (Compiler::Function makes them of the operations above)
+    { "ease", 1, 2, 8 }, { "easein", 1, 2, 4 }, { "easeout", 1, 2, 4 }, { "back", 1, 2, 6 }, { "spring", 1, 3, 12 },
+    { "bounce", 1, 2, 24 }, { "steps", 2, 2, 4 }, { "cubicbezier", 5, 5, 180 }, { "bezier", 3, 9, 60 },
+    { "spline", 3, 9, 150 },
 };
 static const Function* FindFunction(const std::string& s)
 {
@@ -1131,6 +1135,103 @@ private:
                 int r = Of(oMul, s[0], s[0]);
                 for(int k = 1; k < n; k++) r = Of(oAdd, r, Of(oMul, s[k], s[k]));
                 return Of(oSqrt, r);
+            }
+            // ---- ready-made curves. Each is made of the operations a formula would spell out, so what is a plain
+            // number is worked out here and what is the same for a whole picture once for it, as in any formula
+            if(f == "bezier")
+            {
+                // de Casteljau: each value goes towards its neighbour by p, until one is left
+                int v[8];
+                for(int k = 1; k < n; k++) v[k - 1] = s[k];
+                for(int left = n - 1; left > 1; left--)
+                    for(int k = 0; k + 1 < left; k++) v[k] = Of(oAdd, v[k], Of(oMul, Of(oSub, v[k + 1], v[k]), s[0]));
+                return v[0];
+            }
+            if(f == "spline")
+            {
+                // Catmull-Rom through the values, the first at 0 and the last at 1. The end values stand in for the
+                // neighbours that are missing, and beyond 0 and 1 the first and the last piece go on
+                const int count = n - 1, pieces = count - 1, u = Of(oMul, s[0], Num(pieces));
+                int r = -1;
+                for(int k = pieces - 1; k >= 0; k--)
+                {
+                    const int p0 = s[1 + std::max(k - 1, 0)], p1 = s[1 + k], p2 = s[2 + k], p3 = s[1 + std::min(k + 2, count - 1)];
+                    const int t = Of(oSub, u, Num(k));
+                    // p1 + t/2 * ((p2 - p0) + t * ((2 p0 - 5 p1 + 4 p2 - p3) + t * (3 (p1 - p2) + p3 - p0)))
+                    const int c1 = Of(oSub, p2, p0);
+                    const int c2 = Of(oSub, Of(oAdd, Of(oMul, Num(2), p0), Of(oMul, Num(4), p2)), Of(oAdd, Of(oMul, Num(5), p1), p3));
+                    const int c3 = Of(oAdd, Of(oMul, Num(3), Of(oSub, p1, p2)), Of(oSub, p3, p0));
+                    const int v = Of(oAdd, p1, Of(oMul, Of(oMul, Num(0.5), t), Of(oAdd, c1, Of(oMul, t, Of(oAdd, c2, Of(oMul, t, c3))))));
+                    r = r < 0 ? v : Pick(Of(oLt, u, Num(k + 1)), v, r);
+                }
+                return r;
+            }
+            if(f == "ease" || f == "easein" || f == "easeout" || f == "back" || f == "spring" || f == "bounce" || f == "steps"
+               || f == "cubicbezier")
+            {
+                // ways of going from 0 to 1 while p goes from 0 to 1; p is held there
+                const int zero = Num(0), one = Num(1), two = Num(2), three = Num(3), half = Num(0.5);
+                auto held = [&](int v, double lo, double hi) { return Of(oMin, Of(oMax, v, Num(lo)), Num(hi)); };
+                const int q = held(s[0], 0, 1), left = Of(oSub, one, q);
+                if(f == "easein") return Of(oPow, q, n > 1 ? held(s[1], 0.01, 100) : two);
+                if(f == "easeout") return Of(oSub, one, Of(oPow, left, n > 1 ? held(s[1], 0.01, 100) : two));
+                if(f == "ease")
+                {
+                    const int k = n > 1 ? held(s[1], 0.01, 100) : two;
+                    return Pick(Of(oLt, q, half), Of(oMul, half, Of(oPow, Of(oMul, two, q), k)),
+                                Of(oSub, one, Of(oMul, half, Of(oPow, Of(oMul, two, left), k))));
+                }
+                if(f == "back")
+                {
+                    // Robert Penner's: 1 + (pull + 1) u^3 + pull u^2, u from -1 to 0. A pull of 1.70158 goes a tenth too far
+                    const int pull = n > 1 ? held(s[1], 0, 100) : Num(1.70158), u = Of(oSub, q, one), uu = Of(oMul, u, u);
+                    return Of(oAdd, one, Of(oAdd, Of(oMul, Of(oAdd, pull, one), Of(oMul, uu, u)), Of(oMul, pull, uu)));
+                }
+                if(f == "spring")
+                {
+                    // a swing that dies away, and is at rest at the end whatever the damping
+                    const int swings = n > 1 ? held(s[1], 0, 1000) : two, damp = n > 2 ? held(s[2], 0, 1000) : Num(5);
+                    const int swing = Of(oCos, Of(oMul, Of(oMul, Num(360), swings), q));
+                    return Of(oSub, one, Of(oMul, Of(oMul, Of(oExp, Of(oNeg, Of(oMul, damp, q))), swing), left));
+                }
+                if(f == "steps")
+                {
+                    const int count = Of(oMax, Of(oFloor, s[1]), one);
+                    return Of(oDiv, Of(oFloor, Of(oMul, q, count)), count);
+                }
+                if(f == "bounce")
+                {
+                    // a fall that takes one unit of time, then bounce j, which takes 2^(1-j) and rises 4^-j: each half
+                    // as long and a quarter as high as the one before. All of it takes 3 - 2^(1-count)
+                    const int count = n > 1 ? held(Of(oFloor, s[1]), 0, 8) : three;
+                    const int u = Of(oMul, q, Of(oSub, three, Of(oMul, two, Of(oPow, two, Of(oNeg, count)))));
+                    // the bounce u is in: bounce j lasts from 3 - 2^(2-j) to 3 - 2^(1-j)
+                    const int j = Of(oMin, Of(oMax, Of(oFloor, Of(oSub, two, Of(oDiv, Of(oLog, Of(oSub, three, u)), Num(0.6931471805599453)))), one),
+                                     Of(oMax, count, one));
+                    const int h = Of(oPow, two, Of(oNeg, j)), d = Of(oSub, u, Of(oSub, three, Of(oMul, three, h)));
+                    return Pick(Of(oLt, u, one), Of(oMul, u, u), Of(oAdd, Of(oSub, one, Of(oMul, h, h)), Of(oMul, d, d)));
+                }
+                // cubicbezier(p, x1, y1, x2, y2), the cubic-bezier() of CSS: the curve through (0,0), (x1,y1), (x2,y2),
+                // (1,1). Its x never goes back for x1 and x2 within 0..1, so the place where x is p is found by halving,
+                // and two steps of Newton's bring it to the float's precision where the curve is not flat
+                const int x1 = held(s[1], 0, 1), x2 = held(s[3], 0, 1);
+                const int cx = Of(oMul, three, x1), bx = Of(oSub, Of(oMul, three, Of(oSub, x2, x1)), cx), ax = Of(oSub, Of(oSub, one, cx), bx);
+                const int cy = Of(oMul, three, s[2]), by = Of(oSub, Of(oMul, three, Of(oSub, s[4], s[2])), cy), ay = Of(oSub, Of(oSub, one, cy), by);
+                auto at = [&](int a, int b, int c, int t) { return Of(oMul, Of(oAdd, Of(oMul, Of(oAdd, Of(oMul, a, t), b), t), c), t); };
+                int lo = zero, hi = one;
+                for(int k = 0; k < 14; k++)
+                {
+                    const int mid = Of(oMul, half, Of(oAdd, lo, hi)), less = Of(oLt, at(ax, bx, cx, mid), q);
+                    lo = Pick(less, mid, lo);
+                    hi = Pick(less, hi, mid);
+                }
+                int t = Of(oMul, half, Of(oAdd, lo, hi));
+                for(int k = 0; k < 2; k++)
+                {
+                    const int slope = Of(oAdd, Of(oMul, Of(oAdd, Of(oMul, Of(oMul, three, ax), t), Of(oMul, two, bx)), t), cx);
+                    t = Of(oMin, Of(oMax, Of(oSub, t, Of(oDiv, Of(oSub, at(ax, bx, cx, t), q), slope)), lo), hi);
+                }
+                return Pick(Of(oLe, q, zero), zero, Pick(Of(oLe, one, q), one, at(ay, by, cy, t)));
             }
             if(f == "noise") return Do(Make(oNoise, s[0], s[1], s[2], octaves), -2, 2);
             const int none = Num(0);
