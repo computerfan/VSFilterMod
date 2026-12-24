@@ -421,7 +421,7 @@ bool CVobSubFile::ReadIdx(CString fn, int& ver)
             if(i < 0 || _stscanf(&s[i+_tcslen(buff)], _T("%d"), &ver) != 1
                || ver > VOBSUBIDXVER)
             {
-                AfxMessageBox(_T("Wrong file version!"));
+                OutputDebugString(_T("VSFilterMod: a VobSub index of a version not known\n")); // no box to close first
                 fError = true;
                 continue;
             }

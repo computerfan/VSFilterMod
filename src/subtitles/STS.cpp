@@ -3288,8 +3288,10 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
             {
                 int n = CountLines(f, pos, f->GetPosition());
                 CString s;
-                s.Format(_T("Syntax error at line %d!\t"), n + 1);
-                AfxMessageBox(s, MB_OK | MB_ICONERROR);
+                s.Format(_T("Syntax error at line %d!"), n + 1);
+                // told as a warning, with no box to close first: the player goes on meanwhile
+                OutputDebugString(_T("VSFilterMod: ") + s + _T("\n"));
+                if(m_warning_callback) m_warning_callback(s);
                 Empty();
                 break;
             }
