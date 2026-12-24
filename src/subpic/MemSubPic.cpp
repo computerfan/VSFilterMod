@@ -322,6 +322,12 @@ STDMETHODIMP CMemSubPic::Unlock(RECT* pDirtyRect)
                 m_rcDirty.top &= ~1;
                 m_rcDirty.bottom = (m_rcDirty.bottom + 1)&~1;
             }
+
+            // pixels go in pairs (and rows too, but in YUY2): rounded out, a pair still ends within the picture, so an
+            // odd last column (or row) is left as it is
+            m_rcDirty &= CRect(0, 0, m_spd.w & ~1, m_spd.type != MSP_YUY2 ? m_spd.h & ~1 : m_spd.h);
+            if(m_rcDirty.IsRectEmpty())
+                return S_OK;
         }
     }
 
