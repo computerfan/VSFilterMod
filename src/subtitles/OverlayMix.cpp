@@ -565,9 +565,12 @@ template void COverlayLuaMixer<COverlayMixerSSE2>::Draw(bool Body);
 // With a bevel (\glass's third value) the height map is the coverage blurred over the bevel's width: a rounded edge
 // rising from the outline to a flat face. The body (fourth value) lays the glass's own colour over what is seen
 // through it. On a lit \3d card the lights take the highlight's place (see COverlayLit::glassLight).
-// The edges stay soft: the glass's colour is brought to what the screen shows before the coverage of an edge pixel
-// mixes it with the picture (light brighter than white would fill the pixel whole), and a pixel across which the
-// slope changes, as on a narrow bevel, is worked out at several places and takes their mean.
+// The edges stay soft. An edge pixel is covered in part: that part shows the glass over the picture, as opaque as the
+// glass is inside the edge and held to what the screen shows, and the rest shows the picture (light brighter than
+// white, mixed by the coverage and held to white only then, would fill the pixel whole). Where the coverage changes
+// gently, as on a blurred or a faded line, there is no edge: the whole pixel shows the glass at its own opacity and
+// keeps its light. A pixel across which the slope changes, as on a narrow bevel, is worked out at several places and
+// takes their mean.
 void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit)
 {
     const int w = Info->w, h = Info->h;
@@ -591,14 +594,26 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
 
     const byte* base = Body ? Info->s : Info->src;
     const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
+    // every pixel's coverage, 0..64, worked out once: it is read many times below
+    std::vector<byte> cvp((size_t)w * h);
+    vsfm::ParallelRows(h, Alpha ? w * 2 : w, [&](int r0, int r1)
+    {
+        for (int r = r0; r < r1; r++)
+        {
+            const byte* row = base + 2 * Info->overlayp * r;
+            for (int c = 0; c < w; c++)
+            {
+                int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
+                if (Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
+                cvp[(size_t)r * w + c] = (byte)(a < 0 ? 0 : (a > 64 ? 64 : a));
+            }
+        }
+    });
     auto cov = [&](int c, int r) -> int
     {
         if (c < 0) c = 0; else if (c >= w) c = w - 1;
         if (r < 0) r = 0; else if (r >= h) r = h - 1;
-        const byte* row = base + 2 * Info->overlayp * r;
-        int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
-        if (Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
-        return a; // 0..64
+        return cvp[(size_t)r * w + c];
     };
 
     // the bevel: the coverage blurred by three box passes each way (about a Gaussian of half the bevel's width, zero
@@ -718,6 +733,32 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                     vary = fabsf(slx[n[q]] - gx0) > 0.75f || fabsf(sly[n[q]] - gy0) > 0.75f;
             }
             const int ns = vary ? NS : 1;
+            // An edge or not? Beside an edge the pixels about this one go from open to covered: then cover is how
+            // much of this pixel the glass covers, and opq how opaque the glass is there, by the most covered of them.
+            // Where they differ little (a blurred or a faded line) the pixel is covered whole, at its own opacity
+            float opq = 0, cover = 1;
+            bool edge = false;
+            if (a < 64)
+            {
+                int lo = a, hi = a;
+                for (int q = 0; q < 9; q++)
+                {
+                    // nothing is covered beyond the line's box
+                    const int cc = c + q % 3 - 1, rr = r + q / 3 - 1;
+                    const int v = cc < 0 || cc >= w || rr < 0 || rr >= h ? 0 : cvp[(size_t)rr * w + cc];
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
+                const float swing = (float)(hi - lo) / hi; // hi >= a > 0
+                const float hard = swing <= 0.5f ? 0.0f : (swing >= 0.9f ? 1.0f : (swing - 0.5f) / 0.4f);
+                if (hard > 0 && hi > a)
+                {
+                    const float top = a + (hi - a) * hard;
+                    edge = true;
+                    opq = top * (float)(col >> 24) / (64.0f * 255.0f);
+                    cover = a / top;
+                }
+            }
             if (Lit) Lit->glassPoint(c, hh, gp);
             float acc[3] = {0, 0, 0};
             for (int j = 0; j < ns; j++)
@@ -762,14 +803,17 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                             t += HK * 255.0f * (float)(gl.spec[ch] * ((1 - gl.metal) + gl.metal * b) + gl.rim[ch]
                                                        + gl.through[ch] * (0.35 + 0.65 * b));
                     }
-                    acc[k / 8] += t < 0 ? 0 : (t > 255 ? 255 : t);
+                    const float d = (float)((dst[c] >> k) & 0xff);
+                    const float u = edge ? d + (t - d) * opq : d + (t - d) * op / 255.0f;
+                    acc[k / 8] += u < 0 ? 0 : (u > 255 ? 255 : u);
                 }
             }
             DWORD out = 0;
             for (int k = 0; k < 24; k += 8)
             {
                 const float d = (float)((dst[c] >> k) & 0xff);
-                const float t = d + (acc[k / 8] / ns - d) * op / 255.0f;
+                const float m = acc[k / 8] / ns;
+                const float t = edge ? d + (m - d) * cover : m;
                 const int ti = (int)(t + 0.5f);
                 out |= (DWORD)(ti < 0 ? 0 : (ti > 255 ? 255 : ti)) << k;
             }
