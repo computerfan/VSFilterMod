@@ -38,7 +38,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 - DirectShow: draws several frames ahead
 - DirectShow: draws beside madVR, over its 10-bit picture, in SDR and HDR10. The idea comes from XySubFilter
 - DirectShow: NV12, P010 and P016 video, when drawing ahead is [off](docs/install.md#settings-without-a-button). 10-bit and 16-bit video keeps its depth beneath the subtitles (by Masaiki)
-- DirectShow: what the video says of its colours goes on to the renderer (by Masaiki)
+- DirectShow: what the video says of its colours, and of the HDR mastering of each frame, goes on to the renderer. HDR10 video that passes as P010 stays HDR10 (by Masaiki)
 - CSRI: pictures with alpha (`BGRA`), and lines that are handed over while a film plays (`csri.stream.ass`) (by Masaiki)
 - libass as a second renderer, off unless you choose it. Choosing the renderer by name is after Masaiki's xy-VSFilter
 - The filters are listed as *VSFilterMod*, no longer as *DirectVobSub*

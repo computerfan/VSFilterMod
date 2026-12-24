@@ -22,6 +22,7 @@
 #include "StdAfx.h"
 #include <mmintrin.h>
 #include "BaseVideoFilter.h"
+#include "MediaSideData.h"
 #include "..\DSUtil\DSUtil.h"
 #include "..\DSUtil\MediaTypes.h"
 
@@ -843,6 +844,70 @@ CBaseVideoInputAllocator::CBaseVideoInputAllocator(HRESULT* phr)
     : CMemAllocator(NAME("CBaseVideoInputAllocator"), NULL, phr)
 {
     if(phr) *phr = S_OK;
+}
+
+// CMemAllocator::Alloc with samples of another kind: a decoder that fills this filter's samples can hang
+// the HDR data of a frame on them (from Masaiki's xy-VSFilter, Masaiki/xy-VSFilter@1469587)
+HRESULT CBaseVideoInputAllocator::Alloc(void)
+{
+    CAutoLock lck(this);
+
+    HRESULT hr = CBaseAllocator::Alloc();
+    if(FAILED(hr))
+        return hr;
+
+    // nothing that was asked for has changed
+    if(hr == S_FALSE)
+    {
+        ASSERT(m_pBuffer);
+        return NOERROR;
+    }
+
+    if(m_pBuffer)
+        ReallyFree();
+
+    if(m_lSize < 0 || m_lPrefix < 0 || m_lCount < 0)
+        return E_OUTOFMEMORY;
+
+    LONG lAlignedSize = m_lSize + m_lPrefix;
+    if(lAlignedSize < m_lSize)
+        return E_OUTOFMEMORY;
+
+    if(m_lAlignment > 1)
+    {
+        LONG lRemainder = lAlignedSize % m_lAlignment;
+        if(lRemainder != 0)
+        {
+            LONG lNewSize = lAlignedSize + m_lAlignment - lRemainder;
+            if(lNewSize < lAlignedSize)
+                return E_OUTOFMEMORY;
+            lAlignedSize = lNewSize;
+        }
+    }
+
+    LONGLONG lToAllocate = m_lCount * (LONGLONG)lAlignedSize;
+    if(lToAllocate > MAXLONG)
+        return E_OUTOFMEMORY;
+
+    m_pBuffer = (PBYTE)VirtualAlloc(NULL, (LONG)lToAllocate, MEM_COMMIT, PAGE_READWRITE);
+    if(m_pBuffer == NULL)
+        return E_OUTOFMEMORY;
+
+    LPBYTE pNext = m_pBuffer;
+    ASSERT(m_lAllocated == 0);
+
+    for(; m_lAllocated < m_lCount; m_lAllocated++, pNext += lAlignedSize)
+    {
+        CMediaSample* pSample = CreateMediaSampleWithSideData(NAME("CBaseVideoInputAllocator media sample"), this, &hr, pNext + m_lPrefix, m_lSize);
+        ASSERT(SUCCEEDED(hr));
+        if(pSample == NULL)
+            return E_OUTOFMEMORY;
+
+        m_lFree.Add(pSample);
+    }
+
+    m_bChanged = FALSE;
+    return NOERROR;
 }
 
 void CBaseVideoInputAllocator::SetMediaType(const CMediaType& mt)

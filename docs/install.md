@@ -22,7 +22,7 @@ What is marked *(r5.3.1-vmod)* is not in r5.2.7b.
 
 | Value | Meaning |
 |---|---|
-| `General\RenderAhead` | how many frames are drawn at once. By default a quarter of the processor's threads, 2 to 8. The video then has to come as RGB32. 0: off. The video can then stay NV12, P010 or P016, with all its 10 or 16 bits, but blend modes, glass, bloom and rays do not see it |
+| `General\RenderAhead` | how many frames are drawn at once. By default a quarter of the processor's threads, 2 to 8. The video then has to come as RGB32. 0: off. The video can then stay NV12, P010 or P016, with all its 10 or 16 bits and with what it says of its HDR mastering, but blend modes, glass, bloom and rays do not see it |
 | `General\MadVR` | 0: do not draw beside madVR |
 | `Text\Libass` | 1: [libass](#libass) draws the scripts |
 

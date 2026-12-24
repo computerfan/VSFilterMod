@@ -30,6 +30,7 @@
 #include "systray.h"
 #include "..\DSUtil\MediaTypes.h"
 #include "..\SubPic\MemSubPic.h"
+#include "..\basevideofilter\MediaSideData.h"
 
 #include <initguid.h>
 #include <moreuuids.h>
@@ -274,6 +275,12 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
     pOut->SetDiscontinuity(pIn->IsDiscontinuity() == S_OK);
     pOut->SetSyncPoint(pIn->IsSyncPoint() == S_OK);
     pOut->SetPreroll(pIn->IsPreroll() == S_OK);
+
+    // What the decoder says of this frame's HDR mastering goes on with it
+    // (from Masaiki's xy-VSFilter, Masaiki/xy-VSFilter@1469587).
+    // Frames drawn ahead leave by DeliverAhead and take none with them: they are RGB32, which HDR video
+    // is not sent as.
+    CopyHDRMediaSideData(pIn, pOut);
 
     //
 
