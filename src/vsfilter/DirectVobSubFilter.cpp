@@ -453,21 +453,18 @@ HRESULT CDirectVobSubFilter::CheckInputType(const CMediaType* mtIn)
     return hr;
 }
 
+// A flush comes with the filter's lock held (CTransformInputPin), as do StartStreaming and StopStreaming, which alone
+// change m_pAhead: m_csAhead is not taken, since EndOfStream, NewSegment and SetMediaType hold it while they wait for
+// the frames queued, and a flush is what lets those waits end.
 HRESULT CDirectVobSubFilter::BeginFlush()
 {
-    {
-        CAutoLock cAutoLock(&m_csAhead);
-        if(m_pAhead) m_pAhead->BeginFlush();
-    }
+    if(m_pAhead) m_pAhead->BeginFlush();
     return __super::BeginFlush();
 }
 
 HRESULT CDirectVobSubFilter::EndFlush()
 {
-    {
-        CAutoLock cAutoLock(&m_csAhead);
-        if(m_pAhead) m_pAhead->EndFlush();
-    }
+    if(m_pAhead) m_pAhead->EndFlush();
     return __super::EndFlush();
 }
 
