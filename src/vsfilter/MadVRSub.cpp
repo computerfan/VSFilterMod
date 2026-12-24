@@ -89,6 +89,17 @@ static const HdrTables& Hdr()
 // picture; the pixels it changed are marked in alpha and only they go back, through an alpha test, so the rest of
 // the picture stays as madVR made it (10 bits, dithered). Nothing is read back while no subtitle is showing.
 
+// a DLL of Windows, from the system's folder by its whole path
+static HMODULE SystemDll(const wchar_t* name)
+{
+    wchar_t path[MAX_PATH + 32];
+    const UINT n = GetSystemDirectoryW(path, MAX_PATH);
+    if(!n || n >= MAX_PATH || wcslen(name) > 30) return NULL;
+    wcscat_s(path, L"\\");
+    wcscat_s(path, name);
+    return LoadLibraryW(path);
+}
+
 class CMadVROsd : public IOsdRenderCallback
 {
     LONG m_ref;
@@ -210,7 +221,8 @@ class CMadVROsd : public IOsdRenderCallback
     bool DisplayInHdr()
     {
         typedef HRESULT (WINAPI* CreateFactory)(REFIID, void**);
-        static const CreateFactory create = (CreateFactory)GetProcAddress(LoadLibraryW(L"dxgi.dll"), "CreateDXGIFactory1");
+        static const HMODULE dxgi = SystemDll(L"dxgi.dll");
+        static const CreateFactory create = dxgi ? (CreateFactory)GetProcAddress(dxgi, "CreateDXGIFactory1") : NULL;
         D3DDEVICE_CREATION_PARAMETERS cp;
         CComPtr<IDirect3D9> d3d;
         CComPtr<IDXGIFactory1> factory;

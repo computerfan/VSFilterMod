@@ -69,12 +69,15 @@ int CVSFilterApp::ExitInstance()
 
 HINSTANCE CVSFilterApp::LoadAppLangResourceDLL()
 {
-    CString fn;
+    // VSFilterMod.lang beside the filter, else beside the program, each by its whole path (a name alone would also be
+    // looked for in the folder the program happens to be in)
+    CString fn, exe;
     fn.ReleaseBufferSetLength(::GetModuleFileName(m_hInstance, fn.GetBuffer(MAX_PATH), MAX_PATH));
-    fn = fn.Mid(fn.ReverseFind('\\') + 1);
-    fn = fn.Left(fn.ReverseFind('.') + 1);
-    fn = fn + _T("lang");
-    return ::LoadLibrary(fn);
+    exe.ReleaseBufferSetLength(::GetModuleFileName(NULL, exe.GetBuffer(MAX_PATH), MAX_PATH));
+    const CString name = fn.Mid(fn.ReverseFind('\\') + 1);
+    const CString lang = name.Left(name.ReverseFind('.') + 1) + _T("lang");
+    if(HINSTANCE h = ::LoadLibrary(fn.Left(fn.ReverseFind('\\') + 1) + lang)) return h;
+    return exe.ReverseFind('\\') < 0 ? NULL : ::LoadLibrary(exe.Left(exe.ReverseFind('\\') + 1) + lang);
 }
 
 CVSFilterApp theApp;

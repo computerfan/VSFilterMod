@@ -161,7 +161,10 @@ CNullVideoRendererInputPin::CNullVideoRendererInputPin(CBaseRenderer *pRenderer,
 
     CreateSurface();
 
-    hLib = LoadLibrary(L"dxva2.dll");
+    // from the system's folder, by its whole path
+    WCHAR dxva2[MAX_PATH + 16];
+    const UINT n = GetSystemDirectoryW(dxva2, MAX_PATH);
+    hLib = n && n < MAX_PATH ? (wcscat_s(dxva2, L"\\dxva2.dll"), LoadLibraryW(dxva2)) : NULL;
     pfDXVA2CreateDirect3DDeviceManager9	= hLib ? (PTR_DXVA2CreateDirect3DDeviceManager9) GetProcAddress(hLib, "DXVA2CreateDirect3DDeviceManager9") : NULL;
     pfDXVA2CreateVideoService			= hLib ? (PTR_DXVA2CreateVideoService)           GetProcAddress(hLib, "DXVA2CreateVideoService") : NULL;
 
