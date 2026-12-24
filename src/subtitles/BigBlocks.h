@@ -120,6 +120,7 @@ namespace vsfm
         }
         for(char* b : drop) free(b - kBigHead);
         if(got) return got;
+        if(n > ((size_t)-1) / 2) return nullptr; // rounded up, it would wrap round
         const size_t cap = (n + 0xffff) & ~(size_t)0xffff;
         char* p = (char*)malloc(cap + kBigHead);
         if(!p) return nullptr;
