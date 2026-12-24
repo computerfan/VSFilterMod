@@ -1954,36 +1954,40 @@ void Move::At(double t, int& x, int& y) const
 
 // the tag's values at t ms of the line, as \t brings them there; most: the first so many changes, all at their ends,
 // but the last of them, where it goes by a curve, part of its way
-static void ValuesAt(const Use& u, double t, const Scene& s, float* v, int most = -1, double part = 1)
+// one \t's change on the values v. along: as far as p, on the change's own way (part of the line's time aside); else
+// as the change stands at t
+static void ApplyChange(const Use& u, const Scene& s, const Use& d, const Change& c, float* v, double t, bool along, double p)
 {
     const double dur = s.dur, start = (double)s.now - s.t;
+    double f = 1;
+    if(!c.anim) memcpy(v, d.value, sizeof(d.value));
+    else if(c.curve)
+    {
+        const double a = c.t1, b = c.t2 ? c.t2 : dur;
+        if(!along) p = t < a ? 0 : t < b ? (t - a) / (b - a) : 1;
+        const double at = along ? a + (b - a) * p : t;
+        f = c.curve->Eased(c.curveValue.empty() ? NULL : &c.curveValue[0], p, b - a, at, start + at, dur);
+    }
+    else if(!along)
+    {
+        const double a = c.t1, b = c.t2 ? c.t2 : dur;
+        f = t < a ? 0 : t < b ? pow((t - a) / (b - a), c.accel) : 1;
+    }
+    for(size_t q = 0; q < c.to.size(); q++)
+    {
+        float& x = v[c.to[q].first];
+        x = (float)(x + (c.to[q].second - x) * f);
+    }
+    for(size_t q = 0; q < u.tag->params.size(); q++) Bound(u.tag->params[q], v + q * 4);
+}
+
+static void ValuesAt(const Use& u, double t, const Scene& s, float* v, int most = -1, double part = 1)
+{
     Use d;
     Defaults(*u.tag, d);
     memcpy(v, d.value, sizeof(d.value));
     for(size_t k = 0; k < u.changes.size() && (most < 0 || (int)k < most); k++)
-    {
-        const Change& c = u.changes[k];
-        double f = 1;
-        if(!c.anim) memcpy(v, d.value, sizeof(d.value));
-        else if(c.curve)
-        {
-            const double a = c.t1, b = c.t2 ? c.t2 : dur;
-            const double p = most >= 0 ? ((int)k == most - 1 ? part : 1) : t < a ? 0 : t < b ? (t - a) / (b - a) : 1;
-            const double at = most >= 0 ? a + (b - a) * p : t;
-            f = c.curve->Eased(c.curveValue.empty() ? NULL : &c.curveValue[0], p, b - a, at, start + at, dur);
-        }
-        else if(most < 0)
-        {
-            const double a = c.t1, b = c.t2 ? c.t2 : dur;
-            f = t < a ? 0 : t < b ? pow((t - a) / (b - a), c.accel) : 1;
-        }
-        for(size_t q = 0; q < c.to.size(); q++)
-        {
-            float& x = v[c.to[q].first];
-            x = (float)(x + (c.to[q].second - x) * f);
-        }
-        for(size_t q = 0; q < u.tag->params.size(); q++) Bound(u.tag->params[q], v + q * 4);
-    }
+        ApplyChange(u, s, d, u.changes[k], v, t, most >= 0, (int)k == most - 1 ? part : 1);
 }
 
 // where a line's word has been since the line's start, pixels
@@ -2023,17 +2027,28 @@ static void SimArea(const Use& u, const Scene& s, const Word& word, double box[4
     }
     float reach = 0;
     if(u.tag->on != Tag::Fill)
-        for(int k = 0; k <= (int)u.changes.size(); k++)
+    {
+        // as each change leaves the values, and on its way: one that goes by a curve may be furthest along it. The
+        // changes before are made once, not again for each
+        Use d;
+        Defaults(*u.tag, d);
+        float before[kMostParams * 4];
+        memcpy(before, d.value, sizeof(before));
+        reach = u.tag->Reach(before);
+        for(size_t k = 0; k < u.changes.size(); k++)
         {
-            // a change that goes by a curve may be furthest on its way
-            const int parts = k > 0 && u.changes[k - 1].curve ? 8 : 1;
+            const Change& c = u.changes[k];
+            const int parts = c.curve ? 8 : 1;
             for(int q = 1; q <= parts; q++)
             {
                 float v[kMostParams * 4];
-                ValuesAt(u, 0, s, v, k, (double)q / parts);
+                memcpy(v, before, sizeof(v));
+                ApplyChange(u, s, d, c, v, 0, true, (double)q / parts);
                 reach = std::max(reach, u.tag->Reach(v));
             }
+            ApplyChange(u, s, d, c, before, 0, true, 1);
         }
+    }
     box[0] = std::max(0.0, (word.left - nx + lx / 8) / s.sx - reach);
     box[1] = std::max(0.0, (word.top - ny + ly / 8) / s.sy - reach);
     box[2] = std::min((double)s.width, (word.left + word.across - nx + hx / 8) / s.sx + reach);
