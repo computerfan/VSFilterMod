@@ -55,7 +55,7 @@ public:
     Frame* Acquire();
     void Queue(Frame* f);
 
-    // waits until every frame queued has been delivered (or dropped by a flush or a stop)
+    // waits until every frame queued has been delivered (or dropped by a flush or a stop), and none is being delivered
     void Drain();
 
     void BeginFlush(); // drops what is queued; Acquire gives nothing until EndFlush

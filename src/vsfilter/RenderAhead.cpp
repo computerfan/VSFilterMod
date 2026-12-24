@@ -153,7 +153,9 @@ void CRenderAhead::Queue(Frame* f)
 void CRenderAhead::Drain()
 {
     EnterCriticalSection(&m_cs);
-    while(!m_flushing && !m_stop && (m_nextOut != m_nextSeq || m_delivering))
+    // what is queued is dropped by a flush, but a frame on its way out is waited for even then: whoever drains goes on
+    // to hand frames on itself, or to change what the delivery reads
+    while(!m_stop && (m_delivering || (!m_flushing && m_nextOut != m_nextSeq)))
         SleepConditionVariableCS(&m_cv, &m_cs, INFINITE);
     LeaveCriticalSection(&m_cs);
 }
