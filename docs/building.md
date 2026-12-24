@@ -89,7 +89,7 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | HarfBuzz | 15.2.0 | MIT | `src/libass/harfbuzz` |
 | WebAssembly Micro Runtime | 2.4.6 | Apache 2.0 with LLVM exception | `src/wamr/core` |
 | AsmJit | 1.10.0 | zlib | `src/wamr/asmjit` |
-| libpng | 1.4.2 | libpng | `src/libpng` |
+| libpng | 1.6.59 | libpng | `src/libpng` |
 | zlib | 1.2.5 | zlib | `src/zlib` |
 
 libass and its three libraries are the files the build needs from the official releases, unchanged. The settings for this build are in `src/libass/msvc`. libass finds fonts through DirectWrite and is built without its assembly.

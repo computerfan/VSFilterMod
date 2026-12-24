@@ -1,54 +1,45 @@
+libpng 1.6.59 - September 28, 2026
+==================================
 
-Libpng 1.4.2 - May 6, 2010
+This is a public release of libpng, intended for use in production code.
 
-This is a public release of libpng, intended for use in production codes.
 
-Files available for download:
+Files available for download
+----------------------------
 
-Source files with LF line endings (for Unix/Linux) and with a
-"configure" script
+Source files:
 
-   libpng-1.4.2.tar.xz (LZMA-compressed, recommended)
-   libpng-1.4.2.tar.gz
-   libpng-1.4.2.tar.bz2
-
-Source files with CRLF line endings (for Windows), without the
-"configure" script
-
-   lpng142.zip
-   lpng142.7z
+ * libpng-1.6.59.tar.xz (LZMA-compressed, recommended)
+ * libpng-1.6.59.tar.gz (deflate-compressed)
+ * lpng1659.7z (LZMA-compressed)
+ * lpng1659.zip (deflate-compressed)
 
 Other information:
 
-   libpng-1.4.2-README.txt
-   libpng-1.4.2-LICENSE.txt
+ * README.md
+ * LICENSE.md
+ * AUTHORS.md
+ * TRADEMARK.md
 
-Changes since the last public release (1.4.1):
-  Restored the macro definition of png_check_sig().
-  Conditionally compile an "else" statement in png_decompress_chunk().
-  Documented the fact that png_set_dither() was disabled since libpng-1.4.0.
-  Reenabled png_set_dither() but renamed it to png_set_quantize() to reflect
-    more accurately what it actually does.  At the same time, renamed
-    the PNG_DITHER_[RED,GREEN_BLUE]_BITS macros to
-    PNG_QUANTIZE_[RED,GREEN,BLUE]_BITS.
-  Added some "(long)" typecasts to printf calls in png_handle_cHRM().
-  Relaxed the overly-restrictive permissions of some files.
-  Added the "vstudio" project to replace "visualc6" and "visualc71" which
-    will be removed from libpng-1.5.0.
-  Demonstrate in example.c that lang_key should be initialized.
-  Set PNG_NO_READ_BGR, PNG_NO_IO_STATE, and PNG_NO_TIME_RFC1123 in
-    contrib/pngminim/decoder/pngusr.h to make a smaller decoder application.
-  Include png_reset_zstream() in png.c only when PNG_READ_SUPPORTED is defined.
-  Removed dummy_inflate.c and uncompr.c from contrib/pngminim/encoder
-  Corrected PNG_UNKNOWN_CHUNKS_SUPPORTED to PNG_HANDLE_AS_UNKNOWN_SUPPORTED
-    in gregbook/readpng2.c
-  Corrected protection of png_get_user_transform_ptr. The API declaration in
-    png.h is removed if both READ and WRITE USER_TRANSFORM are turned off
-    but was left defined in pngtrans.c
-  Moved declarations of umsg[] inside the proper #ifdef blocks in pngrutil.c
 
-Send comments/corrections/commendations to glennrp at users.sourceforge.net
-or to png-mng-implement at lists.sf.net (subscription required; visit
-https://lists.sourceforge.net/lists/listinfo/png-mng-implement).
+Changes from version 1.6.58 to version 1.6.59
+---------------------------------------------
 
-Glenn R-P
+ * Fixed CVE-2026-46675 (medium severity):
+   Use-after-free of zlib input in `png_read_end` after incomplete zTXt, iTXt
+   or iCCP decompression.
+   (Reported independently by Ze Sheng and
+   <JasonHonKL@users.noreply.github.com>.)
+ * Fixed a regression introduced in version 1.6.47 that caused libpng to reject
+   hIST chunks in their correct position, after PLTE.
+   (Contributed by Yuki Sekiguchi.)
+ * Prevented a double free of `png_struct` members after an allocation failure.
+   (Contributed by Anthony Hurtado.)
+ * Applied fixes and updates to the CMake build.
+ * Adopted the REUSE Specification for licensing the CI files.
+
+
+Send comments/corrections/commendations to png-mng-implement at lists.sf.net.
+Subscription is required; visit
+<https://lists.sourceforge.net/lists/listinfo/png-mng-implement>
+to subscribe.

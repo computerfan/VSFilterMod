@@ -41,9 +41,6 @@
     <ClCompile Include="pngset.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="pngtest.c">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="pngtrans.c">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -67,7 +64,19 @@
     <ClInclude Include="pngconf.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="pngdebug.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="pnginfo.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="pnglibconf.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="pngpriv.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="pngstruct.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>
