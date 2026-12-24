@@ -43,6 +43,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 - CSRI: pictures with alpha (`BGRA`), and lines that are handed over while a film plays (`csri.stream.ass`) (by Masaiki)
 - libass as a second renderer, off unless you choose it. Choosing the renderer by name is after Masaiki's xy-VSFilter
 - The filters are listed as *VSFilterMod*, no longer as *DirectVobSub*
+- The About page and the DLL's product version name the revision a build was made from (by Masaiki)
 
 ### Faster
 

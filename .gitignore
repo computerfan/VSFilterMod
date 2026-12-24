@@ -422,3 +422,6 @@ FodyWeavers.xsd
 # JetBrains Rider
 .idea/
 *.sln.iml
+
+# written by tools/gen_git_version.cmd when the filter is built
+include/GitVersion.h

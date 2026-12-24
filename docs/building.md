@@ -42,6 +42,8 @@ A full build takes about half a minute on 12 cores. The DLL links its C++ librar
 
 If a player uses the DLL in `bin`, close it before you build.
 
+The filter's About page and the DLL's product version name the revision a build was made from: the tag, or the commit's short hash, with `-dirty` after it when files were changed since. `tools\gen_git_version.cmd` asks git for it before each build. Where the source is no clone, the revision is `unknown`, unless `VSFILTERMOD_REVISION` is set to the name to show.
+
 ## Builds on GitHub
 
 The workflow `.github/workflows/c-cpp.yml` builds every push and pull request that changes more than the docs, and can be started by hand under *Actions*. A run keeps both DLLs and the licence as the artifact `VSFilterMod_bin`, which you download from the run's page.
