@@ -5776,7 +5776,9 @@ static bool IsNetworkName(const CString& name)
 // (wherever the script is); a network path in the script is not opened
 bool CRenderedTextSubtitle::LoadModImage(const CString& name, MOD_PNGIMAGE& out)
 {
-    CString fpath = !m_resPath.IsEmpty() ? m_resPath : m_path.Left(m_path.ReverseFind('\\') + 1);
+    // the folder the script names for its pictures (Update Details, in Aegisub), unless it is on a server: then the
+    // script's own folder
+    CString fpath = !m_resPath.IsEmpty() && !IsNetworkName(m_resPath) ? m_resPath : m_path.Left(m_path.ReverseFind('\\') + 1);
     for(ptrdiff_t k = 0, j = mod_images.GetCount(); k < j; k++)
     {
         if(mod_images[k].filename == name || mod_images[k].filename == fpath + name)
