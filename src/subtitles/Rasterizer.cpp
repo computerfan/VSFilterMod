@@ -1308,7 +1308,7 @@ static bool SparseGaussian(byte* buf, int plane, int w, int h, const GaussianKer
         for(int j = max(y - r, top - r); j <= min(y + r, bottom + r); j++)
             if(u0[j] < u1[j]) v0[y] = min(v0[y], u0[j]), v1[y] = max(v1[y], u1[j]);
 
-    byte* tmp = (byte*)vsfm::BigAlloc(pitch * h);
+    byte* tmp = (byte*)vsfm::BigAlloc(pitch * h + 32); // (vector loads past the last row: see Rasterize)
     if(!tmp) return false;
     const ExactDivider div(f.divisor);
     const int* kernel = f.kernel;
@@ -2000,7 +2000,8 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     {
         mOverlayKept = 2LL * mOverlayWidth * mOverlayHeight;
         if(InterlockedExchangeAdd64(&s_overlaysKept, mOverlayKept) + mOverlayKept <= vsfm::kMostKept)
-            mpOverlayBuffer = (byte*)vsfm::BigAlloc(2 * mOverlayWidth * mOverlayHeight);
+            // (and 32 bytes more: the blurs' vector loads may reach past the last row's end, whose bytes they let go of)
+            mpOverlayBuffer = (byte*)vsfm::BigAlloc(2 * mOverlayWidth * mOverlayHeight + 32);
     }
     if(!mpOverlayBuffer)
     {
