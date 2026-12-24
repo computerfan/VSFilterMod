@@ -27,6 +27,7 @@
 
 #include "RealTextParser.h"
 #include "Limits.h"
+#include "PackedLines.h"
 #include <fstream>
 
 static long revcolor(long c)
@@ -1710,11 +1711,51 @@ bool CSimpleTextSubtitle::LoadUUEFile(CTextFile* file, CString m_fn)
 }
 #endif
 
+// The fields of a "Dialogue:" line, which is given from behind its colon on and is left with its text. version: the
+// script's "ScriptType" (4 SSA, 5 ASS, 6 ASS2). Throws, as GetInt does, where a field is missing.
+static void DialogueFields(CStringW& buff, int version, int& layer, int& start, int& end,
+                           CString& Style, CString& Actor, CRect& marginRect, CString& Effect)
+{
+    int hh1, mm1, ss1, ms1_div10, hh2, mm2, ss2, ms2_div10;
+
+    if(version <= 4)
+    {
+        GetStr(buff, '=');    /* Marked = */
+        GetInt(buff);
+    }
+    if(version >= 5)layer = GetInt(buff);
+    hh1 = GetInt(buff, ':');
+    mm1 = GetInt(buff, ':');
+    ss1 = GetInt(buff, '.');
+    ms1_div10 = GetInt(buff);
+    hh2 = GetInt(buff, ':');
+    mm2 = GetInt(buff, ':');
+    ss2 = GetInt(buff, '.');
+    ms2_div10 = GetInt(buff);
+    Style = WToT(GetStr(buff));
+    Actor = WToT(GetStr(buff));
+    marginRect.left = GetInt(buff);
+    marginRect.right = GetInt(buff);
+    marginRect.top = marginRect.bottom = GetInt(buff);
+    if(version >= 6)marginRect.bottom = GetInt(buff);
+    Effect = WToT(GetStr(buff));
+
+    int len = min(Effect.GetLength(), buff.GetLength());
+    if(Effect.Left(len) == WToT(buff.Left(len))) Effect.Empty();
+
+    Style.TrimLeft('*');
+    if(!Style.CompareNoCase(_T("Default"))) Style = _T("Default");
+
+    start = (((hh1 * 60 + mm1) * 60) + ss1) * 1000 + ms1_div10 * 10;
+    end = (((hh2 * 60 + mm2) * 60) + ss2) * 1000 + ms2_div10 * 10;
+}
+
 static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
 {
     bool fRet = false;
 
     int version = 3, sver = 3;
+    int dialogues = 0; // the Dialogue lines read so far
 
     CStringW buff;
     while(file->ReadString(buff))
@@ -1831,6 +1872,7 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
             if(buff.GetLength() >= 4 && !buff.Right(4).CompareNoCase(L"4.00")) version = sver = 4;
             else if(buff.GetLength() >= 5 && !buff.Right(5).CompareNoCase(L"4.00+")) version = sver = 5;
             else if(buff.GetLength() >= 6 && !buff.Right(6).CompareNoCase(L"4.00++")) version = sver = 6;
+            ret.m_lineVer = version;
         }
         else if(entry == L"collisions")
         {
@@ -2009,45 +2051,14 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
         {
             try
             {
-                int hh1, mm1, ss1, ms1_div10, hh2, mm2, ss2, ms2_div10, layer = 0;
+                int layer = 0, start = 0, end = 0;
                 CString Style, Actor, Effect;
                 CRect marginRect;
+                DialogueFields(buff, version, layer, start, end, Style, Actor, marginRect, Effect);
 
-                if(version <= 4)
-                {
-                    GetStr(buff, '=');    /* Marked = */
-                    GetInt(buff);
-                }
-                if(version >= 5)layer = GetInt(buff);
-                hh1 = GetInt(buff, ':');
-                mm1 = GetInt(buff, ':');
-                ss1 = GetInt(buff, '.');
-                ms1_div10 = GetInt(buff);
-                hh2 = GetInt(buff, ':');
-                mm2 = GetInt(buff, ':');
-                ss2 = GetInt(buff, '.');
-                ms2_div10 = GetInt(buff);
-                Style = WToT(GetStr(buff));
-                Actor = WToT(GetStr(buff));
-                marginRect.left = GetInt(buff);
-                marginRect.right = GetInt(buff);
-                marginRect.top = marginRect.bottom = GetInt(buff);
-                if(version >= 6)marginRect.bottom = GetInt(buff);
-                Effect = WToT(GetStr(buff));
-
-                int len = min(Effect.GetLength(), buff.GetLength());
-                if(Effect.Left(len) == WToT(buff.Left(len))) Effect.Empty();
-
-                Style.TrimLeft('*');
-                if(!Style.CompareNoCase(_T("Default"))) Style = _T("Default");
-
-                ret.Add(buff,
-                        file->IsUnicode(),
-                        (((hh1 * 60 + mm1) * 60) + ss1) * 1000 + ms1_div10 * 10,
-                        (((hh2 * 60 + mm2) * 60) + ss2) * 1000 + ms2_div10 * 10,
-                        Style, Actor, Effect,
-                        marginRect,
-                        layer);
+                // its place is its count among the Dialogue lines of the file, as a Matroska muxer numbers them,
+                // whether or not the lines above it are kept
+                ret.Add(buff, file->IsUnicode(), start, end, Style, Actor, Effect, marginRect, layer, dialogues < INT_MAX ? dialogues++ : INT_MAX);
             }
             catch(...)
             {
@@ -2370,6 +2381,11 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_sver = 3;
     m_dVideoFPS = 0;
     m_vmoeMajor = m_vmoeMinor = 0;
+    m_lineVer = 3;
+    m_unpacked = 0;
+    m_packAhead = 0;
+    m_packTold = 0;
+    m_opening = false;
 
 #ifdef _VSMOD
 #ifdef _LUA
@@ -2453,6 +2469,10 @@ void CSimpleTextSubtitle::Copy(CSimpleTextSubtitle& sts)
     m_fScaledBAS = sts.m_fScaledBAS;
     m_encoding = sts.m_encoding;
     m_sver = sts.m_sver;
+    m_lineVer = sts.m_lineVer;
+    m_unpacked = sts.m_unpacked;
+    m_packAhead = sts.m_packAhead;
+    m_packTold = sts.m_packTold;
     m_made = sts.m_made;
     m_fUsingAutoGeneratedDefaultStyle = sts.m_fUsingAutoGeneratedDefaultStyle;
     CopyStyles(sts.m_styles);
@@ -2530,6 +2550,9 @@ void CSimpleTextSubtitle::Empty()
 {
     m_made.reset();
     m_sver = 3;
+    m_lineVer = 3;
+    m_packTold = 0;
+    m_packNotice.Empty();
     m_dstScreenSize = CSize(0, 0);
     m_styles.Free();
     m_segments.RemoveAll();
@@ -2549,9 +2572,145 @@ static bool SegmentCompStart(const STSSegment& segment, REFERENCE_TIME start)
 {
     return (segment.start < start);
 }
+// A packed line: the lines it holds are added where it stands, in their order, and they keep their distance from its
+// start. (In a script nobody has retimed that changes nothing. A Matroska file that is delayed, cut or joined moves
+// the packed line's time alone, and the lines inside follow.) A line that cannot be opened is left out, and the user
+// is told once of each reason.
+void CSimpleTextSubtitle::AddPacked(const CStringW& str, int start, int readorder)
+{
+    struct Line
+    {
+        CStringW text;
+        CString style, actor, effect;
+        CRect margin;
+        int layer, start, end;
+        int place; // its place in the script, where a ReadOrder line has said one; else -1
+    };
+
+    std::string method;
+    vsfm::pack::Result why = vsfm::pack::kNoMemory;
+    const size_t held = GetCount();
+    try
+    {
+        std::string piece;
+        const unsigned long long room = m_unpacked < vsfm::kMostUnpacked ? vsfm::kMostUnpacked - m_unpacked : 0;
+        why = vsfm::pack::Open(str, str.GetLength(), room, piece, method);
+        if(why == vsfm::pack::kOpened)
+        {
+            m_unpacked += piece.size();
+
+            CStringW all;
+            if(const int bytes = (int)piece.size())
+            {
+                const int n = MultiByteToWideChar(CP_UTF8, 0, piece.data(), bytes, NULL, 0);
+                MultiByteToWideChar(CP_UTF8, 0, piece.data(), bytes, all.GetBuffer(n), n);
+                all.ReleaseBuffer(n);
+            }
+            std::string().swap(piece);
+
+            // A piece gathers the lines of a stretch of time from wherever they stand in the script. A line
+            // "ReadOrder: n" gives the place n to the line below it, and every line after that has the next number, of
+            // whatever kind it is; the lines above the first of them stand where the packed line stands.
+            std::vector<Line> lines;
+            long long first = LLONG_MAX, place = -1;
+            bool wrong = false;
+            const wchar_t* const text = all;
+            const int length = all.GetLength();
+            for(int at = 0, to; at < length && !wrong; at = to + 1)
+            {
+                for(to = at; to < length && text[to] != L'\n'; to++) {}
+                CStringW buff = all.Mid(at, to - at).Trim();
+                if(buff.GetLength() >= 10 && !_wcsnicmp(buff, L"ReadOrder:", 10))
+                {
+                    const wchar_t* p = (LPCWSTR)buff + 10;
+                    while(*p == L' ' || *p == L'\t') p++;
+                    long long n = 0;
+                    int digits = 0;
+                    for(; *p >= L'0' && *p <= L'9' && digits < 10; p++, digits++) n = n * 10 + (*p - L'0');
+                    // (the line is trimmed: one to ten digits, and nothing behind them)
+                    if(!digits || p != (LPCWSTR)buff + buff.GetLength() || n > INT_MAX) wrong = true;
+                    place = n;
+                    continue;
+                }
+                const long long here = place;
+                if(place >= 0) place++;
+                if(buff.GetLength() < 10 || _wcsnicmp(buff, L"Dialogue:", 9)) continue;
+                if(here > INT_MAX)
+                {
+                    wrong = true;
+                    break;
+                }
+                buff.Delete(0, 9);
+                buff.TrimLeft();
+                try
+                {
+                    Line l;
+                    l.layer = 0;
+                    // the script's lines are read by its ScriptType; where that is not told, by what the line itself shows
+                    const int version = m_lineVer > 3 ? m_lineVer : !_wcsnicmp(buff, L"Marked", 6) ? 4 : 5;
+                    DialogueFields(buff, version, l.layer, l.start, l.end, l.style, l.actor, l.margin, l.effect);
+                    if(vsfm::pack::Is(buff.Trim(), buff.GetLength())) continue; // a packed line inside one is not opened
+                    l.text = buff;
+                    l.place = (int)here;
+                    if(l.start < first) first = l.start;
+                    lines.push_back(l);
+                }
+                catch(int) {} // a field is missing: not a line
+            }
+            all.Empty();
+            if(wrong) // a ReadOrder line without a number it may have: nothing of the piece is taken
+            {
+                lines.clear();
+                why = vsfm::pack::kDamaged;
+            }
+
+            const long long shift = lines.empty() ? 0 : start - first;
+            for(size_t i = 0; i < lines.size(); i++)
+            {
+                const Line& l = lines[i];
+                const long long s = l.start + shift, e = l.end + shift;
+                if(s < INT_MIN || e > INT_MAX) continue;
+                Add(l.text, true, (int)s, (int)e, l.style, l.actor, l.effect, l.margin, l.layer, l.place < 0 ? readorder : l.place);
+            }
+        }
+    }
+    catch(...) // no memory for so many lines: those added by then stay
+    {
+        why = vsfm::pack::kNoMemory;
+    }
+    m_packAhead -= (long long)(GetCount() - held);
+
+    if(why == vsfm::pack::kOpened || (m_packTold & (1 << why))) return;
+    m_packTold |= 1 << why;
+    CString s;
+    if(why == vsfm::pack::kNotKnown)
+        s.Format(_T("Packed lines are left out: this filter does not open the method \"%s\". "), (LPCTSTR)CString(CA2T(method.c_str())));
+    else
+        s = why == vsfm::pack::kTooBig ? _T("Packed lines are left out: one of them opens to more than 64 MiB. ")
+          : why == vsfm::pack::kNoRoom ? _T("Packed lines are left out: together they open to more than this filter takes. ")
+          : why == vsfm::pack::kNoMemory ? _T("Packed lines are left out: there is not enough memory for them. ")
+          : _T("Packed lines are left out: their data is damaged. ");
+    m_packNotice += s;
+    // (a script being opened tells all it has to tell at the end)
+    if(!m_opening && m_warning_callback)
+    {
+        m_warning_callback(m_packNotice);
+        m_packNotice.Empty();
+    }
+}
+
 void CSimpleTextSubtitle::Add(CStringW str, bool fUnicode, int start, int end, CString style, CString actor, CString effect, CRect marginRect, int layer, int readorder)
 {
-    if(str.Trim().IsEmpty() || start > end) return;
+    if(str.Trim().IsEmpty()) return;
+    if(vsfm::pack::Is(str, str.GetLength()))
+    {
+        // (in a file a packed line counts as one line of the script, as it does in a Matroska track)
+        const int count = readorder < 0 ? Standing() : readorder;
+        if(readorder < 0) m_packAhead++;
+        AddPacked(str, start, count);
+        return;
+    }
+    if(start > end) return;
 
     str.Remove('\r');
     str.Replace(L"\n", L"\\N");
@@ -2568,7 +2727,7 @@ void CSimpleTextSubtitle::Add(CStringW str, bool fUnicode, int start, int end, C
     sub.layer = layer;
     sub.start = start;
     sub.end = end;
-    sub.readorder = readorder < 0 ? GetCount() : readorder;
+    sub.readorder = readorder < 0 ? Standing() : readorder;
 
     int n = (int)__super::GetCount();
     
@@ -3275,6 +3434,13 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
 {
     Empty();
 
+    struct Opening
+    {
+        bool& on;
+        Opening(bool& b) : on(b) { on = true; }
+        ~Opening() { on = false; }
+    } opening(m_opening);
+
     ULONGLONG pos = f->GetPosition();
 
     for(ptrdiff_t i = 0; i < nOpenFuncts; i++)
@@ -3324,6 +3490,8 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
         CreateDefaultStyle(CharSet);
 
         CString notice = ChangeUnknownStylesToDefault();
+        notice += m_packNotice;
+        m_packNotice.Empty();
         if(m_vmoeMajor > kVmoeMajor)
         {
             CString msg;

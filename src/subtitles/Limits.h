@@ -50,4 +50,8 @@ namespace vsfm
     // a picture's pixels, and the bytes of all a script's pictures together (a small PNG can open into a large one)
     const double kMostPicture = 67108864.0;
     const double kMostPictures = sizeof(void*) == 8 ? 2147483648.0 : 402653184.0;
+    // a packed piece once it is opened, and all the packed pieces of a script together (PackedLines.h), bytes of
+    // text: as lines they take about three times as much. A few megabytes can ask for any amount
+    const unsigned long long kMostPiece = 64ULL << 20;
+    const unsigned long long kMostUnpacked = sizeof(void*) == 8 ? 1ULL << 30 : 192ULL << 20;
 }

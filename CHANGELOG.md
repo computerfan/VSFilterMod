@@ -35,6 +35,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 - `\pos(x,y,z)`
 - The full form of every tag, `\~vmoe~tag(...)`, which other renderers pass over
 - `VmoeASS` and `VideoFPS` in the script's header
+- [Packed lines](docs/packed-lines.md): the lines of a large script compressed and carried inside ordinary lines, so that it is four to five times smaller and still an ASS file, which goes into Matroska as it is. The lines that start at about the same time are packed together, with their places in the script, so the script is drawn as before; the stretch of time can be the same for every packed line or vary. Each packed line names its method: `zlib`, `zstd` or `xz`. `tools/vmoepack.py` packs a script and unpacks it again, byte for byte
 
 ### New in the programs
 

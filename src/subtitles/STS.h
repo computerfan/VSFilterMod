@@ -504,6 +504,21 @@ public:
     double         m_dVideoFPS; // the script's "VideoFPS": for a program that does not tell its video's; 0: not given
     std::shared_ptr<vsfm::made::Library> m_made; // the tags the script brings (lines "vmoe ..." in [Script Info]); NULL: none
     int            m_vmoeMajor, m_vmoeMinor; // the script's "VmoeASS": the version of this filter's tags it was written for; 0.0: not given
+    int            m_lineVer; // the script's "ScriptType", by which its Dialogue lines are read: 4 SSA, 5 ASS, 6 ASS2; 3: not told
+
+protected:
+    // packed lines (PackedLines.h): the bytes they have opened to, the kinds left out that the user was told of, and
+    // what is still to be told when the script has been opened
+    unsigned long long m_unpacked;
+    // the packed lines that came without a place, less the lines that came out of packed lines: added to the count
+    // of the lines held, it is the count of the lines of the script as it stands, which is the place of a line that
+    // comes without one (the reader of ASS files counts the Dialogue lines itself)
+    long long      m_packAhead;
+    int Standing() const { const long long n = (long long)GetCount() + m_packAhead; return n < 0 ? 0 : n > 0x7fffffff ? 0x7fffffff : (int)n; }
+    int            m_packTold;
+    CString        m_packNotice;
+    bool           m_opening;
+    void AddPacked(const CStringW& str, int start, int readorder);
 
 public:
     std::function<void(const CString&)> m_warning_callback;
@@ -513,6 +528,8 @@ public:
 
     virtual void Copy(CSimpleTextSubtitle& sts);
     virtual void Empty();
+    // (the lines alone, as a Matroska track's are dropped at a seek: what their packed lines opened to goes with them)
+    void RemoveAll() { m_unpacked = 0; m_packAhead = 0; __super::RemoveAll(); }
 
     void Sort(bool fRestoreReadorder = false);
     void CreateSegments();

@@ -63,6 +63,10 @@ The first line tries the 64-bit filter where the solution builds it. The second 
 
 On GitHub the same run follows every build, on the 64-bit DLL of the artifact, as the job `test`.
 
+## Tools
+
+`tools\vmoepack.py` packs the lines of a large script and unpacks them again: see [Packed lines](packed-lines.md). It needs Python alone; to pack with `zstd`, Python 3.14 or the module `zstandard`.
+
 ## Where things are
 
 | Folder | What it holds |
@@ -74,6 +78,7 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | `src/basevideofilter` | the DirectShow filter's video side |
 | `src/libass` | libass and the libraries it needs |
 | `src/wamr` | WebAssembly Micro Runtime, which runs the programs of [points](made-tags.md#points-tags-with-a-program) |
+| `src/zlib`, `src/zstd`, `src/xz` | the three decoders that open [packed lines](packed-lines.md); zlib reads PNG pictures as well |
 | `src/luajit` | LuaJIT, no longer built |
 | `docs` | these pages |
 

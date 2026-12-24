@@ -9,7 +9,7 @@ python tests\run.py "bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll" curve
 
 The first line tries the 64-bit filter where the solution builds it. The second names the filter, and runs only the files with `curve` in their name. The environment variable `VSFILTERMOD_DLL` names the filter too, also for a test file run alone. `set TESTS_SHOW=1` shows every check, not only the ones that fail.
 
-You need a 64-bit Python with numpy, and the font Arial. Nothing is written to disk, and no player is used.
+You need a 64-bit Python with numpy, and the font Arial. Where the Python has zstd (3.14, or the module `zstandard`), `t_pack.py` also packs with it; without, it tries zstd from frames written down in the file. No player is used, and nothing is written to disk but a few small scripts of `t_pack.py`, in the temporary folder, which it removes.
 
 On GitHub, the workflow runs them after every build, as the job `test`.
 
@@ -23,13 +23,14 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_wrong.py` | a mistake turns off its own tag and no other; impossible values and broken uses are drawn without a fault |
 | `t_curve.py` | curves in a `\t`: from the header and in the line, beyond the ends, with colours and alphas, with mistakes |
 | `t_moves.py` | a curve behind a move or a fade, a curve that gives the place, the ready-made curves; `\3dsbas`, and `\ortho` and `\jitter` on a `\camera` line |
+| `t_pack.py` | [packed lines](../docs/packed-lines.md) are drawn as the same lines unpacked, with each of the three methods: in a file, beside plain lines, gathered by time with their places written down, moved in time, and handed over one by one as a Matroska track's, in any order; one that cannot be opened leaves the lines around it alone; the limits; `tools/vmoepack.py` gives a script back byte for byte, with the same stretch for every packed line and with one that varies |
 
 Beside them:
 
 | File | What it is |
 |---|---|
 | `run.py` | runs the files one after another and counts |
-| `csri.py` | opens a script in the filter and draws frames of it |
+| `csri.py` | opens a script in the filter and draws frames of it, or hands it the lines one by one as a player does with a Matroska track |
 | `ref.py` | the formula language of [made tags](../docs/made-tags.md) once more, in Python: slow, and the measure for `t_fill.py`, `t_layer.py` and `t_sim.py` |
 | `head.py` | the head of a test script |
 

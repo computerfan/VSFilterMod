@@ -6726,6 +6726,9 @@ static int lscomp(const void* ls1, const void* ls2)
 {
     int ret = ((LSub*)ls1)->layer - ((LSub*)ls2)->layer;
     if(!ret) ret = ((LSub*)ls1)->readorder - ((LSub*)ls2)->readorder;
+    // (lines with the same place stand as they came: the lines of a packed line that gives them no numbers all
+    // have its place)
+    if(!ret) ret = ((LSub*)ls1)->idx - ((LSub*)ls2)->idx;
     return(ret);
 }
 
@@ -6997,7 +7000,8 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         {
             std::sort(cards.begin(), cards.end(), [](const std::pair<double, LSub>& p, const std::pair<double, LSub>& q)
             {
-                return p.first > q.first || (p.first == q.first && p.second.readorder < q.second.readorder);
+                return p.first > q.first || (p.first == q.first && (p.second.readorder < q.second.readorder
+                    || (p.second.readorder == q.second.readorder && p.second.idx < q.second.idx)));
             });
             for(size_t k = 0; k < slots.size(); k++)
                 subs[slots[k]] = cards[k].second;

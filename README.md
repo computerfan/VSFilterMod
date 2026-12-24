@@ -11,6 +11,7 @@ A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra overr
 | [Installing and using](docs/install.md) | Aegisub, MPC-BE and other players, madVR, AviSynth and VapourSynth, libass, HDR renders |
 | [All tags](docs/tags.md) | with pictures, since which version each one is there, and what draws differently in old scripts |
 | [Tags a script brings itself](docs/made-tags.md) | how to write one, as formulas or as a small program, with [samples](docs/samples/README.md): smoke, ink, sand, water, melting and dissolving letters |
+| [Packed lines](docs/packed-lines.md) | a large script made four to five times smaller, and still an ASS file that goes into Matroska |
 | [Moving from Lua](docs/lua-extension.md) | how to write a Lua effect as such a tag, and the page on the old Lua extension |
 | [What is new](CHANGELOG.md) | the changes of each version |
 | [Building it](docs/building.md) | from the source, and the libraries in it |
