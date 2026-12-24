@@ -91,8 +91,12 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | AsmJit | 1.10.0 | zlib | `src/wamr/asmjit` |
 | libpng | 1.6.59 | libpng | `src/libpng` |
 | zlib | 1.2.5 | zlib | `src/zlib` |
+| Zstandard | 1.6.0 | BSD, or GPLv2 | `src/zstd` |
+| XZ Embedded | 2026-11-20 (`52f2742`) | 0BSD | `src/xz` |
 
 libass and its three libraries are the files the build needs from the official releases, unchanged. The settings for this build are in `src/libass/msvc`. libass finds fonts through DirectWrite and is built without its assembly.
+
+Zstandard and XZ Embedded are their decoders alone, unchanged: of Zstandard the folders `lib/common` and `lib/decompress` of the release, built without the formats from before 1.0; of XZ Embedded the files for LZMA2 with CRC32 and CRC64, built to open a whole stream in one call. The switches are in `zstd.vcxproj` and `xz.vcxproj`.
 
 WebAssembly Micro Runtime is cut down to what running a module needs: no threads, no files, no sockets, no WASI. The 64-bit filter uses its Fast JIT with AsmJit, the 32-bit one its fast interpreter. Its Fast JIT is made for Linux; the changes that make it work on Windows, and those that keep its machine code from being writable while it runs, are marked `VSFilterMod` or `_WIN32` in the code. `src/wamr/vsfm` holds the few functions the filter calls. What a module may contain is decided before that, in `src/subtitles/MadeCode.cpp`.
 

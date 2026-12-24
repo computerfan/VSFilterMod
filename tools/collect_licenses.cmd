@@ -25,6 +25,8 @@ call :one src\wamr\LICENSE                    WebAssembly-Micro-Runtime.txt || e
 call :one src\wamr\asmjit\LICENSE.md          AsmJit.txt                  || exit /b 1
 call :one src\libpng\LICENSE                  libpng.txt                  || exit /b 1
 call :one src\zlib\README                     zlib.txt                    || exit /b 1
+call :one src\zstd\LICENSE                    Zstandard.txt               || exit /b 1
+call :one src\xz\COPYING                      XZ-Embedded.txt             || exit /b 1
 call :one src\BaseClasses\LICENSE             DirectShow-BaseClasses.txt  || exit /b 1
 exit /b 0
 
