@@ -3,6 +3,7 @@
 #include "MadeTags.h"
 #include "MadeCode.h"
 #include "MadeKernels.h"
+#include "Limits.h"
 #include "Parallel.h"
 #ifndef DNew // of the project's headers, which this file goes without
 #define DNew new
@@ -2668,7 +2669,7 @@ bool PointRun::Show(const Use& u, const Scene& s, const Word& word, std::vector<
         for(int c = 0; c < kPoint; c++)
         {
             v[c] = !p ? c == 2 ? q[c] * share : q[c] : !q ? c == 2 ? p[c] * (1 - share) : p[c] : p[c] + (q[c] - p[c]) * share;
-            good = good && v[c] >= -most && v[c] <= most; // (a number that is none does not compare)
+            good = good && vsfm::IsNumber(v[c]) && v[c] >= -most && v[c] <= most;
         }
         if(good && v[2] > 0) points.insert(points.end(), v, v + kPoint);
     }

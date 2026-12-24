@@ -18,6 +18,14 @@ namespace vsfm
         return v < -1e8 ? -1e8 : v > 1e8 ? 1e8 : v;
     }
 
+    // a float that is a number and finite, told by its bits (whatever the build makes of comparing a NaN)
+    inline bool IsNumber(float v)
+    {
+        unsigned b;
+        memcpy(&b, &v, sizeof(b));
+        return (b & 0x7f800000u) != 0x7f800000u;
+    }
+
     // to whole numbers, those beyond them brought to +-1e9
     inline int ToInt(double v) { return v < -1e9 ? -1000000000 : v > 1e9 ? 1000000000 : (int)v; }
 
