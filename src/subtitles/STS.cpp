@@ -598,7 +598,8 @@ static bool OpenSubViewer(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet
 
         if(buff[0] == '[')
         {
-            for(size_t i = 0; i < buff.GetLength() && buff[i] == '[';)
+            // a tag without its ']' ends the line's tags (int: Find gives -1 for none)
+            for(int i = 0; i < buff.GetLength() && buff[i] == '[';)
             {
                 int j = buff.Find(']', ++i);
                 if(j < i) break;
