@@ -42,7 +42,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 
 - Aegisub: the subtitles provider is `CSRI/vmoe-vsfiltermod_textsub`, so that it can stand beside other builds of VSFilterMod. Choose it once after updating
 - AviSynth: 10-bit and 16-bit YUV 4:2:0, `accurate`, and use with multithreading in AviSynth+ (by Asd-g)
-- AviSynth and VapourSynth: `blend_video`, `hdr` and `renderer`
+- AviSynth and VapourSynth: `blend_video`, `hdr` (the script's brightest light in cd/m², for the passes of an [HDR render](docs/hdr.md#burning-into-a-video)) and `renderer`
 - DirectShow: draws several frames ahead
 - DirectShow: draws beside madVR, over its 10-bit picture, in SDR and HDR10. The idea comes from XySubFilter
 - DirectShow: NV12, P010 and P016 video, when drawing ahead is [off](docs/install.md#settings-without-a-button). 10-bit and 16-bit video keeps its depth beneath the subtitles (by Masaiki)

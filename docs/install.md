@@ -63,8 +63,67 @@ It takes YUV420P8, YUV420P10, YUV420P16 and RGB24.
 | `utf8` | false | AviSynth: `file` is written in UTF-8, not in the system's code page |
 | `accurate` | false | more exact colours at 10 and 16 bits, about twice as slow. In AviSynth: r5.3.1-vmod |
 | `blend_video` | false | *(r5.3.1-vmod)* blend modes, glass, bloom and rays see the video. Needs an RGB clip (RGB32 in AviSynth) |
-| `hdr` | 0 | *(r5.3.1-vmod)* draws a pass for [HDR](#rendering-hdr) |
+| `hdr` | 0 | *(r5.3.1-vmod)* draws one of the passes of an [HDR render](hdr.md#burning-into-a-video): 203 or more the light that colours have beyond white, where the number is the brightest light the script names, in cd/m², -1 what the lines hide |
 | `renderer` | `"vsfiltermod"` | *(r5.3.1-vmod)* `"libass"`: [libass](#libass) draws the script |
+
+### Burning a script into a video
+
+Burning in ("hardsub") draws the script into the frames of a video and encodes them again. Every player then shows the subtitles, also one without this filter. A script for AviSynth or VapourSynth opens the video and draws the subtitles on it, and a second program hands its frames to an encoder.
+
+AviSynth, as `hardsub.avs`:
+
+```avisynth
+LoadPlugin("C:\tools\VSFilterMod.dll")
+
+LWLibavVideoSource("C:\work\video.mkv")
+TextSubMod("C:\work\subs.ass")
+```
+
+VapourSynth, as `hardsub.vpy`:
+
+```python
+import vapoursynth as vs
+core = vs.core
+core.std.LoadPlugin(r"C:\tools\VSFilterMod.dll")
+
+video = core.lsmas.LWLibavSource(r"C:\work\video.mkv")
+core.vsfm.TextSubMod(video, r"C:\work\subs.ass").set_output()
+```
+
+[Glass](tags.md#glass-glass), [bloom](tags.md#glow-bloom), [rays](tags.md#light-rays-rays) and the [blend modes](tags.md#more-blend-modes) work on the video under the line, so they have to see it. That needs `blend_video` and an RGB clip *(r5.3.1-vmod)*:
+
+```avisynth
+LWLibavVideoSource("C:\work\video.mkv")
+ConvertToRGB32(matrix="Rec709")
+TextSubMod("C:\work\subs.ass", blend_video=true)
+ConvertToYV12(matrix="Rec709")
+```
+
+```python
+video = core.lsmas.LWLibavSource(r"C:\work\video.mkv")
+rgb = core.resize.Bicubic(video, format=vs.RGB24, matrix_in_s="709")
+rgb = core.vsfm.TextSubMod(rgb, r"C:\work\subs.ass", blend_video=1)
+core.resize.Bicubic(rgb, format=vs.YUV420P8, matrix_s="709").set_output()
+```
+
+Then encode, here with x264, and put the sound back with [MKVToolNix](https://mkvtoolnix.download/):
+
+```cmd
+avs2pipemod -y4mp hardsub.avs | x264 --demuxer y4m --crf 18 --preset slow -o video.mkv -
+vspipe -c y4m hardsub.vpy - | x264 --demuxer y4m --crf 18 --preset slow -o video.mkv -
+mkvmerge -o hardsub.mkv video.mkv --no-video C:\work\video.mkv
+```
+
+Use the first line or the second. A VapourSynth older than R55 says `--y4m` for `-c y4m`.
+
+- **The DLL has to match the program**: the 32-bit one for 32-bit AviSynth, the 64-bit one for 64-bit AviSynth and for VapourSynth.
+- **The video is opened by a source plugin.** `LWLibavVideoSource` and `LWLibavSource` come with L-SMASH Works; FFMS2 (`FFVideoSource`, `core.ffms2.Source`) does as well.
+- **The fonts of the script have to be installed**, or other fonts are drawn in their place.
+- **Draw at the size the video will have.** Resize before `TextSubMod`, not after it, so that the letters stay sharp.
+- **Do not cut the video before `TextSubMod`.** The script's times count from the first frame of the clip it is given.
+- The same scripts are in [`samples/hardsub`](samples/hardsub).
+
+To make lines shine brighter than white, or to burn a script into HDR video, see [HDR](hdr.md#burning-into-a-video).
 
 ## libass
 
@@ -78,14 +137,8 @@ The DLL also holds [libass](https://github.com/libass/libass), the renderer that
 
 If the video has another size than the script, `\blur` looks different in libass: it counts in pixels of the video.
 
-## Rendering HDR
+## HDR
 
 > New in r5.3.1-vmod.
 
-[`\hdr`](tags.md#brighter-than-white-hdr) makes a line shine brighter than white. Beside madVR in HDR it works by itself. For a render in [AviSynth or VapourSynth](#avisynth-and-vapoursynth), draw the script twice and add the light up:
-
-1. `S`: the script over the video, with `blend_video`, as for SDR.
-2. `P`: the script over a black clip, with `blend_video` and `hdr=n`. `n` is the brightest light the script names, in cd/m²: 1218 for a script that goes up to `\hdr1218`.
-3. In linear light, with SDR white as 1, the picture is `S^2.4 + (n / 203 - 1) * P^2.4`. Put SDR white at 203 cd/m² and encode it as PQ.
-
-Over HDR footage, a third pass with `hdr=-1` draws every line black where it covers. It tells how much of the footage's own light beyond white is still seen.
+A colour can name its light, [`&HFFFFFF&@400` or `\hdr400`](tags.md#brighter-than-white-hdr), and shine brighter than white. Beside madVR, with HDR video, it works by itself. What HDR is, which values to use, and how to burn a script into HDR video with AviSynth or VapourSynth is on [its own page](hdr.md).

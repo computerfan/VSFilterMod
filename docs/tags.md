@@ -1069,7 +1069,7 @@ A colour can say how bright it is: `@n` behind it is the light its white has, in
 | `\hdr` alone, `\1c` alone | back to the style's |
 | below 203 | counts as 203 |
 
-It shows in HDR renders and beside madVR in HDR. Everywhere else it changes nothing: VSFilter and libass read the colour and pass over the `@n` behind it, so the script is still a good SDR script. All of it animates.
+It shows in HDR renders and beside madVR in HDR. Everywhere else it changes nothing: VSFilter and libass read the colour and pass over the `@n` behind it, so the script is still a good SDR script. All of it animates. What HDR is, which values suit text and which suit effects, what film and television do, and how to render it is on [its own page](hdr.md).
 
 ## 3D scenes
 
