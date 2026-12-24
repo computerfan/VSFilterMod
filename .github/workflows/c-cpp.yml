@@ -1,7 +1,8 @@
 name: C/C++ CI
 
 # Builds the 32-bit and the 64-bit filter and keeps both as the artifact
-# VSFilterMod_bin. Changes to the docs alone are not built.
+# VSFilterMod_bin, with the licences of the filter and of the libraries in it.
+# Changes to the docs alone are not built.
 
 on:
   push:
@@ -43,7 +44,7 @@ jobs:
       run: msbuild VSFilterMod.sln /m /nologo /v:minimal /t:Rebuild /p:WindowsTargetPlatformVersion=10.0 /p:PlatformToolset=v143 /p:"Configuration=Release (MOD)" /p:Platform=x64
     - name: copy
       shell: cmd
-      run: cmake -E copy "bin\Win32\VSFilter\Release (MOD)\VSFilterMod.dll" dist\x86\VSFilterMod.dll && cmake -E copy "bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll" dist\x64\VSFilterMod.dll && cmake -E copy LICENSE dist\LICENSE
+      run: cmake -E copy "bin\Win32\VSFilter\Release (MOD)\VSFilterMod.dll" dist\x86\VSFilterMod.dll && cmake -E copy "bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll" dist\x64\VSFilterMod.dll && call tools\collect_licenses.cmd dist
     - name: upload
       uses: actions/upload-artifact@v7
       with:

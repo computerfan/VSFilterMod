@@ -46,7 +46,7 @@ The filter's About page and the DLL's product version name the revision a build 
 
 ## Builds on GitHub
 
-The workflow `.github/workflows/c-cpp.yml` builds every push and pull request that changes more than the docs, and can be started by hand under *Actions*. A run keeps both DLLs and the licence as the artifact `VSFilterMod_bin`, which you download from the run's page.
+The workflow `.github/workflows/c-cpp.yml` builds every push and pull request that changes more than the docs, and can be started by hand under *Actions*. A run keeps both DLLs, with the licences of the filter and of the libraries built into it, as the artifact `VSFilterMod_bin`, which you download from the run's page.
 
 These builds use toolset **v143**, because GitHub's Visual Studio 2022 image lists ATL and MFC for that one only. To build with it yourself, leave out `-vcvars_ver=14.29` and add `/p:PlatformToolset=v143` to the `msbuild` line. The releases stay with 14.29.
 
@@ -64,6 +64,8 @@ These builds use toolset **v143**, because GitHub's Visual Studio 2022 image lis
 | `docs` | these pages |
 
 ## Libraries
+
+`tools\collect_licenses.cmd <folder>` copies the filter's licence, those of the libraries below and that of Microsoft's DirectShow base classes into a folder, to go with the DLLs you pass on.
 
 | Library | Version | Licence | Folder |
 |---|---|---|---|
