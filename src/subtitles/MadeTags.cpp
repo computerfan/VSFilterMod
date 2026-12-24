@@ -1778,7 +1778,7 @@ bool Library::Add(const std::string& key, const std::string& text)
         else t->module += text;
         return true;
     }
-    size += text.size();
+    size += text.size() + 2; // and what joins it to the line before: a line counts even when it is empty
     if(size > kMostCode)
     {
         t->error = "more than 256 KB of code in the script";
@@ -1788,7 +1788,8 @@ bool Library::Add(const std::string& key, const std::string& text)
     {
         // several lines are one declaration; what may be said once only is found out there
         if(w.size() > 3) t->error = "cannot read \"" + Shown(w[3], 0) + "\"";
-        t->decl = t->declared ? t->decl + "; " + text : text;
+        if(!t->declared) t->decl = text;
+        else t->decl += "; ", t->decl += text; // in place: many lines take no longer than one long one
         t->declared = true;
     }
     else if(w[1] == "formula")

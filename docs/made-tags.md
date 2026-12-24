@@ -243,7 +243,7 @@ vmoe formula my~pull: k = 2 * p * (1 - p); x = x + k * (cx - (x1 + x2) / 2); y =
 | values of a tag | 16 |
 | passes, sims and points of a tag | 12, and points once |
 | steps of a sim or of points | 1800; then it stays as it is |
-| formulas in a script | 256 KB |
+| formulas in a script | 256 KB, each line counting 2 more |
 | a formula written in a line, [`\~vmoe~curve(...)`](tags.md#the-way-a-t-goes-vmoecurve) | 2000 characters |
 | programs in a script | 1 MB as base64 |
 | memory of a program | 16 MB, of a fixed size |
