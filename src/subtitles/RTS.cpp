@@ -4317,7 +4317,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             // \rays(length[,strength[,edge[,x,y]]]): light rays from the rim of the glyphs, away from each light behind
             // a lit \3d card in its colour, or from the point x,y (script pixels) in the line's colour, else from the
             // line's middle; they reach length times the rim's distance from their source beyond it; edge: the rim's
-            // width in pixels (0: the whole glyph). Length, strength and edge animate; \rays alone turns them off.
+            // width in pixels (0: the whole glyph). The values animate, the point once the tag has given it one;
+            // \rays alone turns them off.
             MOD_GRADIENT& g = style.mod_grad;
             const size_t n = params.GetCount();
             if(n >= 1)
@@ -4330,10 +4331,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     g.raysK = 1;
                 if(params.Given(2))
                     g.raysEdge = (float)max(0.0, CalcAnimation(TagNumber(params[2]), g.raysEdge, fAnimate));
-                if(params.Given(3) && params.Given(4) && !fAnimate)
+                if(params.Given(3) && params.Given(4) && (!fAnimate || g.raysPt))
                 {
-                    g.raysX = (float)TagNumber(params[3]);
-                    g.raysY = (float)TagNumber(params[4]);
+                    g.raysX = (float)CalcAnimation(TagNumber(params[3]), g.raysX, fAnimate);
+                    g.raysY = (float)CalcAnimation(TagNumber(params[4]), g.raysY, fAnimate);
                     g.raysPt = 1;
                 }
             }

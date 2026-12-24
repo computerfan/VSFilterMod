@@ -695,7 +695,7 @@ Rays of light stream out from the edges of the letters. `\rays` alone turns it o
 | length | – | how far the rays reach |
 | strength | 1 | |
 | edge | 2 | width of the edge that shines; 0: the whole letter |
-| x, y | the middle of the word | where the light is |
+| x, y | the middle of the word | where the light is. With `\t` it moves, once the tag has given it a place |
 
 On a [`\3d`](#cards-and-the-camera-3d-camera) card with lights behind it, each light sends its own rays in its own colour.
 
