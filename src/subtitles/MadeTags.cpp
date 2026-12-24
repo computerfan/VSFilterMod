@@ -1648,15 +1648,19 @@ const std::string& Tag::Error() const
     if(!done)
     {
         done = true;
-        id = 14695981039346656037ULL;
-        const std::string all = name + "\n" + decl + "\n" + module;
-        for(size_t k = 0; k < all.size(); k++) id = (id ^ (unsigned char)all[k]) * 1099511628211ULL;
+        // every string with its length, and the lines of each pass with their number
+        vsfm::KeyedHash h;
+        h.AddString(name.data(), name.size());
+        h.AddString(decl.data(), decl.size());
+        h.AddString(module.data(), module.size());
         for(std::map<std::string, std::vector<std::string> >::const_iterator i = lines.begin(); i != lines.end(); ++i)
-            for(size_t q = 0; q <= i->second.size(); q++)
-            {
-                const std::string& s = q ? i->second[q - 1] : i->first;
-                for(size_t k = 0; k <= s.size(); k++) id = (id ^ (k < s.size() ? (unsigned char)s[k] : 256)) * 1099511628211ULL;
-            }
+        {
+            h.AddString(i->first.data(), i->first.size());
+            const unsigned long long count = i->second.size();
+            h.Add(&count, sizeof(count));
+            for(size_t q = 0; q < i->second.size(); q++) h.AddString(i->second[q].data(), i->second[q].size());
+        }
+        id = h.Done();
         try { if(error.empty()) const_cast<Tag*>(this)->Read(); }
         catch(const Bad& b) { error = b.why; }
         if(!error.empty())
@@ -2034,19 +2038,6 @@ static void SimArea(const Use& u, const Scene& s, const Word& word, double box[4
     box[1] = std::max(0.0, (word.top - ny + ly / 8) / s.sy - reach);
     box[2] = std::min((double)s.width, (word.left + word.across - nx + hx / 8) / s.sx + reach);
     box[3] = std::min((double)s.height, (word.top + word.down - ny + hy / 8) / s.sy + reach);
-}
-
-static void Hash(unsigned long long& h, const void* data, size_t n)
-{
-    const unsigned char* p = (const unsigned char*)data;
-    for(; n >= 8; n -= 8, p += 8)
-    {
-        unsigned long long v;
-        memcpy(&v, p, 8);
-        h = (h ^ v) * 0x9E3779B97F4A7C15ULL;
-        h ^= h >> 32;
-    }
-    for(; n; n--, p++) h = (h ^ *p) * 1099511628211ULL;
 }
 
 struct Lock
@@ -2655,12 +2646,12 @@ static const size_t kMostSims = (size_t)112 << 20, kMostPointRuns = (size_t)48 <
 template<class R> class Kept
 {
     SRWLOCK lock;
-    std::map<unsigned long long, std::shared_ptr<R> > runs;
+    std::map<vsfm::Key128, std::shared_ptr<R> > runs;
     unsigned long long clock;
     size_t most; // bytes
 public:
     explicit Kept(size_t bytes) : clock(0), most(bytes) { InitializeSRWLock(&lock); }
-    std::shared_ptr<R> Get(unsigned long long h, const Use& u, const Scene& s, const Word& word, const Piece* pieces, int np)
+    std::shared_ptr<R> Get(const vsfm::Key128& h, const Use& u, const Scene& s, const Word& word, const Piece* pieces, int np)
     {
         Lock hold(lock);
         std::shared_ptr<R>& r = runs[h];
@@ -2683,8 +2674,8 @@ public:
         for(;;)
         {
             size_t total = 0;
-            typename std::map<unsigned long long, std::shared_ptr<R> >::iterator oldest = runs.end();
-            for(typename std::map<unsigned long long, std::shared_ptr<R> >::iterator i = runs.begin(); i != runs.end(); ++i)
+            typename std::map<vsfm::Key128, std::shared_ptr<R> >::iterator oldest = runs.end();
+            for(typename std::map<vsfm::Key128, std::shared_ptr<R> >::iterator i = runs.begin(); i != runs.end(); ++i)
             {
                 total += i->second->Bytes();
                 if(i->second != run && (oldest == runs.end() || i->second->used < oldest->second->used)) oldest = i;
@@ -2697,8 +2688,9 @@ public:
 static Kept<SimRun> s_sims(kMostSims);
 static Kept<PointRun> s_points(kMostPointRuns);
 
-// the glyphs that a run starts from, and a number for all that it depends on
-static unsigned long long RunOf(const Use& u, const Scene& s, const Word& word, Piece& whole, const Piece*& pieces, int& np)
+// the glyphs that a run starts from, and a number for all that it depends on: every part of a length that can change
+// comes after that length, so that the same bytes cannot stand for two runs
+static vsfm::Key128 RunOf(const Use& u, const Scene& s, const Word& word, Piece& whole, const Piece*& pieces, int& np)
 {
     pieces = word.pieces;
     np = word.npieces;
@@ -2712,43 +2704,51 @@ static unsigned long long RunOf(const Use& u, const Scene& s, const Word& word, 
         np = word.cover ? 1 : 0;
     }
 
-    unsigned long long h = u.tag->Id();
+    vsfm::KeyedHash h;
+    const vsfm::Key128 tag = u.tag->Key();
+    h.Add(&tag, sizeof(tag));
     const float start = s.now - s.t;
     double nx, ny;
     Gone(s, s.t, nx, ny);
     const double nums[] = { s.sx, s.sy, (double)s.width, (double)s.height, (double)s.frameW, (double)s.frameH, start, s.dur,
                             floor((word.left - nx) * 64 + 0.5), floor((word.top - ny) * 64 + 0.5), floor(word.across * 64 + 0.5),
                             floor(word.down * 64 + 0.5), (double)s.move.moving, (double)s_plain };
-    Hash(h, nums, sizeof(nums));
+    h.Add(nums, sizeof(nums));
     const int way[] = { s.move.x1, s.move.y1, s.move.x2, s.move.y2, s.move.t1, s.move.t2 };
-    if(s.move.moving) Hash(h, way, sizeof(way));
+    if(s.move.moving) h.Add(way, sizeof(way));
     if(s.move.moving && s.move.curve)
     {
-        const unsigned long long curve = s.move.curve->Id();
-        Hash(h, &curve, sizeof(curve));
-        if(!s.move.curveValue.empty()) Hash(h, &s.move.curveValue[0], s.move.curveValue.size() * sizeof(float));
+        const vsfm::Key128 curve = s.move.curve->Key();
+        const unsigned long long nv = s.move.curveValue.size();
+        h.Add(&curve, sizeof(curve));
+        h.Add(&nv, sizeof(nv));
+        if(nv) h.Add(&s.move.curveValue[0], nv * sizeof(float));
     }
+    const unsigned long long nc = u.changes.size();
+    h.Add(&nc, sizeof(nc));
     for(size_t i = 0; i < u.changes.size(); i++)
     {
         const Change& c = u.changes[i];
-        const double q[] = { c.anim ? 1.0 : 0.0, (double)c.t1, (double)c.t2, c.accel };
-        Hash(h, q, sizeof(q));
+        const double q[] = { c.anim ? 1.0 : 0.0, (double)c.t1, (double)c.t2, c.accel, c.curve ? 1.0 : 0.0,
+                             (double)c.curveValue.size(), (double)c.to.size() };
+        h.Add(q, sizeof(q));
         if(c.curve)
         {
-            const unsigned long long curve = c.curve->Id();
-            Hash(h, &curve, sizeof(curve));
-            if(!c.curveValue.empty()) Hash(h, &c.curveValue[0], c.curveValue.size() * sizeof(float));
+            const vsfm::Key128 curve = c.curve->Key();
+            h.Add(&curve, sizeof(curve));
         }
-        for(size_t k = 0; k < c.to.size(); k++) Hash(h, &c.to[k], sizeof(c.to[k]));
+        if(!c.curveValue.empty()) h.Add(&c.curveValue[0], c.curveValue.size() * sizeof(float));
+        for(size_t k = 0; k < c.to.size(); k++) h.Add(&c.to[k], sizeof(c.to[k]));
     }
+    h.Add(&np, sizeof(np));
     for(int k = 0; k < np; k++)
     {
         const Piece& p = pieces[k];
         const int q[] = { p.x8, p.y8, p.w, p.h };
-        Hash(h, q, sizeof(q));
-        for(int y = 0; y < p.h; y++) Hash(h, p.cover + p.pitch * y, (size_t)p.w * 2);
+        h.Add(q, sizeof(q));
+        for(int y = 0; y < p.h; y++) h.Add(p.cover + p.pitch * y, (size_t)p.w * 2);
     }
-    return h;
+    return h.Done();
 }
 
 static void ShowSims(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics)
@@ -2756,7 +2756,7 @@ static void ShowSims(const Use& u, const Scene& s, const Word& word, const int* 
     Piece whole;
     const Piece* pieces;
     int np;
-    const unsigned long long h = RunOf(u, s, word, whole, pieces, np);
+    const vsfm::Key128 h = RunOf(u, s, word, whole, pieces, np);
     const std::shared_ptr<SimRun> run = s_sims.Get(h, u, s, word, pieces, np);
     {
         Lock hold(run->lock);
@@ -2770,7 +2770,7 @@ static bool ShowPoints(const Use& u, const Scene& s, const Word& word, std::vect
     Piece whole;
     const Piece* pieces;
     int np;
-    const unsigned long long h = RunOf(u, s, word, whole, pieces, np);
+    const vsfm::Key128 h = RunOf(u, s, word, whole, pieces, np);
     const std::shared_ptr<PointRun> run = s_points.Get(h, u, s, word, pieces, np);
     bool good;
     {

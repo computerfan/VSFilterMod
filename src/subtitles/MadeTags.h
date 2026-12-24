@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "KeyedHash.h"
 
 // (the DirectX headers leave another packing set for what comes after them)
 #pragma pack(push, 8)
@@ -163,14 +164,16 @@ namespace made
         // whether one of its passes goes on from step to step: a sim or points
         bool Sims() const;
         const std::shared_ptr<const Module>& Points() const { return points; }
-        // its code as a number: the same for the same code
-        unsigned long long Id() const { return id; }
+        // its code as a number: the same for the same code, and kept apart from other code by a key that changes from
+        // process to process
+        unsigned long long Id() const { return id.lo; }
+        vsfm::Key128 Key() const { return id; }
         // what is wrong with the tag; empty: nothing
         const std::string& Error() const;
 
     private:
         friend class Library;
-        Tag() : on(None), fill(0), blend("normal"), logic(false), declared(false), own(false), lock(NULL), done(false), places(false), id(0) {}
+        Tag() : on(None), fill(0), blend("normal"), logic(false), declared(false), own(false), lock(NULL), done(false), places(false), id() {}
         void Read();
         void Declare(const std::string& s);
 
@@ -184,7 +187,7 @@ namespace made
         bool RunCurve(const float* params, double p, double span, double t, double now, double dur, int part,
                       const double* in, float* o) const;
         mutable std::string error;
-        mutable unsigned long long id;
+        mutable vsfm::Key128 id;
         mutable std::vector<std::shared_ptr<Program> > code;
         mutable std::shared_ptr<Program> reach;
         std::shared_ptr<const Module> points;
