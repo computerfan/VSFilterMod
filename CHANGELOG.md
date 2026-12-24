@@ -22,7 +22,8 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 
 - Fills: `\$noise`, and an angle and scales for `\$img`
 - Blend modes: `rsub`, `isub`, `soft`, `hard`, `color`, `lum`, `dodge`, `burn`
-- Light: `\glass`, `\bloom`, `\rays`, `\hdr`, and layer groups with `\group`
+- Light: `\glass`, `\bloom`, `\rays`, and layer groups with `\group`
+- HDR: a colour can name its light in cd/m², `&HBBGGRR&@n`, and `\hdr<n>` does so for a whole line
 - Mattes: with `\mask` other lines say how much of a line is seen, by how much they cover, how bright they are, or by their red, green or blue
 - 3D scenes: `\3d`, `\camera` with lenses, depth of field and motion blur, `\light`, `\mat`, shadows, `\occl`. The tags of ASS and of the first VSFilterMod [work on the cards](docs/tags.md#old-tags-on-a-card), `\ortho`, `\distort`, `\rnd`, `\jitter` and the box of `BorderStyle: 3` among them
 - [Tags a script brings itself](docs/made-tags.md), written as formulas in its header, with [samples](docs/samples/README.md): smoke, ink in water, melting and dissolving letters. A small WebAssembly program in the header can move points as well: sand, splashing water. The first builds had `\smoke`, `\ink` and `\liquid` in the filter; these are passed over now

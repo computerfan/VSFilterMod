@@ -4455,7 +4455,8 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && noise[3] == mg.noise[3]
             && glass == mg.glass
             && glassHi == mg.glassHi
-            && glassBevel == mg.glassBevel && glassBody == mg.glassBody && glassAngle == mg.glassAngle && hdr == mg.hdr
+            && glassBevel == mg.glassBevel && glassBody == mg.glassBody && glassAngle == mg.glassAngle
+            && !memcmp(hdr, mg.hdr, sizeof(hdr)) && !memcmp(vhdr, mg.vhdr, sizeof(vhdr))
             && bloomR == mg.bloomR && bloomK == mg.bloomK && bloomFall == mg.bloomFall && bloomLv == mg.bloomLv
             && raysL == mg.raysL && raysK == mg.raysK && raysEdge == mg.raysEdge && raysX == mg.raysX && raysY == mg.raysY
             && raysPt == mg.raysPt
@@ -4675,7 +4676,11 @@ void MOD_GRADIENT::clear()
     glassBevel = 0;
     glassBody = 0;
     glassAngle = 50;
-    hdr = 1;
+    for(int i = 0; i < 4; i++)
+    {
+        hdr[i] = 1;
+        for(int j = 0; j < 4; j++) vhdr[i][j] = 0;
+    }
     bloomR = 2.5f;
     bloomK = 1.6f;
     bloomFall = 1.0f;

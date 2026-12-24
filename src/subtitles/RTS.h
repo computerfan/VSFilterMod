@@ -439,6 +439,9 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     double CalcAnimation(double dst, double src, bool fAnimate);
     // a colour's channel or an alpha on its way: where a curve takes a \t beyond its ends, kept from 0 to top
     double CalcChannel(double dst, double src, bool fAnimate, double top = 255);
+#ifdef _VSMOD
+    void SetColourLight(STSStyle& style, const STSStyle& org, int i, const CStringW& p, bool fAnimate);
+#endif
     // the curve among a \t's tags (the last of them), and how far it has brought the values
     void ReadCurve(const CStringW& tags);
     bool Bent(const Effect* e, int t1, int t2, int part, double& out);
@@ -460,8 +463,9 @@ public:
     void UseLibass(bool use);
     static bool s_useLibass;
 
-    // the HDR pass (TextSubMod's hdr): above 1, Render draws only the light beyond SDR white of the \hdr lines,
-    // (g-1)/(this-1) of it, and every other line as an occluder; below 0, every line as an occluder
+    // the HDR pass (TextSubMod's hdr, as a multiple of SDR white): above 1, Render draws only the light beyond SDR
+    // white of the lines that have some, (g-1)/(this-1) of it, and every other line as an occluder; below 0, every
+    // line as an occluder
     float m_hdrPass;
 
     // what a render puts together for its frame and its helpers read (RTS.cpp), and the lock that lets one render

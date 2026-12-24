@@ -83,20 +83,26 @@ class COverlayScaled : public COverlayGetter
 {
 private:
     COverlayGetter* in;
-    int k; // 0..256
+    int k, k2; // 0..256, for the first colour and the second
 
-    DWORD scale(DWORD c) const
+    static DWORD scale(DWORD c, int k)
     {
         return (c & 0xff000000) | ((((c >> 16) & 0xff) * k >> 8) << 16) | ((((c >> 8) & 0xff) * k >> 8) << 8)
                | ((c & 0xff) * k >> 8);
     }
 
 public:
-    COverlayScaled(COverlayGetter* inner, float factor) { in = inner; k = (int)(factor * 256 + 0.5f); }
+    COverlayScaled(COverlayGetter* inner, float factor) { in = inner; k = k2 = (int)(factor * 256 + 0.5f); }
+    COverlayScaled(COverlayGetter* inner, float factor1, float factor2)
+    {
+        in = inner;
+        k = (int)(factor1 * 256 + 0.5f);
+        k2 = (int)(factor2 * 256 + 0.5f);
+    }
     ~COverlayScaled() { delete in; }
 
-    DWORD getcolor1(int x, int y) { return scale(in->getcolor1(x, y)); }
-    DWORD getcolor2(int x, int y) { return scale(in->getcolor2(x, y)); }
+    DWORD getcolor1(int x, int y) { return scale(in->getcolor1(x, y), k); }
+    DWORD getcolor2(int x, int y) { return scale(in->getcolor2(x, y), k2); }
     bool costly() { return in->costly(); }
 };
 

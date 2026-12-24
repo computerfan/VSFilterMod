@@ -35,7 +35,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 
 | Tag | What it does | Since | Changed |
 |---|---|---|---|
-| `\$vc` `\$va` | [Gradient between four corners](#gradients) | r1 | r5, r5.2.7b |
+| `\$vc` `\$va` | [Gradient between four corners](#gradients) | r1 | r5, r5.2.7b, r5.3.1-vmod |
 | `\$img` | [Image as fill](#images-instead-of-color-fills) | r1 | r5, r5.3.1-vmod |
 | `\$noise` | [Moving pattern as fill](#moving-pattern-noise) | r5.3.1-vmod |  |
 
@@ -54,7 +54,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\glass` | [Glass](#glass-glass) | r5.3.1-vmod |  |
 | `\bloom` | [Glow](#glow-bloom) | r5.3.1-vmod |  |
 | `\rays` | [Light rays](#light-rays-rays) | r5.3.1-vmod |  |
-| `\hdr` | [Brighter than white](#brighter-than-white-hdr) | r5.3.1-vmod |  |
+| `&H…&@n`, `\hdr` | [Brighter than white](#brighter-than-white-hdr) | r5.3.1-vmod |  |
 
 **[3D scenes](#3d-scenes)**
 
@@ -110,7 +110,7 @@ Every tag of this filter has a second, longer form, new in r5.3.1-vmod:
 
 `\~vmoe~rays(1.2,2.5,3)` is `\rays(1.2,2.5,3)`.
 
-Use it when the script may be opened by other renderers. They read some of the short names as old tags: VSFilter and libass take `\rays` as `\r`, `\shutter` as `\s` and `\bloom` as `\b`. They pass over the full form. The value is always in brackets, `\~vmoe~hdr(2)`, and an empty place leaves that value as it is: `\~vmoe~rays(1.2,,3)`.
+Use it when the script may be opened by other renderers. They read some of the short names as old tags: VSFilter and libass take `\rays` as `\r`, `\shutter` as `\s` and `\bloom` as `\b`. They pass over the full form. The value is always in brackets, `\~vmoe~hdr(400)`, and an empty place leaves that value as it is: `\~vmoe~rays(1.2,,3)`.
 
 In the short form, an empty value is dropped and the ones after it move up, so `\rays(1.2,,3)` means `\rays(1.2,3)`.
 
@@ -587,7 +587,7 @@ And the rest:
 
 ### Gradients
 
-> Since r1. `$` is 1 to 4, as for `\$c`. *Changed in r5:* `\r` also resets the gradient. *Changed in r5.2.7b:* the part of a border under the letters is not drawn when `\3va` is used.
+> Since r1. `$` is 1 to 4, as for `\$c`. *Changed in r5:* `\r` also resets the gradient. *Changed in r5.2.7b:* the part of a border under the letters is not drawn when `\3va` is used. *Changed in r5.3.1-vmod:* each corner can name its light, [`@n`](#brighter-than-white-hdr).
 
 `\$vc(left-top-color,right-top-color,left-bottom-color,right-bottom-color)`
 
@@ -1045,11 +1045,31 @@ The first row: a short and a long `length`, a weak and a strong `strength`. The 
 
 ### Brighter than white: `\hdr`
 
-`\hdr<g>`, text
+`&HBBGGRR&@n`, behind a colour of `\c`, `\1c` to `\4c` and `\1vc` to `\4vc`
 
-The line shines `g` times as bright as the same colour normally does. 1 is the default. It shows in HDR renders and beside madVR in HDR; everywhere else it changes nothing. How to render HDR is on [its own page](install.md#rendering-hdr).
+`\hdr<n>`, text
 
-`{\hdr4\1c&H60C0FF&}` – an orange glow four times as bright.
+A colour can say how bright it is: `@n` behind it is the light its white has, in cd/m². Ordinary white is 203, and a colour that says nothing has that. Text should stay under about 400; a lamp or a spark is 600 to 1000.
+
+```
+{\1c&HFFFFFF&@400}                                    white text at 400 cd/m²
+{\1c&HFFFFFF&@300\3c&H60C0FF&@1000}                   text at 300, its orange border at 1000
+{\1vc(&HFFFFFF&@203,&HFFFFFF&@203,&H60C0FF&@1200,&H60C0FF&@1200)}      brighter towards the bottom
+{\2c&HFFFFFF&@203\1c&H60C0FF&@600\kf40}               karaoke that lights up as it is sung
+{\1c&HFFFFFF&@203\t(0,150,\1c&HFFFFFF&@1000)}         grows brighter
+```
+
+`\hdr<n>` gives all four colours of the line the light `n` at once, as `\alpha` does for `\1a` to `\4a`. Whichever comes later counts: `{\hdr400\3c&H60C0FF&@1000}` has everything at 400 and the border at 1000.
+
+| | |
+|---|---|
+| `@n` behind a colour | the light of that colour: the fill (`\1c`), the fill before the karaoke wipe (`\2c`), the border (`\3c`), the shadow (`\4c`), or one corner of a gradient |
+| a colour without `@` | changes the colour and leaves its light as it was |
+| `\hdr<n>` | the light of all four colours, in cd/m²: `\hdr800` |
+| `\hdr` alone, `\1c` alone | back to the style's |
+| below 203 | counts as 203 |
+
+It shows in HDR renders and beside madVR in HDR. Everywhere else it changes nothing: VSFilter and libass read the colour and pass over the `@n` behind it, so the script is still a good SDR script. All of it animates.
 
 ## 3D scenes
 

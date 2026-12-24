@@ -233,7 +233,8 @@ public:
     float			glassBevel;	// \glass: width of a rounded bevel, pixels (0: the coverage's own slope)
     float			glassBody;	// \glass: how much of the glass's own colour covers what is seen through it, 0..1
     float			glassAngle;	// \glass: the bevel's steepest slope, degrees (lit cards)
-    float			hdr;		// \hdr: the line's light, times SDR white (1: an ordinary line)
+    float			hdr[4];		// the light of each colour, times SDR white (1: ordinary). \hdr<n> and @n behind a colour name it in cd/m2
+    float			vhdr[4][4];	// the light of each corner of \Nvc, times SDR white (0: that of its colour)
     float			bloomR;		// \bloom: blur radius of the finest level, pixels; each coarser level doubles it
     float			bloomK;		// \bloom: strength (the glow is 1 - exp(-strength * light))
     float			bloomFall;	// \bloom: weight ratio between neighbouring levels (1 = all equal, < 1 = tighter)
@@ -257,6 +258,8 @@ public:
 
     MOD_GRADIENT();
     bool operator == (MOD_GRADIENT& mg);
+    // the light of corner j of colour i
+    float light(int i, int j) const { return vhdr[i][j] > 0 ? vhdr[i][j] : hdr[i]; }
 
     void clear();
     // whether a tag of the script paints this fill (0: the body, 2: the border, 3: the shadow)

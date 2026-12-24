@@ -3731,6 +3731,21 @@ static double TagNumber(LPCWSTR s)
     return vsfm::Bounded(wcstod(s, NULL));
 }
 
+// SDR white in cd/m2 (ITU-R BT.2408): the light of a colour that names none
+
+// The light a value names in cd/m2, as the filter holds it: times SDR white, and never below white
+static double TagLight(LPCWSTR s)
+{
+    const double g = TagNumber(s) / kSdrWhite;
+    return g > 1 ? g : 1;
+}
+
+// where a colour's light begins in its value ("60C0FF&@800"), -1: it names none
+static int LightAt(const CStringW& colour)
+{
+    return colour.Find(L'@');
+}
+
 // a split's parameters as ParseSSATag reads them (GetCount() and [] as the CAtlArray they were), the first n
 class SSATagParams
 {
@@ -4276,6 +4291,33 @@ static bool GoesByItself(const CStringW& cmd)
            || cmd == L"fad" || cmd == L"fade";
 }
 
+#ifdef _VSMOD
+// @n behind the colour of \c or \1c to \4c: the light of colour i, in cd/m2. A colour that names none leaves the light as
+// it is, and no value at all puts back the style's. The corners of a gradient that named a light of their own go with it.
+void CRenderedTextSubtitle::SetColourLight(STSStyle& style, const STSStyle& org, int i, const CStringW& p, bool fAnimate)
+{
+    MOD_GRADIENT& m = style.mod_grad;
+    if(p.IsEmpty())
+    {
+        if(fAnimate) return;
+        m.hdr[i] = org.mod_grad.hdr[i];
+        for(int j = 0; j < 4; j++) m.vhdr[i][j] = org.mod_grad.vhdr[i][j];
+        return;
+    }
+    const int at = LightAt(p);
+    if(at < 0)
+    {
+        // the colour ends a gradient, whose corners take it: they take its light as well
+        for(int j = 0; j < 4 && !fAnimate; j++) m.vhdr[i][j] = 0;
+        return;
+    }
+    const double g = TagLight((LPCWSTR)p + at + 1);
+    for(int j = 0; j < 4; j++)
+        if(m.vhdr[i][j] > 0) m.vhdr[i][j] = fAnimate ? (float)CalcAnimation(g, m.vhdr[i][j], fAnimate) : 0;
+    m.hdr[i] = (float)CalcAnimation(g, m.hdr[i], fAnimate);
+}
+#endif
+
 bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate)
 {
     if(!sub) return(false);
@@ -4396,6 +4438,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             int i = cmd[0] - '1';
 
             DWORD c = wcstol(p, NULL, 16);
+#ifdef _VSMOD
+            SetColourLight(style, org, i, p, fAnimate);
+#endif
             style.colors[i] = !p.IsEmpty()
                               ? (((int)CalcChannel(c & 0xff, style.colors[i] & 0xff, fAnimate)) & 0xff
                                  | ((int)CalcChannel(c & 0xff00, style.colors[i] & 0xff00, fAnimate, 0xff00)) & 0xff00
@@ -4489,14 +4534,26 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"hdr")
         {
-            // the line's light, times SDR white; animatable
-            if(params.Given(0))
+            // the light of all four colours, in cd/m2; animatable. The
+            // corners of a gradient that named a light of their own go with it.
+            for(int i = 0; i < 4; i++)
             {
-                const double g = CalcAnimation(TagNumber(params[0]), style.mod_grad.hdr, fAnimate);
-                style.mod_grad.hdr = (float)(g > 1 ? g : 1);
+                if(params.Given(0))
+                {
+                    const double g = TagLight(params[0]);
+                    for(int j = 0; j < 4; j++)
+                    {
+                        float& v = style.mod_grad.vhdr[i][j];
+                        if(v > 0) v = fAnimate ? (float)CalcAnimation(g, v, fAnimate) : 0;
+                    }
+                    style.mod_grad.hdr[i] = (float)CalcAnimation(g, style.mod_grad.hdr[i], fAnimate);
+                }
+                else if(!fAnimate)
+                {
+                    style.mod_grad.hdr[i] = org.mod_grad.hdr[i];
+                    for(int j = 0; j < 4; j++) style.mod_grad.vhdr[i][j] = org.mod_grad.vhdr[i][j];
+                }
             }
-            else if(!fAnimate)
-                style.mod_grad.hdr = org.mod_grad.hdr;
         }
         else if(cmd == L"glass")
         {
@@ -4938,6 +4995,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 {
                     if(!params.Given(j)) continue;
                     c = wcstol(CStringW(params[j]).Trim(L"&H"), NULL, 16);
+                    // @n behind a corner's colour: the light of that corner
+                    const int at = LightAt(params[j]);
+                    if(at >= 0)
+                        style.mod_grad.vhdr[i][j] = (float)CalcAnimation(TagLight((LPCWSTR)params[j] + at + 1), style.mod_grad.light(i, j), fAnimate);
+                    else if(!fAnimate)
+                        style.mod_grad.vhdr[i][j] = 0;
                     style.mod_grad.color[i][j] = ((int)CalcChannel((c & 0xff0000) >> 16, style.mod_grad.color[i][j] & 0xff, fAnimate)) & 0xff
                                                  | ((int)CalcChannel(c & 0xff00, style.mod_grad.color[i][j] & 0xff00, fAnimate, 0xff00)) & 0xff00
                                                  | ((int)CalcChannel((c & 0xff) << 16, style.mod_grad.color[i][j] & 0xff0000, fAnimate, 0xff0000)) & 0xff0000;
@@ -5121,6 +5184,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(cmd == L"c")
         {
             DWORD c = wcstol(p, NULL, 16);
+#ifdef _VSMOD
+            SetColourLight(style, org, 0, p, fAnimate);
+#endif
             style.colors[0] = !p.IsEmpty()
                               ? (((int)CalcChannel(c & 0xff, style.colors[0] & 0xff, fAnimate)) & 0xff
                                  | ((int)CalcChannel(c & 0xff00, style.colors[0] & 0xff00, fAnimate, 0xff00)) & 0xff00
@@ -6334,7 +6400,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
 
     vsfm::made::Scene scene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time, (float)m_absTime,
                     (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
-    const float light = Rasterizer::s_hdrPass > 1 || Rasterizer::s_hdrPass < 0 ? Rasterizer::HdrFactor(first->mod_grad.hdr) : -1.0f;
+    const float light = Rasterizer::s_hdrPass > 1 || Rasterizer::s_hdrPass < 0 ? Rasterizer::HdrFactor(first->mod_grad.hdr[0]) : -1.0f;
     CRect drawn(0, 0, 0, 0);
     std::vector<DWORD> video;
     for(size_t k = 0; k < s->m_layers->uses.size(); k++)

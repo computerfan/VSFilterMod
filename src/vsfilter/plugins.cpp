@@ -265,14 +265,18 @@ protected:
     bool m_libass; // drawn by libass
 
 public:
-    // hdr above 1: the HDR pass (the \hdr lines' light beyond SDR white); below 0: the occluder pass; false when the
-    // subtitles are not a script
-    bool SetHdrPass(float hdr)
+    // hdr, the brightest light of the script in cd/m2, 203 (SDR white) or more: the HDR pass, which holds the light of
+    // the lines beyond SDR white, as a part of hdr - 203; below 0: the occluder pass; 0: an ordinary render. Gives what
+    // is wrong with it, or NULL
+    const char* SetHdrPass(float hdr)
     {
-        if(!(hdr > 1 || hdr < 0)) return true;
-        if(!m_rts) return false;
-        m_rts->m_hdrPass = hdr > 1 ? hdr : -1;
-        return true;
+        if(!(hdr > 0 || hdr < 0)) return NULL;
+        if(hdr > 0 && hdr < kSdrWhite)
+            return "hdr is the brightest light of the script in cd/m2: 203 or more (below 0: the occluder pass)";
+        if(!m_rts) return "hdr needs an ASS/SSA/SRT script";
+        // at 203 no line has light beyond white: all cover and none shines, as in the occluder pass
+        m_rts->m_hdrPass = hdr > kSdrWhite ? hdr / kSdrWhite : -1;
+        return NULL;
     }
 
     CTextSubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET, float fps = -1, bool libass = false)
@@ -1130,8 +1134,8 @@ public:
 #else
             env->ThrowError("TextSub: Can't open \"%s\"", fn);
 #endif
-        if(!SetHdrPass(hdr))
-            env->ThrowError("TextSubMod: hdr needs an ASS/SSA/SRT script");
+        if(const char* wrong = SetHdrPass(hdr))
+            env->ThrowError("TextSubMod: %s", wrong);
     }
 };
 
@@ -1768,8 +1772,9 @@ namespace VapourSynth {
             d.blendVideo = false;
         if (d.textsub) {
             const float hdr = static_cast<float>(vsapi->propGetFloat(in, "hdr", 0, &err));
-            if (!err && !d.textsub->SetHdrPass(hdr)) {
-                vsapi->setError(out, (filterName + ": hdr needs an ASS/SSA/SRT script").c_str());
+            const char* const wrong = err ? NULL : d.textsub->SetHdrPass(hdr);
+            if (wrong) {
+                vsapi->setError(out, (filterName + ": " + wrong).c_str());
                 vsapi->freeNode(d.node);
                 delete d.textsub;
                 return;

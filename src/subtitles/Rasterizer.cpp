@@ -2297,6 +2297,33 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 
     COverlayGetter * Color;
 #ifdef _VSMOD
+    // The HDR passes: how much of its light each colour of this piece gives (HdrFactor), the corners of a \Nvc gradient
+    // each their own. hdrTop is the largest of them; the colours are scaled against it here (hdrRel, hdrCorner) and the
+    // piece as a whole by it further down, so that the modes that take one number for a piece have one.
+    const bool hdrPass = s_hdrPass > 1 || s_hdrPass < 0;
+    float hdrTop = 0, hdrRel[2] = { 1, 1 }, hdrCorner[2][4];
+    bool hdrCorners[2] = { false, false };
+    const int hdrColour[2] = { typ == 0 ? 0 : typ, typ == 0 ? 1 : typ }; // of getcolor1 and getcolor2
+    if (hdrPass && typ >= 0 && typ < 4)
+    {
+        for (int k = 0; k < 2; k++)
+        {
+            const int i = hdrColour[k];
+            hdrCorners[k] = mod_grad.mode[i] == 1;
+            hdrRel[k] = HdrFactor(mod_grad.hdr[i]);
+            for (int j = 0; j < 4; j++)
+            {
+                hdrCorner[k][j] = HdrFactor(mod_grad.light(i, j));
+                if (hdrCorners[k]) hdrTop = max(hdrTop, hdrCorner[k][j]);
+            }
+            if (!hdrCorners[k]) hdrTop = max(hdrTop, hdrRel[k]);
+        }
+        for (int k = 0; k < 2; k++)
+        {
+            hdrRel[k] = hdrCorners[k] || hdrTop <= 0 ? 1 : hdrRel[k] / hdrTop;
+            for (int j = 0; j < 4; j++) hdrCorner[k][j] = hdrTop <= 0 ? 1 : hdrCorner[k][j] / hdrTop;
+        }
+    }
     // the script's own tags take the paint without the line's fade, which is put on what they make of it
     const bool madeOn = s_madeScene && mod_grad.isMade(typ);
     const int madeFade = madeOn ? mod_grad.fadalpha : 0;
@@ -2328,9 +2355,22 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     else
     {
         if (madeOn) rnfo.mod_grad.fadalpha = 0;
+        // the corners of a gradient that differ in light: each colour against the brightest
+        for (int k = 0; k < 2; k++)
+            for (int j = 0; j < 4 && hdrPass && hdrCorners[k] && (k == 0 || hdrColour[1] != hdrColour[0]); j++)
+            {
+                const int q = (int)(hdrCorner[k][j] * 256 + 0.5f);
+                COLORREF& c = rnfo.mod_grad.color[hdrColour[k]][j];
+                if (q < 256) c = ((c & 0xff) * q >> 8) | ((((c >> 8) & 0xff) * q >> 8) << 8) | ((((c >> 16) & 0xff) * q >> 8) << 16);
+            }
         Color = new COverlayGradient(rnfo.mod_grad, typ);
         rnfo.mod_grad.fadalpha = mod_grad.fadalpha;
+        for (int k = 0; k < 2; k++)
+            for (int j = 0; j < 4; j++) rnfo.mod_grad.color[hdrColour[k]][j] = mod_grad.color[hdrColour[k]][j];
     }
+    // the two colours of a fill that differ in light (the letters sung and those to come)
+    if (hdrPass && (hdrRel[0] < 1 || hdrRel[1] < 1))
+        Color = new COverlayScaled(Color, hdrRel[0], hdrRel[1]);
 #endif
 
 #ifdef _VSMOD
@@ -2372,9 +2412,9 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     float raysHK = 1;
     if (s_hdrPass > 1 || s_hdrPass < 0)
     {
-        // the HDR pass: (g-1)/(G-1) of the line's light in linear terms, its coverage unchanged; the occluder pass:
+        // the HDR pass: (g-1)/(G-1) of the piece's light in linear terms, its coverage unchanged; the occluder pass:
         // none of it
-        const float k = HdrFactor(mod_grad.hdr);
+        const float k = hdrTop;
         raysHK = k;
         if (k == 0) raysOn = false;
         switch (mod_blendMode)

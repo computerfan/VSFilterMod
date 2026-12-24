@@ -25,6 +25,10 @@
 #include "..\SubPic\ISubPic.h"
 #ifdef _VSMOD // patch m004. gradient colors
 #include "STS.h"
+
+// SDR white in an HDR picture, cd/m2 (ITU-R BT.2408): the light a colour has when the script names none, and what the
+// light a script names is measured against (\hdr, &H..&@n, the hdr of TextSubMod)
+const int kSdrWhite = 203;
 #endif
 
 #ifdef _VSMOD // patch m006. moveable vector clip
@@ -258,14 +262,14 @@ public:
     static thread_local const vsfm::made::Scene* s_madeScene;
 #endif
     // the HDR pass of the render on this thread (CRenderedTextSubtitle::m_hdrPass; 0: an ordinary render;
-    // below 0: the occluder pass)
+    // below 0: the occluder pass), as a multiple of SDR white
     static thread_local float s_hdrPass;
     // \mask(name): the layers of the frame's groups (CRenderedTextSubtitle::RenderFrame), for a line that takes one
     // of them as its matte
     struct GroupLayer { DWORD name; const DWORD* bits; int w, h; };
     static thread_local const GroupLayer* s_groupLayers;
     static thread_local int s_groupLayerCount;
-    static float HdrFactor(float g); // the factor on the light of a line with \hdr(g) in the pass being drawn, gamma-encoded
+    static float HdrFactor(float g); // the factor on the light of a colour g times as bright as SDR white in the pass being drawn, gamma-encoded
 #ifdef _VSMOD
     // \light: set by a \3d word (see CWord::Transform3D); Draw lights its colours when it is on
     Lit3D mLit;
