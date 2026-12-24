@@ -374,7 +374,7 @@ DWORD COverlayMixerSSE2::SafeSubstract(DWORD a, DWORD b)
 
 template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
 {
-    // as COverlayMixer::Draw, with the clip mask; both kinds of line read Info->s
+    // as COverlayMixer::Draw, with the clip mask
     const int H = Info->h, W = Info->w;
     const int gran = (Info->sw[1] == 0xffffffff) ? W : min(Info->sw[3] + 1 - Info->xo, W);
     const bool iso = s_isolated;
@@ -384,7 +384,7 @@ template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
         for (int r = r0; r < r1; r++)
         {
             const int h = H - 1 - r;
-            const byte* s = Info->s + (ptrdiff_t)2 * Info->overlayp * r;
+            const byte* s = (Body ? Info->s : Info->src) + (ptrdiff_t)2 * Info->overlayp * r;
             DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
             for (int wt = 0; wt < W; ++wt)
             {
