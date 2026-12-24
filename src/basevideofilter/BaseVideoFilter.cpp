@@ -28,6 +28,62 @@
 #include <initguid.h>
 #include <moreuuids.h>
 
+// What the video says of its colours goes on to the renderer. VIDEOINFOHEADER2's dwControlFlags hold the range,
+// the matrix, the primaries and the transfer function (DXVA_ExtendedFormat); a renderer that is not told has
+// to guess, and takes HDR video for ordinary video.
+// From Masaiki's xy-VSFilter (Masaiki/xy-VSFilter@9cd9b6f, and @6f0bf48 for a change while the video plays).
+namespace
+{
+    const DWORD kControlFlagsMask = AMCONTROL_USED | AMCONTROL_PAD_TO_4x3 | AMCONTROL_PAD_TO_16x9 | AMCONTROL_COLORINFO_PRESENT;
+    const DWORD kChromaSubsamplingMask = 0x00000f00;
+    const DWORD kTransferMatrixMask = 0x00038000;
+    const DWORD kRgbColorInfoMask = 0x00007000  // nominal range
+                                    | 0x003c0000 // lighting
+                                    | 0x07c00000 // primaries
+                                    | 0xf8000000; // transfer function
+
+    const VIDEOINFOHEADER2* GetVideoInfoHeader2(const CMediaType& mt)
+    {
+        if(mt.formattype != FORMAT_VideoInfo2 || mt.FormatLength() < sizeof(VIDEOINFOHEADER2) || !mt.Format())
+            return NULL;
+        return (const VIDEOINFOHEADER2*)mt.Format();
+    }
+
+    bool IsYuvSubtype(const GUID& subtype)
+    {
+        return subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016 || subtype == MEDIASUBTYPE_NV12
+               || subtype == MEDIASUBTYPE_YV12 || subtype == MEDIASUBTYPE_I420 || subtype == MEDIASUBTYPE_IYUV
+               || subtype == MEDIASUBTYPE_YUY2 || subtype == MEDIASUBTYPE_AYUV;
+    }
+
+    // the flags for an output type, from those of the input type
+    DWORD ColorControlFlagsForOutput(bool inputVih2, DWORD inputFlags, const GUID& inputSubtype, const CMediaType& output)
+    {
+        if(!inputVih2 || !GetVideoInfoHeader2(output) || (inputFlags & AMCONTROL_USED) == 0)
+            return 0;
+
+        DWORD outputFlags = inputFlags & kControlFlagsMask;
+
+        if((inputFlags & AMCONTROL_COLORINFO_PRESENT) == 0)
+            return outputFlags;
+
+        if(inputSubtype == output.subtype)
+            return outputFlags | (inputFlags & 0xffffff00);
+
+        // another YUV format may lay its chroma out differently (4:2:0 to 4:2:2, say), so the input's
+        // chroma siting is not claimed for it
+        if(IsYuvSubtype(inputSubtype) && IsYuvSubtype(output.subtype))
+            return outputFlags | (inputFlags & 0xffffff00 & ~kChromaSubsamplingMask);
+
+        // matrix and chroma siting describe YUV, not an RGB picture; range, lighting, primaries and transfer
+        // function still hold for it
+        if(!IsYuvSubtype(output.subtype))
+            return outputFlags | (inputFlags & 0xffffff00 & ~kTransferMatrixMask & ~kChromaSubsamplingMask & kRgbColorInfoMask);
+
+        return outputFlags;
+    }
+}
+
 //
 // CBaseVideoFilter
 //
@@ -36,6 +92,10 @@ bool f_need_set_aspect;
 CBaseVideoFilter::CBaseVideoFilter(TCHAR* pName, LPUNKNOWN lpunk, HRESULT* phr, REFCLSID clsid, long cBuffers)
     : CTransformFilter(pName, lpunk, clsid)
     , m_cBuffers(cBuffers)
+    , m_colorInfoIn(false)
+    , m_colorFlagsIn(0)
+    , m_colorSubtypeIn(GUID_NULL)
+    , m_checkColorInfo(0)
 {
     if(phr) *phr = S_OK;
 
@@ -133,6 +193,17 @@ HRESULT CBaseVideoFilter::GetDeliveryBuffer(int w, int h, IMediaSample** ppOut)
         DeleteMediaType(pmt);
     }
 
+    // a colour description that came with a later frame goes on with the next frame handed on
+    if(InterlockedExchange(&m_checkColorInfo, 0))
+    {
+        if(FAILED(hr = UpdateColorInfo(*ppOut)))
+        {
+            (*ppOut)->Release();
+            *ppOut = NULL;
+            return hr;
+        }
+    }
+
     (*ppOut)->SetDiscontinuity(FALSE);
     (*ppOut)->SetSyncPoint(TRUE);
 
@@ -142,6 +213,47 @@ HRESULT CBaseVideoFilter::GetDeliveryBuffer(int w, int h, IMediaSample** ppOut)
         (*ppOut)->SetDiscontinuity(TRUE);
 
     return S_OK;
+}
+
+DWORD CBaseVideoFilter::ColorFlagsForOutput(const CMediaType& mtOut)
+{
+    CAutoLock cs(&m_csColorInfo);
+    return ColorControlFlagsForOutput(m_colorInfoIn, m_colorFlagsIn, m_colorSubtypeIn, mtOut);
+}
+
+HRESULT CBaseVideoFilter::UpdateColorInfo(IMediaSample* pOut)
+{
+    const CMediaType& output = m_pOutput->CurrentMediaType();
+    const VIDEOINFOHEADER2* header = GetVideoInfoHeader2(output);
+    if(!header)
+        return S_OK;
+
+    DWORD flags;
+    {
+        CAutoLock cs(&m_csColorInfo);
+        if(!m_colorInfoIn)
+            return S_OK;
+        flags = ColorControlFlagsForOutput(true, m_colorFlagsIn, m_colorSubtypeIn, output);
+    }
+
+    if(header->dwControlFlags == flags)
+        return S_OK;
+
+    // The picture is laid out as before, so the new type goes with the first frame it holds for.
+    // A renderer that will not have it keeps the type agreed before.
+    CMediaType updated(output);
+    if(!GetVideoInfoHeader2(updated))
+        return E_OUTOFMEMORY;
+    ((VIDEOINFOHEADER2*)updated.Format())->dwControlFlags = flags;
+
+    if(m_pOutput->GetConnected()->QueryAccept(&updated) != S_OK)
+        return S_FALSE;
+
+    HRESULT hr = pOut->SetMediaType(&updated);
+    if(FAILED(hr))
+        return hr;
+
+    return m_pOutput->SetMediaType(&updated);
 }
 
 HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h, bool bSendSample, int realWidth, int realHeight)
@@ -646,6 +758,10 @@ HRESULT CBaseVideoFilter::GetMediaType(int iPosition, CMediaType* pmt)
     ((VIDEOINFOHEADER*)pmt->Format())->dwBitRate = ((VIDEOINFOHEADER*)mt.Format())->dwBitRate;
     ((VIDEOINFOHEADER*)pmt->Format())->dwBitErrorRate = ((VIDEOINFOHEADER*)mt.Format())->dwBitErrorRate;
 
+    // what the video says of its colours goes on with the type
+    if(pmt->formattype == FORMAT_VideoInfo2)
+        ((VIDEOINFOHEADER2*)pmt->Format())->dwControlFlags = ColorFlagsForOutput(*pmt);
+
     CorrectMediaType(pmt);
 
     // copy source and target rectangles from input pin
@@ -694,6 +810,12 @@ HRESULT CBaseVideoFilter::SetMediaType(PIN_DIRECTION dir, const CMediaType* pmt)
             b = tmp;
         }
         if(b) m_arx /= b, m_ary /= b;
+
+        CAutoLock cs(&m_csColorInfo);
+        const VIDEOINFOHEADER2* vih2 = GetVideoInfoHeader2(*pmt);
+        m_colorInfoIn = vih2 != NULL;
+        m_colorFlagsIn = vih2 ? vih2->dwControlFlags : 0;
+        m_colorSubtypeIn = pmt->subtype;
     }
     else if(dir == PINDIR_OUTPUT)
     {
@@ -707,6 +829,8 @@ HRESULT CBaseVideoFilter::SetMediaType(PIN_DIRECTION dir, const CMediaType* pmt)
             m_aryout = aryout;
         }
     }
+
+    InterlockedExchange(&m_checkColorInfo, 1);
 
     return __super::SetMediaType(dir, pmt);
 }

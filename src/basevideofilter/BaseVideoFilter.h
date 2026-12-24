@@ -41,6 +41,16 @@ private:
 
     long m_cBuffers;
 
+    // What the video coming in says of its colours. It is kept apart from the input's media type, so that the
+    // thread which hands frames on need not read a type that another thread may be changing.
+    CCritSec m_csColorInfo;
+    bool m_colorInfoIn;             // the input's type is a VIDEOINFOHEADER2
+    DWORD m_colorFlagsIn;           // its dwControlFlags
+    GUID m_colorSubtypeIn;
+    volatile LONG m_checkColorInfo; // the output's type is to be looked at before the next frame goes out
+    DWORD ColorFlagsForOutput(const CMediaType& mtOut);
+    HRESULT UpdateColorInfo(IMediaSample* pOut);
+
 protected:
     CCritSec m_csReceive;
 
