@@ -477,11 +477,15 @@ class CMadVROsd : public IOsdRenderCallback
         return hr;
     }
 
-    // a subtitle shows at rt
+    // a subtitle shows at rt; under the provider's lock, as lines of an embedded stream are added and its segments
+    // made anew under it
     static bool Showing(ISubPicProvider* p, REFERENCE_TIME rt, double fps)
     {
+        p->Lock();
         POSITION pos = p->GetStartPosition(rt, fps);
-        return pos && p->GetStart(pos, fps) <= rt && rt < p->GetStop(pos, fps);
+        const bool on = pos && p->GetStart(pos, fps) <= rt && rt < p->GetStop(pos, fps);
+        p->Unlock();
+        return on;
     }
 
 public:
