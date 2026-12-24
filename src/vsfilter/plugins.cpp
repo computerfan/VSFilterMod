@@ -950,8 +950,8 @@ public:
             subpic.type = vi.pixel_type == VideoInfo::CS_YV12 ? (s_fSwapUV ? MSP_IYUV : MSP_YV12) :
             vi.pixel_type == VideoInfo::CS_IYUV ? (s_fSwapUV ? MSP_YV12 : MSP_IYUV) :
             -1;
-        else
-            subpic.type = subpic2.type = s_fSwapUV ? MSP_IYUV : MSP_YV12;
+        else // drawn as YV12 only when its chroma is laid out so: a clip of 4:2:0 (one of grey has none)
+            subpic.type = subpic2.type = !vi.Is420() ? -1 : s_fSwapUV ? MSP_IYUV : MSP_YV12;
     }
 
     void WriteTo(PVideoFrame& frame) override
