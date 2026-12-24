@@ -2740,6 +2740,13 @@ void CSimpleTextSubtitle::Add(CStringW str, bool fUnicode, int start, int end, C
         return;
     }
 
+    // While a file is read its lines are only gathered: Open makes the segments of them all when it has read the
+    // last one (CreateSegments), so keeping them line by line until then is work thrown away.
+    if (m_opening) {
+        __super::Add(sub);
+        return;
+    }
+
     size_t segmentsCount = m_segments.GetCount();
 
     if (segmentsCount == 0) { // First segment
@@ -2805,12 +2812,15 @@ void CSimpleTextSubtitle::Add(CStringW str, bool fUnicode, int start, int end, C
                     sAdd.subs.Add(n);
                 }
                 else {
-                    for (size_t j = 0; j < entriesCount; j++) {
-                        if (sub.readorder < GetAt(sAdd.subs[j]).readorder) {
-                            sAdd.subs.InsertAt(j, n);
-                            break;
-                        }
+                    // before the first entry with a later place, found by halving: the lines of packed lines come
+                    // in any order, and a segment may hold thousands
+                    size_t lo = 0, hi = entriesCount;
+                    while (lo < hi) {
+                        const size_t mid = lo + (hi - lo) / 2;
+                        if (sub.readorder < GetAt(sAdd.subs[mid]).readorder) hi = mid;
+                        else lo = mid + 1;
                     }
+                    sAdd.subs.InsertAt(lo, n);
                 }
 
                 lastEnd = sAdd.end;
