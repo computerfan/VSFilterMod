@@ -1,25 +1,52 @@
 name: C/C++ CI
 
-on: [push]
+# Builds the 32-bit and the 64-bit filter and keeps both as the artifact
+# VSFilterMod_bin. Changes to the docs alone are not built.
+
+on:
+  push:
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a newer push to the same branch stops the build of the older one
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
 
-    runs-on: windows-2019
+    # Visual Studio 2022. The projects name the toolset v142, whose ATL and MFC
+    # this image does not have, so the build asks for v143, which it has.
+    runs-on: windows-2022
 
     steps:
-    - uses: actions/checkout@v2
-    - name: build
+    - uses: actions/checkout@v7
+    - name: find msbuild
+      uses: microsoft/setup-msbuild@v3
+      with:
+        msbuild-architecture: x64
+    - name: build-x86
       shell: cmd
-      run: ("C:\Program Files (x86)\Microsoft Visual Studio\2019\Enterprise\MSBuild\Current\Bin\amd64\msbuild" /t:Rebuild /p:WindowsTargetPlatformVersion=10.0.18362.0 /p:PlatformToolset=v142 /m /p:"Configuration=Release (MOD)" /p:Platform=Win32)
+      run: msbuild VSFilterMod.sln /m /nologo /v:minimal /t:Rebuild /p:WindowsTargetPlatformVersion=10.0 /p:PlatformToolset=v143 /p:"Configuration=Release (MOD)" /p:Platform=Win32
     - name: build-x64
       shell: cmd
-      run: ("C:\Program Files (x86)\Microsoft Visual Studio\2019\Enterprise\MSBuild\Current\Bin\amd64\msbuild" /t:Rebuild /p:WindowsTargetPlatformVersion=10.0.18362.0 /p:PlatformToolset=v142 /m /p:"Configuration=Release (MOD)" /p:Platform=x64)
+      run: msbuild VSFilterMod.sln /m /nologo /v:minimal /t:Rebuild /p:WindowsTargetPlatformVersion=10.0 /p:PlatformToolset=v143 /p:"Configuration=Release (MOD)" /p:Platform=x64
     - name: copy
       shell: cmd
-      run: cmake -E copy "bin\Win32\VSFilter\Release (MOD)\VSFilterMod.dll" dist\x86\VSFilterMod.dll && cmake -E copy "bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll" dist\x64\VSFilterMod.dll 
+      run: cmake -E copy "bin\Win32\VSFilter\Release (MOD)\VSFilterMod.dll" dist\x86\VSFilterMod.dll && cmake -E copy "bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll" dist\x64\VSFilterMod.dll && cmake -E copy LICENSE dist\LICENSE
     - name: upload
-      uses: actions/upload-artifact@v2
+      uses: actions/upload-artifact@v7
       with:
         name: VSFilterMod_bin
         path: dist
+        if-no-files-found: error

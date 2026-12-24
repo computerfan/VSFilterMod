@@ -42,6 +42,12 @@ A full build takes about half a minute on 12 cores. The DLL links its C++ librar
 
 If a player uses the DLL in `bin`, close it before you build.
 
+## Builds on GitHub
+
+The workflow `.github/workflows/c-cpp.yml` builds every push and pull request that changes more than the docs, and can be started by hand under *Actions*. A run keeps both DLLs and the licence as the artifact `VSFilterMod_bin`, which you download from the run's page.
+
+These builds use toolset **v143**, because GitHub's Visual Studio 2022 image lists ATL and MFC for that one only. To build with it yourself, leave out `-vcvars_ver=14.29` and add `/p:PlatformToolset=v143` to the `msbuild` line. The releases stay with 14.29.
+
 ## Where things are
 
 | Folder | What it holds |
