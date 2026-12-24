@@ -3555,6 +3555,8 @@ struct SSATagSplit
     size_t nBracket;              // how many came from the bracket
     bool made;                    // a tag of the script's own, \~name~tag(...); cmd is name~tag
     bool full;                    // written in full, \~vmoe~tag(...): a parameter left empty is there and not given
+    bool tilde;                   // \t: a tag written \~name~tag(...) is among its tags, which may be its curve
+    CStringA curve;               // \~vmoe~curve(formula): the formula; empty where it cannot be one
 };
 
 const wchar_t kFullForm[] = L"~vmoe~";
@@ -3565,7 +3567,7 @@ bool HasFullForm(const CStringW& name)
 {
     static const wchar_t* const names[] =
     {
-        L"3d", L"accept", L"blend", L"bloom", L"camera", L"cast", L"cpos", L"croll", L"ctarget", L"distort", L"dof",
+        L"3d", L"accept", L"blend", L"bloom", L"camera", L"cast", L"cpos", L"croll", L"ctarget", L"curve", L"distort", L"dof",
         L"fov", L"frs", L"fsc", L"fshp", L"fsvp", L"glass", L"group", L"hdr", L"jitter", L"lcone", L"lens",
         L"lfall", L"light", L"lint", L"lit", L"lpos", L"lshadow", L"ltarget", L"ltype", L"mask", L"mat",
         L"mover", L"moves3", L"moves4", L"movevc", L"occl", L"org", L"ortho", L"pos", L"rays", L"rnd", L"rnds", L"rndx",
@@ -3867,6 +3869,24 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
             ;
 
         t.cmd = cmd;
+        t.tilde = cmd == L"t" && params.GetCount() > 0 && params[params.GetCount() - 1].Find(L"\\~") >= 0;
+        if(full && cmd == L"curve")
+        {
+            // the formula a \t goes by, which exists in this form alone. Its commas parted it
+            CStringA f;
+            bool plain = true;
+            for(size_t k = 0; k < params.GetCount() && plain; k++)
+            {
+                if(k) f += ',';
+                plain = (size_t)(f.GetLength() + params[k].GetLength()) <= vsfm::made::kMostInline;
+                for(int q = 0; q < params[k].GetLength() && plain; q++)
+                {
+                    plain = params[k][q] >= 0x20 && params[k][q] < 0x7f;
+                    f += (char)params[k][q];
+                }
+            }
+            if(plain) t.curve = f;
+        }
         for(size_t k = 0; k < params.GetCount(); k++) t.params.push_back(params[k]);
         t.ascii = true;
         for(int k = 0; k < t.name.GetLength() && t.ascii; k++) t.ascii = t.name[k] < 0x80;
@@ -3930,6 +3950,7 @@ std::shared_ptr<const SSATagBlock> GetSSATagBlock(const CStringW& str)
         const SSATagSplit& t = b->tags[k];
         bytes += sizeof(SSATagSplit) + StrBytes(t.name.GetLength()) + StrBytes(t.cmd.GetLength()) + 32 + t.nameA.GetLength();
         for(size_t m = 0; m < t.params.size(); m++) bytes += sizeof(CStringW) + StrBytes(t.params[m].GetLength());
+        bytes += t.curve.GetLength();
     }
     vsfm::Held held(s.lock);
     // full: started afresh
@@ -3991,6 +4012,7 @@ void CRenderedTextSubtitle::ParseMadeTag(CSubtitle* sub, const CStringA& name, c
     if(!m_made || name.IsEmpty()) return;
     const Tag* const tag = m_made->Find((LPCSTR)name + 1); // after its first tilde
     if(!tag || !tag->Error().empty()) return;
+    if(tag->on == Tag::Curve) return; // the \t it stands in has read it; elsewhere it does nothing
 
     // a layer is the line's, a paint the words'
     const bool layer = tag->on == Tag::Behind || tag->on == Tag::Over;
@@ -4032,6 +4054,11 @@ void CRenderedTextSubtitle::ParseMadeTag(CSubtitle* sub, const CStringA& name, c
         c.t1 = m_animStart;
         c.t2 = m_animEnd;
         c.accel = m_animAccel;
+        if(fAnimate && m_animCurve)
+        {
+            c.curve = m_animCurve;
+            c.curveValue.assign(m_animCurveValue, m_animCurveValue + m_animCurve->params.size() * 4);
+        }
         for(size_t i = 0; i < tag->params.size() && i < params.size(); i++)
         {
             const Param& q = tag->params[i];
@@ -4152,9 +4179,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 
             DWORD c = wcstol(p, NULL, 16);
             style.colors[i] = !p.IsEmpty()
-                              ? (((int)CalcAnimation(c & 0xff, style.colors[i] & 0xff, fAnimate)) & 0xff
-                                 | ((int)CalcAnimation(c & 0xff00, style.colors[i] & 0xff00, fAnimate)) & 0xff00
-                                 | ((int)CalcAnimation(c & 0xff0000, style.colors[i] & 0xff0000, fAnimate)) & 0xff0000)
+                              ? (((int)CalcChannel(c & 0xff, style.colors[i] & 0xff, fAnimate)) & 0xff
+                                 | ((int)CalcChannel(c & 0xff00, style.colors[i] & 0xff00, fAnimate, 0xff00)) & 0xff00
+                                 | ((int)CalcChannel(c & 0xff0000, style.colors[i] & 0xff0000, fAnimate, 0xff0000)) & 0xff0000)
                               : org.colors[i];
 #ifdef _VSMOD // patch m004. gradient colors
             style.mod_grad.colors[i] = style.colors[i];
@@ -4173,9 +4200,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 for(int j = 0; j < 4; j++)
                 {
                     style.mod_grad.color[i][j] = !p.IsEmpty()
-                                                 ? (((int)CalcAnimation(c & 0xff, style.mod_grad.color[i][j] & 0xff, fAnimate)) & 0xff
-                                                    | ((int)CalcAnimation(c & 0xff00, style.mod_grad.color[i][j] & 0xff00, fAnimate)) & 0xff00
-                                                    | ((int)CalcAnimation(c & 0xff0000, style.mod_grad.color[i][j] & 0xff0000, fAnimate)) & 0xff0000)
+                                                 ? (((int)CalcChannel(c & 0xff, style.mod_grad.color[i][j] & 0xff, fAnimate)) & 0xff
+                                                    | ((int)CalcChannel(c & 0xff00, style.mod_grad.color[i][j] & 0xff00, fAnimate, 0xff00)) & 0xff00
+                                                    | ((int)CalcChannel(c & 0xff0000, style.mod_grad.color[i][j] & 0xff0000, fAnimate, 0xff0000)) & 0xff0000)
                                                  : org.colors[i];
                 }
             }
@@ -4187,7 +4214,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             int i = cmd[0] - '1';
 
             style.alpha[i] = !p.IsEmpty()
-                             ? (BYTE)CalcAnimation(al, style.alpha[i], fAnimate)
+                             ? (BYTE)CalcChannel(al, style.alpha[i], fAnimate)
                              : org.alpha[i];
 #ifdef _VSMOD // patch m004. gradient colors
             style.mod_grad.alphas[i] = style.alpha[i];
@@ -4207,7 +4234,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 for(int j = 0; j < 4; j++)
                 {
                     style.mod_grad.alpha[i][j] = !p.IsEmpty()
-                                                 ? (((int)CalcAnimation(al, style.mod_grad.alpha[i][j], fAnimate)))
+                                                 ? (((int)CalcChannel(al, style.mod_grad.alpha[i][j], fAnimate)))
                                                  : org.alpha[i];
                 }
             }
@@ -4656,7 +4683,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     {
                         DWORD c = 0;
                         for(int sh = 0; sh < 32; sh += 8)
-                            c |= ((DWORD)CalcAnimation((cols[k] >> sh) & 0xFF, (n.stops[k] >> sh) & 0xFF, fAnimate) & 0xFF) << sh;
+                            c |= ((DWORD)CalcChannel((cols[k] >> sh) & 0xFF, (n.stops[k] >> sh) & 0xFF, fAnimate) & 0xFF) << sh;
                         n.stops[k] = c;
                     }
                 }
@@ -4683,9 +4710,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 {
                     if(!params.Given(j)) continue;
                     c = wcstol(CStringW(params[j]).Trim(L"&H"), NULL, 16);
-                    style.mod_grad.color[i][j] = ((int)CalcAnimation((c & 0xff0000) >> 16, style.mod_grad.color[i][j] & 0xff, fAnimate)) & 0xff
-                                                 | ((int)CalcAnimation(c & 0xff00, style.mod_grad.color[i][j] & 0xff00, fAnimate)) & 0xff00
-                                                 | ((int)CalcAnimation((c & 0xff) << 16, style.mod_grad.color[i][j] & 0xff0000, fAnimate)) & 0xff0000;
+                    style.mod_grad.color[i][j] = ((int)CalcChannel((c & 0xff0000) >> 16, style.mod_grad.color[i][j] & 0xff, fAnimate)) & 0xff
+                                                 | ((int)CalcChannel(c & 0xff00, style.mod_grad.color[i][j] & 0xff00, fAnimate, 0xff00)) & 0xff00
+                                                 | ((int)CalcChannel((c & 0xff) << 16, style.mod_grad.color[i][j] & 0xff0000, fAnimate, 0xff0000)) & 0xff0000;
                 }
                 if (style.mod_grad.mode[i] == 0)
                 {
@@ -4712,7 +4739,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 {
                     if(!params.Given(j)) continue;
                     a = wcstol(CStringW(params[j]).Trim(L"&H"), NULL, 16);
-                    style.mod_grad.alpha[i][j] = (int)CalcAnimation(a, style.mod_grad.alpha[i][j], fAnimate);
+                    style.mod_grad.alpha[i][j] = (int)CalcChannel(a, style.mod_grad.alpha[i][j], fAnimate);
                 }
                 if(style.mod_grad.mode[i] == 0)
                 {
@@ -4737,7 +4764,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 DWORD al = wcstol(p, NULL, 16) & 0xff;
                 style.alpha[i] = !p.IsEmpty()
-                                 ? (BYTE)CalcAnimation(al, style.alpha[i], fAnimate)
+                                 ? (BYTE)CalcChannel(al, style.alpha[i], fAnimate)
                                  : org.alpha[i];
 #ifdef _VSMOD // patch m004. gradient colors
                 style.mod_grad.alphas[i] = style.alpha[i];
@@ -4757,7 +4784,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     for(int j = 0; j < 4; j++)
                     {
                         style.mod_grad.alpha[i][j] = !p.IsEmpty()
-                                                     ? (((int)CalcAnimation(al, style.mod_grad.alpha[i][j], fAnimate)))
+                                                     ? (((int)CalcChannel(al, style.mod_grad.alpha[i][j], fAnimate)))
                                                      : org.alpha[i];
                         style.mod_grad.b_images[i].alpha = 255 - style.alpha[i];
                     }
@@ -4867,9 +4894,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         {
             DWORD c = wcstol(p, NULL, 16);
             style.colors[0] = !p.IsEmpty()
-                              ? (((int)CalcAnimation(c & 0xff, style.colors[0] & 0xff, fAnimate)) & 0xff
-                                 | ((int)CalcAnimation(c & 0xff00, style.colors[0] & 0xff00, fAnimate)) & 0xff00
-                                 | ((int)CalcAnimation(c & 0xff0000, style.colors[0] & 0xff0000, fAnimate)) & 0xff0000)
+                              ? (((int)CalcChannel(c & 0xff, style.colors[0] & 0xff, fAnimate)) & 0xff
+                                 | ((int)CalcChannel(c & 0xff00, style.colors[0] & 0xff00, fAnimate, 0xff00)) & 0xff00
+                                 | ((int)CalcChannel(c & 0xff0000, style.colors[0] & 0xff0000, fAnimate, 0xff0000)) & 0xff0000)
                               : org.colors[0];
 #ifdef _VSMOD // patch m004. gradient colors
             style.mod_grad.colors[0] = style.colors[0];
@@ -4890,9 +4917,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 for(int j = 0; j < 4; j++)
                 {
                     style.mod_grad.color[0][j] = !p.IsEmpty()
-                                                 ? (((int)CalcAnimation(c & 0xff, style.mod_grad.color[0][j] & 0xff, fAnimate)) & 0xff
-                                                    | ((int)CalcAnimation(c & 0xff00, style.mod_grad.color[0][j] & 0xff00, fAnimate)) & 0xff00
-                                                    | ((int)CalcAnimation(c & 0xff0000, style.mod_grad.color[0][j] & 0xff0000, fAnimate)) & 0xff0000)
+                                                 ? (((int)CalcChannel(c & 0xff, style.mod_grad.color[0][j] & 0xff, fAnimate)) & 0xff
+                                                    | ((int)CalcChannel(c & 0xff00, style.mod_grad.color[0][j] & 0xff00, fAnimate, 0xff00)) & 0xff00
+                                                    | ((int)CalcChannel(c & 0xff0000, style.mod_grad.color[0][j] & 0xff0000, fAnimate, 0xff0000)) & 0xff0000)
                                                  : org.colors[0];
                 }
             }
@@ -5479,7 +5506,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 p = params[3];
             }
 
+            if(tag.tilde) ReadCurve(p);
+            else m_animCurve.reset();
             ParseSSATag(sub, p, style, org, true);
+            m_animCurve.reset();
 
             sub->m_fAnimated = true;
         }
@@ -5721,7 +5751,8 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
 
     if(fabs(dst - src) >= 0.0001 && fAnimate)
     {
-        if(m_time < s) dst = src;
+        if(m_animCurve) dst = vsfm::Bounded((1 - m_animEased) * src + m_animEased * dst);
+        else if(m_time < s) dst = src;
         else if(s <= m_time && m_time < e)
         {
             double t = pow(1.0 * (m_time - s) / (e - s), m_animAccel);
@@ -5731,6 +5762,60 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
     }
 
     return(dst);
+}
+
+double CRenderedTextSubtitle::CalcChannel(double dst, double src, bool fAnimate, double top)
+{
+    const double v = CalcAnimation(dst, src, fAnimate);
+    if(!fAnimate || !m_animCurve) return v; // as ever
+    return v < 0 ? 0 : v > top ? top : v;
+}
+
+void CRenderedTextSubtitle::ReadCurve(const CStringW& tags)
+{
+    using namespace vsfm::made;
+    m_animCurve.reset();
+    const std::shared_ptr<const SSATagBlock> block = GetSSATagBlock(tags);
+    for(size_t i = 0; i < block->tags.size(); i++)
+    {
+        const SSATagSplit& t = block->tags[i];
+        if(!t.curve.IsEmpty())
+        {
+            // written in the line: it has no values of its own. One with a mistake is passed over
+            const std::shared_ptr<const Tag> c = Library::Inline(std::string((LPCSTR)t.curve, t.curve.GetLength()));
+            if(!c) continue;
+            m_animCurve = c;
+            memset(m_animCurveValue, 0, sizeof(m_animCurveValue));
+            continue;
+        }
+        if(!t.made || !m_made || t.nameA.IsEmpty()) continue;
+        const std::shared_ptr<const Tag> tag = m_made->Share((LPCSTR)t.nameA + 1); // after its first tilde
+        if(!tag || !tag->Error().empty() || tag->on != Tag::Curve) continue;
+        Use u;
+        Defaults(*tag, u);
+        for(size_t k = 0; k < tag->params.size() && k < t.params.size(); k++)
+        {
+            const Param& q = tag->params[k];
+            if(t.params[k].IsEmpty()) continue;
+            float* const v = u.value + k * 4;
+            if(q.colour)
+            {
+                CStringW col = t.params[k];
+                const DWORD bgr = wcstoul(col.Trim(L"&Hh"), NULL, 16);
+                for(int j = 0; j < 3; j++) v[j] = (bgr >> (8 * j) & 0xff) / 255.0f;
+            }
+            else v[0] = v[1] = v[2] = v[3] = (float)TagNumber(t.params[k]);
+            Bound(q, v);
+        }
+        m_animCurve = tag;
+        memcpy(m_animCurveValue, u.value, sizeof(m_animCurveValue));
+    }
+    if(!m_animCurve) return;
+    // as CalcAnimation has the \t's time; p stays 0 before it and 1 after it
+    const int s = m_animStart ? m_animStart : 0;
+    const int e = m_animEnd ? m_animEnd : m_delay;
+    const double p = m_time < s ? 0 : m_time < e ? 1.0 * (m_time - s) / (e - s) : 1;
+    m_animEased = m_animCurve->Eased(m_animCurveValue, p, e - s, m_time, m_absTime, m_delay);
 }
 
 #ifdef _VSMOD
@@ -6148,6 +6233,8 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 #endif
     m_animStart = m_animEnd = 0;
     m_animAccel = 1;
+    m_animCurve.reset();
+    m_animEased = 0;
     m_ktype = m_kstart = m_kend = 0;
     m_nPolygon = 0;
     m_polygonBaselineOffset = 0;

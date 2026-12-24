@@ -29,6 +29,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\movevc` | [Moves the clip](#moveable-vector-clip) | r1 | r5.3.1-vmod |
 | `\org` with 4 or 6 values | [Moves the origin](#moving-origin) | r1 | r5.3.1-vmod |
 | `\pos(x,y,z)` | [Position with depth](#position-with-depth) | r5.3.1-vmod |  |
+| `\~vmoe~curve(formula)` | [A formula for the way a `\t` goes](#the-way-a-t-goes-vmoecurve): slower at its ends, too far and back, a spring, steps | r5.3.1-vmod |  |
 
 **[Fills](#fills-gradients-images-and-patterns)**
 
@@ -390,6 +391,48 @@ Moves the point the line turns about, as `\move` moves the line. Since r1. *Chan
 `\pos(x,y,z)`, line
 
 `\pos` and `\z` in one.
+
+### The way a `\t` goes: `\~vmoe~curve`
+
+> Since r5.3.1-vmod.
+
+`\t(t1,t2,tags\~vmoe~curve(formula))`
+
+A `\t` brings its values from the old ones to the new ones evenly. Its acceleration can only make it begin slowly or end slowly. With a curve, a formula says how far the values have come at each moment. So a `\t` can slow down at both ends, go a little too far and come back, swing like a spring, bounce, or go in steps.
+
+<!-- shot: cells=~vmoe~curve cols=3 anim=0:3 h=110 ms=50 -->
+```ass
+{\an4\pos(24,55)\fs40\1c&H80D0FF&\t(300,2100,\fshp-150\~vmoe~curve(1-(1-p)^3))}curve
+{\an4\pos(24,55)\fs40\1c&H80D0FF&\t(300,2100,\fshp-150\~vmoe~curve(p<0.5 ? 4*p^3 : 1-(2-2*p)^3/2))}curve
+{\an4\pos(24,55)\fs40\1c&H80D0FF&\t(300,2100,\fshp-150\~vmoe~curve(1+2.7*(p-1)^3+1.7*(p-1)^2))}curve
+{\an4\pos(24,55)\fs40\1c&H80D0FF&\t(300,2100,\fshp-150\~vmoe~curve(1-exp(-7*p)*cos(p*720)))}curve
+{\an4\pos(24,55)\fs40\1c&H80D0FF&\t(300,2100,\fshp-150\~vmoe~curve(1-abs(cos(p*450))*(1-p)^2))}curve
+{\an4\pos(24,55)\fs40\1c&H80D0FF&\t(300,2100,\fshp-150\~vmoe~curve(floor(p*5)/5))}curve
+```
+![Six words that go to the right, each in another way](img/curve.webp)
+
+In each cell, `\fshp-150` takes the word 150 pixels to the right, from 0.3 to 2.1 seconds. Only the formulas differ: fast at first and then slower; slow, fast and slow again; a little too far and back; a spring; against the end and back; in five steps.
+
+**The formula.** `p` says how much of the `\t`'s time is over: 0 at its start and before, 1 at its end and after. What the formula gives says how far the values are on their way: 0 is the old values, 1 the new ones, 0.5 halfway between them. So `p` alone is the even `\t`, and `p^2` is a `\t` with the acceleration 2.
+
+| Name | Meaning |
+|---|---|
+| `p` | how much of the `\t`'s time is over, from 0 to 1 |
+| `span` | the length of the `\t`, milliseconds |
+| `t` `now` `dur` | the line's time, the script's time, the line's length, milliseconds |
+
+The numbers and functions are those of the [formulas in a script's own tags](made-tags.md#vmoe-formula): `+ - * / ^`, comparisons, `a ? b : c`, `sin`, `cos`, `exp`, `abs`, `floor`, `clamp`, `mix`, `smoothstep`, `noise`, `rand` and the others. Angles are degrees. A curve is at no place, so `x`, `y`, the letters and the video are not there.
+
+- **Beyond the ends.** The formula may give less than 0 or more than 1, from −100 to 100. The values then go beyond the old or the new ones, which is what a spring does. A colour or an alpha stops at the ends of its range, and every tag keeps its values within their limits.
+- **There and back.** After the end of the `\t` the values stay where the formula ends, at `p` = 1. If it ends at 0, they are the old ones again: `\t(0,400,\1c&HFFFFFF&\~vmoe~curve(sin(p*180)))` flashes white once.
+- **Several formulas** are parted by `;`, and one of them sets `out`: `\~vmoe~curve(q = 1 - p; out = 1 - q * q * q)`.
+- One curve works on all tags of its `\t` and takes the place of the acceleration. Of two curves, the last counts. Outside a `\t` a curve does nothing.
+- A formula has at most 2000 characters, of ASCII. One with a mistake is passed over, and the `\t` goes by its acceleration. [DebugView](https://learn.microsoft.com/sysinternals/downloads/debugview) shows the reason.
+- In a template line of Aegisub's karaoke templater, `!` begins code. Write `p < 1` there and not `p != 1`, or give the curve a name.
+
+**Write the curve as the last tag of its `\t`.** VSFilter and libass take the first `)` for the end of a `\t`, and pass over what they don't know. With the curve last, they bring the tags before it to their values evenly, or by the acceleration if the `\t` has one as well: `\t(0,600,0.5,\fscx120\~vmoe~curve(1-(1-p)^2))`. Tags that stand after the curve they would set at once. There is no short form `\curve`, because they would read it as `\c`.
+
+A curve that many lines use can have a name and values of its own: see [Curves](made-tags.md#curves).
 
 ## Fills: gradients, images and patterns
 

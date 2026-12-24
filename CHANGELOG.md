@@ -26,6 +26,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 - Mattes: with `\mask` other lines say how much of a line is seen, by how much they cover, how bright they are, or by their red, green or blue
 - 3D scenes: `\3d`, `\camera` with lenses, depth of field and motion blur, `\light`, `\mat`, shadows, `\occl`
 - [Tags a script brings itself](docs/made-tags.md), written as formulas in its header, with [samples](docs/samples/README.md): smoke, ink in water, melting and dissolving letters. A small WebAssembly program in the header can move points as well: sand, splashing water. The first builds had `\smoke`, `\ink` and `\liquid` in the filter; these are passed over now
+- [Curves for `\t`](docs/tags.md#the-way-a-t-goes-vmoecurve): a formula says how a `\t` goes from its old values to its new ones, written in the line as `\~vmoe~curve(formula)` or with a name in the header, so it can slow down at both ends, go too far and come back, swing, bounce or go in steps
 - `\pos(x,y,z)`
 - The full form of every tag, `\~vmoe~tag(...)`, which other renderers pass over
 - `VmoeASS` and `VideoFPS` in the script's header

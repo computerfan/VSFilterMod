@@ -13,6 +13,7 @@ Copy the lines that begin with `vmoe` from a sample into the header of your scri
 | [dissolve.ass](dissolve.ass) | `\~my~dissolve(amount,size,soft,glow,colour)` `\~my~dissolve3(...)` | the letters and their border dissolve in patches; the edge can glow, as paper burns |
 | [sand.ass](sand.ass) | `\~my~crumble(begin,sweep)` `\~my~sand(begin,sweep,wind,rise,swirl,life,colour)` | the letters crumble, and the wind carries the grains off |
 | [splash.ass](splash.ass) | `\~my~splash(begin,sweep,gravity,thick,ground)` | the letters turn to water, fall and splash |
+| [curves.ass](curves.ass) | `\~my~out(power)` `\~my~inout(power)` `\~my~back(pull)` `\~my~spring(swings,damp)` `\~my~bounce(times)` `\~my~steps(count)` `\~my~pulse(times)` | [ways for a `\t` to go](../made-tags.md#curves): slower at the end or at both ends, too far and back, a spring, bouncing, in steps, there and back |
 
 ![Smoke rising from letters](../img/smoke.webp)
 
@@ -27,6 +28,8 @@ Copy the lines that begin with `vmoe` from a sample into the header of your scri
 ![Letters that crumble to sand](../img/sand.webp)
 
 ![Letters that fall as water](../img/splash.webp)
+
+![Eight words that grow, each in another way](../img/curves.webp)
 
 All values can be left out, and all of them animate in `\t` except `far`, `ground`, and `begin`, `sweep` and `life` of sand and splash:
 

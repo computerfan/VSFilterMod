@@ -385,6 +385,9 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
 #endif
     int m_animStart, m_animEnd;
     double m_animAccel;
+    std::shared_ptr<const vsfm::made::Tag> m_animCurve;  // the curve the \t being read goes by; none: by m_animAccel
+    float m_animCurveValue[vsfm::made::kMostParams * 4]; // ... its values
+    double m_animEased;                                  // ... and how far it has brought the \t's values at m_time
     int m_ktype, m_kstart, m_kend;
     int m_nPolygon;
     int m_polygonBaselineOffset;
@@ -412,6 +415,10 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
 #endif
 
     double CalcAnimation(double dst, double src, bool fAnimate);
+    // a colour's channel or an alpha on its way: where a curve takes a \t beyond its ends, kept from 0 to top
+    double CalcChannel(double dst, double src, bool fAnimate, double top = 255);
+    // the curve among a \t's tags (the last of them), and how far it has brought the values
+    void ReadCurve(const CStringW& tags);
 
     CSubtitle* GetSubtitle(int entry);
 

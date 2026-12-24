@@ -30,6 +30,8 @@ namespace made
     const size_t kMostCode = 256 * 1024;  // in a script, characters
     const int kMostUses = 8;              // made tags on one word
     const float kMostNumber = 1e30f;
+    const float kMostEased = 100;         // what a curve gives, either way
+    const size_t kMostInline = 2000;      // a formula written in a line, characters
     const double kMostPixels = 8388608;   // of a pass; beyond that its pixels are made twice as wide until it fits
     const int kMostCells = 524288;        // of a sim; beyond that the cells of all of the tag's sims are made twice as wide
     const int kMostTimes = 1800;          // after so many a sim stays as it is
@@ -133,7 +135,7 @@ namespace made
     class Tag
     {
     public:
-        enum On { None, Fill, Behind, Over, Shape };
+        enum On { None, Fill, Behind, Over, Shape, Curve };
 
         std::string name;
         On on;
@@ -147,6 +149,10 @@ namespace made
         const Program* Code(size_t i) const;
         // how far a layer draws beyond the word's box, script pixels
         float Reach(const float* params) const;
+        // of a curve (on curve): how far a \t has brought its values, 0 for not at all and 1 for all the way, when p
+        // of its time has gone, 0 to 1. span: the \t's length, t: the line's time, now: the script's, dur: the line's
+        // length, ms. Kept within kMostEased either way
+        double Eased(const float* params, double p, double span, double t, double now, double dur) const;
         // whether one of its passes goes on from step to step: a sim or points
         bool Sims() const;
         const std::shared_ptr<const Module>& Points() const { return points; }
@@ -157,12 +163,13 @@ namespace made
 
     private:
         friend class Library;
-        Tag() : on(None), fill(0), blend("normal"), logic(false), declared(false), lock(NULL), done(false), id(0) {}
+        Tag() : on(None), fill(0), blend("normal"), logic(false), declared(false), own(false), lock(NULL), done(false), id(0) {}
         void Read();
         void Declare(const std::string& s);
 
         std::string decl, reachText, module; // its code, base64
         bool declared;
+        bool own;            // the filter's: a formula written in a line, \~vmoe~curve(...)
         std::map<std::string, std::vector<std::string> > lines; // by the pass's name; "" for the last
         mutable void* lock;  // an SRWLOCK (<mutex> does not go with the project's stdint.h)
         mutable bool done;
@@ -181,6 +188,11 @@ namespace made
         // a line "vmoe KIND NAME [PASS]: TEXT" of the script; key is what stands before the colon. False: not one
         bool Add(const std::string& key, const std::string& text);
         const Tag* Find(const std::string& name) const;
+        // the same, to keep
+        std::shared_ptr<const Tag> Share(const std::string& name) const;
+        // a curve from a formula written in a line, \~vmoe~curve(...): what "out" gets, or formulas of which one sets
+        // it. No script's: whoever asks keeps it. None: empty or too long
+        static std::shared_ptr<const Tag> Inline(const std::string& formula);
         bool Empty() const { return tags.empty(); }
         // every tag with a mistake, "name: reason"
         std::vector<std::string> Errors() const;
@@ -197,10 +209,14 @@ namespace made
         bool anim;
         int t1, t2;           // as \t has them; 0 and 0: the whole line
         double accel;
+        std::shared_ptr<const Tag> curve;       // the curve the \t goes by, in place of accel; none: by accel
+        std::vector<float> curveValue;          // ... its values, four each
         std::vector<std::pair<int, float> > to; // places in Use::value
+        Change() : anim(false), t1(0), t2(0), accel(1) {}
         bool operator==(const Change& c) const
         {
-            return anim == c.anim && t1 == c.t1 && t2 == c.t2 && accel == c.accel && to == c.to;
+            return anim == c.anim && t1 == c.t1 && t2 == c.t2 && accel == c.accel && to == c.to
+                   && (curve ? curve->Id() : 0) == (c.curve ? c.curve->Id() : 0) && curveValue == c.curveValue;
         }
     };
     struct Use

@@ -67,6 +67,7 @@ The items are parted by `;`.
 | `on fill` | paints the letters. `on fill 3`: the border, `on fill 4`: the shadow |
 | `on layer behind`, `on layer over` | draws a picture of its own under or over the whole line |
 | `on shape` | gives the letters another outline |
+| `on curve` | draws nothing: says [how a `\t` goes](#curves) from its old values to its new ones |
 | `blend add` | for a layer: a [blend mode](tags.md#blending-mode) by its name |
 | `reach = 120` | for a layer or a shape: how far beyond the word it draws, script pixels, at most 1000. It can be calculated from the values |
 | `pass NAME 1/2` | a picture made first, at `1` or `1/2` to `1/16` of the size |
@@ -84,6 +85,7 @@ The items are parted by `;`.
 | a layer | the colour with its opacity, `rgba(r,g,b,a)`, each from 0 to 1 |
 | a shape | a number: the outline runs where it passes a half, and the letters are where it is more. `body(x, y)` is the letters as they are |
 | a pass or a sim | anything, also below 0 and above 1 |
+| a curve | a number: how far the `\t` has brought its values. 0 is the old ones, 1 the new ones |
 
 **What there is to work with:**
 
@@ -96,6 +98,7 @@ The items are parted by `;`.
 | `body(x,y)` `edge(x,y)` | how much the letters cover that place; `edge` with their border |
 | `video(x,y)` | the video there. It needs a program where [the tags see the video](tags.md#where-the-new-tags-work) |
 | `NAME(x,y)` | a pass, a sim or the points there |
+| `p` `span` | in a [curve](#curves): how much of the `\t`'s time is over, from 0 to 1, and the length of the `\t`, milliseconds |
 
 - Numbers: `+ - * / %`, `^` for powers, `== != < <= > >=`, `&& || !`, `a ? b : c`
 - Functions: `abs sign floor fract round sqrt exp log sin cos atan2 min max clamp mix step smoothstep length`. Angles are degrees
@@ -191,6 +194,26 @@ rustc --edition 2021 --target wasm32-unknown-unknown --crate-type cdylib -C opt-
 
 How many points there may be, and how much work and memory, is in the [limits](#limits-and-mistakes).
 
+## Curves
+
+A tag `on curve` draws nothing. It says how a `\t` goes from its old values to its new ones, as [`\~vmoe~curve(formula)`](tags.md#the-way-a-t-goes-vmoecurve) does with a formula in the line. With a name, the formula is written once for the whole script, and it can take values:
+
+```ass
+vmoe tag my~spring: on curve; swings = 2 in 0..20; damp = 7 in 0..50
+vmoe formula my~spring: out = 1 - exp(-damp * p) * cos(p * 360 * swings)
+```
+
+`{\an5\pos(235,100)\fs80\fscx30\fscy30\t(300,1800,\fscx100\fscy100\~my~spring(3))}spring`
+
+![A word that grows quickly, swings around its size and comes to rest](img/curve-named.webp)
+
+- `p` is how much of the `\t`'s time is over, from 0 to 1. `out` says how far the values are on their way: 0 is the old ones, 1 the new ones, and more than 1 is beyond them.
+- `cos(p * 360 * swings)` swings between 1 and −1, three times here. `exp(-damp * p)` is 1 at first and nearly 0 at the end, so the swings die away. One minus the two starts at 0 and comes to rest at 1.
+- The tag stands in the `\t` it works on, as its [last tag](tags.md#the-way-a-t-goes-vmoecurve), and works on all tags of that `\t`. Its own values are those the line gives; a `\t` does not change them.
+- A curve is one number for the whole line. It has no passes, sims or points and no place: of the names above, only `t`, `now` and `dur` are there, with `p` and `span`.
+
+[curves.ass](samples/curves.ass) has more of them, ready to copy.
+
 ## Limits and mistakes
 
 | | At most |
@@ -201,6 +224,7 @@ How many points there may be, and how much work and memory, is in the [limits](#
 | passes, sims and points of a tag | 12, and points once |
 | steps of a sim or of points | 1800; then it stays as it is |
 | formulas in a script | 256 KB |
+| a formula written in a line, [`\~vmoe~curve(...)`](tags.md#the-way-a-t-goes-vmoecurve) | 2000 characters |
 | programs in a script | 1 MB as base64 |
 | memory of a program | 16 MB, of a fixed size |
 | work of a program | 500 million instructions in a step, 50 billion in a line |

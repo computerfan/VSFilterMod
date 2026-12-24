@@ -1238,7 +1238,7 @@ void Tag::Declare(const std::string& s)
                 && name[0] >= 'a' && name[0] <= 'z' && name[w + 1] >= 'a' && name[w + 1] <= 'z' && name.substr(0, w) != "vmoe";
     for(size_t i = 0; i < name.size() && good; i++)
         good = (name[i] >= 'a' && name[i] <= 'z') || IsDigit(name[i]) || name[i] == '_' || i == w || (name[i] == '-' && i < w);
-    if(!good) throw Bad("the name is not allowed");
+    if(!good && !own) throw Bad("the name is not allowed");
     const char* forLayer = NULL;
 
     for(size_t a = 0; a <= s.size(); )
@@ -1260,6 +1260,7 @@ void Tag::Declare(const std::string& s)
             }
             else if(t[1] == "layer" && t.size() == 3 && (t[2] == "behind" || t[2] == "over")) on = t[2] == "over" ? Over : Behind;
             else if(t[1] == "shape" && t.size() == 2) on = Shape;
+            else if(t[1] == "curve" && t.size() == 2) on = Curve;
             else throw unread;
         }
         else if(t[0] == "blend" && t.size() == 2)
@@ -1345,13 +1346,15 @@ void Tag::Declare(const std::string& s)
     }
     if(on == None) throw Bad("it does not say what it is on");
     if(forLayer && on != Behind && on != Over && (on != Shape || blend != "normal")) throw Bad(std::string(forLayer) + " is for layers");
+    if(on == Curve && !passes.empty()) throw Bad("a curve has no passes");
 
     // no name twice, and none that means something else
     std::map<std::string, int> used;
     for(size_t i = 0; i < params.size() + passes.size(); i++)
     {
         const std::string& n = i < params.size() ? params[i].name : passes[i - params.size()].name;
-        if(FindFunction(n) || FindGiven(n) >= 0 || n == "out" || n == "body" || n == "edge" || n == "video" || used[n]++)
+        if(FindFunction(n) || FindGiven(n) >= 0 || n == "out" || n == "body" || n == "edge" || n == "video"
+           || (on == Curve && (n == "p" || n == "span")) || used[n]++)
             throw Bad("\"" + n + "\" is taken");
     }
 }
@@ -1393,6 +1396,55 @@ void Tag::Read()
         r->opaque = false;
         c.Emit(v, *r);
         reach = r;
+    }
+    if(on == Curve)
+    {
+        // a formula of the time alone. p and span stand behind the tag's values, as two more of them
+        if(!module.empty()) throw Bad("a curve has no code");
+        std::vector<Param> with = params;
+        Param more;
+        more.colour = more.fixed = false;
+        more.def[0] = more.def[1] = more.def[2] = more.def[3] = 0;
+        more.lo = 0;
+        more.name = "p", more.hi = 1;
+        with.push_back(more);
+        more.name = "span", more.hi = 1e8f;
+        with.push_back(more);
+        const std::map<std::string, int> none;
+        Parser p(none);
+        for(size_t k = 0; k < with.size(); k++) p.Known(with[k].name);
+        const std::vector<std::string>& text = lines[""];
+        for(size_t k = 0; k < text.size(); k++) p.Line(text[k]);
+        bool sets = false;
+        for(size_t k = 0; k < p.all.size(); k++)
+        {
+            sets = sets || p.all[k].name == "out";
+            for(size_t q = 0; q < with.size(); q++)
+                if(p.all[k].name == with[q].name) throw Bad("\"" + p.all[k].name + "\" cannot be given a value");
+        }
+        if(!sets) throw Bad("out gets no value");
+        for(size_t i = 0; i < p.tree.size(); i++)
+        {
+            const int given = p.tree[i].kind == aName ? FindGiven(p.tree[i].name) : -1;
+            if(given >= 0 && given != gT && given != gNow && given != gDur)
+                throw Bad("a curve is at no place: \"" + p.tree[i].name + "\" means nothing in it");
+        }
+        if(p.steps > kMostSteps)
+        {
+            char s[96];
+            sprintf_s(s, "%.0f steps, %d at most", p.steps, kMostSteps);
+            throw Bad(s);
+        }
+        std::shared_ptr<Program> r(new Program());
+        r->steps = (int)p.steps;
+        r->opaque = false;
+        Compiler c(p.tree, with, false);
+        for(size_t k = 0; k < p.all.size(); k++) c.Do(p.all[k]);
+        Value v;
+        c.Get("out", v);
+        c.Emit(v, *r);
+        code.push_back(r);
+        return;
     }
     for(size_t i = 0; i <= passes.size(); i++)
     {
@@ -1512,6 +1564,32 @@ float Tag::Reach(const float* values) const
     return std::min(std::max(o[0][0], 0.0f), 1000.0f);
 }
 
+double Tag::Eased(const float* values, double p, double span, double t, double now, double dur) const
+{
+    const Program* const c = Code(0);
+    if(!c || on != Curve) return p;
+    Floats rules;
+    Memory m(c->Cells() * 8);
+    float given[gCount] = {};
+    given[gT] = (float)t;
+    given[gNow] = (float)now;
+    given[gDur] = (float)dur;
+    // the tag's values, then p and span
+    float v[(kMostParams + 2) * 4] = {};
+    const size_t n = std::min(params.size(), (size_t)kMostParams);
+    if(values) memcpy(v, values, n * 4 * sizeof(float));
+    for(int k = 0; k < 4; k++)
+    {
+        v[n * 4 + k] = (float)(p > 0 ? std::min(p, 1.0) : 0);
+        v[(n + 1) * 4 + k] = (float)(span > 0 ? std::min(span, 1e8) : 0);
+    }
+    float o[4][8];
+    float* const out[4] = { o[0], o[1], o[2], o[3] };
+    c->Start(m.get(), given, v, NULL);
+    c->Run(m.get(), NULL, 0, 0, 0, 0, 0, 1, NULL, out);
+    return std::min(std::max(o[0][0], -kMostEased), kMostEased);
+}
+
 // ---- the tags of a script
 bool Library::Add(const std::string& key, const std::string& text)
 {
@@ -1566,6 +1644,76 @@ const Tag* Library::Find(const std::string& name) const
     const std::map<std::string, std::shared_ptr<Tag> >::const_iterator f = tags.find(name);
     return f == tags.end() ? NULL : f->second.get();
 }
+std::shared_ptr<const Tag> Library::Share(const std::string& name) const
+{
+    const std::map<std::string, std::shared_ptr<Tag> >::const_iterator f = tags.find(name);
+    return f == tags.end() ? std::shared_ptr<const Tag>() : std::shared_ptr<const Tag>(f->second);
+}
+namespace
+{
+    // The formulas written in lines, read: one for all the lines that write the same. A script may write any number of
+    // them, so what is kept has a size, and is emptied when it grows beyond it; a line that is drawn holds its own
+    struct Inlines
+    {
+        SRWLOCK lock;
+        std::unordered_map<std::string, std::shared_ptr<Tag> > read;
+        size_t bytes;
+        Inlines() : bytes(0) { InitializeSRWLock(&lock); }
+    };
+    Inlines& TheInlines()
+    {
+        static Inlines all;
+        return all;
+    }
+#ifdef _WIN64
+    const size_t kInlineBytes = (size_t)32 << 20;
+#else
+    const size_t kInlineBytes = (size_t)8 << 20;
+#endif
+}
+std::shared_ptr<const Tag> Library::Inline(const std::string& formula)
+{
+    if(formula.size() > kMostInline || formula.find_first_not_of(" \t") == std::string::npos) return std::shared_ptr<const Tag>();
+    Inlines& all = TheInlines();
+    std::shared_ptr<Tag> t;
+    AcquireSRWLockShared(&all.lock);
+    const std::unordered_map<std::string, std::shared_ptr<Tag> >::const_iterator had = all.read.find(formula);
+    if(had != all.read.end()) t = had->second;
+    ReleaseSRWLockShared(&all.lock);
+    if(!t)
+    {
+        // does a formula set out? Otherwise the text is what out gets
+        bool sets = false;
+        for(size_t i = formula.find("out"); i != std::string::npos && !sets; i = formula.find("out", i + 1))
+        {
+            const char b = i ? formula[i - 1] : ' ';
+            if((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || IsDigit(b) || b == '_' || b == '.') continue;
+            size_t k = i + 3;
+            while(k < formula.size() && (formula[k] == ' ' || formula[k] == '\t')) k++;
+            sets = k < formula.size() && formula[k] == '=' && (k + 1 == formula.size() || formula[k + 1] != '=');
+        }
+        t.reset(new Tag());
+        t->name = "vmoe~curve";
+        t->own = true;
+        t->decl = "on curve";
+        t->declared = true;
+        t->lines[""].push_back(sets ? formula : "out = " + formula);
+        // read here, by one thread: a mistake is told once, and remembered as the formula is
+        if(!t->Error().empty()) OutputDebugStringA(("VSFilterMod: \\~vmoe~curve(" + formula + "): " + t->Error() + "\n").c_str());
+        const size_t cost = 4096 + formula.size() * 64;
+        AcquireSRWLockExclusive(&all.lock);
+        if(all.bytes + cost > kInlineBytes)
+        {
+            all.read.clear();
+            all.bytes = 0;
+        }
+        const std::pair<std::unordered_map<std::string, std::shared_ptr<Tag> >::iterator, bool> put = all.read.insert(std::make_pair(formula, t));
+        if(put.second) all.bytes += cost;
+        else t = put.first->second;
+        ReleaseSRWLockExclusive(&all.lock);
+    }
+    return t->Error().empty() ? std::shared_ptr<const Tag>(t) : std::shared_ptr<const Tag>();
+}
 std::vector<std::string> Library::Errors() const
 {
     std::vector<std::string> r;
@@ -1610,9 +1758,11 @@ void Move::At(double t, int& x, int& y) const
     else x = x2, y = y2;
 }
 
-// the tag's values at t ms of the line, as \t brings them there; most: the first so many changes, all at their ends
-static void ValuesAt(const Use& u, double t, double dur, float* v, int most = -1)
+// the tag's values at t ms of the line, as \t brings them there; most: the first so many changes, all at their ends,
+// but the last of them, where it goes by a curve, part of its way
+static void ValuesAt(const Use& u, double t, const Scene& s, float* v, int most = -1, double part = 1)
 {
+    const double dur = s.dur, start = (double)s.now - s.t;
     Use d;
     Defaults(*u.tag, d);
     memcpy(v, d.value, sizeof(d.value));
@@ -1621,6 +1771,13 @@ static void ValuesAt(const Use& u, double t, double dur, float* v, int most = -1
         const Change& c = u.changes[k];
         double f = 1;
         if(!c.anim) memcpy(v, d.value, sizeof(d.value));
+        else if(c.curve)
+        {
+            const double a = c.t1, b = c.t2 ? c.t2 : dur;
+            const double p = most >= 0 ? ((int)k == most - 1 ? part : 1) : t < a ? 0 : t < b ? (t - a) / (b - a) : 1;
+            const double at = most >= 0 ? a + (b - a) * p : t;
+            f = c.curve->Eased(c.curveValue.empty() ? NULL : &c.curveValue[0], p, b - a, at, start + at, dur);
+        }
         else if(most < 0)
         {
             const double a = c.t1, b = c.t2 ? c.t2 : dur;
@@ -1664,9 +1821,14 @@ static void SimArea(const Use& u, const Scene& s, const Word& word, double box[4
     if(u.tag->on != Tag::Fill)
         for(int k = 0; k <= (int)u.changes.size(); k++)
         {
-            float v[kMostParams * 4];
-            ValuesAt(u, 0, s.dur, v, k);
-            reach = std::max(reach, u.tag->Reach(v));
+            // a change that goes by a curve may be furthest on its way
+            const int parts = k > 0 && u.changes[k - 1].curve ? 8 : 1;
+            for(int q = 1; q <= parts; q++)
+            {
+                float v[kMostParams * 4];
+                ValuesAt(u, 0, s, v, k, (double)q / parts);
+                reach = std::max(reach, u.tag->Reach(v));
+            }
         }
     box[0] = std::max(0.0, (word.left - nx + lx / 8) / s.sx - reach);
     box[1] = std::max(0.0, (word.top - ny + ly / 8) / s.sy - reach);
@@ -1919,7 +2081,7 @@ void SimRun::Step(const Use& u, const Scene& s, const Word& word)
     Gone(s, time, x, y);
     Gone(s, s.t, nx, ny);
     float v[kMostParams * 4], given[gCount];
-    ValuesAt(u, time, s.dur, v);
+    ValuesAt(u, time, s, v);
     memset(given, 0, sizeof(given));
     given[gW] = (float)(word.across / s.sx);
     given[gH] = (float)(word.down / s.sy);
@@ -2171,7 +2333,7 @@ bool PointRun::Step(const Use& u, const Scene& s, const Word& word, int n)
     f[tBoxY] = (float)((word.top - ny + y) / s.sy);
     f[tGoneX] = (float)(x / s.sx);
     f[tGoneY] = (float)(y / s.sy);
-    ValuesAt(u, time, s.dur, f + tValues);
+    ValuesAt(u, time, s, f + tValues);
     memcpy(told, f, sizeof(f));
     return mover->Step(n);
 }
@@ -2365,6 +2527,12 @@ static unsigned long long RunOf(const Use& u, const Scene& s, const Word& word, 
         const Change& c = u.changes[i];
         const double q[] = { c.anim ? 1.0 : 0.0, (double)c.t1, (double)c.t2, c.accel };
         Hash(h, q, sizeof(q));
+        if(c.curve)
+        {
+            const unsigned long long curve = c.curve->Id();
+            Hash(h, &curve, sizeof(curve));
+            if(!c.curveValue.empty()) Hash(h, &c.curveValue[0], c.curveValue.size() * sizeof(float));
+        }
         for(size_t k = 0; k < c.to.size(); k++) Hash(h, &c.to[k], sizeof(c.to[k]));
     }
     for(int k = 0; k < np; k++)
