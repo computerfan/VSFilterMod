@@ -564,7 +564,10 @@ template void COverlayLuaMixer<COverlayMixerSSE2>::Draw(bool Body);
 // of the area around the line, so the line never reads its own output.
 // With a bevel (\glass's third value) the height map is the coverage blurred over the bevel's width: a rounded edge
 // rising from the outline to a flat face. The body (fourth value) lays the glass's own colour over what is seen
-// through it. On a lit \3d card the lights take the highlight's place (see COverlayLit::glass).
+// through it. On a lit \3d card the lights take the highlight's place (see COverlayLit::glassLight).
+// The edges stay soft: the glass's colour is brought to what the screen shows before the coverage of an edge pixel
+// mixes it with the picture (light brighter than white would fill the pixel whole), and a pixel across which the
+// slope changes, as on a narrow bevel, is worked out at several places and takes their mean.
 void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit)
 {
     const int w = Info->w, h = Info->h;
@@ -650,8 +653,50 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         return hm[(size_t)r * w + c];
     };
 
+    // the slope at every pixel, 64 for a hard edge's: the bevel's, or that of the coverage itself
+    std::vector<float> slx((size_t)w * h), sly((size_t)w * h);
+    vsfm::ParallelRows(h, w * 2, [&](int r0, int r1)
+    {
+        for (int r = r0; r < r1; r++)
+            for (int c = 0; c < w; c++)
+            {
+                float gx, gy;
+                if (BV > 0)
+                {
+                    gx = (hgt(c + 1, r) - hgt(c - 1, r)) * hk;
+                    gy = (hgt(c, r + 1) - hgt(c, r - 1)) * hk;
+                }
+                else
+                {
+                    gx = (float)(cov(c + 1, r) - cov(c - 1, r));
+                    gy = (float)(cov(c, r + 1) - cov(c, r - 1));
+                }
+                slx[(size_t)r * w + c] = gx;
+                sly[(size_t)r * w + c] = gy;
+            }
+    });
+    // between the pixels' middles
+    auto slopeAt = [&](float x, float y, float& gx, float& gy)
+    {
+        const float xf = floorf(x), yf = floorf(y);
+        const float fx = x - xf, fy = y - yf;
+        int c0 = (int)xf, r0 = (int)yf, c1 = c0 + 1, r1 = r0 + 1;
+        c0 = c0 < 0 ? 0 : c0 >= w ? w - 1 : c0;
+        c1 = c1 < 0 ? 0 : c1 >= w ? w - 1 : c1;
+        r0 = r0 < 0 ? 0 : r0 >= h ? h - 1 : r0;
+        r1 = r1 < 0 ? 0 : r1 >= h ? h - 1 : r1;
+        const size_t i00 = (size_t)r0 * w + c0, i01 = (size_t)r0 * w + c1, i10 = (size_t)r1 * w + c0, i11 = (size_t)r1 * w + c1;
+        gx = (slx[i00] * (1 - fx) + slx[i01] * fx) * (1 - fy) + (slx[i10] * (1 - fx) + slx[i11] * fx) * fy;
+        gy = (sly[i00] * (1 - fx) + sly[i01] * fx) * (1 - fy) + (sly[i10] * (1 - fx) + sly[i11] * fx) * fy;
+    };
+    // the places in a pixel, from its middle: four, no two in one row or column (eight change 85 pixels of a lit
+    // test line by more than 4 levels, and take a millisecond more for a frame of lit glass letters)
+    static const float spots[4][2] = {{-0.375f, -0.125f}, {0.125f, -0.375f}, {0.375f, 0.125f}, {-0.125f, 0.375f}};
+    const int NS = 4;
+
     vsfm::ParallelRows(h, (own || BV > 0 || Color->costly()) ? w * 8 : w, [&](int r0, int r1)
     {
+    COverlayLit::GlassPoint gp;
     for (int r = r0; r < r1; r++)
     {
         DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)r * Info->pitch);
@@ -663,59 +708,84 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             const DWORD col = c < gran ? Color->getcolor1(c, hh) : Color->getcolor2(c, hh);
             const int op = (a * (int)(col >> 24)) >> 6; // 0..255
             if (op <= 0) continue;
-            float gx, gy; // -64..64
-            if (BV > 0)
+            const size_t at = (size_t)r * w + c;
+            const float gx0 = slx[at], gy0 = sly[at]; // -64..64
+            // does the slope change across this pixel?
+            bool vary = false;
             {
-                gx = (hgt(c + 1, r) - hgt(c - 1, r)) * hk;
-                gy = (hgt(c, r + 1) - hgt(c, r - 1)) * hk;
+                const size_t n[4] = {c > 0 ? at - 1 : at, c + 1 < w ? at + 1 : at, r > 0 ? at - w : at, r + 1 < h ? at + w : at};
+                for (int q = 0; q < 4 && !vary; q++)
+                    vary = fabsf(slx[n[q]] - gx0) > 0.75f || fabsf(sly[n[q]] - gy0) > 0.75f;
             }
-            else
+            const int ns = vary ? NS : 1;
+            if (Lit) Lit->glassPoint(c, hh, gp);
+            float acc[3] = {0, 0, 0};
+            for (int j = 0; j < ns; j++)
             {
-                gx = (float)(cov(c + 1, r) - cov(c - 1, r));
-                gy = (float)(cov(c, r + 1) - cov(c, r - 1));
-            }
-            float sx = (float)(Info->fx + c - x0) + S * gx / 64.0f;
-            float sy = (float)(Info->fy + r - y0) + S * gy / 64.0f;
-            if (sx < 0) sx = 0; else if (sx > bw - 1.001f) sx = bw - 1.001f;
-            if (sy < 0) sy = 0; else if (sy > bh - 1.001f) sy = bh - 1.001f;
-            const int ix = (int)sx, iy = (int)sy;
-            const int jx = ix + 1 < bw ? ix + 1 : ix, jy = iy + 1 < bh ? iy + 1 : iy;
-            const float fx = sx - ix, fy = sy - iy;
-            const DWORD p00 = buf[(size_t)iy * bw + ix], p01 = buf[(size_t)iy * bw + jx];
-            const DWORD p10 = buf[(size_t)jy * bw + ix], p11 = buf[(size_t)jy * bw + jx];
-            float hl = HK * HI * max(0.0f, gx + gy) / 64.0f * 255.0f;
-            COverlayLit::GlassLight gl;
-            if (Lit)
-            {
-                Lit->glass(c, hh, TILT * gx / 64, TILT * gy / 64, HI, gl);
-                hl = 0;
+                float dx = 0, dy = 0, gx = gx0, gy = gy0;
+                if (ns > 1)
+                {
+                    dx = spots[j][0];
+                    dy = spots[j][1];
+                    slopeAt(c + dx, r + dy, gx, gy);
+                }
+                float sx = (float)(Info->fx + c - x0) + dx + S * gx / 64.0f;
+                float sy = (float)(Info->fy + r - y0) + dy + S * gy / 64.0f;
+                if (sx < 0) sx = 0; else if (sx > bw - 1.001f) sx = bw - 1.001f;
+                if (sy < 0) sy = 0; else if (sy > bh - 1.001f) sy = bh - 1.001f;
+                const int ix = (int)sx, iy = (int)sy;
+                const int jx = ix + 1 < bw ? ix + 1 : ix, jy = iy + 1 < bh ? iy + 1 : iy;
+                const float fx = sx - ix, fy = sy - iy;
+                const DWORD p00 = buf[(size_t)iy * bw + ix], p01 = buf[(size_t)iy * bw + jx];
+                const DWORD p10 = buf[(size_t)jy * bw + ix], p11 = buf[(size_t)jy * bw + jx];
+                float hl = HK * HI * max(0.0f, gx + gy) / 64.0f * 255.0f;
+                COverlayLit::GlassLight gl;
+                if (Lit)
+                {
+                    Lit->glassLight(gp, TILT * gx / 64, TILT * gy / 64, HI, gl);
+                    hl = 0;
+                }
+                for (int k = 0; k < 24; k += 8)
+                {
+                    const float v = (((p00 >> k) & 0xff) * (1 - fx) + ((p01 >> k) & 0xff) * fx) * (1 - fy)
+                                    + (((p10 >> k) & 0xff) * (1 - fx) + ((p11 >> k) & 0xff) * fx) * fy;
+                    float t;
+                    if (!own)
+                        t = v * ((col >> k) & 0xff) / 255.0f + hl;
+                    else
+                    {
+                        const int ch = 2 - k / 8; // red, green, blue in GlassLight
+                        const float b = ((col >> k) & 0xff) / 255.0f;
+                        const float mine = 255.0f * b * (Lit ? (float)gl.body[ch] : 1.0f);
+                        t = (1 - BODY) * v * b + HK * BODY * mine + hl;
+                        if (Lit)
+                            t += HK * 255.0f * (float)(gl.spec[ch] * ((1 - gl.metal) + gl.metal * b) + gl.rim[ch]
+                                                       + gl.through[ch] * (0.35 + 0.65 * b));
+                    }
+                    acc[k / 8] += t < 0 ? 0 : (t > 255 ? 255 : t);
+                }
             }
             DWORD out = 0;
             for (int k = 0; k < 24; k += 8)
             {
-                const float v = (((p00 >> k) & 0xff) * (1 - fx) + ((p01 >> k) & 0xff) * fx) * (1 - fy)
-                                + (((p10 >> k) & 0xff) * (1 - fx) + ((p11 >> k) & 0xff) * fx) * fy;
-                float t;
-                if (!own)
-                    t = v * ((col >> k) & 0xff) / 255.0f + hl;
-                else
-                {
-                    const int ch = 2 - k / 8; // red, green, blue in GlassLight
-                    const float b = ((col >> k) & 0xff) / 255.0f;
-                    const float mine = 255.0f * b * (Lit ? (float)gl.body[ch] : 1.0f);
-                    t = (1 - BODY) * v * b + HK * BODY * mine + hl;
-                    if (Lit)
-                        t += HK * 255.0f * (float)(gl.spec[ch] * ((1 - gl.metal) + gl.metal * b) + gl.rim[ch]
-                                                   + gl.through[ch] * (0.35 + 0.65 * b));
-                }
                 const float d = (float)((dst[c] >> k) & 0xff);
-                t = d + (t - d) * op / 255.0f;
+                const float t = d + (acc[k / 8] / ns - d) * op / 255.0f;
                 const int ti = (int)(t + 0.5f);
                 out |= (DWORD)(ti < 0 ? 0 : (ti > 255 ? 255 : ti)) << k;
             }
             if (iso)
             {
                 // inside a \group the coverage is refracted along with the colour, and the highlight covers too
+                float sx = (float)(Info->fx + c - x0) + S * gx0 / 64.0f;
+                float sy = (float)(Info->fy + r - y0) + S * gy0 / 64.0f;
+                if (sx < 0) sx = 0; else if (sx > bw - 1.001f) sx = bw - 1.001f;
+                if (sy < 0) sy = 0; else if (sy > bh - 1.001f) sy = bh - 1.001f;
+                const int ix = (int)sx, iy = (int)sy;
+                const int jx = ix + 1 < bw ? ix + 1 : ix, jy = iy + 1 < bh ? iy + 1 : iy;
+                const float fx = sx - ix, fy = sy - iy;
+                const DWORD p00 = buf[(size_t)iy * bw + ix], p01 = buf[(size_t)iy * bw + jx];
+                const DWORD p10 = buf[(size_t)jy * bw + ix], p11 = buf[(size_t)jy * bw + jx];
+                const float hl = Lit ? 0 : HK * HI * max(0.0f, gx0 + gy0) / 64.0f * 255.0f;
                 const float va = ((255 - (p00 >> 24)) * (1 - fx) + (255 - (p01 >> 24)) * fx) * (1 - fy)
                                  + ((255 - (p10 >> 24)) * (1 - fx) + (255 - (p11 >> 24)) * fx) * fy;
                 const float da = (float)(255 - (dst[c] >> 24));
@@ -2407,28 +2477,56 @@ DWORD COverlayLit::light(DWORD c, int x, int y) const
 // that pixel's width towards the eye, across one down hv; its normal takes the diffuse and specular light. The
 // highlight (rim) reflects the lights' colour on the bevel's slopes, more the steeper they are. Light from behind
 // the card passes through it by the transmission, and more at the edges whose slope leans towards the light.
-void COverlayLit::glass(int x, int y, double hu, double hv, double rim, GlassLight& g) const
+// glassPoint: the card at the getter's column x, row y, and the lights that reach it
+void COverlayLit::glassPoint(int x, int y, GlassPoint& q) const
 {
     const Lit3D& L = lit;
     const double u = left + x, v = bottom - y;
-    double P[3], V[3], N0[3], Px[3], Py[3], t1[3], t2[3];
-    at(u, v, P, V, N0);
+    double Px[3], Py[3], t1[3], t2[3];
+    at(u, v, q.P, q.V, q.N0);
     at(u + 1, v, Px, t1, t2);
     at(u, v + 1, Py, t1, t2);
-    double A[3], B[3], la = 0, lb = 0;
+    q.la = q.lb = 0;
     for (int k = 0; k < 3; k++)
     {
-        A[k] = Px[k] - P[k];
-        B[k] = Py[k] - P[k];
-        la += A[k] * A[k];
-        lb += B[k] * B[k];
+        q.A[k] = Px[k] - q.P[k];
+        q.B[k] = Py[k] - q.P[k];
+        q.la += q.A[k] * q.A[k];
+        q.lb += q.B[k] * q.B[k];
+        q.amb[k] = 0;
     }
-    la = sqrt(la);
-    lb = sqrt(lb);
+    q.la = sqrt(q.la);
+    q.lb = sqrt(q.lb);
+    q.reach.clear();
+    for (size_t i = 0; i < lights.size(); i++)
+    {
+        const Light3D& l = lights[i];
+        if (l.type == 3)
+        {
+            for (int k = 0; k < 3; k++) q.amb[k] += l.rgb[k];
+            continue;
+        }
+        GlassPoint::Reach r;
+        if (!LightReach(l, q.P, r.Ld, r.att)) continue;
+        r.i = i;
+        r.back = -(q.N0[0] * r.Ld[0] + q.N0[1] * r.Ld[1] + q.N0[2] * r.Ld[2]);
+        r.thru = r.back > 0 && L.mat.transmission > 0;
+        r.shadow = casters[i].empty() ? 0 : 1; // 1: the shadow on the point is still to be looked for
+        q.reach.push_back(r);
+    }
+}
+
+// glassLight: the light on the bevel at that point where its slope is hu, hv
+void COverlayLit::glassLight(GlassPoint& q, double hu, double hv, double rim, GlassLight& g) const
+{
+    const Lit3D& L = lit;
+    const double* V = q.V;
+    const double* N0 = q.N0;
+    double A[3], B[3];
     for (int k = 0; k < 3; k++)
     {
-        A[k] += hu * la * N0[k];
-        B[k] += hv * lb * N0[k];
+        A[k] = q.A[k] + hu * q.la * N0[k];
+        B[k] = q.B[k] + hv * q.lb * N0[k];
     }
     double N[3] = {A[1] * B[2] - A[2] * B[1], A[2] * B[0] - A[0] * B[2], A[0] * B[1] - A[1] * B[0]};
     const double nn = sqrt(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]);
@@ -2442,28 +2540,23 @@ void COverlayLit::glass(int x, int y, double hu, double hv, double rim, GlassLig
     for (int k = 0; k < 3; k++) Nt[k] = N[k] - tn * N0[k];
     const double ntl = sqrt(Nt[0] * Nt[0] + Nt[1] * Nt[1] + Nt[2] * Nt[2]);
 
-    double amb[3] = {0, 0, 0}, dif[3] = {0, 0, 0}, spe[3] = {0, 0, 0}, rf[3] = {0, 0, 0}, th[3] = {0, 0, 0};
-    for (size_t i = 0; i < lights.size(); i++)
+    double dif[3] = {0, 0, 0}, spe[3] = {0, 0, 0}, rf[3] = {0, 0, 0}, th[3] = {0, 0, 0};
+    for (size_t j = 0; j < q.reach.size(); j++)
     {
-        const Light3D& l = lights[i];
-        if (l.type == 3)
-        {
-            for (int k = 0; k < 3; k++) amb[k] += l.rgb[k];
-            continue;
-        }
-        double Ld[3], att;
-        if (!LightReach(l, P, Ld, att)) continue;
+        GlassPoint::Reach& r = q.reach[j];
+        const Light3D& l = lights[r.i];
+        const double* Ld = r.Ld;
         const double nl = N[0] * Ld[0] + N[1] * Ld[1] + N[2] * Ld[2];
-        const double back = -(N0[0] * Ld[0] + N0[1] * Ld[1] + N0[2] * Ld[2]);
-        const bool thru = back > 0 && L.mat.transmission > 0;
-        if (nl <= 0 && !thru) continue;
-        if (!casters[i].empty())
+        if (nl <= 0 && !r.thru) continue;
+        if (r.shadow == 1)
         {
             double Lp[3];
-            for (int k = 0; k < 3; k++) Lp[k] = l.type == 2 ? P[k] - l.dir[k] * 1e5 : l.pos[k];
-            att *= shadow(i, P, Lp);
-            if (att <= 0) continue;
+            for (int k = 0; k < 3; k++) Lp[k] = l.type == 2 ? q.P[k] - l.dir[k] * 1e5 : l.pos[k];
+            r.att *= shadow(r.i, q.P, Lp);
+            r.shadow = 2;
         }
+        const double att = r.att;
+        if (att <= 0) continue;
         if (nl > 0)
         {
             for (int k = 0; k < 3; k++)
@@ -2486,23 +2579,23 @@ void COverlayLit::glass(int x, int y, double hu, double hv, double rim, GlassLig
                 }
             }
         }
-        if (thru)
+        if (r.thru)
         {
             // the light's way along the card, against the way the bevel leans there
             double lt[3];
-            for (int k = 0; k < 3; k++) lt[k] = Ld[k] + back * N0[k];
+            for (int k = 0; k < 3; k++) lt[k] = Ld[k] + r.back * N0[k];
             const double ltl = sqrt(lt[0] * lt[0] + lt[1] * lt[1] + lt[2] * lt[2]);
             const double cf = ltl > 1e-9 && ntl > 1e-9 ? (Nt[0] * lt[0] + Nt[1] * lt[1] + Nt[2] * lt[2]) / (ltl * ntl) : 0;
-            const double kk = back * (0.6 + 2.5 * tilt * (0.5 + 0.5 * cf)) * att * L.mat.transmission;
+            const double kk = r.back * (0.6 + 2.5 * tilt * (0.5 + 0.5 * cf)) * att * L.mat.transmission;
             for (int k = 0; k < 3; k++) th[k] += l.rgb[k] * kk;
         }
     }
     const double t2r = rim * tilt * tilt;
     for (int k = 0; k < 3; k++)
     {
-        g.body[k] = L.mat.ambient * amb[k] + 2 * L.mat.diffuse * dif[k];
+        g.body[k] = L.mat.ambient * q.amb[k] + 2 * L.mat.diffuse * dif[k];
         g.spec[k] = L.mat.specular * spe[k];
-        g.rim[k] = t2r * (amb[k] + rf[k]);
+        g.rim[k] = t2r * (q.amb[k] + rf[k]);
         g.through[k] = th[k];
     }
     g.metal = L.mat.metal;

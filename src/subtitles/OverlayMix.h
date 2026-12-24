@@ -132,7 +132,17 @@ public:
         double through[3]; // light from behind the card passing through it (tinted by the base)
         double metal;
     };
-    void glass(int x, int y, double hu, double hv, double rim, GlassLight& g) const;
+    // In two steps, as a pixel of the bevel is lit at several places: first what does not depend on the bevel's slope
+    // (the point of the card, the way to each light that reaches it), then the light for one slope. The shadows on
+    // the point are looked for when the first slope needs them.
+    struct GlassPoint
+    {
+        struct Reach { size_t i; double Ld[3], att, back; bool thru; int shadow; };
+        double P[3], V[3], N0[3], A[3], B[3], la, lb, amb[3];
+        std::vector<Reach> reach;
+    };
+    void glassPoint(int x, int y, GlassPoint& q) const;
+    void glassLight(GlassPoint& q, double hu, double hv, double rim, GlassLight& g) const;
 
     // \rays: light i of the scene, where it is seen on the frame and its colour times its intensity (red, green,
     // blue); false for an ambient light or one the camera cannot see
