@@ -1,0 +1,44 @@
+# Tests
+
+These draw frames with a built filter, through the CSRI interface that Aegisub uses, and hold them against what they must be. Most checks draw a thing two ways that have to give the same frame: a tag made by the script against the same formulas worked out in Python, a curve against the same script written without it, a line moved by a formula against the line put where the formula says.
+
+```cmd
+python tests\run.py
+python tests\run.py "bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll" curve
+```
+
+The first line tries the 64-bit filter where the solution builds it. The second names the filter, and runs only the files with `curve` in their name. The environment variable `VSFILTERMOD_DLL` names the filter too, also for a test file run alone. `set TESTS_SHOW=1` shows every check, not only the ones that fail.
+
+You need a 64-bit Python with numpy, and the font Arial. Nothing is written to disk, and no player is used.
+
+On GitHub, the workflow runs them after every build, as the job `test`.
+
+## What each file tries
+
+| File | What it tries |
+|---|---|
+| `t_fill.py` | a tag `on fill`: every pixel against the reference interpreter, at 1, 2 and 3 times the script's size; the tags of ASS around it (`\t`, `\fad`, `\clip`, `\kf`, `\blend`, a `\3d` card); `video()`, `body()`, `edge()` |
+| `t_layer.py` | layers and passes against the reference, pixel by pixel; then clips, fades, groups and blend modes around them |
+| `t_sim.py` | sims against the same rules written in Python; frames played in any order give the same pictures; a line that moves |
+| `t_wrong.py` | a mistake turns off its own tag and no other; impossible values and broken uses are drawn without a fault |
+| `t_curve.py` | curves in a `\t`: from the header and in the line, beyond the ends, with colours and alphas, with mistakes |
+| `t_moves.py` | a curve behind a move or a fade, a curve that gives the place, the ready-made curves; `\3dsbas`, and `\ortho` and `\jitter` on a `\camera` line |
+
+Beside them:
+
+| File | What it is |
+|---|---|
+| `run.py` | runs the files one after another and counts |
+| `csri.py` | opens a script in the filter and draws frames of it |
+| `ref.py` | the formula language of [made tags](../docs/made-tags.md) once more, in Python: slow, and the measure for `t_fill.py`, `t_layer.py` and `t_sim.py` |
+| `head.py` | the head of a test script |
+
+## Adding a test
+
+A file named `t_` and something, in this folder, is run with the others. For each check it prints a line: with the word `ok` when the check holds, with `BAD` or `WRONG` when it does not. `run.py` counts these words; a file that stops with an error, or that prints no `ok` at all, has failed too.
+
+Keep a check free of things that differ between machines: compare two frames of the same filter, or a frame with numbers worked out in the test, never with a picture kept from before.
+
+## What is not here
+
+Comparing with an older build, the 32-bit filter, speed, memory, and scripts made to break the filter take more than one build and a few minutes, and are run by hand before a release.

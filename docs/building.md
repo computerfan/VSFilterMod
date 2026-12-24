@@ -50,10 +50,24 @@ The workflow `.github/workflows/c-cpp.yml` builds every push and pull request th
 
 These builds use toolset **v143**, because GitHub's Visual Studio 2022 image lists ATL and MFC for that one only. To build with it yourself, leave out `-vcvars_ver=14.29` and add `/p:PlatformToolset=v143` to the `msbuild` line. The releases stay with 14.29.
 
+## Tests
+
+The folder `tests` holds tests that draw frames with a built filter and hold them against what they must be: a tag made by the script against the same formulas worked out in Python, a curve against the same script written without it. They need a 64-bit Python with numpy, and the font Arial.
+
+```cmd
+python tests\run.py
+python tests\run.py "bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll" curve
+```
+
+The first line tries the 64-bit filter where the solution builds it. The second names the filter, and runs only the files with `curve` in their name. A run that passes says little; `set TESTS_SHOW=1` shows every check. [tests/README.md](../tests/README.md) lists what each file tries, and how to add one.
+
+On GitHub the same run follows every build, on the 64-bit DLL of the artifact, as the job `test`.
+
 ## Where things are
 
 | Folder | What it holds |
 |---|---|
+| `tests` | tests of the formulas, run with Python |
 | `src/vsfilter` | the ways in: DirectShow, AviSynth, VapourSynth, VirtualDub, CSRI (Aegisub), and the filter beside madVR |
 | `src/subtitles` | reading scripts and drawing them. `RTS.cpp` reads the tags, `STS.cpp` the files |
 | `src/subpic` | pictures and colour conversion |

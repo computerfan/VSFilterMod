@@ -50,6 +50,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 - libass as a second renderer, off unless you choose it. Choosing the renderer by name is after Masaiki's xy-VSFilter
 - The filters are listed as *VSFilterMod*, no longer as *DirectVobSub*
 - The About page and the DLL's product version name the revision a build was made from (by Masaiki)
+- Tests of the formulas, made tags and curves come with the source, in `tests`, and the builds on GitHub run them. [How to run them](docs/building.md#tests)
 
 ### Faster
 
