@@ -13,7 +13,7 @@ A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra overr
 | [What is new](CHANGELOG.md) | the changes of each version |
 | [Building it](docs/building.md) | from the source, and the libraries in it |
 
-![Letters that cast a soft shadow on a wall](docs/img/shadow.png)
+![Letters whose soft shadow on a wall moves as the light does](docs/img/shadow.webp)
 
 **About softsubs:** only this filter draws all of these tags. Other players leave them out or misread them. Give a softsub with such tags only to people who play it with this filter, and offer everyone else a plain script or a hardsub. Heavy effects may also be too slow to play in real time.
 

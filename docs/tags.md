@@ -297,6 +297,14 @@ It works like \move but now it's possible to use rounded, oval or spiral traject
    
 `\mover(0,0,0,0,-90,0,150,150)` — moves relatively to upper left screen corner along an arc of a circle (-90,0) with radius 150 points.
 
+<!-- shot: anim=0:3 w=470 h=200 -->
+```ass
+{\an5\mover(235,100,235,100,0,360,60,60,0,3000)\fs44\1c&H80D0FF&}mover
+```
+![A word that goes round in a circle](img/mover.webp)
+
+Once round the point 235,100, at 60 pixels from it.
+
 ### Spline-move
 
 > Since r1.
@@ -307,6 +315,14 @@ It works like \move but now it's possible to use rounded, oval or spiral traject
  
 It moves subtitle by spline curve trajectory. Functions with three or four base points are available, they produce cubic or bicubic Bezier curve trajectory.
 
+<!-- shot: anim=0:3 w=470 h=200 -->
+```ass
+{\an5\moves3(60,170,235,-60,410,170,0,3000)\fs44\1c&HFFC080&}moves3
+```
+![A word that moves along an arch](img/moves.webp)
+
+From the first point to the third. The second pulls the path towards it and is not passed through.
+
 ### Shaking
 
 > Since r1. *Changed in r5.3.1-vmod:* the offsets are in script pixels. Without `period` the line shakes at every frame.
@@ -314,6 +330,12 @@ It moves subtitle by spline curve trajectory. Functions with three or four base 
 `\jitter(left,right,up,down,period[,seed])`
 
 It performs subtitle position shaking. First four parameters adjust maximum offset in every direction, fifth parameter sets shaking period in milliseconds, sixth parameter sets the initial seed for random number generator so the form shaking will not change upon calls. Animatable by \t.
+
+<!-- shot: anim=0:3 w=470 h=200 ms=60 -->
+```ass
+{\an5\pos(235,100)\jitter(12,12,6,6,60)\fs60}jitter
+```
+![A word that shakes](img/jitter.webp)
 
 ### Moveable vector clip
 
@@ -658,11 +680,11 @@ The line becomes glass: it bends the picture behind it and takes its colour from
 | body | 0 | percent of the glass's own colour laid over what is seen through it |
 | angle | 50 | how steep the bevel is, for glass that is lit by a [`\light`](#lights-light) |
 
-<!-- shot: t=1 bg=photo -->
+<!-- shot: anim=0:3 w=470 h=200 bg=photo -->
 ```ass
-{\an5\pos(480,135)\fs150\bord0\1c&HFFF4E8&\glass(30,0.6,8,12)}GLASS
+{\an5\mover(235,100,235,100,0,360,40,40,0,3000)\fs100\bord0\1c&HFFF4E8&\glass(30,0.6,8,12)}GLASS
 ```
-![Letters of glass](img/glass.png)
+![Letters of glass that go round over a picture and bend it](img/glass.webp)
 
 ### Glow: `\bloom`
 
@@ -677,12 +699,12 @@ Draws only the glow of the line, which reaches far beyond the letters. Put the l
 | levels | 5 | 1 to 8 (*fixed*) |
 | falloff | 1 | weight of each wider level against the one before it |
 
-<!-- shot: t=1 -->
+<!-- shot: anim=0:3 w=470 h=200 -->
 ```ass
-{\an5\pos(480,135)\bord0\1c&HFF9030&\bloom(3,2.2,6)}Neon light
-{\an5\pos(480,135)\bord0\1c&HFFF0E0&}Neon light
+{\an5\pos(235,100)\fs76\bord0\1c&HFF9030&\bloom(3,0.5,6)\t(0,1500,\bloom(3,2.6,6))\t(1500,3000,\bloom(3,0.5,6))}Neon light
+{\an5\pos(235,100)\fs76\bord0\1c&HFFF0E0&}Neon light
 ```
-![Glowing letters](img/bloom.png)
+![Letters whose glow grows and fades](img/bloom.webp)
 
 ### Light rays: `\rays`
 
@@ -699,12 +721,12 @@ Rays of light stream out from the edges of the letters. `\rays` alone turns it o
 
 On a [`\3d`](#cards-and-the-camera-3d-camera) card with lights behind it, each light sends its own rays in its own colour.
 
-<!-- shot: t=1 -->
+<!-- shot: anim=0:4 w=470 h=200 -->
 ```ass
-{\an5\pos(480,150)\fs110\bord0\1c&H60B8FF&\rays(1.2,2.5,3,480,90)}SUNRISE
-{\an5\pos(480,150)\fs110\bord0\1c&H201008&}SUNRISE
+{\an5\pos(235,110)\fs84\bord0\1c&H60B8FF&\rays(1.2,2.5,3,60,60)\t(0,2000,\rays(1.2,2.5,3,410,60))\t(2000,4000,\rays(1.2,2.5,3,60,60))}SUNRISE
+{\an5\pos(235,110)\fs84\bord0\1c&H201008&}SUNRISE
 ```
-![Rays behind letters](img/rays.png)
+![Rays behind letters, from a light that moves](img/rays.webp)
 
 ### Brighter than white: `\hdr`
 
@@ -739,14 +761,14 @@ The line draws nothing. If there are several, the last one counts.
 
 With the default camera, a card at z 0 has its normal size.
 
-<!-- shot: t=1 -->
+<!-- shot: anim=0:4 -->
 ```ass
-{\camera\cpos(860,20,-1100)\ctarget(480,150,150)}
+{\camera\cpos(860,20,-1100)\ctarget(480,150,150)\t(0,2000,\cpos(100,20,-1100))\t(2000,4000,\cpos(860,20,-1100))}
 {\3d\an5\pos(480,135,500)\1c&HB07050&}far
 {\3d\an5\pos(480,135,150)\1c&HE0B080&}middle
 {\3d\an5\pos(480,135,-150)}near
 ```
-![Three cards in depth](img/camera.png)
+![Three cards in depth, and a camera that goes from their right to their left and back](img/camera.webp)
 
 ### Lenses: `\lens`
 
@@ -762,12 +784,15 @@ With the default camera, a card at z 0 has its normal size.
 
 `k1` and `k2` bend the edges: below 0 a barrel, above 0 a pincushion.
 
-<!-- shot: t=1 -->
+<!-- shot: anim=0:4 ms=80 -->
 ```ass
-{\camera\fov120\lens(1)}
-{\3d\an5\pos(480,135)\fs72}through a fisheye lens
+{\camera\fov150\lens(1)\cpos(180,135,-200)\ctarget(180,135,0)\t(0,2000,\cpos(780,135,-200)\ctarget(780,135,0))\t(2000,4000,\cpos(180,135,-200)\ctarget(180,135,0))}
+{\3d\an7\pos(-720,57)\bord0\1c&H907050&\p1}m 0 0 l 2400 0 2400 5 0 5 m 0 150 l 2400 150 2400 155 0 155
+{\3d\an5\pos(480,135)\fs60}straight lines bend in a fisheye
 ```
-![A line through a fisheye lens](img/lens.png)
+![Two straight bars and a row of words through a fisheye lens, as the camera moves along them](img/lens.webp)
+
+The two bars are straight and the words stand in a straight row between them. The camera moves along them, to the right and back. The lens belongs to the camera, not to a line: it bends everything the camera sees, the same way all the time. So the bars keep their curve while the words pass through the middle, where this lens shows things largest. What the camera does not see is not bent: lines without `\3d`, and the video behind the subtitles.
 
 ### Depth of field: `\dof`
 
@@ -781,27 +806,33 @@ With the default camera, a card at z 0 has its normal size.
 | angle | 0 | turns that shape |
 | gain | 1 | makes the blurred parts brighter |
 
-<!-- shot: t=1 -->
+<!-- shot: anim=0:4 -->
 ```ass
-{\camera\cpos(480,135,-1300)\dof(1300,45,6)}
+{\camera\cpos(480,135,-1300)\dof(800,45,6)\t(0,2000,\dof(2200,45,6))\t(2000,4000,\dof(800,45,6))}
 {\3d\an5\pos(1050,100,900)\bord0\1c&HD09060&}far
-{\3d\an5\pos(480,135,0)\bord0}sharp
+{\3d\an5\pos(480,135,0)\bord0}middle
 {\3d\an5\pos(290,165,-500)\bord0\1c&H80D0FF&}near
 ```
-![A sharp card between two blurred ones](img/dof.png)
+![The focus goes from the near card to the far one and back](img/dof.webp)
 
 ### Motion blur: `\shutter`
 
 `\shutter(angle[,phase])`, line, on the `\camera` line
 
-Blurs the cards as a film camera does when the camera moves. 180 is the usual angle, 0 is off, up to 720. Only the camera's movement blurs, not a card's own `\move`.
+Blurs the cards as a film camera does when the camera moves. 180 is the usual angle, 0 is off, up to 720. Only the camera's movement blurs, not a card's own `\move`. The faster the camera, the longer the blur.
 
-<!-- shot: t=1 -->
+<!-- shot: anim=0:3 ms=50 -->
 ```ass
-{\camera\cpos(0,135,-1333)\ctarget(0,135,0)\shutter(180)\t(0,2000,\cpos(960,135,-1333)\ctarget(960,135,0))}
-{\3d\an5\pos(480,135)\bord0}Motion blur
+{\camera(a)\cpos(230,135,-1333)\ctarget(230,135,0)\t(500,900,\cpos(730,135,-1333)\ctarget(730,135,0))\t(2000,2400,\cpos(230,135,-1333)\ctarget(230,135,0))}
+{\camera(b)\shutter(180)\cpos(230,135,-1333)\ctarget(230,135,0)\t(500,900,\cpos(730,135,-1333)\ctarget(730,135,0))\t(2000,2400,\cpos(230,135,-1333)\ctarget(230,135,0))}
+{\camera(c)\shutter(360)\cpos(230,135,-1333)\ctarget(230,135,0)\t(500,900,\cpos(730,135,-1333)\ctarget(730,135,0))\t(2000,2400,\cpos(230,135,-1333)\ctarget(230,135,0))}
+{\3d(a)\an5\pos(480,50)\fs58\bord0\1c&HE0B080&}no shutter
+{\3d(b)\an5\pos(480,135)\fs58\bord0}shutter 180
+{\3d(c)\an5\pos(480,220)\fs58\bord0\1c&H80D0FF&}shutter 360
 ```
-![A line blurred by a moving camera](img/shutter.png)
+![Three lines seen by three cameras that make the same quick move: without a shutter the line stays sharp, with one it is smeared along its way, twice as far at 360 as at 180](img/shutter.webp)
+
+Three cameras make the same quick move to the right and back, and each line is seen by one of them. The first camera has no `\shutter`: its line is sharp in every frame and jumps from place to place. The second has `\shutter(180)`: on the way its line is smeared along its path, over half the distance the picture moves in a frame. The third has `\shutter(360)` and smears over the whole distance. All three are sharp again where the cameras rest.
 
 Aegisub does not tell the filter the frame rate. Write it in the script's header, `VideoFPS: 23.976`, or the blur is that of 25 frames a second.
 
@@ -826,14 +857,14 @@ The line draws nothing. Its `\1c` is the colour of the light. A scene with a lig
 
 Defaults 100, 50, 50, 5, 100, 0. `transmission` lets light from behind shine through. `\lit0` leaves a card out of the lighting.
 
-<!-- shot: t=1 -->
+<!-- shot: anim=0:4 -->
 ```ass
 {\light\ltype(ambient)\lint15\1c&HFFC090&}
-{\light\lpos(250,60,-160)\lint90\1c&H3090FF&\lfall(2,170)}
-{\light\lpos(740,220,-140)\lint90\1c&HFF7030&\lfall(2,150)}
+{\light\lpos(150,60,-160)\lint90\1c&H3090FF&\lfall(2,170)\t(0,2000,\lpos(810,60,-160))\t(2000,4000,\lpos(150,60,-160))}
+{\light\lpos(810,220,-140)\lint90\1c&HFF7030&\lfall(2,150)\t(0,2000,\lpos(150,220,-140))\t(2000,4000,\lpos(810,220,-140))}
 {\3d\an5\pos(480,135)\fs120\bord0\mat(60,60,20,20)}Two lights
 ```
-![A line lit by an orange and a blue light](img/light.png)
+![An orange and a blue light that pass over a line and cross](img/light.webp)
 
 ### Shadows: `\lshadow`, `\cast`, `\accept`
 
@@ -844,20 +875,34 @@ Defaults 100, 50, 50, 5, 100, 0. `transmission` lets light from behind shine thr
 | `\cast2` | a card | casts a shadow and is not drawn itself |
 | `\accept0` | a card | takes no shadow |
 
-<!-- shot: t=1 -->
+<!-- shot: anim=0:4 -->
 ```ass
-{\light\lpos(330,-60,-420)\lint70\lshadow(85,30)\1c&HFFFFFF&}
+{\light\lpos(80,-60,-420)\lint70\lshadow(85,30)\1c&HFFFFFF&\t(0,2000,\lpos(880,-60,-420))\t(2000,4000,\lpos(80,-60,-420))}
 {\light\ltype(ambient)\lint30\1c&HFFE0C0&}
 {\3d\an5\pos(480,135,90)\bord0\mat(100,50,0)\1c&HC8B8A8&\p1}m 0 0 l 1200 0 1200 400 0 400
 {\3d\an5\pos(480,135)\bord0\cast1\mat(100,50,0)\1c&H4060F0&}Shadow
 ```
-![Letters that cast a soft shadow on a wall](img/shadow.png)
+![Letters whose soft shadow on a wall moves as the light does](img/shadow.webp)
 
 ### Glare behind cards: `\occl`
 
 `\occl(x,y,z[,radius[,strength]])`, line
 
 For the glare you draw around a light. The line fades when a card with `\cast` stands between the point `x,y` and the camera. `z` is the light's distance in front of the camera, `radius` the light's size, `strength` a percent. `\occl` alone turns it off.
+
+<!-- shot: anim=0:4 ms=80 -->
+```ass
+{\an5\pos(300,150)\bord0\blur4\p1}m 0 0 l 12 0 12 12 0 12
+{\an5\pos(660,150)\bord0\blur4\p1}m 0 0 l 12 0 12 12 0 12
+{\3d\an5\move(1340,150,-380,150,0,4000)\fs150\bord0\cast1\1c&H584030&}ECLIPSE
+{\an5\pos(300,150)\bord0\blur36\1c&H70D0FF&\blend(add)\p1}m 0 0 l 80 0 80 80 0 80
+{\an5\pos(660,150)\bord0\blur36\1c&H70D0FF&\blend(add)\occl(660,150,2000,8)\p1}m 0 0 l 80 0 80 80 0 80
+{\an5\pos(300,30)\fs30\bord0\1c&HA09080&}glare alone
+{\an5\pos(660,30)\fs30\bord0\1c&HA09080&}glare with occl
+```
+![Two lamps with a glare, and a word that passes in front of them: the right glare goes out while a letter hides its lamp](img/occl.webp)
+
+Two lamps (the first two lines), a word that passes in front of them as a card with `\cast1`, and a glare for each lamp, drawn above everything so that it can shine over the word's edges. The left glare knows nothing of the word and stays lit in front of the letters. The right one has `\occl` with its lamp's place, and a distance behind the card: it goes out while a letter covers the lamp and comes back in the gaps.
 
 ## Old scripts
 
