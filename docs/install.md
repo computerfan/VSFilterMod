@@ -14,6 +14,8 @@ What is marked *(r5.3.1-vmod)* is not in r5.2.7b.
 1. Put the DLL where it can stay, and run `regsvr32.exe VSFilterMod.dll` there as administrator.
 2. In MPC-BE, under *Options → Subtitles*, set the subtitle renderer to *VSFilter/xy-VSFilter*.
 
+**PotPlayer** *(r5.3.1-vmod)*: subtitles inside the file reach the filter with PotPlayer's own video decoder too, not only with another decoder.
+
 **madVR** *(r5.3.1-vmod)*: nothing to set. When madVR draws the video, the filter leaves the video as it is and draws the subtitles beside madVR, in HDR too.
 
 ## Settings without a button

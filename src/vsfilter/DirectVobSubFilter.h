@@ -221,6 +221,8 @@ class CDirectVobSubFilter2 : public CDirectVobSubFilter
 {
     bool ShouldWeAutoload(IFilterGraph* pGraph);
     void GetRidOfInternalScriptRenderer();
+    void ConnectPotPlayerSubtitlePins();
+    void OutputConnected();
 
 public:
     CDirectVobSubFilter2(LPUNKNOWN punk, HRESULT* phr, const GUID& clsid = __uuidof(CDirectVobSubFilter2));

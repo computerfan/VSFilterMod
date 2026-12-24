@@ -1579,6 +1579,40 @@ HRESULT CDirectVobSubFilter2::CheckInputType(const CMediaType* mtIn)
     return NOERROR;
 }
 
+// From Masaiki's xy-VSFilter (Masaiki/xy-VSFilter@cbdcb89), as is what else here is for PotPlayer.
+static bool IsPotPlayerProcess()
+{
+    // theApp.m_AppName is the name of the shortcut when the player was started from one, so the
+    // program's own file is asked
+    WCHAR path[MAX_PATH];
+    DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if(len == 0 || len == MAX_PATH)
+        return false;
+
+    const WCHAR* name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    return _wcsnicmp(name, L"PotPlayer", 9) == 0;
+}
+
+static bool IsSubtitleOutputPin(IPin* pPin)
+{
+    PIN_DIRECTION dir;
+    if(FAILED(pPin->QueryDirection(&dir)) || dir != PINDIR_OUTPUT)
+        return false;
+
+    bool fSubtitle = false;
+    BeginEnumMediaTypes(pPin, pEM, pmt)
+    {
+        if(pmt->majortype == MEDIATYPE_Text || pmt->majortype == MEDIATYPE_Subtitle)
+        {
+            fSubtitle = true;
+            break;
+        }
+    }
+    EndEnumMediaTypes(pmt)
+    return fSubtitle;
+}
+
 bool CDirectVobSubFilter2::ShouldWeAutoload(IFilterGraph* pGraph)
 {
     TCHAR blacklistedapps[][32] =
@@ -1644,6 +1678,27 @@ bool CDirectVobSubFilter2::ShouldWeAutoload(IFilterGraph* pGraph)
         }
     }
 
+    // PotPlayer's own splitters are not among those above: inside PotPlayer any pin that gives out text
+    // or subtitles is a reason to load
+
+    if(!fRet && m_fEmbeddedLoad && IsPotPlayerProcess())
+    {
+        BeginEnumFilters(pGraph, pEF, pBF)
+        {
+            BeginEnumPins(pBF, pEP, pPin)
+            {
+                if(IsSubtitleOutputPin(pPin))
+                {
+                    fRet = true;
+                    break;
+                }
+            }
+            EndEnumPins
+            if(fRet) break;
+        }
+        EndEnumFilters
+    }
+
     // find file name
 
     CStringW fn;
@@ -1696,6 +1751,59 @@ void CDirectVobSubFilter2::GetRidOfInternalScriptRenderer()
         if(FAILED(m_pGraph->RemoveFilter(pBF)))
             break;
     }
+}
+
+// PotPlayer's own splitters give the subtitles inside a file out on pins. With another video decoder
+// PotPlayer connects those pins to this filter once the video's chain is built; with its own decoder it
+// leaves them unconnected and draws the subtitles itself, and the filter never sees them. Here the pins
+// nobody else takes are connected when the video's chain is complete, which gives the graph PotPlayer
+// builds with another decoder.
+void CDirectVobSubFilter2::ConnectPotPlayerSubtitlePins()
+{
+    int level;
+    bool fExternalLoad, fWebLoad, fEmbeddedLoad;
+    get_LoadSettings(&level, &fExternalLoad, &fWebLoad, &fEmbeddedLoad);
+
+    // level 0 loads when there is something to show, 1 always, 2 never
+    if(level < 0 || level >= 2 || (level != 1 && !fEmbeddedLoad) || !IsPotPlayerProcess())
+        return;
+
+    // The pins are listed first: a connection changes the graph, and the graph then gives no more of its
+    // filters to a list that was begun before, so that only one pin would be connected.
+    CInterfaceList<IPin> pPins;
+    BeginEnumFilters(m_pGraph, pEF, pBF)
+    {
+        BeginEnumPins(pBF, pEP, pPin)
+        {
+            CComPtr<IPin> pPinTo;
+            if(IsSubtitleOutputPin(pPin) && FAILED(pPin->ConnectedTo(&pPinTo)))
+                pPins.AddTail(pPin);
+        }
+        EndEnumPins
+    }
+    EndEnumFilters
+
+    POSITION pos = pPins.GetHeadPosition();
+    while(pos)
+    {
+        IPin* pPin = pPins.GetNext(pos);
+
+        // one text input is always kept free, though after a disconnect it need not be the last
+        CTextInputPin* pFreeInput = NULL;
+        for(size_t i = 0; i < m_pTextInput.GetCount() && !pFreeInput; i++)
+        {
+            if(!m_pTextInput[i]->IsConnected())
+                pFreeInput = m_pTextInput[i];
+        }
+
+        if(pFreeInput)
+            m_pGraph->ConnectDirect(pPin, pFreeInput, NULL);
+    }
+}
+
+void CDirectVobSubFilter2::OutputConnected()
+{
+    ConnectPotPlayerSubtitlePins();
 }
 
 ///////////////////////////////////////////////////////////////////////////////

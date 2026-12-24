@@ -1020,3 +1020,13 @@ HRESULT CBaseVideoOutputPin::CheckMediaType(const CMediaType* mtOut)
 
     return __super::CheckMediaType(mtOut);
 }
+
+HRESULT CBaseVideoOutputPin::CompleteConnect(IPin* pReceivePin)
+{
+    HRESULT hr = __super::CompleteConnect(pReceivePin);
+
+    if(SUCCEEDED(hr))
+        static_cast<CBaseVideoFilter*>(m_pTransformFilter)->OutputConnected();
+
+    return hr;
+}

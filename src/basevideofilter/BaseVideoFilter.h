@@ -84,6 +84,10 @@ public:
     HRESULT SetMediaType(PIN_DIRECTION dir, const CMediaType* pmt);
 
     void SetAspect(CSize aspect);
+
+    // called when the output pin is connected and its allocator agreed, so that nothing done here is left
+    // behind by a connection that fails after all
+    virtual void OutputConnected() {}
 };
 
 class CBaseVideoInputAllocator : public CMemAllocator
@@ -117,4 +121,5 @@ public:
     CBaseVideoOutputPin(TCHAR* pObjectName, CBaseVideoFilter* pFilter, HRESULT* phr, LPCWSTR pName);
 
     HRESULT CheckMediaType(const CMediaType* mtOut);
+    HRESULT CompleteConnect(IPin* pReceivePin);
 };
