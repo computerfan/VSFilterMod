@@ -587,7 +587,7 @@ And the rest:
 
 ### Gradients
 
-> Since r1. `$` is 1 to 4, as for `\$c`. *Changed in r5:* `\r` also resets the gradient. *Changed in r5.2.7b:* the part of a border under the letters is not drawn when `\3va` is used. *Changed in r5.3.1-vmod:* each corner can name its light, [`@n`](#brighter-than-white-hdr).
+> Since r1. `$` is 1 to 4, as for `\$c`. *Changed in r5:* `\r` also resets the gradient. *Changed in r5.2.7b:* the part of a border under the letters is not drawn when `\3va` is used. *Changed in r5.3.1-vmod:* a plain colour beside a gradient, or after it, is drawn as written, which older builds did not do ([what changed](#a-plain-colour-beside-a-gradient)); each corner can name its light, [`@n`](#brighter-than-white-hdr).
 
 `\$vc(left-top-color,right-top-color,left-bottom-color,right-bottom-color)`
 
@@ -609,6 +609,50 @@ Creates gradients by using anchor colors or opacity levels. May be slow. Animata
 ```
 
 ![](https://mirrors.vmoe.info/vsfiltermod/doc/img/fff25b6247fd.png)
+
+#### A plain colour beside a gradient
+
+> Changed in r5.3.1-vmod. Builds up to r5.2.7b draw the lines of this part differently. The table says how, and the end of the part says how to write a script that looks the same in both.
+
+The letters of a line have two fills: the colour of `\1c`, and the colour of `\2c`, which karaoke shows until a syllable is sung. `\1vc` puts a gradient in the place of the first, `\2vc` in the place of the second, and a later `\1c` or `\2c` puts a plain colour back. So one of the two can be a gradient while the other is plain. It is the same when one of them is an image (`\1img`) or a pattern (`\1noise`).
+
+Builds up to r5.2.7b had two faults here. Both are as old as the tags: they are in the source of 2016.
+
+- **The plain one of the two fills was not drawn.** It seldom showed, because `\1vc` and `\2vc` quietly make both fills gradients, the other one a gradient of its one colour. It showed when a plain colour came *after* the gradient, and beside an image or a pattern, which do no such thing.
+- **A colour reached by `\t` on a gradient had its red and blue changed over.** `\t(\1c&H2040FF&)` on a fill with a gradient moves the four corners to that colour. They went to `&HFF4020&` instead, blue for red.
+
+| In the script | Up to r5.2.7b | From r5.3.1-vmod |
+|---|---|---|
+| `\1c` or `\c` after `\1vc` | no letters at all | the gradient ends and the letters have the plain colour, as a border always had with `\3c` after `\3vc` |
+| `\2c` after `\1vc` in a karaoke line | the letters still to come are missing | all are there: those sung in the gradient, those to come in the plain colour |
+| `\1c` after `\2vc` in a karaoke line | the letters sung are missing | all are there |
+| `\1img` or `\1noise` in a karaoke line (and `\2img`, `\2noise`) | the letters of the other fill, the plain one, are missing | all are there |
+| `\t(\1c…)` on a fill with a gradient; `\c`, `\2c`, `\3c` and `\4c` alike | the corners go to the colour with red and blue changed over | the corners go to the colour |
+
+Missing, more exactly: the plain fill was drawn as solid as it should have been see-through. At `\1a&H00&`, which is the usual, that is not at all; a fill made half see-through came out half see-through, with its red and blue changed over.
+
+*Example*
+
+Each line as a build up to r5.2.7b draws it, on the left, and as it is drawn now. The karaoke line is half sung.
+
+```
+{\1vc(&H00FFFF&,&HFFFF00&,&HFF00FF&,&H40FF40&)\1c&H60C0FF&}Nya
+{\1vc(&H00FFFF&,&HFFFF00&,&HFF00FF&,&H40FF40&)\2c&H909090&\kf300}Nya
+{\1vc(&H00FFFF&,&HFFFF00&,&HFF00FF&,&H40FF40&)\t(0,1000,\1c&H2040FF&)}Nya
+```
+
+![Three lines, each drawn twice. A plain colour after a gradient: no letters before, orange letters now. A karaoke line: the grey letters to come are missing before and there now. A colour reached by \t: blue before, red now](img/grad-plain.png)
+
+**A script for both.** Nothing has to change in a script that already looked right: every line an older build drew correctly is drawn the same now. A line that uses what the table lists can be written so that older builds draw it too:
+
+| In place of | Write | Why it works in older builds |
+|---|---|---|
+| `\1vc(…)\1c&H60C0FF&` | `\1vc(…)\1vc(&H60C0FF&,&H60C0FF&,&H60C0FF&,&H60C0FF&)` | the fill stays a gradient, of one colour |
+| `\1vc(…)\2c&H909090&` | `\2c&H909090&\1vc(…)` | `\1vc` then makes the other fill a gradient of the colour it has |
+| `\1noise(…)` or `\1img(…)` with karaoke | `\2vc(&H909090&,&H909090&,&H909090&,&H909090&)` before it | neither fill is plain |
+| `\t(\1c&H2040FF&)` on a gradient | `\t(\1vc(&H2040FF&,&H2040FF&,&H2040FF&,&H2040FF&))` | the corners are named, and `\1vc` reads them the right way round |
+
+A gradient of one colour comes out a level or two darker than the plain colour, in every build.
 
 ### Images instead of color fills
 
@@ -1466,5 +1510,7 @@ What r5.3.1-vmod draws differently than r5.2.7b, and how to keep the old look.
 | `\movevc` with times | the times grew with the video | milliseconds | the same where the video has the script's size |
 | `\blur`, `\xblur`, `\yblur` | video pixels | script pixels with `ScaledBorderAndShadow: yes` | the same where the video has the script's size |
 | opaque box (`BorderStyle: 3`) with `\frx`, `\fry` or `\z` | came apart from its text | turns with its text | – |
+| a plain colour beside `\$vc`, `\$img` or `\$noise`: `\1c` after `\1vc`, the karaoke colour beside a gradient, an image or a pattern | those letters were not drawn | drawn in the plain colour ([what changed](#a-plain-colour-beside-a-gradient)) | hide them: `\1a&HFF&` or `\2a&HFF&` |
+| `\t` with `\c` or `\1c` to `\4c` on a gradient | went to the colour with red and blue changed over | goes to the colour | write the colour with its red and blue changed over |
 | edges and glows | rounded down | rounded to the nearest | up to a level or two brighter |
 | `\lua`, `Lua:` and `LuaLog:` | ran a Lua script | not read any more | write it as a [tag of the script's own](lua-extension.md#moving-a-lua-effect-to-the-new-tags), or use r5.2.7b |

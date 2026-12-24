@@ -23,6 +23,7 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_wrong.py` | a mistake turns off its own tag and no other; impossible values and broken uses are drawn without a fault |
 | `t_curve.py` | curves in a `\t`: from the header and in the line, beyond the ends, with colours and alphas, with mistakes |
 | `t_moves.py` | a curve behind a move or a fade, a curve that gives the place, the ready-made curves; `\3dsbas`, and `\ortho` and `\jitter` on a `\camera` line |
+| `t_grad.py` | a plain colour beside a gradient, an image or a pattern ([what changed in r5.3.1-vmod](../docs/tags.md#a-plain-colour-beside-a-gradient)): `\1c` after `\1vc`, the two fills of a karaoke line, colours with alpha and under a fade, a colour reached by `\t` on a gradient |
 | `t_light.py` | the light a colour names (`&HBBGGRR&@n`, `\hdr<n>`, see [HDR](../docs/hdr.md#brightness-in-a-script)) changes nothing in an SDR picture: on fills, borders, shadows, gradients, karaoke, in a `\t`, with glow, glass, rays and on a card |
 | `t_pack.py` | [packed lines](../docs/packed-lines.md) are drawn as the same lines unpacked, with each of the three methods: in a file, beside plain lines, gathered by time with their places written down, moved in time, and handed over one by one as a Matroska track's, in any order; one that cannot be opened leaves the lines around it alone; the limits; `tools/vmoepack.py` gives a script back byte for byte, with the same stretch for every packed line and with one that varies |
 

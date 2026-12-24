@@ -4462,11 +4462,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 for(int j = 0; j < 4; j++)
                 {
+                    // the corners hold red and blue the other way round
+                    const DWORD rc = revcolor(c & 0xffffff);
                     style.mod_grad.color[i][j] = !p.IsEmpty()
-                                                 ? (((int)CalcChannel(c & 0xff, style.mod_grad.color[i][j] & 0xff, fAnimate)) & 0xff
-                                                    | ((int)CalcChannel(c & 0xff00, style.mod_grad.color[i][j] & 0xff00, fAnimate, 0xff00)) & 0xff00
-                                                    | ((int)CalcChannel(c & 0xff0000, style.mod_grad.color[i][j] & 0xff0000, fAnimate, 0xff0000)) & 0xff0000)
-                                                 : org.colors[i];
+                                                 ? (((int)CalcChannel(rc & 0xff, style.mod_grad.color[i][j] & 0xff, fAnimate)) & 0xff
+                                                    | ((int)CalcChannel(rc & 0xff00, style.mod_grad.color[i][j] & 0xff00, fAnimate, 0xff00)) & 0xff00
+                                                    | ((int)CalcChannel(rc & 0xff0000, style.mod_grad.color[i][j] & 0xff0000, fAnimate, 0xff0000)) & 0xff0000)
+                                                 : org.mod_grad.color[i][j];
                 }
             }
 #endif
@@ -5200,9 +5202,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 for(int j = 0; j < 4; j++)
                 {
                     style.mod_grad.color[0][j] = !p.IsEmpty()
-                                                 ? ((int)c & 0xff
-                                                    | (int)c & 0xff00
-                                                    | (int)c & 0xff0000)
+                                                 ? revcolor(c & 0xffffff)
                                                  : org.mod_grad.color[0][j];
                 }
             }
@@ -5210,11 +5210,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 for(int j = 0; j < 4; j++)
                 {
+                    // the corners hold red and blue the other way round
+                    const DWORD rc = revcolor(c & 0xffffff);
                     style.mod_grad.color[0][j] = !p.IsEmpty()
-                                                 ? (((int)CalcChannel(c & 0xff, style.mod_grad.color[0][j] & 0xff, fAnimate)) & 0xff
-                                                    | ((int)CalcChannel(c & 0xff00, style.mod_grad.color[0][j] & 0xff00, fAnimate, 0xff00)) & 0xff00
-                                                    | ((int)CalcChannel(c & 0xff0000, style.mod_grad.color[0][j] & 0xff0000, fAnimate, 0xff0000)) & 0xff0000)
-                                                 : org.colors[0];
+                                                 ? (((int)CalcChannel(rc & 0xff, style.mod_grad.color[0][j] & 0xff, fAnimate)) & 0xff
+                                                    | ((int)CalcChannel(rc & 0xff00, style.mod_grad.color[0][j] & 0xff00, fAnimate, 0xff00)) & 0xff00
+                                                    | ((int)CalcChannel(rc & 0xff0000, style.mod_grad.color[0][j] & 0xff0000, fAnimate, 0xff0000)) & 0xff0000)
+                                                 : org.mod_grad.color[0][j];
                 }
             }
 #endif

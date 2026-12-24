@@ -4707,6 +4707,15 @@ void MOD_GRADIENT::clear()
 }
 
 #include <math.h>
+// A fill's plain colour as the surface has it: red and blue the other way round, and the fill's opacity under the
+// line's fade, as a fill that has no gradient beside it gets it (CLine::PaintBody and its fellows)
+static DWORD PlainFill(COLORREF colour, DWORD alpha, int fade)
+{
+    DWORD a = alpha & 0xff;
+    if(fade > 0) a += MulDiv(fade, 0xff - a, 0xff);
+    return (DWORD)revcolor(colour & 0xffffff) | (0xff - (a < 0xff ? a : 0xff)) << 24;
+}
+
 DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
 {
     DWORD colorb = 0;
@@ -4735,7 +4744,7 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
     {
         const MOD_PNGIMAGE& im = b_images[i];
         if(im.width <= 0 || im.height <= 0 || !im.pointer)
-            return (colors[i] | alphas[i] << 24);
+            return PlainFill(colors[i], alphas[i], fadalpha);
         double u, v, cx, cy;
         basecoords(tx, ty, false, u, v, cx, cy);
         if(im.angle != 0 || im.xscale != 100 || im.yscale != 100 || im.vidx != 1 || im.vidy != 1)
@@ -4771,9 +4780,8 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
         const DWORD al = div_255_fast(div_255_fast((c >> 24) * (0xff - (alphas[i] & 0xff))) * (0xff - fadalpha));
         return al << 24 | (c & 0x00FFFFFF);
     }
-    // usual color
-//	if(mode[i]==0)
-    return (colors[i] | alphas[i] << 24);
+    // usual color: the other fill of the two (the letters sung or those to come) has a gradient, an image or noise
+    return PlainFill(colors[i], alphas[i], fadalpha);
 }
 
 // \mask: a matte through levels (black point, white point, gamma) scales the opacity. The matte is the layer of a
