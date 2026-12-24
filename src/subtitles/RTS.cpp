@@ -108,6 +108,16 @@ struct Cam3D
         return aperture > 0 ? 0.5 * aperture * fabs(zc - focus) / max(zc, 1.0) : 0;
     }
 };
+// what a \camera line says at a time, with where its \jitter has shaken it then
+static Cam3DParams CamAt(CSubtitle* s, REFERENCE_TIME rt)
+{
+    Cam3DParams q = s->m_cam;
+    const CPoint j = s->m_camJitter.getOffset(rt, s->m_scalex, s->m_scaley); // eighths of a frame pixel, as for a word
+    q.jit[0] = j.x / 8.0f;
+    q.jit[1] = j.y / 8.0f;
+    return q;
+}
+
 // \3dsbas1: how many times larger or smaller the camera draws a short step across its view where a card stands. The
 // card's place is its \pos point (pos, eighths of a frame pixel, shaken as its words are) at its depth, turned about
 // \org (org) as its first word is. 1 for a card at z 0 under the default camera, 0.5 twice as far away
@@ -301,6 +311,7 @@ static Cam3D MakeCam3D(const Cam3DParams& p, double sx, double sy, CSize playRes
     Cam3D c;
     const double sz = (sx + sy) / 2, halfW = playRes.cx / 2.0;
     Cam3DParams q = p;
+    if(q.ortho) q.lens = 4; // \ortho1 on the \camera line: the parallel lens by its old name
     c.sizes = q.sizes;
     if(!q.hasPos) CamDefaults(q, true, playRes);
     if(!q.hasTgt) CamDefaults(q, false, playRes);
@@ -333,6 +344,9 @@ static Cam3D MakeCam3D(const Cam3DParams& p, double sx, double sy, CSize playRes
         c.r[k] = r[k] * ca + d[k] * sa;
         c.d[k] = -r[k] * sa + d[k] * ca;
     }
+    // \jitter on the \camera line: the camera and its target are carried together across its view, against what a
+    // flat line with that \jitter is moved, so that the picture goes where that line goes
+    for(int k = 0; k < 3; k++) c.c[k] -= q.jit[0] * c.r[k] + q.jit[1] * c.d[k];
     c.cx = playRes.cx * sx / 2;
     c.cy = playRes.cy * sy / 2;
     c.zoom = CamZoom(q, halfW) * sx;
@@ -5251,6 +5265,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
                 if(params.Given(5))
                     style.mod_jitter.seed = wcstol(params[5], NULL, 10);
+                sub->m_camJitter = style.mod_jitter; // for a \camera line
             }
         }
 #endif
@@ -5715,6 +5730,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             style.mod_ortho = !p.IsEmpty()
                 ? (n == 0 ? false : n == 1 ? true : org.mod_ortho)
                 : org.mod_ortho;
+            if(!fAnimate) sub->m_cam.ortho = style.mod_ortho; // for a \camera line
         }
         else if (cmd == L"blend") // vpatch v003. blending mode
         {
@@ -6701,7 +6717,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         if(!s || !s->m_fCamera)
             continue;
         isCam[i] = 1;
-        Scene().cams.push_back(MakeCam3D(s->m_cam, s->m_scalex, s->m_scaley, m_dstScreenSize));
+        Scene().cams.push_back(MakeCam3D(CamAt(s, rt), s->m_scalex, s->m_scaley, m_dstScreenSize));
         Scene().camHashes.push_back(s->m_camHash);
     }
     // \shutter: the same cameras one frame before and one after, from their lines then (each line read afresh and
@@ -6737,7 +6753,8 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                 CSubtitle* s = GetSubtitle(entry);
                 if(s && s->m_fCamera)
                 {
-                    const Cam3D cm = MakeCam3D(s->m_cam, s->m_scalex, s->m_scaley, m_dstScreenSize);
+                    const Cam3D cm = MakeCam3D(CamAt(s, rt + (REFERENCE_TIME)(t2 - t) * 10000), s->m_scalex, s->m_scaley,
+                                               m_dstScreenSize);
                     for(size_t c = 0; c < Scene().cams.size(); c++)
                     {
                         if(Scene().camHashes[c] != s->m_camHash) continue;

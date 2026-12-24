@@ -232,11 +232,14 @@ struct Cam3DParams
     int lens, blades;
     float shutter, phase;       // \shutter: degrees of a frame
     bool hasPos, hasTgt, hasPhase;
+    bool ortho;                 // \ortho1 on the line: the parallel lens, whatever \lens names
     bool sizes;                 // \3dsbas1 on the line: for every card it draws
+    float jit[2];               // \jitter on the line: what a flat line would be moved now, frame pixels
 
     void clear()
     {
-        sizes = false;
+        ortho = sizes = false;
+        jit[0] = jit[1] = 0;
         for(int k = 0; k < 3; k++) pos[k] = tgt[k] = 0;
         roll = 0;
         fov = 39.6f; // a 50 mm lens on a 36 mm wide frame
@@ -318,6 +321,7 @@ public:
     bool m_f3d, m_fCamera;
     int m_camHash;
     Cam3DParams m_cam;
+    MOD_JITTER m_camJitter; // the line's \jitter, which shakes the camera where the line is one
     int m_size3d;           // \3dsbas on the line: 0, 1, or -1 where it has none
     bool m_fSized;          // the card's lengths have been brought to its distance for this frame
     // \light: a light of the scene of the camera m_camHash names, which draws nothing; \mat \lit: how its \3d

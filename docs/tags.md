@@ -62,6 +62,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 |---|---|---|---|
 | `\3d` `\camera` `\cpos` `\ctarget` `\croll` `\fov` | [Cards in space and the camera](#cards-and-the-camera-3d-camera) | r5.3.1-vmod |  |
 | `\3dsbas` | [Borders, shadows and blur that get smaller with distance](#sizes-in-the-scene-3dsbas) | r5.3.1-vmod |  |
+| `\ortho` `\jitter` on a `\camera` line | [A parallel lens, and a camera that shakes](#old-tags-on-the-camera-ortho-jitter) | r5.3.1-vmod |  |
 | `\lens` | [Lenses](#lenses-lens) | r5.3.1-vmod |  |
 | `\dof` | [Depth of field](#depth-of-field-dof) | r5.3.1-vmod |  |
 | `\shutter` | [Motion blur](#motion-blur-shutter) | r5.3.1-vmod |  |
@@ -341,7 +342,7 @@ From the first point to the third. The second pulls the path towards it and is n
 
 ### Shaking
 
-> Since r1. *Changed in r5.3.1-vmod:* the offsets are in script pixels. Without `period` the line shakes at every frame. A turned line that shakes is drawn the same wherever playing starts.
+> Since r1. *Changed in r5.3.1-vmod:* the offsets are in script pixels. Without `period` the line shakes at every frame. A turned line that shakes is drawn the same wherever playing starts. On a `\camera` line it [shakes the camera](#old-tags-on-the-camera-ortho-jitter).
 
 `\jitter(left,right,up,down,period[,seed])`
 
@@ -919,7 +920,7 @@ The card stands at `\pos(x,y,z)`, or at `\pos` with `\z`, and turns with `\frx`,
 
 `\camera[(name)]`, line, fixed
 
-The line draws nothing, and tags other than the camera's own do nothing on it. If there are several, the last one counts.
+The line draws nothing. If there are several, the last one counts. Of the older tags, [`\ortho` and `\jitter`](#old-tags-on-the-camera-ortho-jitter) work on it, and the others do nothing.
 
 | Tag | Default | Meaning |
 |---|---|---|
@@ -1006,6 +1007,48 @@ The camera goes towards two cards and back. The left one keeps a border of 6 pix
 - Close to the camera the sizes grow, up to the limits of their tags.
 - Other renderers pass over the tag. The full form is `\~vmoe~3dsbas(1)`.
 
+### Old tags on the camera: `\ortho`, `\jitter`
+
+Two tags of the first VSFilterMod work on a `\camera` line too.
+
+`\ortho<0|1>`, fixed
+
+<!-- shot: anim=0:4 ms=80 -->
+```ass
+{\camera(a)\cpos(330,135,-1333)\ctarget(330,135,0)\t(0,2000,\cpos(630,135,-1333)\ctarget(630,135,0))\t(2000,4000,\cpos(330,135,-1333)\ctarget(330,135,0))}
+{\camera(b)\ortho1\cpos(330,135,-1333)\ctarget(330,135,0)\t(0,2000,\cpos(630,135,-1333)\ctarget(630,135,0))\t(2000,4000,\cpos(330,135,-1333)\ctarget(330,135,0))}
+{\3d(a)\an5\pos(380,85,700)\fs50\1c&HB07050&}far
+{\3d(a)\an5\pos(600,85,-250)\fs50}near
+{\3d(b)\an5\pos(380,210,700)\fs50\1c&HB07050&}far
+{\3d(b)\an5\pos(600,210,-250)\fs50}near
+{\an7\pos(14,8)\fs20\bord1\1c&H909090&}\camera
+{\an7\pos(14,142)\fs20\bord1\1c&H909090&}\camera\ortho1
+```
+![Two cameras go sideways and back past a far word and a near one: in the upper row the near word is larger and moves further than the far one, in the lower row, under the parallel lens, both have one size and move together](img/camortho.webp)
+
+Two cameras make the same move to the right and back, and each sees a word far away and a word close by. In the upper row the near word is larger and moves further across the picture than the far one. The lower camera has `\ortho1`: both words have the size they are written in, and they move together, because depth no longer counts. (The two grey labels are flat lines, which no camera moves.)
+
+`\ortho1` gives the camera the parallel lens. It is [`\lens(4)`](#lenses-lens) by its old name, and it counts whatever type `\lens` names on the same line. `k1` and `k2` of `\lens` still bend the edges. On a card, `\ortho1` flattens [that one card's turn](#old-tags-on-a-card); on the camera, depth changes no size in the whole scene.
+
+`\jitter(left,right,up,down,period[,seed])`
+
+Shakes the camera. The values are those of [`\jitter`](#shaking) on a flat line, in script pixels.
+
+<!-- shot: anim=0:2 ms=40 -->
+```ass
+{\camera\jitter(14,14,8,8,40)\t(0,900,\jitter(0,0,0,0,40)\~vmoe~curve(1-(1-p)^2))}
+{\3d\an5\pos(330,135,500)\fs70\1c&HB07050&}far
+{\3d\an5\pos(640,135,-150)\fs70}near
+```
+![A far word and a near word shake together and come to rest: the near one moves further](img/camjitter.webp)
+
+A hit: the camera shakes, less and less, and stands still after 0.9 seconds. The near word moves more than the far one.
+
+- **What moves.** The camera and its target are carried together, across the camera's view, by what a flat line with the same `\jitter` is moved at that moment, but the other way: so the picture goes where the flat line goes. Under the default camera a card at z 0 moves exactly as a flat line with the same `\jitter` and seed. Nearer cards move more and farther ones less, which is how a shaking camera looks different from shaking text.
+- **In step.** Lines with the same values, period and seed shake together, whether they are cameras, cards or flat lines. So a flat line over the scene can shake with it.
+- With [`\shutter`](#motion-blur-shutter), the shake is blurred as any move of the camera is.
+- `\jitter` on a card shakes that card alone, in the scene.
+
 ### Lenses: `\lens`
 
 `\lens(type[,k1[,k2]])`, line, on the `\camera` line
@@ -1016,7 +1059,7 @@ The camera goes towards two cards and back. The left one keeps a border of 6 pix
 | 1 | fisheye |
 | 2 | equisolid fisheye |
 | 3 | stereographic |
-| 4 | parallel: no perspective |
+| 4 | parallel: no perspective. [`\ortho1`](#old-tags-on-the-camera-ortho-jitter) on the camera line chooses it too |
 
 `k1` and `k2` bend the edges: below 0 a barrel, above 0 a pincushion.
 
