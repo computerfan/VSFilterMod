@@ -4265,7 +4265,8 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && raysPt == mg.raysPt
             && (made == mg.made || (made && mg.made && made->from == mg.made->from && made->uses == mg.made->uses))
             && maskOn == mg.maskOn && (!maskOn || (mask == mg.mask && maskLo == mg.maskLo && maskHi == mg.maskHi
-                    && maskGamma == mg.maskGamma && maskChan == mg.maskChan)));
+                    && maskGamma == mg.maskGamma && maskChan == mg.maskChan && matteName == mg.matteName
+                    && matteChan == mg.matteChan)));
 }
 
 MOD_NOISE::MOD_NOISE()
@@ -4498,6 +4499,10 @@ void MOD_GRADIENT::clear()
     maskGamma = 1;
     maskChan = 0;
     maskOn = 0;
+    matteName = 0;
+    matteChan = 0;
+    matteBits = NULL;
+    matteW = matteH = 0;
 }
 
 #include <math.h>
@@ -4570,13 +4575,14 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
     return (colors[i] | alphas[i] << 24);
 }
 
-// \mask: the matte's field through levels (black point, white point, gamma) scales the opacity, or with
-// maskChan 1 the red, green and blue channels each by a field of their own (exact for add and screen layers)
+// \mask: a matte through levels (black point, white point, gamma) scales the opacity. The matte is the layer of a
+// group, read at this pixel of the frame (maskOn 2), or a noise field of the tag's own (maskOn 1, the form with
+// numbers alone). With matteChan 5, or maskChan 1, the red, green and blue channels are each scaled by a value of
+// their own instead (exact for add and screen layers)
 DWORD MOD_GRADIENT::applymask(DWORD c, int tx, int ty)
 {
     if(!(c >> 24)) return c;
     double u, v, cx, cy;
-    basecoords(tx + xoffset, ty, mask.screen != 0, u, v, cx, cy);
     const double span = fabs(maskHi - maskLo) < 0.0001 ? (maskHi >= maskLo ? 0.0001 : -0.0001) : maskHi - maskLo;
     const double gam = maskGamma > 0.01 ? 1.0 / maskGamma : 100.0;
     auto lev = [&](double t) -> DWORD
@@ -4586,6 +4592,25 @@ DWORD MOD_GRADIENT::applymask(DWORD c, int tx, int ty)
         if(t >= 1) return 256;
         return (DWORD)(pow(t, gam) * 256);
     };
+    if(maskOn == 2)
+    {
+        // a layer holds its colours times its coverage, with what it lets through above them; outside it, and
+        // where no group has the name now, the matte is clear
+        const int sx = scrLeft + tx + xoffset, sy = scrBottom - (ty + clipDiff);
+        const DWORD g = matteBits && sx >= 0 && sy >= 0 && sx < matteW && sy < matteH ? matteBits[(size_t)sy * matteW + sx] : 0xFF000000;
+        const double ch[3] = { ((g >> 16) & 0xFF) / 255.0, ((g >> 8) & 0xFF) / 255.0, (g & 0xFF) / 255.0 };
+        if(matteChan == 5)
+        {
+            DWORD out = c & 0xFF000000;
+            for(int k = 0; k < 3; k++)
+                out |= ((((c >> (8 * (2 - k))) & 0xFF) * lev(ch[k])) >> 8) << (8 * (2 - k));
+            return out;
+        }
+        const double t = matteChan == 1 ? 0.3 * ch[0] + 0.59 * ch[1] + 0.11 * ch[2]
+                         : matteChan >= 2 && matteChan <= 4 ? ch[matteChan - 2] : (255 - (g >> 24)) / 255.0;
+        return ((((c >> 24) * lev(t)) >> 8) << 24) | (c & 0x00FFFFFF);
+    }
+    basecoords(tx + xoffset, ty, mask.screen != 0, u, v, cx, cy);
     if(maskChan == 0)
     {
         const DWORD m = lev(noiseField(mask, u - cx, v - cy, 0));

@@ -344,9 +344,27 @@ bool HasVmoeTag(const CStringW& s, LPCWSTR tag)
     return false;
 }
 
-// \group(name[,blend]) in an override block of a line's text: its name and the blend mode it goes onto the frame with
-static bool FindGroupTag(const CStringW& s, CStringW& name, MOD_BLEND& mode)
+// a group's name as a number, by which \mask(name) finds the group's layer
+static DWORD GroupNameHash(const CStringW& name)
 {
+    DWORD h = 2166136261u;
+    for(int i = 0; i < name.GetLength(); i++) h = (h ^ (WORD)name[i]) * 16777619u;
+    return h ? h : 1;
+}
+
+// \mask: whether its first value is a group's name and not a number
+static bool IsGroupName(const CStringW& s)
+{
+    CStringW t = s;
+    t.Trim();
+    return !t.IsEmpty() && (iswalpha(t[0]) || t[0] == L'_' || t[0] > 127);
+}
+
+// \group(name[,blend]) in an override block of a line's text: its name and the blend mode it goes onto the frame
+// with. hide in the mode's place: it does not go there at all, and is drawn for \mask(name) to read
+static bool FindGroupTag(const CStringW& s, CStringW& name, MOD_BLEND& mode, bool& hide)
+{
+    if(s.Find(L"group(") < 0) return false;
     bool inTags = false;
     for(int i = 0, n = s.GetLength(); i < n; i++)
     {
@@ -366,11 +384,13 @@ static bool FindGroupTag(const CStringW& s, CStringW& name, MOD_BLEND& mode)
             name = comma < 0 ? args : args.Left(comma);
             name.Trim();
             mode = BLEND_NORMAL;
+            hide = false;
             if(comma >= 0)
             {
                 CStringW m = args.Mid(comma + 1);
                 m.Trim();
-                mode = BlendByName(m, BLEND_NORMAL);
+                if(!m.CompareNoCase(L"hide")) hide = true;
+                else mode = BlendByName(m, BLEND_NORMAL);
             }
             return !name.IsEmpty();
         }
@@ -4325,10 +4345,43 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"mask")
         {
-            // black,white,gamma,scale,speed,octaves,seed,warp,type,angle,stretch,offset,chan,screen (any leading part)
-            // \t animates black, white, gamma, scale, warp, angle, stretch and offset; \mask alone turns it off
             MOD_GRADIENT& g = style.mod_grad;
-            if(params.GetCount() >= 1)
+            if(params.GetCount() >= 1 && IsGroupName(params[0]))
+            {
+                // name[,channel[,black[,white[,gamma]]]]: the layer of that group is the matte. Its channel: a (how
+                // much it covers), l (how bright it is), r, g, b, or rgb (red, green and blue, each for the line's
+                // own). \t animates black, white and gamma; \mask alone turns it off
+                if(!fAnimate)
+                {
+                    CStringW name = params[0];
+                    name.Trim();
+                    g.maskOn = 2;
+                    g.matteName = GroupNameHash(name);
+                    g.matteChan = 0;
+                    g.maskLo = 0;
+                    g.maskHi = 1;
+                    g.maskGamma = 1;
+                    if(params.Given(1))
+                    {
+                        CStringW ch = params[1];
+                        ch.Trim();
+                        ch.MakeLower();
+                        g.matteChan = ch == L"l" || ch == L"luma" ? 1 : ch == L"r" || ch == L"red" ? 2
+                                      : ch == L"g" || ch == L"green" ? 3 : ch == L"b" || ch == L"blue" ? 4 : ch == L"rgb" ? 5 : 0;
+                    }
+                }
+                if(g.maskOn == 2)
+                {
+                    if(params.Given(2)) g.maskLo = (float)CalcAnimation(TagNumber(params[2]), g.maskLo, fAnimate);
+                    if(params.Given(3)) g.maskHi = (float)CalcAnimation(TagNumber(params[3]), g.maskHi, fAnimate);
+                    if(params.Given(4)) g.maskGamma = (float)CalcAnimation(TagNumber(params[4]), g.maskGamma, fAnimate);
+                    sub->m_fAnimated = true; // the matte's lines may move while this one stands
+                }
+            }
+            // the form with numbers alone, a noise field of the tag's own:
+            // black,white,gamma,scale,speed,octaves,seed,warp,type,angle,stretch,offset,chan,screen (any leading part)
+            // \t animates black, white, gamma, scale, warp, angle, stretch and offset
+            else if(params.GetCount() >= 1)
             {
                 double num[14];
                 bool has[14] = {};
@@ -6560,22 +6613,73 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 #endif
 
 #ifdef _VSMOD
+    // \group(name,hide): a group that is not shown has no place among the lines. Its lines are drawn first, in their
+    // order, so that its layer is whole when a line with \mask(name) reads it. The group's first line says whether
+    // it is shown
+    {
+        std::vector<std::pair<CStringW, bool> > named;
+        std::vector<int> of(subs.GetCount(), -1);
+        bool any = false;
+        for(size_t i = 0; i < subs.GetCount(); i++)
+        {
+            CStringW name;
+            MOD_BLEND mode;
+            bool hide = false;
+            if(!FindGroupTag(GetAt(subs[i].idx).str, name, mode, hide))
+                continue;
+            size_t g = 0;
+            while(g < named.size() && named[g].first != name) g++;
+            if(g == named.size()) named.push_back(std::make_pair(name, hide));
+            of[i] = (int)g;
+            any = any || named[g].second;
+        }
+        if(any)
+        {
+            std::vector<LSub> order;
+            std::vector<char> cam;
+            for(int pass = 0; pass < 2; pass++)
+                for(size_t i = 0; i < subs.GetCount(); i++)
+                    if((of[i] >= 0 && named[of[i]].second) == (pass == 0))
+                    {
+                        order.push_back(subs[i]);
+                        cam.push_back(isCam[i]);
+                    }
+            for(size_t i = 0; i < order.size(); i++) subs[i] = order[i];
+            isCam.swap(cam);
+        }
+    }
+#endif
+
+#ifdef _VSMOD
     // \group(name[,blend]): a group's lines are drawn into a buffer of its own. There a line with a blend mode works
     // like an adjustment layer: it recolours only what the group holds below it and never reaches the video. The
     // finished group goes onto the frame in one piece, normally or with the blend mode its first line names, at the
     // place of its topmost line in the stacking order.
-    struct RenderGroup { CStringW name; MOD_BLEND mode; ptrdiff_t last; CRect rc; bool done; };
+    // A group with hide in the mode's place never goes onto the frame. Every group's layer stays as it is until the
+    // frame is done, so that a line with \mask(name) can take it as its matte.
+    struct RenderGroup { CStringW name; MOD_BLEND mode; bool hide; ptrdiff_t last; CRect rc; bool done; };
     std::vector<RenderGroup> groups;
     std::vector<int> subGroup(subs.GetCount(), -1);
+    std::vector<char> noLayer(subs.GetCount(), 0); // a line of a hidden group that no layer is left for: not drawn
+    std::vector<std::pair<CStringW, bool> > refused;
     for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
     {
         RenderGroup rg;
-        if(!FindGroupTag(GetAt(subs[i].idx).str, rg.name, rg.mode))
+        if(!FindGroupTag(GetAt(subs[i].idx).str, rg.name, rg.mode, rg.hide))
             continue;
         size_t g = 0;
         while(g < groups.size() && groups[g].name != rg.name) g++;
         if(g == groups.size())
         {
+            size_t r = 0;
+            while(r < refused.size() && refused[r].first != rg.name) r++;
+            if(r == refused.size() && (double)(groups.size() + 1) * spd.w * spd.h * 4 > (double)vsfm::kMostLayers)
+                refused.push_back(std::make_pair(rg.name, rg.hide));
+            if(r < refused.size())
+            {
+                noLayer[i] = refused[r].second;
+                continue;
+            }
             rg.rc = CRect(0, 0, 0, 0);
             rg.done = false;
             groups.push_back(rg);
@@ -6587,6 +6691,21 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         m_groupBufs.clear();
     while(m_groupBufs.size() < groups.size())
         m_groupBufs.push_back(std::vector<DWORD>((size_t)spd.w * spd.h, 0xFF000000));
+    std::vector<Rasterizer::GroupLayer> layers(groups.size());
+    for(size_t g = 0; g < groups.size(); g++)
+    {
+        const Rasterizer::GroupLayer gl = { GroupNameHash(groups[g].name), m_groupBufs[g].data(), spd.w, spd.h };
+        layers[g] = gl;
+    }
+    struct LayersShown // the layers are this frame's alone
+    {
+        LayersShown(const std::vector<Rasterizer::GroupLayer>& l)
+        {
+            Rasterizer::s_groupLayers = l.empty() ? NULL : &l[0];
+            Rasterizer::s_groupLayerCount = (int)l.size();
+        }
+        ~LayersShown() { Rasterizer::s_groupLayers = NULL; Rasterizer::s_groupLayerCount = 0; }
+    } layersShown(layers);
     auto flushGroups = [&](ptrdiff_t upto)
     {
         for(size_t g = 0; g < groups.size(); g++)
@@ -6596,14 +6715,21 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                 continue;
             rg.done = true;
             CRect rc = rg.rc & CRect(0, 0, spd.w, spd.h);
-            if(rc.IsRectEmpty())
+            if(rg.hide || rc.IsRectEmpty())
                 continue;
+            CompositeGroup(spd.bits, spd.pitch, m_groupBufs[g].data(), spd.w * 4, rc, rg.mode, m_hdrPass > 1 || m_hdrPass < 0);
+            bbox2 |= rc;
+        }
+    };
+    auto clearGroups = [&]()
+    {
+        for(size_t g = 0; g < groups.size(); g++)
+        {
+            const CRect rc = groups[g].rc & CRect(0, 0, spd.w, spd.h);
             DWORD* b = m_groupBufs[g].data();
-            CompositeGroup(spd.bits, spd.pitch, b, spd.w * 4, rc, rg.mode, m_hdrPass > 1 || m_hdrPass < 0);
             for(int y = rc.top; y < rc.bottom; y++)
                 for(DWORD* q = b + (size_t)y * spd.w + rc.left, *qe = b + (size_t)y * spd.w + rc.right; q < qe; q++)
                     *q = 0xFF000000;
-            bbox2 |= rc;
         }
     };
 #endif
@@ -6679,7 +6805,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 #endif
         int entry = subs[i].idx;
 #ifdef _VSMOD
-        if(isCam[i]) continue;
+        if(isCam[i] || noLayer[i]) continue;
 #endif
 
         STSEntry stse = GetAt(entry);
@@ -7041,7 +7167,13 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             }
         }
 
-        if(!fPosOverride && !fOrgOverride && !s->m_fAnimated)
+#ifdef _VSMOD
+        // (a line of a hidden group stays where it is, and moves no line that is seen)
+        const bool hidden = subGroup[i] >= 0 && groups[subGroup[i]].hide;
+#else
+        const bool hidden = false;
+#endif
+        if(!fPosOverride && !fOrgOverride && !s->m_fAnimated && !hidden)
             r = m_sla.AllocRect(s, segment, entry, stse.layer, m_collisions);
 
         CPoint org;
@@ -7063,7 +7195,8 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         SubPicDesc gspd;
         SetBlendIsolated(subGroup[i] >= 0);
         // the HDR passes: a group that recolours what is below it does so with its ordinary colours, not as black
-        Rasterizer::s_hdrPass = subGroup[i] >= 0 && BlendRecolours(groups[subGroup[i]].mode) ? 0 : m_hdrPass;
+        // nor does a group that is there as a matte: its colours are read as they are
+        Rasterizer::s_hdrPass = subGroup[i] >= 0 && (groups[subGroup[i]].hide || BlendRecolours(groups[subGroup[i]].mode)) ? 0 : m_hdrPass;
         if(subGroup[i] >= 0)
         {
             gspd = spd;
@@ -7253,6 +7386,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 
 #ifdef _VSMOD
     flushGroups(subs.GetCount());
+    clearGroups();
     SetBlendIsolated(false);
 #endif
     bbox = bbox2;

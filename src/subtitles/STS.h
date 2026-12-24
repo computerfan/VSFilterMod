@@ -243,7 +243,11 @@ public:
     MOD_NOISE		mask;		// \mask: the matte's noise field (its stops are unused)
     float			maskLo, maskHi, maskGamma;	// \mask: levels; black point, white point, gamma
     int				maskChan;	// \mask: 0 = alpha, 1 = red, green and blue each by their own field
-    int				maskOn;
+    int				maskOn;		// \mask: 1 = a noise field of the tag's own (the form with numbers alone), 2 = a group's layer
+    DWORD			matteName;	// \mask(name,...): the group whose layer is the matte, as a number (GroupNameHash)
+    int				matteChan;	// its channel: 0 opacity, 1 brightness, 2 red, 3 green, 4 blue, 5 red, green and blue each for the line's own
+    const DWORD*	matteBits;	// that layer in the frame being drawn, NULL: no such group now (set by Rasterizer::Draw)
+    int				matteW, matteH;
 
     int clipDiff;
     int scrLeft, scrBottom; // screen position of the unclipped overlay (left column, bottom row)

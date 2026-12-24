@@ -37,7 +37,6 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\$vc` `\$va` | [Gradient between four corners](#gradients) | r1 | r5, r5.2.7b |
 | `\$img` | [Image as fill](#images-instead-of-color-fills) | r1 | r5, r5.3.1-vmod |
 | `\$noise` | [Moving pattern as fill](#moving-pattern-noise) | r5.3.1-vmod |  |
-| `\mask` | [Soft matte: dissolves, wipes, gives texture](#soft-matte-mask) | r5.3.1-vmod |  |
 
 **[Blending](#blending)**
 
@@ -45,6 +44,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 |---|---|---|---|
 | `\blend` | [Blend mode](#blending-mode) | r5.2.7b | r5.3.1-vmod |
 | `\group` | [Layer groups](#layer-groups-group) | r5.3.1-vmod |  |
+| `\mask` | [Mattes: other lines say how much of a line is seen](#mattes-mask) | r5.3.1-vmod |  |
 
 **[Glass, glow and light rays](#glass-glow-and-light-rays)**
 
@@ -78,7 +78,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 
 ## Reading this page
 
-**About the examples.** Each picture is drawn by the filter from the lines above it, at `PlayResX: 960`, `PlayResY: 270`, in Arial 96 bold. Every line of an example is the text of one `Dialogue:` line. The first line is on the lowest layer. A picture that moves plays the lines from their start and then begins again. The backgrounds are not part of the lines.
+**About the examples.** Each picture is drawn by the filter from the lines above it, at `PlayResX: 960`, `PlayResY: 270`, in Arial 96 bold; the small pictures are 470 wide. Every line of an example is the text of one `Dialogue:` line. The first line is on the lowest layer. A picture that moves plays the lines from their start and then begins again. The backgrounds are not part of the lines.
 
 **About the values.** Values in square brackets may be left out. Lengths are script pixels (`PlayResX`, `PlayResY`), angles are degrees, times are milliseconds. A value animates with `\t` unless its table says *fixed*. A *text* tag works from where it stands to the end of the line or the next `\r`, as `\1c` does. A *line* tag counts for the whole line, as `\pos` does, and `\r` does not undo it.
 
@@ -435,55 +435,6 @@ The pattern is the soft random noise that computer graphics uses for clouds, smo
 
 To let a band of light sweep over the text once, set `speed` to 0 and animate `offset`.
 
-### Soft matte: `\mask`
-
-> Since r5.3.1-vmod.
-
-`\mask(black,white,gamma,scale,speed,octaves,seed,warp,type,angle,stretch,offset,chan,screen)`, text
-
-Multiplies the opacity by a pattern, for the letters, their border and their shadow alike. Where the pattern is darker than `black` the line is gone, where it is lighter than `white` it is whole. It is good for [dissolving](#dissolve), for [soft wipes](#soft-wipe) and for [rough texture](#texture). `\mask` alone turns it off.
-
-| Value | Default | Meaning |
-|---|---|---|
-| black, white | 0.3, 0.7 | where the line is gone and where it is whole, on the pattern's scale from 0 to 1; `black` above `white` turns the matte around |
-| gamma | 1 | |
-| scale, speed, octaves, seed, warp, type, angle, stretch, offset | 60, 0.6, 4, 0, 0.8, 0, 0, 100, 0 | as for `\$noise` |
-| chan | 0 | 1: colours the text with a pattern of its own for red, green and blue instead (*fixed*) |
-| screen | 1 | as for `\$noise` (*fixed*) |
-
-#### Dissolve
-
-Raise `black` and `white` together, from below the pattern to above it. `scale` is the size of the patches.
-
-<!-- shot: anim=0:2.4 hold=800 w=470 h=270 -->
-```ass
-{\an5\pos(235,135)\fs84\mask(-0.2,0,1,30)\t(0,2000,\mask(1,1.2,1,30))}Dissolve
-```
-![A line that dissolves](img/mask.webp)
-
-Most of the line goes in the middle of that time, as the pattern is seldom very dark or very light. The tag `\~my~dissolve` in the [samples](samples/README.md) goes evenly from 0 to 100 percent, and its edge can glow like burning paper.
-
-#### Soft wipe
-
-`type` 2 is a single step from dark to light. With `black` 1 and `white` 0 the line is there on the left of it and gone on the right. `offset` is where the step is, counted from the left of the picture, and `scale` how wide and soft it is. `speed` is 0, so that only `offset` moves it. `angle` turns it, for a wipe in another direction.
-
-<!-- shot: anim=0:2.2 hold=1200 w=470 h=270 -->
-```ass
-{\an5\pos(235,135)\fs84\mask(1,0,1,80,0,1,0,0,2,0,100,30)\t(0,2000,\mask(1,0,1,80,0,1,0,0,2,0,100,440))}Soft wipe
-```
-![A line that a soft edge uncovers](img/mask-wipe.webp)
-
-#### Texture
-
-A small `scale` and `speed` 0 give the letters a rough surface that stands still.
-
-<!-- shot: t=1 -->
-```ass
-{\an5\pos(240,135)\bord0\mask(0.2,0.55,1,7,0,1,8,0)}Grain
-{\an5\pos(720,135)\bord0\mask(0.35,0.6,1,30,0,4,3,0,0,0,600)}Brush
-```
-![Letters with a grainy and a brushed surface](img/mask-texture.png)
-
 ## Blending
 
 ### Blending mode
@@ -574,7 +525,7 @@ Blend modes, glass, bloom and rays need to see the picture under them. Not every
 
 `\group(name[,mode])`, line
 
-Lines with the same name are first drawn together on a clear layer, and that layer goes onto the picture in one piece. Inside the group, blend modes only touch the group. So you can colour a line with another line without touching the video. `mode` is the blend mode of the whole group, given by its first line.
+Lines with the same name are first drawn together on a clear layer, and that layer goes onto the picture in one piece. Inside the group, blend modes only touch the group. So you can colour a line with another line without touching the video. `mode` is the blend mode of the whole group, given by its first line. With `hide` in its place the group is not shown at all: it is there for [`\mask`](#mattes-mask) to read.
 
 <!-- shot: t=1 bg=photo -->
 ```ass
@@ -582,6 +533,112 @@ Lines with the same name are first drawn together on a clear layer, and that lay
 {\group(a)\an5\pos(480,170)\bord0\blur12\blend(mult)\1c&H3040FF&\p1}m 0 0 l 700 0 700 70 0 70
 ```
 ![A red gradient that only the letters get](img/group.png)
+
+### Mattes: `\mask`
+
+> Since r5.3.1-vmod.
+
+`\mask(name[,channel[,black,white[,gamma]]])`, text
+
+Other lines say how much of this line is seen. They are its matte: the [group](#layer-groups-group) called `name`. At every place the letters, their border and their shadow are multiplied by what that group has drawn there. Film editors call this a track matte. `\mask` alone turns it off.
+
+The matte can be anything that draws: letters, a drawing, a gradient, a picture, a [pattern](#moving-pattern-noise), a [tag of the script's own](made-tags.md), one line or many. It may move and change while the line that reads it stands still.
+
+A group that is only there to be read has `hide` where its blend mode would stand, `\group(name,hide)`. It is not shown.
+
+| Value | Default | Meaning |
+|---|---|---|
+| name | | the group that is the matte. A name that `\mask` reads begins with a letter |
+| channel | `a` | what is read of the group (*fixed*), see below |
+| black, white | 0, 1 | where the line is gone and where it is whole, on the channel's scale from 0 to 1. `black` above `white` turns the matte around |
+| gamma | 1 | above 1 makes the half-seen parts more solid, below 1 thinner |
+
+| Channel | What it reads |
+|---|---|
+| `a` | how much the group covers the place |
+| `l` | how bright the group is there |
+| `r`, `g`, `b` | its red, green or blue |
+| `rgb` | red, green and blue, each for the same colour of the line: a white line takes on the matte's colours |
+
+A colour counts as far as the group covers the place. Where the group has drawn nothing, every channel is 0. The same holds while no line of the group is on the screen.
+
+<!-- shot: t=1 bg=photo -->
+```ass
+{\group(t,hide)\an5\pos(480,135)\fs170\bord0}OPEN
+{\an7\pos(0,0)\bord0\1c&H402010&\1a&H30&\mask(t,a,1,0)\p1}m 0 0 l 960 0 960 270 0 270
+```
+![A dark plate over the picture with letters cut out of it](img/mask-cut.png)
+
+The first line is the matte: big letters, not shown. The second is a dark plate over the whole picture. It reads how much the letters cover (`a`), turned around (`1,0`), so the plate is gone where the letters are.
+
+**Where the matte's lines stand.** Anywhere in the script and on any layer. A hidden group is drawn before everything else, and it does not push other lines aside. A group that is shown can be read too, by the lines above it.
+
+**In `\t`.** `black`, `white` and `gamma` animate. Give the name and the channel again: `\t(\mask(t,a,0.5,1))`.
+
+#### Dissolve
+
+The matte is a pattern over the whole picture, and the line reads how bright it is (`l`). Raise `black` and `white` together, from below the pattern's darkest to above its lightest. The line goes first where the pattern is dark.
+
+<!-- shot: anim=0:2.4 hold=800 w=470 h=270 -->
+```ass
+{\group(n,hide)\an7\pos(0,0)\bord0\1noise(30,0,4)\p1}m 0 0 l 470 0 470 270 0 270
+{\an5\pos(235,135)\fs84\mask(n,l,-0.2,0)\t(0,2000,\mask(n,l,1,1.2))}Dissolve
+```
+![A line that dissolves](img/mask.webp)
+
+Most of the line goes in the middle of that time, as the pattern is seldom very dark or very light. The tag `\~my~dissolve` in the [samples](samples/README.md) goes evenly from 0 to 100 percent, and its edge can glow like burning paper.
+
+#### Soft wipe
+
+The matte is a box with a blurred edge that moves in from the left. The line shows as far as the box has come.
+
+<!-- shot: anim=0:2.2 hold=1200 w=470 h=270 -->
+```ass
+{\group(w,hide)\an7\move(-560,0,-20,0,0,2000)\bord0\blur25\p1}m 0 -100 l 500 -100 500 370 0 370
+{\an5\pos(235,135)\fs84\mask(w)}Soft wipe
+```
+![A line that a soft edge uncovers](img/mask-wipe.webp)
+
+Any shape wipes in the same way: a circle that grows, a slanted bar, a brush stroke from a picture. Many lines can read one matte, so all the syllables of a line can share one moving edge.
+
+#### Colours
+
+With `rgb` the line takes its colours from the matte. Here they are those of a moving pattern.
+
+<!-- shot: anim=0:4 w=470 h=200 -->
+```ass
+{\group(c,hide)\an7\pos(0,0)\bord0\1noise(60,0.4,3,1,0,1.6,&H8040FF&,&HFFC060&,&HF8F0FF&)\p1}m 0 0 l 470 0 470 200 0 200
+{\an5\pos(235,100)\fs84\bord0\mask(c,rgb)}Colours
+```
+![Letters that take the colours of a moving pattern](img/mask-rgb.webp)
+
+#### Texture
+
+A fine pattern that stands still gives the letters a rough surface.
+
+<!-- shot: t=1 -->
+```ass
+{\group(grain,hide)\an7\pos(0,0)\bord0\1noise(7,0,1,8)\p1}m 0 0 l 480 0 480 270 0 270
+{\an5\pos(240,135)\bord0\mask(grain,l,0.2,0.55)}Grain
+{\group(brush,hide)\an7\pos(0,0)\bord0\1noise(30,0,4,3,0,1,0,0,0,600)\p1}m 480 0 l 960 0 960 270 480 270
+{\an5\pos(720,135)\bord0\mask(brush,l,0.35,0.6)}Brush
+```
+![Letters with a grainy and a brushed surface](img/mask-texture.png)
+
+#### With numbers alone
+
+`\mask(black,white,gamma,scale,speed,octaves,seed,warp,type,angle,stretch,offset,chan,screen)`, text
+
+When the first value is a number, the tag has a matte of its own and needs no other line: a pattern with the values of [`\$noise`](#moving-pattern-noise), read as `l`. This keeps a script small that masks thousands of lines, each with its own pattern or its own wipe.
+
+| Value | Default | Meaning |
+|---|---|---|
+| black, white, gamma | 0.3, 0.7, 1 | as above |
+| scale, speed, octaves, seed, warp, type, angle, stretch, offset | 60, 0.6, 4, 0, 0.8, 0, 0, 100, 0 | as for `\$noise`. `type` 2 is a single step from dark to light, `offset` is where it stands: a soft wipe |
+| chan | 0 | 1: as `rgb`, with a pattern of its own for each colour (*fixed*) |
+| screen | 1 | as for `\$noise` (*fixed*) |
+
+`{\mask(-0.2,0,1,30)\t(0,2000,\mask(1,1.2,1,30))}` dissolves a line as the example above does.
 
 ## Glass, glow and light rays
 

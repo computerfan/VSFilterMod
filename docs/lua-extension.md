@@ -131,7 +131,7 @@ The three lines, drawn from the formulas. In r5.2.7b the Lua functions give the 
 ### What has no counterpart
 
 - **Other style values from code:** font size, bold, italic, spacing, `\blur`, `\be`, the sizes of border and shadow, `\pos` and `\org`. Animate them with `\t`, `\move`, [`\mover`](tags.md#polar-move), [`\moves3`](tags.md#spline-move) and [`\jitter`](tags.md#shaking), or let an Aegisub script write the lines.
-- **`clipstyle`:** a vector clip cannot be turned or scaled from code. [`\movevc`](tags.md#moveable-vector-clip) moves one, and [`\mask`](tags.md#soft-matte-mask) fades letters in patches or along a line.
+- **`clipstyle`:** a vector clip cannot be turned or scaled from code. [`\movevc`](tags.md#moveable-vector-clip) moves one, and with [`\mask`](tags.md#mattes-mask) any other line can cut the letters or fade them.
 - **`line.id`:** a formula does not know which line it is on. Give lines that should differ a value of their own.
 - **A log:** a formula cannot write one.
 

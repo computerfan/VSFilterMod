@@ -36,6 +36,9 @@ namespace vsfm
     // over in one bitmap: some seconds' work, which no letters on a frame come near
     const long long kMostWidening = 250000000;
     const double kMostEdgeBlur = 4e9;
+    // the layers of a frame's groups, bytes: each is as large as the frame (256 of them at 1920 x 1080, 32 in the
+    // 32-bit filter). A group beyond that is drawn as plain lines, and one that is hidden not at all
+    const long long kMostLayers = sizeof(void*) == 8 ? 2LL << 30 : 1LL << 28;
     // a picture's pixels
     const double kMostPicture = 67108864.0;
 }
