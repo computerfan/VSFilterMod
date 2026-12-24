@@ -439,7 +439,8 @@ template<class V> bool ReadAlong(const Picture& p, const float* a, const float* 
     if(fu < near_) fu = 0;
     if(fv < near_) fv = 0;
     const int r0 = r < p.loY ? p.loY : r > p.hiY ? p.hiY : r, r1 = r + 1 < p.loY ? p.loY : r + 1 > p.hiY ? p.hiY : r + 1;
-    const bool inside = c >= p.loX && c + n <= p.hiX;
+    // whole vectors are read: up to the last one's end, and one place beyond it
+    const bool inside = c >= p.loX && c + (n + V::N - 1) / V::N * V::N <= p.hiX;
     const F wu = V::set(fu), wv = V::set(fv);
     for(int q = 0; q < 4; q++)
     {
@@ -450,7 +451,8 @@ template<class V> bool ReadAlong(const Picture& p, const float* a, const float* 
         float held[2][kRun + 8];
         if(!inside)
         {
-            for(int k = 0; k <= n; k++)
+            // as far as whole vectors read, so that no lane is left unset
+            for(int k = 0, m = (n + V::N - 1) / V::N * V::N; k <= m; k++)
             {
                 const int x = c + k < p.loX ? p.loX : c + k > p.hiX ? p.hiX : c + k;
                 held[0][k] = f[r0 * p.pitch + x];
