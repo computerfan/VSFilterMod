@@ -28,6 +28,7 @@
 #include "TextFile.h"
 #include "GFN.h"
 #include "MadeTags.h"
+#include "Limits.h"
 
 #ifdef _VSMOD // path m012. Lua animation
 #ifdef _LUA
@@ -156,9 +157,11 @@ public:
 
     bool operator == (MOD_PNGIMAGE& png);
     /**/
-    bool processData(png_structp png_ptr);
-    bool initImage(CString m_fn);
-    bool initImage(BYTE* data, CString m_fn);
+    // room: the bytes this picture may take at most; a bigger one is not loaded
+    bool processData(png_structp png_ptr, double room);
+    bool initImage(CString m_fn, double room);
+    bool initImage(const BYTE* data, size_t len, CString m_fn, double room);
+    double Bytes() const { return pointer ? (double)width * height * bpp : 0; }
     void freeImage();
 };
 #endif
@@ -457,6 +460,13 @@ public:
 #ifdef _VSMOD
     CString m_resPath;
     CAtlArray<MOD_PNGIMAGE> mod_images;
+    // the bytes the script's pictures may still take
+    double PictureRoom() const
+    {
+        double used = 0;
+        for(size_t i = 0; i < mod_images.GetCount(); i++) used += mod_images[i].Bytes();
+        return vsfm::kMostPictures - used;
+    }
 #ifdef INDEXING
     // index array, for fast speed
     DWORD   ind_size; // size of array

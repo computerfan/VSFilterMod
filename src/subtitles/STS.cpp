@@ -1664,9 +1664,9 @@ bool CSimpleTextSubtitle::LoadEfile(CString& img, CString m_fn)
         pData[datalen++] = ((pData[(len&~3)+1] & 15) << 4) | ((pData[(len&~3)+2] >> 2) & 15);
     }
 
-    // load png image
+    // load png image, while there is room for it
     MOD_PNGIMAGE t_temp;
-    if(t_temp.initImage(pData.m_p, m_fn)) // save path
+    if(t_temp.initImage(pData.m_p, datalen, m_fn, PictureRoom())) // save path
     {
         mod_images.Add(t_temp);
     }
@@ -4042,20 +4042,20 @@ MOD_PNGIMAGE::MOD_PNGIMAGE()
     alpha = 0xFF;
 }
 
-// read embedded graphics
-void png_default_read_edata(png_structp png_ptr, png_bytep data, png_size_t length)
+// read embedded graphics: as far as the data goes, and no further (a picture that says it is longer is not loaded)
+struct PngSource
 {
-    png_size_t check;
+    const BYTE* at;
+    const BYTE* end;
+};
 
-    if(png_ptr->io_ptr == NULL)
-        return;
-
-    BYTE* eldata = (BYTE*)png_ptr->io_ptr;
-
-    // read from memory
-    memcpy(data, eldata, length);
-    eldata += length;
-    png_ptr->io_ptr = (png_voidp)eldata;
+static void png_default_read_edata(png_structp png_ptr, png_bytep data, png_size_t length)
+{
+    PngSource* src = (PngSource*)png_get_io_ptr(png_ptr);
+    if(!src || length > (size_t)(src->end - src->at))
+        png_error(png_ptr, "the picture ends early");
+    memcpy(data, src->at, length);
+    src->at += length;
 }
 
 bool MOD_PNGIMAGE::operator == (MOD_PNGIMAGE& png)
@@ -4079,28 +4079,44 @@ void MOD_PNGIMAGE::setTransform(double a, double sx, double sy)
     sina = (float)sin(a * 3.14159265358979323846 / 180.0);
 }
 
-bool MOD_PNGIMAGE::processData(png_structp png_ptr)
+// reads the picture and lets go of png_ptr, whether the picture could be read or not
+bool MOD_PNGIMAGE::processData(png_structp png_ptr, double room)
 {
     png_uint_32 color_type;
     png_uint_32 bit_depth;
 
     png_infop info_ptr;
-    int number_of_passes;
 
     /* initialize stuff */
     info_ptr = png_create_info_struct(png_ptr);
-    if(!info_ptr) return false;  // png_create_info_struct failed
+    if(!info_ptr)
+    {
+        png_destroy_read_struct(&png_ptr, NULL, NULL);
+        return false;
+    }
 
-    if(setjmp(png_jmpbuf(png_ptr))) return false;  // Error during init_io
+    // the rows read so far, let go of when the picture turns out to be broken
+    png_bytep* volatile rows = NULL;
+    volatile png_uint_32 nrows = 0;
+    if(setjmp(png_jmpbuf(png_ptr)))
+    {
+        if(rows)
+        {
+            for(png_uint_32 y = 0; y < nrows; y++) free(rows[y]);
+            free(rows);
+        }
+        png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+        return false;
+    }
 
     png_set_sig_bytes(png_ptr, 8);
 
     png_read_info(png_ptr, info_ptr);
 
-    width = info_ptr->width;
-    height = info_ptr->height;
-    color_type = info_ptr->color_type;
-    bit_depth = info_ptr->bit_depth;
+    const png_uint_32 w = png_get_image_width(png_ptr, info_ptr), h = png_get_image_height(png_ptr, info_ptr);
+    color_type = png_get_color_type(png_ptr, info_ptr);
+    bit_depth = png_get_bit_depth(png_ptr, info_ptr);
+    if(w == 0 || h == 0 || (double)w * h > vsfm::kMostPicture) png_error(png_ptr, "the picture is too big");
 
     // palette
     if(color_type == PNG_COLOR_TYPE_PALETTE)
@@ -4125,30 +4141,29 @@ bool MOD_PNGIMAGE::processData(png_structp png_ptr)
     if(color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_GRAY_ALPHA)
         png_set_gray_to_rgb(png_ptr);
 
-    number_of_passes = png_set_interlace_handling(png_ptr);
+    png_set_interlace_handling(png_ptr);
     png_read_update_info(png_ptr, info_ptr);
 
     /* read file */
-    if(setjmp(png_jmpbuf(png_ptr))) return false;  // Error during read_image
+    const png_size_t rowbytes = png_get_rowbytes(png_ptr, info_ptr);
+    if(rowbytes < w || (double)rowbytes * h > room) png_error(png_ptr, "no room for the picture");
+    rows = (png_bytep*)calloc(h, sizeof(png_bytep));
+    if(!rows) png_error(png_ptr, "no room for the picture");
+    nrows = h;
+    for(png_uint_32 y = 0; y < h; y++)
+        if(!(rows[y] = (png_byte*)malloc(rowbytes))) png_error(png_ptr, "no room for the picture");
 
-    bpp = info_ptr->rowbytes / width;
-    if((double)width * height > vsfm::kMostPicture) return false;
-    pointer = (png_bytep*) calloc(height, sizeof(png_bytep));
-    if(!pointer) return false;
-    for(int y = 0; y < height; y++)
-        if(!(pointer[y] = (png_byte*) malloc(info_ptr->rowbytes)))
-        {
-            while(y > 0) free(pointer[--y]);
-            free(pointer);
-            pointer = NULL;
-            return false;
-        }
+    png_read_image(png_ptr, rows);
+    png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
 
-    png_read_image(png_ptr, pointer);
+    width = (int)w;
+    height = (int)h;
+    bpp = (int)(rowbytes / w);
+    pointer = rows;
     return true;
 }
 
-bool MOD_PNGIMAGE::initImage(CString m_fn)
+bool MOD_PNGIMAGE::initImage(CString m_fn, double room)
 {
     if((m_fn == filename) && (pointer != NULL)) return true; // already loaded
 
@@ -4164,8 +4179,7 @@ bool MOD_PNGIMAGE::initImage(CString m_fn)
         if (!fp) // File could not be opened for reading
             break;
 
-        fread(header, 1, 8, fp);
-        if (png_sig_cmp((png_bytep)header, 0, 8)) // File is not recognized as a PNG file
+        if (fread(header, 1, 8, fp) != 8 || png_sig_cmp((png_bytep)header, 0, 8)) // File is not recognized as a PNG file
             break;
 
         png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
@@ -4173,37 +4187,38 @@ bool MOD_PNGIMAGE::initImage(CString m_fn)
             break;
 
         png_init_io(png_ptr, fp);
-        retVal = processData(png_ptr);
+        retVal = processData(png_ptr, room);
     } while (false);
     if (fp)
         fclose(fp);
     return retVal;
 }
 
-bool MOD_PNGIMAGE::initImage(BYTE* data, CString m_fn)
+bool MOD_PNGIMAGE::initImage(const BYTE* data, size_t len, CString m_fn, double room)
 {
     if((m_fn == filename) && (pointer != NULL)) return true; // already loaded
-    if(data == NULL) return false; // not loaded
+    if(data == NULL || len < 8) return false; // not loaded
 
-    char header[8];	// 8 is the maximum size that can be check
     png_structp png_ptr;
 
     filename = m_fn;
 
-    memcpy(header, data, 8);
-    if(png_sig_cmp((png_bytep)header, 0, 8)) return false;  // File is not recognized as a PNG file
+    if(png_sig_cmp((png_bytep)data, 0, 8)) return false;  // File is not recognized as a PNG file
 
-    data += 8; // don't forget modify pointer
     png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
     if(!png_ptr) return false;  // png_create_read_struct failed
 
-    png_set_read_fn(png_ptr, (png_voidp)data, &png_default_read_edata);
-    return processData(png_ptr);
+    PngSource src = {data + 8, data + len};
+    png_set_read_fn(png_ptr, &src, &png_default_read_edata);
+    return processData(png_ptr, room);
 }
 
 void MOD_PNGIMAGE::freeImage()
 {
-    if(pointer != NULL) delete [] pointer;
+    if(pointer == NULL) return;
+    for(int y = 0; y < height; y++) free(pointer[y]);
+    free(pointer);
+    pointer = NULL;
 }
 
 MOD_GRADIENT::MOD_GRADIENT()
