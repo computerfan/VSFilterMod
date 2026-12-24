@@ -707,10 +707,17 @@ bool Mover::Call(int which, unsigned* v, int n, long long most)
     return false;
 }
 
-float* Mover::Cells(int cols, int rows)
+long long Mover::Left() const
+{
+    long long left;
+    memcpy(&left, globals + code->work, 8);
+    return left;
+}
+
+float* Mover::Cells(int cols, int rows, long long most)
 {
     unsigned v[2] = { (unsigned)cols, (unsigned)rows };
-    if(!Call(0, v, 2, kMostWork) || !v[0]) return NULL;
+    if(!Call(0, v, 2, most) || !v[0]) return NULL;
     const unsigned long long room = (tCount + 2ULL * cols * rows) * 4;
     if(v[0] % 4 || v[0] + room > size)
     {

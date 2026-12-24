@@ -2496,7 +2496,9 @@ PointRun::PointRun(const Use& u, const Scene& s, const Word& word, const Piece* 
     InitializeSRWLock(&lock);
     while(!u.tag->passes[pass].points) pass++;
     every = u.tag->passes[pass].every;
-    // where the code has no room for so many cells, they are made twice as wide
+    // where the code has no room for so many cells, they are made twice as wide; all the sizes tried have one step's
+    // work between them
+    long long allowance = kMostWork;
     for(int part = u.tag->passes[pass].part; !told && part <= 256; part *= 2)
     {
         glyphs.part = part;
@@ -2505,8 +2507,9 @@ PointRun::PointRun(const Use& u, const Scene& s, const Word& word, const Piece* 
         Cover(glyphs, s, pieces, npieces);
         if(!glyphs.w || (double)glyphs.w * glyphs.h > kMostCells) continue;
         mover.reset(new Mover(u.tag->Points()));
-        told = mover->Cells(glyphs.w, glyphs.h);
+        told = mover->Cells(glyphs.w, glyphs.h, allowance);
         if(!mover->Error().empty()) break;
+        allowance = mover->Left();
     }
     if(told) return;
     failed = 0;
@@ -2682,19 +2685,23 @@ template<class R> class Kept
     size_t most; // bytes
 public:
     explicit Kept(size_t bytes) : clock(0), most(bytes) { InitializeSRWLock(&lock); }
+    // a run is made outside the lock, so that one being made holds up no other; should two threads make the same, the
+    // first one kept is the one used
     std::shared_ptr<R> Get(const vsfm::Key128& h, const Use& u, const Scene& s, const Word& word, const Piece* pieces, int np)
     {
-        Lock hold(lock);
-        std::shared_ptr<R>& r = runs[h];
-        if(!r)
         {
-            try { r = std::make_shared<R>(u, s, word, pieces, np); }
-            catch(...)
+            Lock hold(lock);
+            const typename std::map<vsfm::Key128, std::shared_ptr<R> >::iterator i = runs.find(h);
+            if(i != runs.end())
             {
-                runs.erase(h);
-                throw;
+                i->second->used = ++clock;
+                return i->second;
             }
         }
+        const std::shared_ptr<R> made = std::make_shared<R>(u, s, word, pieces, np);
+        Lock hold(lock);
+        std::shared_ptr<R>& r = runs[h];
+        if(!r) r = made;
         r->used = ++clock;
         return r;
     }

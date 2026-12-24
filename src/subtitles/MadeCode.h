@@ -77,8 +77,11 @@ namespace made
 
         Mover(const std::shared_ptr<const Module>& m);
         ~Mover();
-        // room for tCount + 2 * cols * rows floats in its memory; NULL: it has none for so many cells
-        float* Cells(int cols, int rows);
+        // room for tCount + 2 * cols * rows floats in its memory; NULL: it has none for so many cells. most: the work
+        // it may do to find it
+        float* Cells(int cols, int rows, long long most = kMostWork);
+        // the work that the last call had left
+        long long Left() const;
         // false: it has failed, and Error() says how
         bool Step(int n);
         // the points after the last step, kPoint floats each
