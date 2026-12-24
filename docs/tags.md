@@ -973,7 +973,7 @@ Draws only the glow of the line, which reaches far beyond the letters. Put the l
 
 | Value | Default | Meaning |
 |---|---|---|
-| radius | 2.5 | radius of the smallest glow; every level is twice as wide |
+| radius | 2.5 | radius of the smallest glow, at most 400 pixels of the video; every level is twice as wide |
 | strength | 1.6 | |
 | levels | 5 | 1 to 8 (*fixed*) |
 | falloff | 1 | weight of each wider level against the one before it |

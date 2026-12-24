@@ -1212,7 +1212,9 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     out.left = out.top = out.right = out.bottom = 0;
     const int w = Info->w, h = Info->h;
     if (w <= 0 || h <= 0 || !Info->fbits) return;
-    const float R = max(0.5f, Info->mod_grad.bloomR);
+    // the glow reaches no more than 1024 pixels past the letters (M below): a radius of 400 already fills that, and a
+    // larger one would only make the kernel longer
+    const float R = min(400.0f, max(0.5f, Info->mod_grad.bloomR));
     const float K = Info->mod_grad.bloomK;
     const float HK = Info->hdrK < 0 ? 1.0f : Info->hdrK; // the HDR pass: on the finished glow
     const float F = max(0.0f, Info->mod_grad.bloomFall);
