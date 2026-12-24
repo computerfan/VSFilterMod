@@ -346,10 +346,11 @@ void CDVBSub::Render(SubPicDesc& spd, REFERENCE_TIME rt, RECT& bbox)
             }
         }
 
+        // the display, as far as it lies within the picture
         bbox.left	= 0;
         bbox.top	= 0;
-        bbox.right	= m_Display.width;
-        bbox.bottom	= m_Display.height;
+        bbox.right	= min((int)m_Display.width,  spd.w);
+        bbox.bottom	= min((int)m_Display.height, spd.h);
 
     }
 }
@@ -467,6 +468,12 @@ HRESULT CDVBSub::ParseDisplay(CGolombBuffer& gb, WORD wSegLength)
     gb.BitRead(3);	// reserved
     m_Display.width					= gb.ReadShort();
     m_Display.height				= gb.ReadShort();
+    if(m_Display.width <= 0 || m_Display.height <= 0)
+    {
+        // a display with no size is the default one (5.1.3)
+        m_Display.width		= 720;
+        m_Display.height	= 576;
+    }
     if(m_Display.display_window_flag)
     {
         m_Display.horizontal_position_minimun	= gb.ReadShort();

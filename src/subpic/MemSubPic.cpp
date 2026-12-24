@@ -298,7 +298,9 @@ STDMETHODIMP CMemSubPic::Lock(SubPicDesc& spd)
 
 STDMETHODIMP CMemSubPic::Unlock(RECT* pDirtyRect)
 {
+    // what was drawn is within the picture, whatever size the provider says
     m_rcDirty = pDirtyRect ? *pDirtyRect : CRect(0, 0, m_spd.w, m_spd.h);
+    m_rcDirty &= CRect(0, 0, m_spd.w, m_spd.h);
 
     if(m_rcDirty.IsRectEmpty())
         return S_OK;
