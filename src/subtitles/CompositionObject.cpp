@@ -34,6 +34,10 @@ CompositionObject::CompositionObject()
     m_nRLEDataSize	= 0;
     m_nRLEPos		= 0;
     m_nColorNumber	= 0;
+    m_width			= 0;
+    m_height		= 0;
+    m_horizontal_position = m_vertical_position = 0;
+    m_object_id_ref	= 0;
     memsetd(m_Colors, 0xFF000000, sizeof(m_Colors));
 }
 
@@ -60,24 +64,28 @@ void CompositionObject::SetPalette(int nNbEntry, HDMV_PALETTE* pPalette, bool bI
 }
 
 
+// The picture's data comes in pieces: nTotalSize bytes in all, the first nSize of them here. What a piece has beyond the
+// total is not part of the picture, and what never comes is zero.
 void CompositionObject::SetRLEData(BYTE* pBuffer, int nSize, int nTotalSize)
 {
     delete[] m_pRLEData;
-    m_pRLEData		= DNew BYTE[nTotalSize];
-    m_nRLEDataSize	= nTotalSize;
-    m_nRLEPos		= nSize;
+    m_pRLEData		= NULL;
+    m_nRLEDataSize	= 0;
+    m_nRLEPos		= 0;
+    if(nSize < 0 || nTotalSize <= 0) return;
 
-    memcpy(m_pRLEData, pBuffer, nSize);
+    m_pRLEData		= DNew BYTE[nTotalSize]();
+    m_nRLEDataSize	= nTotalSize;
+    AppendRLEData(pBuffer, nSize);
 }
 
 void CompositionObject::AppendRLEData(BYTE* pBuffer, int nSize)
 {
-    ASSERT(m_nRLEPos + nSize <= m_nRLEDataSize);
-    if(m_nRLEPos + nSize <= m_nRLEDataSize)
-    {
-        memcpy(m_pRLEData + m_nRLEPos, pBuffer, nSize);
-        m_nRLEPos += nSize;
-    }
+    nSize = min(nSize, m_nRLEDataSize - m_nRLEPos);
+    if(nSize <= 0) return;
+
+    memcpy(m_pRLEData + m_nRLEPos, pBuffer, nSize);
+    m_nRLEPos += nSize;
 }
 
 

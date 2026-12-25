@@ -103,6 +103,7 @@ HRESULT CHdmvSub::ParseSample(IMediaSample* pSample)
     hr = pSample->GetPointer(&pData);
     if(FAILED(hr) || pData == NULL) return hr;
     lSampleLen = pSample->GetActualDataLength();
+    if(lSampleLen <= 0 || (m_nCurSegment == NO_SEGMENT && lSampleLen < 3)) return S_FALSE; // no segment's head
 
     pSample->GetTime(&rtStart, &rtStop);
     if(pData)
@@ -216,8 +217,9 @@ void CHdmvSub::ParsePalette(CGolombBuffer* pGBuffer, USHORT nSize)		// #497
     BYTE	palette_id				= pGBuffer->ReadByte();
     BYTE	palette_version_number	= pGBuffer->ReadByte();
 
+    if(nSize < 2) return;
     ASSERT((nSize - 2) % sizeof(HDMV_PALETTE) == 0);
-    nNbEntry = (nSize - 2) / sizeof(HDMV_PALETTE);
+    nNbEntry = (nSize - 2) / (int)sizeof(HDMV_PALETTE);
     HDMV_PALETTE*	pPalette = (HDMV_PALETTE*)pGBuffer->GetBufferPos();
 
     if(m_pDefaultPalette == NULL || m_nDefaultPaletteNbEntry != nNbEntry)
@@ -238,14 +240,15 @@ void CHdmvSub::ParseObject(CGolombBuffer* pGBuffer, USHORT nUnitSize)	// #498
     BYTE	m_sequence_desc;
 
     ASSERT(m_pCurrentObject != NULL);
-    if(m_pCurrentObject) // && m_pCurrentObject->m_object_id_ref == object_id)
+    if(m_pCurrentObject && nUnitSize >= 4) // && m_pCurrentObject->m_object_id_ref == object_id)
     {
         m_pCurrentObject->m_version_number	= pGBuffer->ReadByte();
         m_sequence_desc						= pGBuffer->ReadByte();
 
         if(m_sequence_desc & 0x80)
         {
-            DWORD	object_data_length  = (DWORD)pGBuffer->BitRead(24);
+            if(nUnitSize < 11) return; // the head of the first piece
+            const int object_data_length = (int)pGBuffer->BitRead(24); // with the width and the height
 
             m_pCurrentObject->m_width			= pGBuffer->ReadShort();
             m_pCurrentObject->m_height 			= pGBuffer->ReadShort();
