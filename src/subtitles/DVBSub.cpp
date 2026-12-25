@@ -112,7 +112,8 @@ CompositionObject* CDVBSub::FindObject(DVB_PAGE* pPage, SHORT sObjectId)
 
 HRESULT CDVBSub::AddToBuffer(BYTE* pData, int nSize)
 {
-    bool	bFirstChunk = (*((LONG*)pData) & 0x00FFFFFF) == 0x000f0020;	// DVB sub start with 0x20 0x00 0x0F ...
+    if(nSize <= 0) return S_FALSE;
+    bool	bFirstChunk = nSize >= 4 && (*((LONG*)pData) & 0x00FFFFFF) == 0x000f0020;	// DVB sub start with 0x20 0x00 0x0F ...
 
     if(m_nBufferWritePos > 0 || bFirstChunk)
     {
@@ -143,7 +144,7 @@ HRESULT CDVBSub::AddToBuffer(BYTE* pData, int nSize)
                 SAFE_DELETE(pPrev);
             }
         }
-        memcpy_s(m_pBuffer + m_nBufferWritePos, m_nBufferSize, pData, nSize);
+        memcpy_s(m_pBuffer + m_nBufferWritePos, m_nBufferSize - m_nBufferWritePos, pData, nSize);
         m_nBufferWritePos += nSize;
         return S_OK;
     }
@@ -164,8 +165,9 @@ HRESULT CDVBSub::ParseSample(IMediaSample* pSample)
     if(FAILED(hr) || pData == NULL) return hr;
     nSize = pSample->GetActualDataLength();
 
-    if(*((LONG*)pData) == 0xBD010000)
+    if(nSize >= 4 && *((LONG*)pData) == 0xBD010000)
     {
+        if(nSize <= 14) return S_FALSE; // the head of a packet alone
         CGolombBuffer	gb(pData, nSize);
 
         gb.SkipBytes(4);
