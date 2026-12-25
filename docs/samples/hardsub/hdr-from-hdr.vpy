@@ -16,8 +16,11 @@ light = core.resize.Bicubic(video, format=vs.RGBS, matrix_in_s="2020ncl",
                             primaries_in_s="2020", primaries_s="709", nominal_luminance=203)
 
 # two 8-bit pictures the filter can draw on: the light up to white, and the light beyond it
-low = core.std.Expr(light, "x 0 max 1 min 0.416667 pow 255 *", vs.RGB24)
-high = core.std.Expr(light, "x 1 - {} / 0 max 1 min 0.416667 pow 255 *".format(VIDEO_PEAK / 203 - 1), vs.RGB24)
+def to8(clip):
+    return core.resize.Point(clip, format=vs.RGB24, dither_type="error_diffusion")
+
+low = to8(core.std.Expr(light, "x 0 max 1 min 0.416667 pow"))
+high = to8(core.std.Expr(light, "x 1 - {} / 0 max 1 min 0.416667 pow".format(VIDEO_PEAK / 203 - 1)))
 
 S = core.vsfm.TextSubMod(low, SUBS, blend_video=1)                                # the ordinary picture
 X = core.vsfm.TextSubMod(high, SUBS, blend_video=1, hdr=-1)                       # the video's light beyond white, where lines leave it

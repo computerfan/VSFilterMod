@@ -120,31 +120,60 @@ video = core.lsmas.LWLibavSource(r"C:\work\video.mkv")
 core.vsfm.TextSubMod(video, r"C:\work\subs.ass").set_output()
 ```
 
-[Glass](tags.md#glass-glass), [bloom](tags.md#glow-bloom), [rays](tags.md#light-rays-rays) and the [blend modes](tags.md#more-blend-modes) work on the video under the line, so they have to see it. That needs `blend_video` and an RGB clip *(r5.3.1-vmod)*:
+[Glass](tags.md#glass-glass), [bloom](tags.md#glow-bloom), [rays](tags.md#light-rays-rays) and the [blend modes](tags.md#more-blend-modes) work on the video under the line, so they have to see it. That needs `blend_video` and an RGB clip with 8 bits for each colour *(r5.3.1-vmod)*.
+
+A video is not stored like that. It has one plane for how bright each pixel is and two smaller ones for its colour, often with 10 bits. To send all of it through 8-bit RGB and back costs quality in the whole picture, also where there is no subtitle: fine steps are rounded off, which shows as **banding**, stripes in a dark sky or a soft shadow; the colour planes are scaled up and down once more; and what is brighter than white is cut off. So the filter draws on a copy, and only what the script changed there goes into the video. AviSynth+:
 
 ```avisynth
-LWLibavVideoSource("C:\work\video.mkv")
-ConvertToRGB32(matrix="Rec709")
-TextSubMod("C:\work\subs.ass", blend_video=true)
-ConvertToYV12(matrix="Rec709")
+video = LWLibavVideoSource("C:\work\video.mkv")      # YUV 4:2:0, 8 bits or more
+
+# a copy in 8-bit RGB for the filter to draw on: glass, bloom, rays and blend modes need to see the video
+rgb = video.ConvertBits(8).ConvertToRGB32(matrix="Rec709")
+drawn = rgb.TextSubMod("C:\work\subs.ass", blend_video=true)
+
+# back into the video, in 16 bits: where the script changed nothing, the video's own pixels; elsewhere the drawn
+# ones, with what the copy had rounded off the video (at most 2 levels of 8 bits)
+function ToYUV(clip c) { return c.ConvertToPlanarRGB().ConvertBits(16).ConvertToYUV420(matrix="Rec709") }
+Expr(video.ConvertBits(16), ToYUV(drawn), ToYUV(rgb), "y z = x x z - -512 max 512 min y + ?")
+ConvertBits(10, dither=0)                               # to encode in 8 bits: ConvertBits(8, dither=0)
 ```
 
+VapourSynth:
+
 ```python
-video = core.lsmas.LWLibavSource(r"C:\work\video.mkv")
+video = core.lsmas.LWLibavSource(r"C:\work\video.mkv")      # YUV 4:2:0, 8 bits or more
+
+# a copy in 8-bit RGB for the filter to draw on: glass, bloom, rays and blend modes need to see the video
 rgb = core.resize.Bicubic(video, format=vs.RGB24, matrix_in_s="709")
-rgb = core.vsfm.TextSubMod(rgb, r"C:\work\subs.ass", blend_video=1)
-core.resize.Bicubic(rgb, format=vs.YUV420P8, matrix_s="709").set_output()
+drawn = core.vsfm.TextSubMod(rgb, r"C:\work\subs.ass", blend_video=1)
+
+# back into the video, in 16 bits: where the script changed nothing, the video's own pixels; elsewhere the drawn
+# ones, with what the copy had rounded off the video (at most 2 levels of 8 bits)
+def to_yuv(clip):
+    return core.resize.Bicubic(clip, format=vs.YUV420P16, matrix_s="709", range_s="limited")
+
+video16 = core.resize.Point(video, format=vs.YUV420P16)
+out = core.std.Expr([video16, to_yuv(drawn), to_yuv(rgb)], "y z = x x z - -512 max 512 min y + ?")
+core.resize.Point(out, format=vs.YUV420P10, dither_type="ordered").set_output()     # to encode in 8 bits: YUV420P8
 ```
+
+- **The copy is turned back twice**, with the script (`drawn`) and without it (`rgb`). Where the two are the same, the script changed nothing, and the video's own pixel is taken.
+- **Elsewhere the drawn pixel is taken**, and what the copy had rounded off the video is added to it. That stays within 2 levels of 8 bits, which are 512 in 16 bits, so that nothing of the video shows through a letter.
+- **Dithering** (`dither=0`, `ordered`) turns what is left to round into a fine pattern in place of a step. Pixels the script did not touch have nothing to round and stay the same.
+- **10 bits for the encoder** keep smooth places smooth, for an 8-bit video as well. HEVC with 10 bits plays on nearly all present devices, H.264 with 10 bits on computers but on few TVs and phones: for those, encode with x265, or in 8 bits.
+- **The drawing itself has 8 bits.** Where the script's own soft glow shows bands, a debanding filter on the 16-bit picture, before the last line, helps.
+
+A script without these effects is best drawn on the video itself, as in the first example: then nothing is converted. For a video of 10 or 16 bits, add `accurate=true` (`accurate=1` in VapourSynth).
 
 Then encode, here with x264, and put the sound back with [MKVToolNix](https://mkvtoolnix.download/):
 
 ```cmd
-avs2pipemod -y4mp hardsub.avs | x264 --demuxer y4m --crf 18 --preset slow -o video.mkv -
-vspipe -c y4m hardsub.vpy - | x264 --demuxer y4m --crf 18 --preset slow -o video.mkv -
+avs2pipemod -y4mp hardsub.avs | x264 --demuxer y4m --output-depth 10 --crf 18 --preset slow -o video.mkv -
+vspipe -c y4m hardsub.vpy - | x264 --demuxer y4m --output-depth 10 --crf 18 --preset slow -o video.mkv -
 mkvmerge -o hardsub.mkv video.mkv --no-video C:\work\video.mkv
 ```
 
-Use the first line or the second. A VapourSynth older than R55 says `--y4m` for `-c y4m`.
+Use the first line or the second. For a script that gives 8 bits, leave `--output-depth 10` out; an x264 from before 2018 does not know it and has a program of its own for 10 bits. A VapourSynth older than R55 says `--y4m` for `-c y4m`.
 
 - **The DLL has to match the program**: the 32-bit one for 32-bit AviSynth, the 64-bit one for 64-bit AviSynth and for VapourSynth.
 - **The video is opened by a source plugin.** `LWLibavVideoSource` and `LWLibavSource` come with L-SMASH Works; FFMS2 (`FFVideoSource`, `core.ffms2.Source`) does as well.

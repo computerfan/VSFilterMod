@@ -203,6 +203,8 @@ The usual case: an ordinary video, and a script whose effects should shine. The 
 3. Both become light, and are added. In cd/m² that is `203 × S + (peak − 203) × P`: all of `S` up to white, and `P` for the room between white and the peak. The scripts below count in whites, with white as 1.0: `S + (peak / 203 − 1) × P`. Where nothing is brighter than white, `P` is black and the picture is `S`.
 4. The light is written as HDR10, with white at 203 cd/m².
 
+HDR shows every step of a dark picture more clearly than SDR does, so the video must not lose any on the way. The filter draws on a copy with 8 bits for each colour (`rgb`). Into the result goes the video as it was (`exact`), plus what the script changed on the copy.
+
 ![Three pictures. S: white words over an evening landscape, all equally white. P: on black, only the words with \hdr600 and @1200, the first dim, the second bright with a glow. The sum as a map of light: the plain word is grey, at white; \hdr600 is orange, above 406 cd/m²; @1200 and its glow are yellow, above 812](img/hdr-passes.png)
 
 VapourSynth:
@@ -216,7 +218,8 @@ SUBS = r"C:\work\subs.ass"
 PEAK = 1218                             # the brightest light the script names, cd/m²
 
 video = core.lsmas.LWLibavSource(r"C:\work\video.mkv")
-rgb = core.resize.Bicubic(video, format=vs.RGB24, matrix_in_s="709")
+exact = core.resize.Bicubic(video, format=vs.RGBS, matrix_in_s="709")
+rgb = core.resize.Point(exact, format=vs.RGB24)                                   # a copy in 8 bits for the filter to draw on
 
 S = core.vsfm.TextSubMod(rgb, SUBS, blend_video=1)                                # the ordinary picture
 P = core.vsfm.TextSubMod(core.std.BlankClip(rgb), SUBS, blend_video=1, hdr=PEAK)  # the lines' light beyond white
@@ -224,7 +227,10 @@ P = core.vsfm.TextSubMod(core.std.BlankClip(rgb), SUBS, blend_video=1, hdr=PEAK)
 def linear(clip):                       # from the numbers of SDR to light: 1.0 is white
     return core.resize.Bicubic(clip, format=vs.RGBS, transfer_in_s="709", transfer_s="linear")
 
-light = core.std.Expr([linear(S), linear(P)], "x y {} * +".format(PEAK / 203 - 1))
+# the video in full, and what the script changed on the copy
+changed = [core.resize.Point(clip, format=vs.RGBS) for clip in (S, rgb)]
+picture = core.std.Expr([exact] + changed, "x 0 max 1 min y + z -")
+light = core.std.Expr([linear(picture), linear(P)], "x y {} * +".format(PEAK / 203 - 1))
 
 # light to HDR10: white at 203 cd/m2, BT.2020 colours, the PQ curve, 10 bits
 out = core.resize.Bicubic(light, format=vs.YUV420P10, matrix_s="2020ncl", range_s="limited",
@@ -243,18 +249,21 @@ subs = "C:\work\subs.ass"
 PEAK = 1218                             # the brightest light the script names, cd/m2
 
 video = LWLibavVideoSource("C:\work\video.mkv")
-rgb = video.ConvertToRGB32(matrix="Rec709")
+exact = video.z_ConvertFormat(pixel_type="RGBPS", colorspace_op="709:709:709:limited=>rgb:709:709:full")
+rgb = exact.ConvertBits(8).ConvertToRGB32()                       # a copy in 8 bits for the filter to draw on
 
 S = rgb.TextSubMod(subs, blend_video=true)                        # the ordinary picture
 P = rgb.BlankClip().TextSubMod(subs, blend_video=true, hdr=PEAK)  # the lines' light beyond white
 
+function Float(clip c) { return c.ConvertToPlanarRGB().ConvertBits(32) }
 function Linear(clip c)                 # from the numbers of SDR to light: 1.0 is white
 {
-    return c.ConvertToPlanarRGB().z_ConvertFormat(pixel_type="RGBPS", \
-               colorspace_op="rgb:709:709:full=>rgb:linear:709:full")
+    return c.z_ConvertFormat(colorspace_op="rgb:709:709:full=>rgb:linear:709:full")
 }
 
-Expr(Linear(S), Linear(P), "x y " + String(PEAK / 203.0 - 1) + " * +")
+# the video in full, and what the script changed on the copy
+picture = Expr(exact, Float(S), Float(rgb), "x 0 max 1 min y + z -")
+Expr(Linear(picture), Linear(Float(P)), "x y " + String(PEAK / 203.0 - 1) + " * +")
 
 # light to HDR10: white at 203 cd/m2, BT.2020 colours, the PQ curve, 10 bits
 z_ConvertFormat(pixel_type="YUV420P10", nominal_luminance=203, dither_type="error_diffusion", \
@@ -267,8 +276,10 @@ What the lines say:
 |---|---|
 | `blend_video` | the filter draws onto the picture it is given, so that glass, bloom, rays and blend modes see it. It needs RGB |
 | `hdr=PEAK` | draw the HDR pass, for a script whose brightest light is `PEAK` cd/m². A colour at `n` cd/m² gives `(n − 203) / (PEAK − 203)` of its light; a colour at white is black and only hides what is behind it |
+| `exact` and `rgb` | the video in RGB: with all its steps, and the copy with 8 bits that the filter draws on |
+| `"x 0 max 1 min y + z -"` | `exact + S − rgb`: the video, cut at black and white, and on it the script's changes. Where a line covers the video, this is the line; where there is none, the video |
 | `709` to `linear` | the SDR curve taken off: numbers become light, with white as 1.0 |
-| `"x y 5.0 * +"` | `S + 5 × P`, for a peak of 1218: 1218 / 203 − 1 is 5 |
+| `"x y 5.0 * +"` | `picture + 5 × P`, for a peak of 1218: 1218 / 203 − 1 is 5 |
 | `nominal_luminance=203` | 1.0 of light is 203 cd/m² |
 | `709` to `2020` (primaries) | the same colours, said in the red, green and blue of HDR video |
 | `st2084` | the PQ curve |
@@ -315,8 +326,11 @@ light = core.resize.Bicubic(video, format=vs.RGBS, matrix_in_s="2020ncl",
                             primaries_in_s="2020", primaries_s="709", nominal_luminance=203)
 
 # two 8-bit pictures the filter can draw on: the light up to white, and the light beyond it
-low = core.std.Expr(light, "x 0 max 1 min 0.416667 pow 255 *", vs.RGB24)
-high = core.std.Expr(light, "x 1 - {} / 0 max 1 min 0.416667 pow 255 *".format(VIDEO_PEAK / 203 - 1), vs.RGB24)
+def to8(clip):
+    return core.resize.Point(clip, format=vs.RGB24, dither_type="error_diffusion")
+
+low = to8(core.std.Expr(light, "x 0 max 1 min 0.416667 pow"))
+high = to8(core.std.Expr(light, "x 1 - {} / 0 max 1 min 0.416667 pow".format(VIDEO_PEAK / 203 - 1)))
 
 S = core.vsfm.TextSubMod(low, SUBS, blend_video=1)                                # the ordinary picture
 X = core.vsfm.TextSubMod(high, SUBS, blend_video=1, hdr=-1)                       # the video's light beyond white, where lines leave it
@@ -354,8 +368,9 @@ light = video.z_ConvertFormat(pixel_type="RGBPS", nominal_luminance=203, \
             colorspace_op="2020ncl:st2084:2020:limited=>rgb:linear:709:full")
 
 # two 8-bit pictures the filter can draw on: the light up to white, and the light beyond it
-low = light.Expr("x 0 max 1 min 0.416667 ^ 255 *", format="RGBP8").ConvertToRGB32()
-high = light.Expr("x 1 - " + String(VIDEO_PEAK / 203.0 - 1) + " / 0 max 1 min 0.416667 ^ 255 *", format="RGBP8").ConvertToRGB32()
+function To8(clip c) { return c.z_ConvertFormat(pixel_type="RGBP8", dither_type="error_diffusion").ConvertToRGB32() }
+low = light.Expr("x 0 max 1 min 0.416667 ^").To8()
+high = light.Expr("x 1 - " + String(VIDEO_PEAK / 203.0 - 1) + " / 0 max 1 min 0.416667 ^").To8()
 
 S = low.TextSubMod(subs, blend_video=true)                        # the ordinary picture
 X = high.TextSubMod(subs, blend_video=true, hdr=-1)               # the video's light beyond white, where lines leave it
@@ -384,7 +399,7 @@ CombinePlanes(Expr(m, new.ExtractY(), video.ExtractY(), "x 0 > y z ?"), \
 ```
 
 - **`VIDEO_PEAK`** is how bright the video gets, in cd/m². A media information tool shows it as the video's MaxCLL. 4060 does for video graded up to 4000 cd/m², 1015 for 1000. Too small a value cuts the highlights off where a line lets them through; a needlessly large one makes the steps of `high` coarser.
-- **Only pixels under a line change.** There the picture passes through 8 bits and through BT.709 colours, so a highlight seen through a half-transparent line loses a little: colours that BT.709 cannot say become the nearest it can. The rest of the frame is the video's own numbers.
+- **Only pixels under a line change.** There the picture passes through 8 bits and through BT.709 colours, so a highlight seen through a half-transparent line loses a little: colours that BT.709 cannot say become the nearest it can. `low` and `high` are dithered (`error_diffusion`), so that a smooth sky behind such a line gets fine noise and no bands. The rest of the frame is the video's own numbers.
 - **A script that names no light** needs no `P`: leave it and its term out.
 - **HLG video** is read with `transfer_in_s="std-b67"` (`std-b67` in `colorspace_op`) in place of `st2084`, and the last three lines, which put the video's own pixels back, are left out: the result is PQ, the video is not.
 - **Dolby Vision and HDR10+** lose their notes for each scene in any new encode. What comes out is plain HDR10.

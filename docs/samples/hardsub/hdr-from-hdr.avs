@@ -13,8 +13,9 @@ light = video.z_ConvertFormat(pixel_type="RGBPS", nominal_luminance=203, \
             colorspace_op="2020ncl:st2084:2020:limited=>rgb:linear:709:full")
 
 # two 8-bit pictures the filter can draw on: the light up to white, and the light beyond it
-low = light.Expr("x 0 max 1 min 0.416667 ^ 255 *", format="RGBP8").ConvertToRGB32()
-high = light.Expr("x 1 - " + String(VIDEO_PEAK / 203.0 - 1) + " / 0 max 1 min 0.416667 ^ 255 *", format="RGBP8").ConvertToRGB32()
+function To8(clip c) { return c.z_ConvertFormat(pixel_type="RGBP8", dither_type="error_diffusion").ConvertToRGB32() }
+low = light.Expr("x 0 max 1 min 0.416667 ^").To8()
+high = light.Expr("x 1 - " + String(VIDEO_PEAK / 203.0 - 1) + " / 0 max 1 min 0.416667 ^").To8()
 
 S = low.TextSubMod(subs, blend_video=true)                        # the ordinary picture
 X = high.TextSubMod(subs, blend_video=true, hdr=-1)               # the video's light beyond white, where lines leave it
