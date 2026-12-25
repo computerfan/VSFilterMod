@@ -167,11 +167,15 @@ static void CardSizes(CSubtitle* s, double m)
                 g.b_images[k].yscale = (float)(g.b_images[k].yscale * m);
                 g.b_images[k].xoffset = vsfm::ToInt(g.b_images[k].xoffset * m);
                 g.b_images[k].yoffset = vsfm::ToInt(g.b_images[k].yoffset * m);
+                if(g.noise[k].screen == 2) continue; // printed on the card: in the scene with it already
                 g.noise[k].scale = (float)(g.noise[k].scale * m);
                 g.noise[k].offset = (float)(g.noise[k].offset * m);
             }
-            g.mask.scale = (float)(g.mask.scale * m);
-            g.mask.offset = (float)(g.mask.offset * m);
+            if(g.mask.screen != 2)
+            {
+                g.mask.scale = (float)(g.mask.scale * m);
+                g.mask.offset = (float)(g.mask.offset * m);
+            }
             g.glass = (float)(g.glass * m);
             g.glassBevel = (float)(g.glassBevel * m);
             g.bloomR = (float)(g.bloomR * m);
@@ -785,6 +789,7 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     m_mat.clear();
     m_litSpace = 0;
     m_fShaped = false;
+    m_wantsFace = false;
 #endif
 }
 
@@ -1390,9 +1395,119 @@ void CWord::Transform3D(CPoint org)
 }
 #endif
 
+#ifdef _VSMOD
+// where Transform or Transform3D takes the point (x, y) of the glyphs, but for \rnd and \distort: all in 64ths of a
+// pixel, (u, v) from the word's anchor. False: it is behind the camera
+bool CWord::SeenAt(double x, double y, CPoint org, double& u, double& v) const
+{
+    const double scalex = isOpaqueBox ? 1 : m_style.fontScaleX / 100, scaley = isOpaqueBox ? 1 : m_style.fontScaleY / 100;
+    const double caz = cos(CAM_PI / 180 * m_style.fontAngleZ), saz = sin(CAM_PI / 180 * m_style.fontAngleZ);
+    const double cax = cos(CAM_PI / 180 * m_style.fontAngleX), sax = sin(CAM_PI / 180 * m_style.fontAngleX);
+    const double cay = cos(CAM_PI / 180 * m_style.fontAngleY), say = sin(CAM_PI / 180 * m_style.fontAngleY);
+    const bool card = m_cam3d >= 0 && m_cam3d < (int)Scene().cams.size();
+    const double ox = m_tp.x * 8.0 + org.x, oy = m_tp.y * 8.0 + org.y, ax = m_anchor.x * 8.0, ay = m_anchor.y * 8.0;
+    const double z = card ? 0 : m_style.mod_z * (m_scalex + m_scaley) / 2;
+    const double px = scalex * (x + m_style.fontShiftX * y) + (card ? ax - ox : -org.x);
+    const double py = scaley * (y + m_style.fontShiftY * x) + (card ? ay - oy : -org.y);
+    const double xx = px * caz + py * saz, yy = py * caz - px * saz;
+    const double y2 = yy * cax + z * sax, z2 = yy * sax - z * cax;
+    const double x3 = xx * cay + z2 * say, z3 = m_style.mod_ortho ? 0 : xx * say - z2 * cay;
+    if(card)
+    {
+        const Cam3D& cam = Scene().cams[m_cam3d];
+        double xc, yc, zc;
+        cam.view((x3 + ox) / 64, (y2 + oy) / 64, z3 / 64 + m_style.mod_z / 80 * (m_scalex + m_scaley) / 2, xc, yc, zc);
+        if(cam.lens == 0 && zc < 1) return false;
+        cam.project(xc, yc, zc, u, v);
+        u = u * 64 - ax;
+        v = v * 64 - ay;
+        return true;
+    }
+    const double zoomx = m_scalex * 20000.0, zoomy = m_scaley * 20000.0;
+    if(z3 + zoomx < 1000 || z3 + zoomy < 1000) return false;
+    u = x3 * zoomx / (z3 + zoomx) + org.x;
+    v = y2 * zoomy / (z3 + zoomy) + org.y;
+    return true;
+}
+
+// the way back from the picture to the glyphs, from where the four corners of their box are seen (before Transform
+// changes their points). Exact for a flat word and a card under a lens that keeps lines straight
+void CWord::FindFace(CPoint org)
+{
+    mFaceOn = false;
+    if(mPathPoints == 0) return;
+    double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
+    for(size_t i = 0; i < mPathPoints; i++)
+    {
+        lo[0] = min(lo[0], (double)mpPathPoints[i].x);
+        lo[1] = min(lo[1], (double)mpPathPoints[i].y);
+        hi[0] = max(hi[0], (double)mpPathPoints[i].x);
+        hi[1] = max(hi[1], (double)mpPathPoints[i].y);
+    }
+    // the box behind text is drawn with the text's scale in it
+    const double bx = isOpaqueBox && m_style.fontScaleX > 0 ? m_style.fontScaleX / 100 : 1;
+    const double by = isOpaqueBox && m_style.fontScaleY > 0 ? m_style.fontScaleY / 100 : 1;
+    mFaceSize[0] = (hi[0] - lo[0]) / 64 / bx;
+    mFaceSize[1] = (hi[1] - lo[1]) / 64 / by;
+    const double mid[2] = {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2};
+    const double half[2] = {max((hi[0] - lo[0]) / 2, 32.0), max((hi[1] - lo[1]) / 2, 32.0)};
+    const MOD_DISTORT& ds = m_style.mod_distort;
+    const bool distort = ds.enabled && hi[0] > lo[0] && hi[1] > lo[1];
+    // a corner behind the camera: the same plane by a smaller box
+    for(double part = 1; part > 0.01; part /= 2)
+    {
+        double q[4][2]; // seen: top left, top right, bottom right, bottom left; pixels
+        bool all = true;
+        for(int k = 0; k < 4 && all; k++)
+        {
+            const double sx = k == 1 || k == 2 ? part : -part, sy = k >= 2 ? part : -part;
+            double x = mid[0] + sx * half[0], y = mid[1] + sy * half[1];
+            if(distort)
+            {
+                const double s = (sx + 1) / 2, t = (sy + 1) / 2;
+                x = lo[0] + (ds.pointsx[0] * s + ds.pointsx[2] * t + (ds.pointsx[1] - ds.pointsx[0] - ds.pointsx[2]) * s * t) * 2 * half[0];
+                y = lo[1] + (ds.pointsy[0] * s + ds.pointsy[2] * t + (ds.pointsy[1] - ds.pointsy[0] - ds.pointsy[2]) * s * t) * 2 * half[1];
+            }
+            all = SeenAt(x, y, org, q[k][0], q[k][1]);
+            q[k][0] /= 64;
+            q[k][1] /= 64;
+        }
+        if(!all) continue;
+        // the unit square to those four (Heckbert 1989), and back by its adjugate
+        const double dx1 = q[1][0] - q[2][0], dx2 = q[3][0] - q[2][0], sx = q[0][0] - q[1][0] + q[2][0] - q[3][0];
+        const double dy1 = q[1][1] - q[2][1], dy2 = q[3][1] - q[2][1], sy = q[0][1] - q[1][1] + q[2][1] - q[3][1];
+        const double den = dx1 * dy2 - dx2 * dy1;
+        // seen from its edge: no way back
+        if(!(fabs(den) > 1e-9 * (dx1 * dx1 + dy1 * dy1 + dx2 * dx2 + dy2 * dy2))) return;
+        const double g = (sx * dy2 - dx2 * sy) / den, h = (dx1 * sy - sx * dy1) / den;
+        const double a = q[1][0] - q[0][0] + g * q[1][0], b = q[3][0] - q[0][0] + h * q[3][0], c = q[0][0];
+        const double d = q[1][1] - q[0][1] + g * q[1][1], e = q[3][1] - q[0][1] + h * q[3][1], f = q[0][1];
+        const double back[9] = {e - f * h, c * h - b, b * f - c * e, f * g - d, a - c * g, c * d - a * f, d * h - e * g, b * g - a * h, a * e - b * d};
+        // from the unit square to the glyphs, from the middle of their box, at 100 percent
+        const double wide = 2 * part * half[0] / 64 / bx, high = 2 * part * half[1] / 64 / by;
+        const double x0 = -wide / 2, y0 = -high / 2;
+        for(int k = 0; k < 3; k++)
+        {
+            mFace[k] = back[k] * wide + back[6 + k] * x0;
+            mFace[3 + k] = back[3 + k] * high + back[6 + k] * y0;
+            mFace[6 + k] = back[6 + k];
+        }
+        // more than 0 below the line where the word is: at the middle of the square
+        const double mx = (a / 2 + b / 2 + c) / (g / 2 + h / 2 + 1), my = (d / 2 + e / 2 + f) / (g / 2 + h / 2 + 1);
+        const double w = mFace[6] * mx + mFace[7] * my + mFace[8];
+        if(!(w != 0) || !(fabs(w) < 1e300)) return;
+        for(int k = 0; k < 9; k++) mFace[k] /= w;
+        mFaceOn = true;
+        return;
+    }
+}
+#endif
+
 void CWord::Transform(CPoint org)
 {
 #ifdef _VSMOD
+    mFaceOn = false;
+    if(m_wantsFace || m_style.mod_grad.wantsFace()) FindFace(org);
     if(m_cam3d >= 0 && m_cam3d < (int)Scene().cams.size())
     {
         Transform3D(org);
@@ -4718,7 +4833,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     if(has[6]) n.seed = (int)num[6];
                     if(has[8]) n.type = max(0, min(2, (int)num[8]));
                     if(has[12]) g.maskChan = num[12] != 0 ? 1 : 0;
-                    if(has[13]) n.screen = num[13] != 0 ? 1 : 0;
+                    if(has[13]) n.screen = (int)num[13] == 2 ? 2 : num[13] != 0 ? 1 : 0;
                 }
                 if(has[0]) g.maskLo = (float)CalcAnimation(num[0], g.maskLo, fAnimate);
                 if(has[1]) g.maskHi = (float)CalcAnimation(num[1], g.maskHi, fAnimate);
@@ -4960,7 +5075,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     if(has[1]) n.speed = (float)num[1];
                     if(has[2]) n.octaves = max(1, min(6, (int)num[2]));
                     if(has[3]) n.seed = (int)num[3];
-                    if(has[6]) n.screen = num[6] != 0 ? 1 : 0;
+                    if(has[6]) n.screen = (int)num[6] == 2 ? 2 : num[6] != 0 ? 1 : 0;
                     if(has[7]) n.type = max(0, min(2, (int)num[7]));
                     if(nc >= 1)
                     {
@@ -6284,6 +6399,7 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
                 word.top = q[1];
                 word.across = q[2] - q[0];
                 word.down = q[3] - q[1];
+                word.letters = w->FrameFace(at.x, at.y, word.face, word.faceSize);
 
                 int box[4];
                 LayerArea(u, scene, word, box);
@@ -6385,6 +6501,42 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
     if(pieces.empty()) return CRect(0, 0, 0, 0);
     Word word = { pieces[0].b, (ptrdiff_t)2 * pieces[0].w, all.left, all.top, all.Width(), all.Height(), box[0], box[1],
                   box[2] - box[0], box[3] - box[1] };
+    // the place on the letters: that of the line's first word, and a box around all of them there
+    word.letters = places[0].w->FrameFace(places[0].at.x, places[0].at.y, word.face, word.faceSize);
+    if(word.letters && places.size() > 1)
+    {
+        double lo[2] = { 0, 0 }, hi[2] = { word.faceSize[0], word.faceSize[1] };
+        for(size_t i = 1; i < places.size(); i++)
+        {
+            double m[9], size[2];
+            if(!places[i].w->FrameFace(places[i].at.x, places[i].at.y, m, size)) continue;
+            for(int k = 0; k < 4; k++)
+            {
+                // a corner of that word's box, on the frame and from there on the first word's letters
+                const double u = k & 1 ? size[0] : 0, v = k & 2 ? size[1] : 0;
+                const double a = m[0] - u * m[6], b = m[1] - u * m[7], c = u * m[8] - m[2];
+                const double d = m[3] - v * m[6], e = m[4] - v * m[7], f = v * m[8] - m[5], den = a * e - b * d;
+                if(den == 0) continue;
+                const double x = (c * e - b * f) / den, y = (a * f - c * d) / den;
+                const double* const q = word.face;
+                const double w = q[6] * x + q[7] * y + q[8];
+                if(!(w > 0)) continue;
+                const double at[2] = { (q[0] * x + q[1] * y + q[2]) / w, (q[3] * x + q[4] * y + q[5]) / w };
+                for(int n = 0; n < 2; n++)
+                {
+                    lo[n] = min(lo[n], at[n]);
+                    hi[n] = max(hi[n], at[n]);
+                }
+            }
+        }
+        for(int k = 0; k < 3; k++)
+        {
+            word.face[k] -= lo[0] * word.face[6 + k];
+            word.face[3 + k] -= lo[1] * word.face[6 + k];
+        }
+        word.faceSize[0] = hi[0] - lo[0];
+        word.faceSize[1] = hi[1] - lo[1];
+    }
     std::vector<BYTE> cover;
     if(pieces.size() > 1)
     {
@@ -6726,6 +6878,17 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     sub->CreateClippers(m_size);
 
     sub->MakeLines(m_size, marginRect);
+#ifdef _VSMOD
+    // a layer that reads the place on the letters asks its words for it
+    bool letters = false;
+    for(size_t k = 0; sub->m_layers && k < sub->m_layers->uses.size(); k++) letters = letters || sub->m_layers->uses[k].tag->OnLetters();
+    if(letters)
+        for(POSITION lp = sub->GetHeadPosition(); lp; )
+        {
+            CLine* l = sub->GetNext(lp);
+            for(POSITION wp = l->GetHeadPosition(); wp; ) l->GetNext(wp)->m_wantsFace = true;
+        }
+#endif
 
     m_subtitleCache[entry] = sub;
     made.release();

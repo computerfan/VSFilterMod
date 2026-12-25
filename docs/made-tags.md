@@ -92,7 +92,8 @@ The items are parted by `;`.
 | Name | Meaning |
 |---|---|
 | `x` `y` | the pixel's place, script pixels |
-| `bx` `by` `w` `h` | its place in the word, and the word's size |
+| `bx` `by` `w` `h` | its place in the word, and the word's size, as they are seen: the box stays upright when the word turns |
+| `lx` `ly` `lw` `lh` | its place on the letters, and the word's size, as they were before the letters were scaled and turned. [What it is for](#a-place-on-the-letters) (r5.3.1-vmod.1) |
 | `t` `now` `dur` | the line's time, the script's time, the line's length, milliseconds |
 | `width` `height` `px` | the script's size, and the height of a pixel |
 | `body(x,y)` `edge(x,y)` | how much the letters cover that place; `edge` with their border |
@@ -111,6 +112,26 @@ The items are parted by `;`.
 - A colour has the parts `c.r`, `c.g`, `c.b` and `c.a`
 
 Nothing stops a formula: a division by 0 gives 0. `//` begins a note.
+
+### A place on the letters
+
+> Since r5.3.1-vmod.1.
+
+`x` `y` and `bx` `by` count straight across and down the picture, whatever the letters do. So a pattern made from them stays upright on a word that turns, and keeps its size on one that grows. `lx` and `ly` are the same spot of the letters in every frame, so what is made from them is printed on the letters: it goes along with `\fscx` and `\frz`, with `\frx` and `\fry`, and with a `\3d` card.
+
+```ass
+vmoe tag my~bands: on fill; band = 12 in 1..200; tint = &H3060FF&
+vmoe formula my~bands: out = fract((lx + ly) / (2 * band)) < 0.5 ? rgba(tint.r, tint.g, tint.b, out.a) : out
+```
+
+`{\t(0,4000,\frz360)\~my~bands()}bands`
+
+![A word with slanted bands turns once, and the bands turn with it](img/letters-place.webp)
+
+- The place counts from the top left corner of the word as it was. On a word that is neither scaled nor turned, `lx` is `bx` and `lw` is `w`.
+- They are script pixels on letters of 100 percent: at `\fscx200` one step of `lx` is two pixels wide.
+- They can be used in passes and layers too, where they go on beyond the word. In a layer they count for the whole line, as its first word is scaled and turned. Not in a `sim` or in `points`, which know the line as it stood at its start: there they are `bx`, `by`, `w` and `h`. In a [curve](#curves) they mean nothing.
+- A tag that has a value or a name of its own called `lx`, `ly`, `lw` or `lh` keeps it. So a tag written for r5.3.1-vmod is drawn as before.
 
 ## Passes
 

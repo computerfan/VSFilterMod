@@ -110,11 +110,14 @@ public:
     std::vector<POINT> m_shapedPts;
     std::vector<BYTE> m_shapedTypes;
     void Repath() { m_fDrawn = false; }
+    bool m_wantsFace; // a layer of the line reads the place on its glyphs (Rasterizer::mFace)
     // \jitter: how far the word is moved at a time, in eighths of a pixel of the frame
     CPoint JitterAt(REFERENCE_TIME rt) { return m_style.mod_jitter.getOffset(rt, m_scalex, m_scaley); }
     double SceneDepth() const { return m_style.mod_z / 80 * (m_scalex + m_scaley) / 2; } // \z and \pos(x,y,z) keep it times 80
 private:
     void Transform3D(CPoint org);
+    bool SeenAt(double x, double y, CPoint org, double& u, double& v) const;
+    void FindFace(CPoint org);
     void UseShapedPath(CPoint p);
 #endif
 };

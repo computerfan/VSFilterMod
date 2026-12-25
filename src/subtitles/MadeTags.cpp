@@ -226,9 +226,11 @@ static const char* const s_given[gCount] = { "x", "y", "bx", "by", "w", "h", "px
 static int FindGiven(const std::string& s)
 {
     for(int i = 0; i < gCount; i++)
-        if(s == s_given[i]) return i;
+        if(s_given[i] && s == s_given[i]) return i;
     return -1;
 }
+// the place on the letters. A tag that has these names for something of its own keeps them (they came with r5.3.1-vmod.1)
+static bool IsLetters(const std::string& s) { return s == "lx" || s == "ly" || s == "lw" || s == "lh"; }
 
 enum { aNum, aColour, aName, aChannel, aPick, aNeg, aNot, aSum, aCall, aPicture, aTwo };
 struct Ast
@@ -253,7 +255,8 @@ public:
     double steps;
 
     bool place; // of a curve: x and y, the line's place there, may be given a value
-    Parser(const std::map<std::string, int>& pics) : steps(0), place(false), m_pics(pics), m_i(0), m_mul(1), m_depth(0) {}
+    bool letters; // lx, ly, lw and lh are there
+    Parser(const std::map<std::string, int>& pics) : steps(0), place(false), letters(false), m_pics(pics), m_i(0), m_mul(1), m_depth(0) {}
     void Known(const std::string& s) { m_names[s]++; }
 
     // the statements of a line
@@ -426,7 +429,11 @@ private:
         else if(t.kind == 'w')
         {
             const std::map<std::string, int>::const_iterator f = m_names.find(t.text);
-            if(FindGiven(t.text) < 0 && (f == m_names.end() || f->second <= 0)) throw Bad("\"" + t.text + "\" is not known");
+            if(FindGiven(t.text) < 0 && (f == m_names.end() || f->second <= 0))
+            {
+                if(!letters || !IsLetters(t.text)) throw Bad("\"" + t.text + "\" is not known");
+                Pay(t.text == "lx" || t.text == "ly" ? 9 : 0);
+            }
             Ast a = Make(aName);
             a.name = t.text;
             e = Put(a);
@@ -989,6 +996,16 @@ private:
                          : v.v[0];
             return v;
         }
+        if(IsLetters(s))
+        {
+            auto given = [&](int q) { return Leaf(oGiven, q, 1, -1e8, 1e8); };
+            if(s == "lw") return Plain(given(gLw));
+            if(s == "lh") return Plain(given(gLh));
+            const int bx = Leaf(oGiven, gBx, 3, -1e8, 1e8), by = Leaf(oGiven, gBy, 2, -1e8, 1e8);
+            auto row = [&](int q) { return Of(oAdd, Of(oMul, given(q), bx), Of(oAdd, Of(oMul, given(q + 1), by), given(q + 2))); };
+            const int up = row(s == "ly" ? gFace + 3 : gFace);
+            return Plain(Of(oDiv, up, row(gFace + 6)));
+        }
         throw Bad("\"" + s + "\" is not known"); // the parser has seen to it
     }
 
@@ -1260,6 +1277,38 @@ void Program::Start(float* m, const float* g, const float* params, const Picture
     }
     for(size_t i = 0; i < whole.size(); i++) whole[i].fn(whole[i], m, pics, 8);
     K().end();
+}
+
+bool Program::OnLetters() const
+{
+    for(size_t i = 0; i < given.size(); i++)
+        if(given[i].second >= gFace && given[i].second <= gLh) return true;
+    return false;
+}
+
+// the place on the letters for a word: from bx and by, script pixels both, to lx and ly
+static void GiveLetters(float* given, const Scene& s, const Word& word)
+{
+    double m[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    given[gLw] = given[gW];
+    given[gLh] = given[gH];
+    if(word.letters)
+    {
+        const double* const f = word.face;
+        for(int k = 0; k < 9; k += 3)
+        {
+            const double by = k == 0 ? 1 / s.sx : k == 3 ? 1 / s.sy : 1;
+            m[k] = f[k] * s.sx * by;
+            m[k + 1] = f[k + 1] * s.sy * by;
+            m[k + 2] = (f[k] * word.left + f[k + 1] * word.top + f[k + 2]) * by;
+        }
+        given[gLw] = (float)(word.faceSize[0] / s.sx);
+        given[gLh] = (float)(word.faceSize[1] / s.sy);
+        // about 1 below the line at the word's middle, for the floats' digits
+        const double w = m[6] * given[gW] / 2 + m[7] * given[gH] / 2 + m[8];
+        if(w > 0) for(int k = 0; k < 9; k++) m[k] /= w;
+    }
+    for(int k = 0; k < 9; k++) given[gFace + k] = (float)m[k];
 }
 
 void Program::Run(float* m, const Picture* pics, float x, float dx, float y, float boxX, float boxY, int n,
@@ -1588,6 +1637,7 @@ void Tag::Read()
         const std::vector<std::string> nothing(1, "out = 0");
         const std::vector<std::string>& text = !end && passes[i].points ? nothing : lines[end ? "" : passes[i].name];
         Parser p(pics);
+        p.letters = true;
         for(size_t k = 0; k < params.size(); k++) p.Known(params[k].name);
         const bool paint = end && on == Fill;
         if(paint) p.Known("out");
@@ -1625,6 +1675,7 @@ void Tag::Read()
         c.Get("out", v);
         c.Emit(v, *r);
         code.push_back(r);
+        letters = letters || r->OnLetters();
     }
     if(!moved) return;
     std::string why;
@@ -2300,6 +2351,9 @@ void SimRun::Step(const Use& u, const Scene& s, const Word& word)
     given[gDt] = every * 0.001f;
     given[gWidth] = (float)s.width;
     given[gHeight] = (float)s.height;
+    Word start = word; // a sim knows the line as it stood at its start: the letters' place is the word's there
+    start.letters = false;
+    GiveLetters(given, s, start);
     const float boxX = (float)((word.left - nx + x) / s.sx), boxY = (float)((word.top - ny + y) / s.sy);
 
     std::vector<Picture> pics(pPasses + kMostPasses);
@@ -2884,6 +2938,7 @@ Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], in
     given[gDur] = s.dur;
     given[gWidth] = (float)s.width;
     given[gHeight] = (float)s.height;
+    GiveLetters(given, s, word);
 
     // what is read by the last formulas and by the passes that lead to them; a pass that comes later is still empty
     int wanted[pPasses + kMostPasses];

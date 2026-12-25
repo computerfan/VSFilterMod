@@ -59,7 +59,9 @@ namespace made
     };
 
     // the values that are given to every formula, in this order, and then the tag's parameters, four floats each
-    enum Given { gX, gY, gBx, gBy, gW, gH, gPx, gT, gNow, gDur, gDt, gWidth, gHeight, gCount };
+    // (gFace: the nine numbers of the way from bx and by to the place on the letters, a row for lx, ly and what both are
+    // divided by; then lw and lh)
+    enum Given { gX, gY, gBx, gBy, gW, gH, gPx, gT, gNow, gDur, gDt, gWidth, gHeight, gFace, gLw = gFace + 9, gLh, gCount };
     // the pictures: these, then the tag's passes
     enum Pictures { pBody, pEdge, pVideo, pPasses };
 
@@ -94,6 +96,7 @@ namespace made
         size_t Cells() const { return cells; }
         size_t Operations() const { return pixel.size(); }
         bool Uses(int picture) const { return Channels(picture) != 0; }
+        bool OnLetters() const;
         // which channels of a picture are read, a bit each
         int Channels(int picture) const { return picture < pPasses + kMostPasses ? reads[picture] : 0; }
         int steps;           // as counted for the limit
@@ -163,6 +166,8 @@ namespace made
                     const double* ends) const;
         // whether one of its passes goes on from step to step: a sim or points
         bool Sims() const;
+        // whether its formulas ask for the place on the letters (lx, ly, lw, lh)
+        bool OnLetters() const { return Error().empty() && letters; }
         const std::shared_ptr<const Module>& Points() const { return points; }
         // its code as a number: the same for the same code, and kept apart from other code by a key that changes from
         // process to process
@@ -173,7 +178,7 @@ namespace made
 
     private:
         friend class Library;
-        Tag() : on(None), fill(0), blend("normal"), logic(false), declared(false), own(false), lock(NULL), done(false), places(false), id() {}
+        Tag() : on(None), fill(0), blend("normal"), logic(false), declared(false), own(false), lock(NULL), done(false), letters(false), places(false), id() {}
         void Read();
         void Declare(const std::string& s);
 
@@ -183,6 +188,7 @@ namespace made
         std::map<std::string, std::vector<std::string> > lines; // by the pass's name; "" for the last
         mutable void* lock;  // an SRWLOCK (<mutex> does not go with the project's stdint.h)
         mutable bool done;
+        mutable bool letters;
         mutable bool places; // of a curve: its formulas set x, y or z
         bool RunCurve(const float* params, double p, double span, double t, double now, double dur, int part,
                       const double* in, float* o) const;
@@ -282,6 +288,10 @@ namespace made
         double left, top, across, down; // the box around the outline, which bx, by, w and h go by, pixels
         const Piece* pieces;          // for sims; NULL: the cover above is the only one
         int npieces;
+        // the way from the frame to the glyphs before they were scaled and turned (Rasterizer::FrameFace), pixels
+        // there, and the size of their box; false: not known
+        bool letters;
+        double face[9], faceSize[2];
     };
 
     // on fill: changes w * h colours (0xAARRGGBB, not multiplied) from (x, y) of the frame on, by one tag. Those that the

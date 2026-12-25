@@ -201,6 +201,11 @@ private:
 protected:
     int mPathOffsetX, mPathOffsetY;
 #ifdef _VSMOD
+    // from its anchor on the picture, pixels, to its glyphs before they are scaled and turned; mFaceSize: their box there
+    bool mFaceOn;
+    double mFace[9], mFaceSize[2];
+    // the same from the bitmap's columns and rows (from the top); false: not known
+    bool BitmapFace(Face& f) const;
     double mPathBox[4]; // around the outline's points as the font has them: left, top, right, bottom; pixels from where the word is
     bool mPathChanged;  // the outline is one that a tag on shape made
 #endif
@@ -281,6 +286,9 @@ public:
     // the box around its outline (no border, shadow or blur) there: left, top, right, bottom, pixels of the frame
     void OutlineBox(int ax, int ay, double box[4]) const;
     bool PathChanged() const { return mPathChanged; }
+    // the way from the frame's pixels to its glyphs as they were, for the body drawn at (ax, ay) in 1/8 pixels, counted
+    // there from the top left corner of their box, which is size wide and high; false: not known
+    bool FrameFace(int ax, int ay, double m[9], double size[2]) const;
     // \occl: how much of the point (u, v) of the frame (pixels) the \cast cards nearer their camera than z (along its
     // view) leave seen: their coverage averaged over a disc of radius r, times k and their opacity, 1 = all seen
     static double OcclusionAt(double u, double v, double z, double r, double k);

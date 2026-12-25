@@ -184,7 +184,7 @@ public:
     float	z;			// time coordinate of the frame being drawn
     int		octaves;
     int		seed;
-    int		screen;		// 0: each glyph's own space, 1: screen space (one field across all text)
+    int		screen;		// 0: each glyph's own space, 1: screen space (one field across all text), 2: printed on the glyph (Face)
     int		type;		// 0: smooth, 1: veins, 2: stripe
     int		nstops;
     DWORD	stops[8];	// 0xAARRGGBB, AA = opacity
@@ -192,6 +192,22 @@ public:
     MOD_NOISE();
     void setAngle(double a);
     bool operator == (MOD_NOISE& n);
+};
+
+// The way back from a word as it is drawn to its glyphs as the font has them, before they are scaled, turned and seen by
+// a camera: the point (x, y) of the picture is (m0 x + m1 y + m2, m3 x + m4 y + m5) / (m6 x + m7 y + m8) there. Pixels of
+// the frame at 100 percent, from the middle of the box around the glyphs, y downwards. Floats, as everything here is
+// at most 4 bytes wide.
+struct Face
+{
+    float m[9];
+    void At(double x, double y, double& u, double& v) const
+    {
+        // (beyond the horizon of a card there is nothing of it: what is drawn there is blur)
+        const double w = m[6] * x + m[7] * y + m[8], d = w > 1e-6 ? 1 / w : 1e6;
+        u = (m[0] * x + m[1] * y + m[2]) * d;
+        v = (m[3] * x + m[4] * y + m[5]) * d;
+    }
 };
 
 // the script's own tags on a word, or the layers of a line, with the script they are from
@@ -252,6 +268,7 @@ public:
     int				matteChan;	// its channel: 0 opacity, 1 brightness, 2 red, 3 green, 4 blue, 5 red, green and blue each for the line's own
     const DWORD*	matteBits;	// that layer in the frame being drawn, NULL: no such group now (set by Rasterizer::Draw)
     int				matteW, matteH;
+    const Face*		face;		// from the word's bitmap (columns and rows, from the top) to its glyphs, NULL: not known (set by Rasterizer::Draw)
 
     int clipDiff;
     int scrLeft, scrBottom; // screen position of the unclipped overlay (left column, bottom row)
@@ -264,10 +281,12 @@ public:
     void clear();
     // whether a tag of the script paints this fill (0: the body, 2: the border, 3: the shadow)
     bool isMade(int fill) const;
+    // whether something of it is printed on the glyphs, so that the way back to them is needed
+    bool wantsFace() const;
     // whether one paints the body so that something may show through it
     bool madeHoles() const;
     DWORD getmixcolor(int tx, int ty, int i);
-    void basecoords(int tx, int ty, bool screen, double& u, double& v, double& cx, double& cy);
+    void basecoords(int tx, int ty, int screen, double& u, double& v, double& cx, double& cy);
     DWORD applymask(DWORD c, int tx, int ty);
 };
 #endif

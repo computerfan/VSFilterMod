@@ -156,6 +156,7 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
 #ifdef _VSMOD
     for(int i = 0; i < 4; i++) mPathBox[i] = 0;
     mPathChanged = false;
+    mFaceOn = false;
 #endif
 #ifdef _VSMOD
     mLensR = mLensAngle = 0;
@@ -2184,6 +2185,45 @@ float Rasterizer::HdrFactor(float g)
     return s > 0 ? powf(s, 1 / 2.4f) : 0.0f;
 }
 
+// m of the point (a x + b, c y + d) in place of (x, y)
+static void FaceFrom(const double m[9], double a, double b, double c, double d, double o[9])
+{
+    for(int k = 0; k < 9; k += 3)
+    {
+        o[k] = m[k] * a;
+        o[k + 1] = m[k + 1] * c;
+        o[k + 2] = m[k] * b + m[k + 1] * d + m[k + 2];
+    }
+}
+
+bool Rasterizer::BitmapFace(Face& f) const
+{
+    if(!mFaceOn) return false;
+    double o[9];
+    // the middle of a pixel, from the anchor
+    FaceFrom(mFace, 1, mOffsetX / 8.0 + 0.5, 1, mOffsetY / 8.0 + 0.5, o);
+    // about 1 below the line in the middle of the bitmap, so that the numbers keep their digits as floats
+    const double w = o[6] * mOverlayWidth / 2 + o[7] * mOverlayHeight / 2 + o[8];
+    if(!(w > 0)) return false;
+    for(int k = 0; k < 9; k++) f.m[k] = (float)(o[k] / w);
+    return true;
+}
+
+bool Rasterizer::FrameFace(int ax, int ay, double m[9], double size[2]) const
+{
+    if(!mFaceOn) return false;
+    FaceFrom(mFace, 1, -ax / 8.0, 1, -ay / 8.0, m);
+    size[0] = mFaceSize[0];
+    size[1] = mFaceSize[1];
+    for(int k = 0; k < 3; k++)
+    {
+        // from the box's middle to its corner
+        m[k] += m[6 + k] * size[0] / 2;
+        m[3 + k] += m[6 + k] * size[1] / 2;
+    }
+    return true;
+}
+
 // Render a subpicture onto a surface.
 // spd is the surface to render on.
 // clipRect is a rectangular clip region to render inside.
@@ -2290,6 +2330,8 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     rnfo.mod_grad.clipDiff = clipRect.bottom < yBeforeClip + mOverlayHeight ? yBeforeClip + mOverlayHeight - clipRect.bottom : 0;
     rnfo.mod_grad.scrLeft = x - xo;
     rnfo.mod_grad.scrBottom = yBeforeClip + mOverlayHeight - 1;
+    Face face;
+    rnfo.mod_grad.face = BitmapFace(face) ? &face : NULL;
 #else
     // The complex "vector clip mask" I think.
     rnfo.am = pAlphaMask + spd.w * y + x;
@@ -2376,8 +2418,9 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #ifdef _VSMOD
     if (madeOn)
     {
-        const vsfm::made::Word word = { mpOverlayBuffer, (ptrdiff_t)2 * mOverlayWidth, x - xo, yBeforeClip, mOverlayWidth, mOverlayHeight,
+        vsfm::made::Word word = { mpOverlayBuffer, (ptrdiff_t)2 * mOverlayWidth, x - xo, yBeforeClip, mOverlayWidth, mOverlayHeight,
                                           xsub / 8.0 + mPathBox[0], ysub / 8.0 + mPathBox[1], mPathBox[2] - mPathBox[0], mPathBox[3] - mPathBox[1] };
+        word.letters = FrameFace(xsub, ysub, word.face, word.faceSize);
         Color = new COverlayMade(Color, rnfo, *s_madeScene, word, typ, madeFade);
     }
     if (mod_grad.maskOn == 2)

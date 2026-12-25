@@ -4,6 +4,13 @@ Each tag is described in [docs/tags.md](docs/tags.md).
 
 A version has the number of the community release it goes with, and `vmod` after it. Later changes on the same release count up: `vmod.1`, `vmod.2`.
 
+## r5.3.1-vmod.1 (not released yet)
+
+Compared with r5.3.1-vmod. Every script is drawn as before.
+
+- `\$noise` and `\mask`: with [`screen` 2](docs/tags.md#a-pattern-on-the-letters-screen-2) the pattern is printed on the letters. It scales and turns with them, on `\3d` cards too.
+- The script's own tags: `lx`, `ly`, `lw` and `lh`, [a place on the letters](docs/made-tags.md#a-place-on-the-letters).
+
 ## r5.3.1-vmod (2026-12-25)
 
 Compared with r5.2.7b.

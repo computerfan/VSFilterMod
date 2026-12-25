@@ -37,7 +37,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 |---|---|---|---|
 | `\$vc` `\$va` | [Gradient between four corners](#gradients) | r1 | r5, r5.2.7b, r5.3.1-vmod |
 | `\$img` | [Image as fill](#images-instead-of-color-fills) | r1 | r5, r5.3.1-vmod |
-| `\$noise` | [Moving pattern as fill](#moving-pattern-noise) | r5.3.1-vmod |  |
+| `\$noise` | [Moving pattern as fill](#moving-pattern-noise) | r5.3.1-vmod | r5.3.1-vmod.1 |
 
 **[Blending](#blending)**
 
@@ -685,7 +685,7 @@ At 100 percent, one pixel of the image is one script pixel.
 
 ### Moving pattern: `\$noise`
 
-> Since r5.3.1-vmod.
+> Since r5.3.1-vmod. *Changed in r5.3.1-vmod.1:* a pattern can be [printed on the letters](#a-pattern-on-the-letters-screen-2).
 
 `\$noise(scale,speed,octaves,seed,warp,contrast,screen,type,angle,stretch,offset)`, text
 
@@ -701,7 +701,7 @@ The pattern is the soft random noise that computer graphics uses for clouds, smo
 | seed | 0 | another number gives another pattern (*fixed*) |
 | warp | 0 | how much the pattern is bent; 1 looks like marble |
 | contrast | 1 | |
-| screen | 0 | 0: every word has its own pattern; 1: one pattern over the whole picture (*fixed*) |
+| screen | 0 | 0: every word has its own pattern; 1: one pattern over the whole picture; 2: every word has its own, [printed on the letters](#a-pattern-on-the-letters-screen-2) (*fixed*) |
 | type | 0 | 0 clouds, 1 veins, 2 one band of light (*fixed*) |
 | angle | 0 | turns the pattern |
 | stretch | 100 | percent, longer in one direction |
@@ -732,6 +732,39 @@ What the values do, on a box that fills the cell:
 ![The pattern nine times: large and small, with one and six octaves, warped, with more contrast, as veins, stretched at an angle, and in three colours](img/noise-values.png)
 
 The first row: a `scale` of 48 and of 12, and one octave, which is smooth. The second row: six `octaves`, fine detail; a `warp` of 1; a `contrast` of 3. The third row: `type` 1, veins; the pattern turned by 30 degrees and stretched to four times its length; and three colours in place of black and white.
+
+#### A pattern on the letters: `screen` 2
+
+> Since r5.3.1-vmod.1. r5.3.1-vmod draws it as 1.
+
+With 0 the pattern goes along when a word moves, but it stays upright and keeps its size. The letters are scaled and turned first, and the pattern is laid over what comes out, as if a projector shone it on them. That suits light, shine and mist. A material is something else: the veins of a marble letter belong to the letter. With 2 the pattern is printed on the letters, and they take it with them however they are scaled and turned.
+
+<!-- shot: anim=0:4 ms=60 -->
+```ass
+{\an5\pos(170,135)\fscx90\fscy90\1noise(44,0,2,3,0.6,1.8,0,&H4A1E08&,&HE89038&,&HFFFFFF&)\t(0,2000,\frz35\fscx150\fscy150)\t(2000,4000,\frz0\fscx90\fscy90)}zero
+{\an5\pos(490,135)\fscx90\fscy90\1noise(44,0,2,3,0.6,1.8,1,&H4A1E08&,&HE89038&,&HFFFFFF&)\t(0,2000,\frz35\fscx150\fscy150)\t(2000,4000,\frz0\fscx90\fscy90)}one
+{\an5\pos(800,135)\fscx90\fscy90\1noise(44,0,2,3,0.6,1.8,2,&H4A1E08&,&HE89038&,&HFFFFFF&)\t(0,2000,\frz35\fscx150\fscy150)\t(2000,4000,\frz0\fscx90\fscy90)}two
+```
+![The words zero, one and two grow, turn and shrink again. On zero and one the pattern slides under the letters, on two it grows and turns with them](img/noise-letters.webp)
+
+The three words name their `screen`. `speed` is 0, so nothing in the pattern moves by itself.
+
+| With `screen` 2, when the letters have | the pattern |
+|---|---|
+| `\pos`, any move, `\jitter` | moves with them |
+| `\fscx`, `\fscy`, `\fsc` | grows and shrinks with them. `scale` counts script pixels on letters of 100 percent |
+| `\frz`, `\frx`, `\fry`, `\org`, `\fax`, `\fay`, `\z`, `\ortho` | turns and leans with them, and gets smaller towards the back |
+| `\3d`, with any camera | lies on the card |
+| `\distort` | is stretched to the four corners |
+| `\fs` | keeps its size: larger letters show more of it |
+| `\rnd` | stays as it is under the roughened outline |
+
+- Every word still has a pattern of its own, as with 0. A drawing is one word.
+- [`\3dsbas`](#sizes-in-the-scene-3dsbas) makes no difference to it: such a pattern is in the scene already.
+- `\distort`, and a lens that bends straight lines ([`\lens`](#lenses-lens) 1 to 3, or with `k1` and `k2`), bend a word inside its four corners. The pattern follows the corners, not that bend.
+- [`\mask`](#with-numbers-alone) has the same `screen`, for a dissolve that sticks to the letters. In [formulas](made-tags.md#vmoe-formula) the place on the letters is `lx`, `ly`.
+
+3D programs call these two kinds of place screen space and object space, and a pattern that slides over a thing that moves is said to swim. In After Effects it is the difference between an effect on the text's own layer, which is turned and scaled afterwards with the layer, and one on an adjustment layer above it.
 
 To let a band of light sweep over the text once, set `speed` to 0 and animate `offset`.
 
@@ -954,7 +987,7 @@ When the first value is a number, the tag has a matte of its own and needs no ot
 | black, white, gamma | 0.3, 0.7, 1 | as above |
 | scale, speed, octaves, seed, warp, type, angle, stretch, offset | 60, 0.6, 4, 0, 0.8, 0, 0, 100, 0 | as for `\$noise`. `type` 2 is a single step from dark to light, `offset` is where it stands: a soft wipe |
 | chan | 0 | 1: as `rgb`, with a pattern of its own for each colour (*fixed*) |
-| screen | 1 | as for `\$noise` (*fixed*) |
+| screen | 1 | as for `\$noise` (*fixed*); 2, the dissolve sticks to the letters, since r5.3.1-vmod.1 |
 
 `{\mask(-0.2,0,1,30)\t(0,2000,\mask(1,1.2,1,30))}` dissolves a line as the example above does.
 
@@ -1161,7 +1194,7 @@ A card is the line itself, put into the scene. With the default camera, a card a
 | `\frx`, `\fry`, `\frz`, `\org` | turn the card in the scene, about `\org` at the card's depth |
 | `\ortho1` | the card's own turn gives it no depth: it is turned, pressed flat again where it stands, and then seen by the camera |
 | Colours, alphas, `\fad`, `\fade`, `\$vc`, `\$va`, `\blend`, `\t` with or without a [curve](#the-way-a-t-goes-vmoecurve) | as on a flat line |
-| `\bord`, `\shad`, `\blur`, `\be`, `\xblur`, `\yblur`, the patches of `\$img` and `\$noise` | are measured on the picture. They do not get smaller when the card is far away, unless the card has [`\3dsbas1`](#sizes-in-the-scene-3dsbas) |
+| `\bord`, `\shad`, `\blur`, `\be`, `\xblur`, `\yblur`, the patches of `\$img` and `\$noise` | are measured on the picture. They do not get smaller when the card is far away, unless the card has [`\3dsbas1`](#sizes-in-the-scene-3dsbas). A `\$noise` with [`screen` 2](#a-pattern-on-the-letters-screen-2) lies on the card |
 | `BorderStyle: 3` | the box is part of the card. Its margin, which is the border's width, is in the scene and gets smaller with distance |
 | `\clip`, `\iclip`, `\movevc` | are on the picture, not in the scene. The camera does not move them |
 

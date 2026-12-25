@@ -4625,6 +4625,16 @@ bool MOD_GRADIENT::isMade(int fill) const
     return false;
 }
 
+bool MOD_GRADIENT::wantsFace() const
+{
+    for(int i = 0; i < 4; i++)
+        if(mode[i] == 3 && noise[i].screen == 2) return true;
+    if(maskOn == 1 && mask.screen == 2) return true;
+    for(size_t k = 0; made && k < made->uses.size(); k++)
+        if(made->uses[k].tag->OnLetters()) return true;
+    return false;
+}
+
 bool MOD_GRADIENT::madeHoles() const
 {
     for(size_t k = 0; made && k < made->uses.size(); k++)
@@ -4692,6 +4702,7 @@ void MOD_GRADIENT::clear()
     matteChan = 0;
     matteBits = NULL;
     matteW = matteH = 0;
+    face = NULL;
 }
 
 #include <math.h>
@@ -4734,7 +4745,7 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
         if(im.width <= 0 || im.height <= 0 || !im.pointer)
             return PlainFill(colors[i], alphas[i], fadalpha);
         double u, v, cx, cy;
-        basecoords(tx, ty, false, u, v, cx, cy);
+        basecoords(tx, ty, 0, u, v, cx, cy);
         if(im.angle != 0 || im.xscale != 100 || im.yscale != 100 || im.vidx != 1 || im.vidy != 1)
         {
             const double vx = im.vidx > 0 ? im.vidx : 1, vy = im.vidy > 0 ? im.vidy : 1;
@@ -4761,7 +4772,7 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
     {
         const MOD_NOISE& n = noise[i];
         double u, v, cx, cy;
-        basecoords(tx, ty, n.screen != 0, u, v, cx, cy);
+        basecoords(tx, ty, n.screen, u, v, cx, cy);
         double t = noiseField(n, u - cx, v - cy, 0);
         t = (t - 0.5) * n.contrast + 0.5;
         const DWORD c = stopColor(n, t);
@@ -4807,7 +4818,7 @@ DWORD MOD_GRADIENT::applymask(DWORD c, int tx, int ty)
                          : matteChan >= 2 && matteChan <= 4 ? ch[matteChan - 2] : (255 - (g >> 24)) / 255.0;
         return ((((c >> 24) * lev(t)) >> 8) << 24) | (c & 0x00FFFFFF);
     }
-    basecoords(tx + xoffset, ty, mask.screen != 0, u, v, cx, cy);
+    basecoords(tx + xoffset, ty, mask.screen, u, v, cx, cy);
     if(maskChan == 0)
     {
         const DWORD m = lev(noiseField(mask, u - cx, v - cy, 0));
@@ -4822,11 +4833,17 @@ DWORD MOD_GRADIENT::applymask(DWORD c, int tx, int ty)
     return out;
 }
 
-// texture space of a fill: the glyph bitmap (subpixel shift included) or the screen, with the centre that
-// turning and scaling use. tx already includes the clip offset; ty counts rows up from the bottom of the clipped overlay.
-void MOD_GRADIENT::basecoords(int tx, int ty, bool screen, double& u, double& v, double& cx, double& cy)
+// texture space of a fill: 0 the glyph bitmap (subpixel shift included), 1 the screen, 2 the glyphs before they are
+// scaled and turned (the bitmap where the way back to them is not known), with the centre that turning and scaling use. tx already includes the clip offset; ty counts rows up from the bottom of the clipped overlay.
+void MOD_GRADIENT::basecoords(int tx, int ty, int screen, double& u, double& v, double& cx, double& cy)
 {
-    if(screen)
+    if(screen == 2 && face)
+    {
+        face->At(tx, height - 1 - (ty + clipDiff), u, v);
+        v = -v;
+        cx = cy = 0;
+    }
+    else if(screen == 1)
     {
         u = scrLeft + tx;
         v = scrBottom - (ty + clipDiff);
