@@ -2328,7 +2328,7 @@ void CVobSubStream::Open(CString name, BYTE* pData, int len)
             }
         }
         else if(key == _T("fade in/out"))
-            _stscanf(value, _T("%d%, %d%"), &m_fadein, &m_fadeout);
+            _stscanf(value, _T("%d, %d"), &m_fadein, &m_fadeout); // two plain numbers (pinterf/xy-VSFilter@90d71b2)
         else if(key == _T("time offset"))
             m_toff = _tcstol(value, NULL, 10);
         else if(key == _T("forced subs"))
