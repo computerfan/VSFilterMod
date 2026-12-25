@@ -680,6 +680,20 @@ CMadVRSubFilter::CMadVRSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUID& clsid
     : CDirectVobSubFilter(punk, phr, clsid)
     , m_osd(NULL)
     , m_fStarted(false)
+    , m_segPin(NULL)
+    , m_segKnown(false)
+    , m_segStart(0)
+    , m_segTold(0)
+    , m_segRate(1)
+    , m_segGuess(false)
+    , m_segLast(0)
+    , m_segSeenN(0)
+    , m_segSeenAt(0)
+    , m_segWasPaused(false)
+    , m_segPaused(0)
+    , m_segOld(false)
+    , m_segIn(0)
+    , m_segOut(0)
 {
     m_fNoQueue = true;
 }
@@ -906,15 +920,144 @@ bool CMadVRSubFilter::FrameSubs(REFERENCE_TIME frameStart, CComPtr<ISubPicProvid
     CAutoLock cAutoLock(&m_csQueueLock);
     if(!m_pProvider) return false;
     provider = m_pProvider;
-    m_tPrev = frameStart;
+    const REFERENCE_TIME film = FilmTime(frameStart);
+    m_tPrev = m_fEmbeddedSub ? frameStart : film;
     rt = CalcCurrentTime();
     fps = m_fps;
     gen = m_subGen;
     return true;
 }
 
+// madVR gives a frame the time its sample came with, counted from where the playing segment began. The splitter has
+// divided that time by the play rate, as it has the times of the lines inside the file, which so need no more. A script
+// beside the film has the film's own times: for it a frame's time is made the film's own again,
+//     where the segment began + (madVR's time - where the segment began) * play rate,
+// as the filter in the video chain does, and as MPC-HC does for its own subtitles beside madVR.
+//
+// This filter has no video pin to be told of a segment. A stream of the file that comes in by a pin is told by the
+// splitter, and that is taken where there is one. Else the graph is asked, on its own thread, when it tells this filter
+// to pause or to run: madVR's drawing thread asks nobody, since a call from it into the graph can wait on a thread that
+// waits for the drawing thread. A seek while the film stands tells this filter nothing until the film runs again: see
+// below.
+REFERENCE_TIME CMadVRSubFilter::FilmTime(REFERENCE_TIME t)
+{
+    // The frame that stood when another segment was told is drawn again before the first of that segment comes: it is
+    // the frame it was.
+    if(m_segOld && t == m_segIn) return m_segOut;
+    m_segOld = false;
+    m_segIn = t;
+    return m_segOut = SegmentTime(t);
+}
+
+REFERENCE_TIME CMadVRSubFilter::SegmentTime(REFERENCE_TIME t)
+{
+    if(m_segPin)
+    {
+        REFERENCE_TIME start;
+        double rate;
+        do // the splitter's thread writes them
+        {
+            start = m_segPin->CurrentStartTime();
+            rate = m_segPin->CurrentRate();
+        }
+        while(start != m_segPin->CurrentStartTime());
+        return rate > 0 && rate != 1 ? start + FilmTimeSince(t - start, rate) : t;
+    }
+    if(!m_segKnown || m_segRate == 1) return t;
+
+    // A frame drawn while the film stands, which neither was drawn before nor follows the last one: the film was sought,
+    // and another segment began at a place nobody tells before the film runs again. Its first frame lies less than a
+    // frame behind that place, so the place is taken at the frame, or a frame before it where that keeps the time made
+    // of it within the frame: the script is drawn for the right frame, and to the moment once the film runs.
+    const REFERENCE_TIME step = (REFERENCE_TIME)(10000000 / (m_fps > 0 ? m_fps : 25) / m_segRate);
+    bool seen = !m_segSeenN;
+    for(int i = 0; i < m_segSeenN && !seen; i++)
+        seen = m_segSeen[i] == t;
+    const bool follows = t > m_segLast && t <= m_segLast + 4 * step;
+    if(!seen && !follows && m_State != State_Running)
+    {
+        m_segGuess = true;
+        m_segStart = m_segRate > 1 ? t - step : t;
+        m_segSeenN = m_segSeenAt = 0;
+    }
+    if(!seen || !m_segSeenN)
+    {
+        m_segSeen[m_segSeenAt++ % _countof(m_segSeen)] = t;
+        if(m_segSeenN < _countof(m_segSeen)) m_segSeenN++;
+    }
+    if(t > m_segLast || m_segSeenN == 1) m_segLast = t;
+    return m_segStart + FilmTimeSince(t - m_segStart, m_segRate);
+}
+
+// While the film does not run, the graph's place is where it will go on from: after a stop or a seek that is where the
+// segment begins. On the graph's thread.
+void CMadVRSubFilter::TakeSegment()
+{
+    LONGLONG start = 0;
+    double rate = 1;
+    CComQIPtr<IMediaSeeking> graph = m_pGraph;
+    const bool known = graph && graph->IsUsingTimeFormat(&TIME_FORMAT_MEDIA_TIME) == S_OK
+                       && SUCCEEDED(graph->GetCurrentPosition(&start)) && SUCCEEDED(graph->GetRate(&rate)) && rate > 0;
+    CBasePin* pin = NULL;
+    for(size_t i = 0; i < m_pTextInput.GetCount() && !pin; i++)
+        if(m_pTextInput[i]->IsConnected()) pin = m_pTextInput[i];
+
+    CAutoLock cAutoLock(&m_csQueueLock);
+    m_segPin = pin;
+    m_segKnown = known;
+    m_segStart = m_segTold = start;
+    m_segRate = rate;
+    m_segGuess = false;
+    m_segSeenN = m_segSeenAt = 0;
+    m_segWasPaused = false;
+    m_segOld = true;
+}
+
+STDMETHODIMP CMadVRSubFilter::Run(REFERENCE_TIME tStart)
+{
+    if(m_State == State_Paused)
+    {
+        // A run after a seek or a stop begins another segment; a run after a pause goes on with the one there was, and
+        // the graph's place is then not where it began. The two are told apart by stream time, which the graph begins
+        // 10 ms before nothing for a new segment and lets go on from where it was for a pause. Paused within 20 ms of a
+        // segment's beginning they look alike: there, and where a frame drawn since says so, a seek shows by that frame.
+        bool guess;
+        {
+            CAutoLock cAutoLock(&m_csQueueLock);
+            guess = m_segGuess;
+        }
+        bool sought = !m_segWasPaused;
+        if(!sought)
+        {
+            REFERENCE_TIME now = 0;
+            const bool timed = m_segPaused > 200000 && m_pClock && SUCCEEDED(m_pClock->GetTime(&now));
+            const REFERENCE_TIME since = now - tStart + 100000;
+            sought = guess ? !timed || since < m_segPaused - 50000 : timed && since < m_segPaused / 2;
+        }
+        if(sought)
+            TakeSegment();
+        else if(guess)
+        {
+            CAutoLock cAutoLock(&m_csQueueLock);
+            m_segStart = m_segTold;
+            m_segGuess = false;
+            m_segSeenN = m_segSeenAt = 0;
+        }
+    }
+    return CBaseFilter::Run(tStart);
+}
+
 STDMETHODIMP CMadVRSubFilter::Pause()
 {
+    if(m_State == State_Stopped)
+        TakeSegment();
+    else if(m_State == State_Running)
+    {
+        REFERENCE_TIME now = 0;
+        m_segPaused = m_pClock && SUCCEEDED(m_pClock->GetTime(&now)) ? now - m_tStart : 0;
+        m_segWasPaused = true;
+    }
+
     CAutoLock cAutoLock(m_pLock);
     if(!m_fStarted)
     {

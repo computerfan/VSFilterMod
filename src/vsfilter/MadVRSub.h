@@ -75,6 +75,23 @@ class CMadVRSubFilter : public CDirectVobSubFilter, public IAMFilterMiscFlags
 
     bool m_fStarted; // the first pause has taken up the streams, as DirectVobSub's StartStreaming does
 
+    // Where the playing segment began and the play rate, which make a frame's time the film's own for a script beside
+    // the film: see FilmTime. Under m_csQueueLock, but for the pause.
+    CBasePin* m_segPin;         // a stream of the file that comes in by a pin: the splitter tells it the segment
+    bool m_segKnown;            // the graph has told the segment
+    REFERENCE_TIME m_segStart, m_segTold; // where it began; as the graph told it, where m_segStart is a guess
+    double m_segRate;
+    bool m_segGuess;            // m_segStart is guessed from a frame drawn after a seek while the film stood
+    REFERENCE_TIME m_segSeen[256], m_segLast; // madVR's times of the last frames drawn of this segment, and the latest
+    int m_segSeenN, m_segSeenAt;
+    bool m_segWasPaused;        // the film was paused out of a run since the segment was told (graph's thread)
+    REFERENCE_TIME m_segPaused; // stream time at that pause
+    bool m_segOld;              // no frame of the segment just told has been drawn yet
+    REFERENCE_TIME m_segIn, m_segOut; // the frame drawn last: madVR's time, and the film's made of it
+    void TakeSegment();
+    REFERENCE_TIME FilmTime(REFERENCE_TIME t);
+    REFERENCE_TIME SegmentTime(REFERENCE_TIME t);
+
     void Attach(); // finds madVR in the graph and gives it the callback
     void Detach();
     void GetRidOfVSFilter();
@@ -103,6 +120,7 @@ public:
     STDMETHODIMP JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pName);
     STDMETHODIMP QueryFilterInfo(FILTER_INFO* pInfo);
     STDMETHODIMP Pause();
+    STDMETHODIMP Run(REFERENCE_TIME tStart);
     STDMETHODIMP Stop();
     HRESULT CheckInputType(const CMediaType* mtIn);
 };
