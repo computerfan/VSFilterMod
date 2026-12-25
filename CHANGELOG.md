@@ -78,6 +78,7 @@ Large scripts also open faster, and several scripts are drawn at the same time i
 - `<font size=-4>` in SRT files makes the text smaller by 4
 - DirectShow: RGB video is no longer upside down in programs that take it from the bottom up
 - DirectShow: a YUV video no longer crashes or turns black in programs that only take RGB
+- DirectShow: subtitles on AYUV video (4:4:4) have their right colours in limited range
 - DirectShow: when the film plays faster or slower, a line of a script beside it begins with its frame. It came a frame late
 - USF files (`.usf`) open and are shown
 - `\$img` looks for its file beside the script first, and opens no files on a network

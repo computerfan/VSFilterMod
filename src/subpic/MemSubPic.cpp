@@ -400,7 +400,7 @@ STDMETHODIMP CMemSubPic::Unlock(RECT* pDirtyRect)
                 if(s[3] < 0xff)
                 {
                     int y = (c2y_yb[s[0]] + c2y_yg[s[1]] + c2y_yr[s[2]] + (RANGE[0][3] << 16) + 0x8000) >> 16;
-                    int scaled_y = (y - RANGE[0][3]*2) * cy_cy;
+                    int scaled_y = (y - RANGE[0][3]) * cy_cy; // one pixel's luma: its black level once
                     s[1] = Clip[((((s[0] << 16) - scaled_y) >> 10) * c2y_cu + (RANGE[1][3] << 16) + 0x8000) >> 16];
                     s[0] = Clip[((((s[2] << 16) - scaled_y) >> 10) * c2y_cv + (RANGE[2][3] << 16) + 0x8000) >> 16];
                     s[2] = y;
