@@ -7,10 +7,11 @@
 #include <vector>
 
 class CRenderedTextSubtitle;
+interface ISubStream;
 
 // Subtitles drawn straight onto RGB32 video frames by several threads at once, each with its own copy of the script
-// (opened again from its file, so the copies share nothing), the frames handed back in order by a thread of their
-// own. A frame still takes as long as one render, but as many are rendered side by side as there are workers, so
+// (the text of its lines alone is there once for all of them: it can be hundreds of megabytes), the frames handed back in
+// order by a thread of their own. A frame still takes as long as one render, but as many are rendered side by side as there are workers, so
 // playback keeps up with scripts several times slower than the frame rate. The frames are the filter's own copies
 // of the pictures: the decoder's and the renderer's samples are never held.
 class CRenderAhead
@@ -33,7 +34,7 @@ public:
     class Sink
     {
     public:
-        // the filter's settings on a copy of the script just opened (default style, aspect ratio compensation)
+        // the filter's settings on a copy of the script just made (default style, aspect ratio compensation)
         virtual void PrepareCopy(CRenderedTextSubtitle* pRTS) = 0;
         // hands a finished frame downstream; called in order, on the engine's delivery thread
         virtual HRESULT DeliverAhead(Frame& f) = 0;
@@ -42,10 +43,10 @@ public:
     CRenderAhead(Sink* sink, int workers);
     ~CRenderAhead(); // joins the threads: only once nothing downstream can block (Stop first)
 
-    // the script to render (its file; empty for none): the workers open their copies of it in the background, and
-    // the engine is Ready() once one has (the rest take frames as they finish). Only when nothing is queued (Drain
-    // first).
-    void SetScript(const CString& path, int charset);
+    // the script to render (a CRenderedTextSubtitle; NULL for none): the workers make their copies of it in the
+    // background, and the engine is Ready() once one has (the rest take frames as they finish). Only when nothing is
+    // queued (Drain first).
+    void SetScript(ISubStream* script);
     bool Ready();
 
     // the pictures' size and layout; waits until no frame is in use, and makes them anew if it changed
@@ -71,8 +72,7 @@ private:
     std::vector<Frame> m_frames;
     int m_w, m_h, m_pitch;
     CRect m_vidrect;
-    CString m_path;
-    int m_charset;
+    CComPtr<ISubStream> m_script;
     unsigned m_scriptGen;  // SetScript calls so far
     unsigned m_gen;        // flushes so far
     unsigned m_nextSeq;    // the place in line of the next frame queued

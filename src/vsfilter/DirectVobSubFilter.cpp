@@ -349,18 +349,19 @@ bool CDirectVobSubFilter::TransformAhead(IMediaSample* pIn, CRenderAhead* ra, bo
     if(mt.subtype != MEDIASUBTYPE_RGB32) return false;
 
     // a new script, or none, is taken up once all that is queued has been delivered
-    CString path;
+    CComPtr<ISubStream> script;
     bool dirty;
     {
         CAutoLock cAutoLock(&m_csQueueLock);
         dirty = m_aheadDirty;
-        path = m_aheadPath;
+        script = m_aheadScript;
         m_aheadDirty = false;
     }
     if(dirty)
     {
         ra->Drain();
-        ra->SetScript(path, DEFAULT_CHARSET);
+        ra->SetScript(script);
+        script.Release();
     }
 
     BITMAPINFOHEADER bihIn;
@@ -1976,15 +1977,16 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
 
     // render-ahead draws a text script opened from a file, from copies of its own
     {
-        CString path;
+        CComPtr<ISubStream> script;
         CLSID clsid;
         if(pSubStream && SUCCEEDED(pSubStream->GetClassID(&clsid)) && clsid == __uuidof(CRenderedTextSubtitle))
         {
+            // (one that comes with the video goes on being given lines: it has no file)
             CRenderedTextSubtitle* pRTS = (CRenderedTextSubtitle*)(ISubStream*)pSubStream;
             if(!pRTS->m_path.IsEmpty() && GetFileAttributes(pRTS->m_path) != INVALID_FILE_ATTRIBUTES)
-                path = pRTS->m_path;
+                script = pSubStream;
         }
-        m_aheadPath = path;
+        m_aheadScript = script;
         m_aheadApplyDefStyle = fApplyDefStyle;
         m_aheadDirty = true;
     }

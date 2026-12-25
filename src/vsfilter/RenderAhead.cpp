@@ -17,13 +17,13 @@ struct CRenderAhead::Worker
     CCritSec lock;              // the copy's own (no other thread renders it)
     CRenderedTextSubtitle* rts; // its copy of the script
     unsigned scriptGen;         // the SetScript that copy is of
-    bool ok;                    // it opened
+    bool ok;                    // it is there
 
     Worker() : owner(NULL), thread(NULL), rts(NULL), scriptGen(0), ok(false) {}
 };
 
 CRenderAhead::CRenderAhead(Sink* sink, int workers)
-    : m_sink(sink), m_w(0), m_h(0), m_pitch(0), m_charset(DEFAULT_CHARSET), m_scriptGen(0), m_gen(0), m_nextSeq(0)
+    : m_sink(sink), m_w(0), m_h(0), m_pitch(0), m_scriptGen(0), m_gen(0), m_nextSeq(0)
     , m_nextOut(0), m_flushing(false), m_stop(false), m_delivering(false), m_deliveringGen(0), m_deliverThread(NULL)
 {
     InitializeCriticalSection(&m_cs);
@@ -67,11 +67,11 @@ CRenderAhead::~CRenderAhead()
     DeleteCriticalSection(&m_cs);
 }
 
-void CRenderAhead::SetScript(const CString& path, int charset)
+void CRenderAhead::SetScript(ISubStream* script)
 {
+    CComPtr<ISubStream> old = script;
     EnterCriticalSection(&m_cs);
-    m_path = path;
-    m_charset = charset;
+    std::swap(m_script.p, old.p); // (the one before is let go outside of the lock)
     m_scriptGen++;
     WakeAllConditionVariable(&m_cv);
     LeaveCriticalSection(&m_cs);
@@ -80,9 +80,9 @@ void CRenderAhead::SetScript(const CString& path, int charset)
 bool CRenderAhead::Ready()
 {
     EnterCriticalSection(&m_cs);
-    // as soon as one copy of the script is open: those still opening take no frames until they are
+    // as soon as one copy of the script is there: the workers without one take no frames until they have it
     bool ready = false;
-    for(size_t i = 0; i < m_workers.size() && !ready && !m_path.IsEmpty() && !m_stop; i++)
+    for(size_t i = 0; i < m_workers.size() && !ready && m_script && !m_stop; i++)
         ready = m_workers[i]->scriptGen == m_scriptGen && m_workers[i]->ok;
     LeaveCriticalSection(&m_cs);
     return ready;
@@ -232,28 +232,40 @@ void CRenderAhead::Work(Worker* w)
 
         if(!f)
         {
-            // a new script: this worker's copy of it, opened while the others open theirs
+            // a new script: this worker's copy of it
             const unsigned gen = m_scriptGen;
-            const CString path = m_path;
-            const int charset = m_charset;
+            CComPtr<ISubStream> script = m_script;
             LeaveCriticalSection(&m_cs);
             delete w->rts;
             w->rts = NULL;
             bool ok = false;
-            if(!path.IsEmpty())
+            CComQIPtr<ISubPicProvider> provider = script;
+            if(provider)
             {
-                CRenderedTextSubtitle* rts = new CRenderedTextSubtitle(&w->lock);
-                if(rts->Open(path, charset) && rts->GetStreamCount() > 0)
+                CRenderedTextSubtitle* rts = NULL;
+                try
+                {
+                    rts = new CRenderedTextSubtitle(&w->lock);
+                    // it may be rendering, or be given lines, meanwhile
+                    struct Locked
+                    {
+                        ISubPicProvider* p;
+                        Locked(ISubPicProvider* provider) : p(provider) { p->Lock(); }
+                        ~Locked() { p->Unlock(); }
+                    } locked(provider);
+                    rts->CopyOpened(*static_cast<CRenderedTextSubtitle*>(script.p));
+                    ok = rts->GetStreamCount() > 0;
+                }
+                catch(...) {} // no memory: this worker takes no frames
+                if(ok)
                 {
                     m_sink->PrepareCopy(rts);
                     w->rts = rts;
-                    ok = true;
                 }
-                else
-                {
-                    delete rts;
-                }
+                else delete rts;
             }
+            provider.Release();
+            script.Release();
             EnterCriticalSection(&m_cs);
             w->ok = ok;
             w->scriptGen = gen;

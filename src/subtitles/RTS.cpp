@@ -3416,6 +3416,13 @@ void CRenderedTextSubtitle::Copy(CSimpleTextSubtitle& sts)
     if(m_libass) m_libass->Clear(); // its styles and lines are the copied ones
 }
 
+void CRenderedTextSubtitle::CopyOpened(CRenderedTextSubtitle& from)
+{
+    Copy(from);
+    m_size = CSize(0, 0);
+    OnOpened(); // libass reads the file itself
+}
+
 void CRenderedTextSubtitle::Empty()
 {
     Deinit();

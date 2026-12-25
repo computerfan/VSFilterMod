@@ -487,6 +487,9 @@ public:
 
     virtual void Copy(CSimpleTextSubtitle& sts);
     virtual void Empty();
+    // the script of another one that a file was opened into, to be rendered beside it: as if the file were opened again,
+    // but the lines' text is there once for both (a string of it is only read from then on). Under `from`'s lock
+    void CopyOpened(CRenderedTextSubtitle& from);
 
     // call to signal this RTS to ignore any of the styles and apply the given override style
     void SetOverride(bool doOverride = true, STSStyle *styleOverride = NULL)

@@ -58,7 +58,7 @@ class CDirectVobSubFilter
     // by Transform; SetSubtitle names the script, which Transform takes up once what is queued has been delivered
     CCritSec m_csAhead; // over m_pAhead, for the calls from outside the streaming thread
     CRenderAhead* m_pAhead;
-    CString m_aheadPath;
+    CComPtr<ISubStream> m_aheadScript;
     bool m_aheadApplyDefStyle, m_aheadDirty;
     int m_aheadW, m_aheadH;
     CRect m_aheadVid;
