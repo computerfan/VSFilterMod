@@ -9,6 +9,7 @@
 #include "..\SubPic\MemSubPic.h"
 #include <moreuuids.h>
 #include <dxgi1_6.h>
+#include <process.h>
 #include "systray.h"
 #include "..\DSUtil\DSUtil.h"
 #include "..\subtitles\Parallel.h"
@@ -88,6 +89,14 @@ static const HdrTables& Hdr()
 // The frame is copied to 8 bits on the GPU and read back; the script is drawn onto that copy as onto any RGB32
 // picture; the pixels it changed are marked in alpha and only they go back, through an alpha test, so the rest of
 // the picture stays as madVR made it (10 bits, dithered). Nothing is read back while no subtitle is showing.
+//
+// madVR calls from its own drawing thread and draws nothing more until it is answered. So the script is drawn on a
+// thread of the filter's, and the callback waits for it only while the frames madVR has ready ahead of the display
+// last: down to half of the time they make, and a quarter of a frame's time in any case. A drawing that takes longer goes on by itself. Until it is done, a frame
+// gets the last drawing there is, laid over it by how much of the film each pixel of the drawing lets through. As long
+// as the script is slower than the film, each drawing is made for the frame at which it will be ready: the subtitles
+// then change in fewer steps, each at its right time, and the film runs on. While the film stands, every frame waits
+// for its own drawing.
 
 // a DLL of Windows, from the system's folder by its whole path
 static HMODULE SystemDll(const wchar_t* name)
@@ -111,15 +120,93 @@ class CMadVROsd : public IOsdRenderCallback
     CComPtr<IDirect3DTexture9> m_tex;
     int m_w, m_h;
     D3DFORMAT m_fmt;
-    std::vector<DWORD> m_orig;
-    std::vector<DWORD> m_film; // the film's picture where it is larger than the window: see RenderOsd
+    // the picture a drawing is laid over another frame with: its colour, and how much of the frame stays (alpha)
+    CComPtr<IDirect3DTexture9> m_overTex;
+    CComPtr<IDirect3DSurface9> m_overSurf, m_overSys;
+    unsigned m_overId; // the drawing that is in it; 0: none
 
     CComPtr<IMadVRInfo> m_info;
     CComPtr<IMadVRSettings> m_settings;
     bool m_pq;          // madVR is set to send this display PQ, as asked at m_pqAsked
     DWORD m_pqAsked;
-    std::vector<DWORD> m_drawn, m_over, m_overDrawn; // HDR: the picture up to white as drawn on; the light beyond it
+    std::vector<DWORD> m_white, m_drawn, m_over, m_overDrawn; // HDR: the picture up to white, as it is and as drawn on; the light beyond it
     struct { ISubPicProvider* provider; unsigned gen; bool has; } m_hdrTag; // whether the script has \hdr
+
+    // One drawing of the script
+    struct Drawing
+    {
+        unsigned id;                      // 0: there is none
+        CComPtr<ISubPicProvider> provider;
+        unsigned gen;
+        REFERENCE_TIME rt;
+        double fps;
+        bool hdr;
+        int ww, wh;                       // the window
+        CRect film;                       // the film in it
+        std::vector<DWORD> orig, pic;     // the film's picture, and that with the script on it: alpha set where that changed it
+        std::vector<BYTE> left;           // how much of the film still shows in a pixel, 255: all of it; within `touched`
+        CRect touched, box;               // where the script drew; where something changed
+        int changed;
+        std::vector<DWORD> over8;         // the texels of `touched` to lay it over another frame with (HDR: over16)
+        std::vector<unsigned __int64> over16;
+        bool made;                        // they are there
+        double ms;                        // how long it took
+        int frames;                       // how many frames after the one it was asked at could have it first
+
+        Drawing() : id(0), gen(0), rt(0), fps(25), hdr(false), ww(0), wh(0), film(0, 0, 0, 0), touched(0, 0, 0, 0), box(0, 0, 0, 0), changed(0), made(false), ms(0), frames(1) {}
+        int w() const { return film.Width(); }
+        int h() const { return film.Height(); }
+        bool Fits(const Drawing& d) const
+        {
+            return id && provider == d.provider && gen == d.gen && hdr == d.hdr && ww == d.ww && wh == d.wh && film == d.film;
+        }
+        void Clear()
+        {
+            id = 0;
+            provider = NULL;
+        }
+        void Swap(Drawing& d)
+        {
+            std::swap(id, d.id);
+            std::swap(provider.p, d.provider.p);
+            std::swap(gen, d.gen);
+            std::swap(rt, d.rt);
+            std::swap(fps, d.fps);
+            std::swap(hdr, d.hdr);
+            std::swap(ww, d.ww);
+            std::swap(wh, d.wh);
+            std::swap(film, d.film);
+            orig.swap(d.orig);
+            pic.swap(d.pic);
+            left.swap(d.left);
+            std::swap(touched, d.touched);
+            std::swap(box, d.box);
+            std::swap(changed, d.changed);
+            over8.swap(d.over8);
+            over16.swap(d.over16);
+            std::swap(made, d.made);
+            std::swap(ms, d.ms);
+            std::swap(frames, d.frames);
+        }
+    };
+    // m_work is the thread's while m_state is Asked; m_shown is what frames get now, m_next what they get from its time on
+    Drawing m_work, m_shown, m_next;
+    unsigned m_ids;
+    enum { Idle, Asked, Done } m_state;
+    bool m_workAhead; // it is for a frame to come
+    bool m_stop;
+    CRITICAL_SECTION m_workLock;
+    CONDITION_VARIABLE m_workDone;
+    HANDLE m_thread;
+
+    bool m_behind;            // the script is slower than the film
+    double m_leadMost;        // how far ahead of the display frames are asked for at most, ms
+    double m_cost, m_easy;    // what a drawing took of late, ms; the share of a frame's time it may take to be waited for again
+    double m_period;          // the time between frames, ms
+    REFERENCE_TIME m_step, m_rt, m_start; // ... in the script's time; the last frame's time there, and madVR's of it
+    volatile unsigned m_frames, m_askedAt; // frames so far, and when the thread was last asked
+    int m_lag, m_lagBefore;   // how many frames a drawing took, the last and the one before
+    volatile LONG m_late;     // a frame got a drawing not its own since the film last stood
 
     // the last frame drawn, which madVR may ask for again (it renders a frame more than once): m_tex holds it
     struct Last
@@ -139,7 +226,15 @@ class CMadVROsd : public IOsdRenderCallback
         m_sys = NULL;
         m_texSurf = NULL;
         m_tex = NULL;
+        ReleaseOver();
         m_w = m_h = 0;
+    }
+    void ReleaseOver()
+    {
+        m_overTex = NULL;
+        m_overSurf = NULL;
+        m_overSys = NULL;
+        m_overId = 0;
     }
 
     bool Alloc(int w, int h, bool hdr)
@@ -161,14 +256,62 @@ class CMadVROsd : public IOsdRenderCallback
         return true;
     }
 
-    // The script onto the film's picture at bits (A8R8G8B8, w by h): what it changed has alpha set after, clear
-    // elsewhere; returns the number of pixels changed and their bounds.
-    int DrawSdr(ISubPicProvider* p, REFERENCE_TIME rt, double fps, int w, int h, BYTE* bits, int pitch, RECT& box)
+    bool AllocOver()
     {
+        if(m_overTex) return true;
+        const D3DFORMAT fmt = m_fmt == D3DFMT_A8R8G8B8 ? D3DFMT_A8R8G8B8 : D3DFMT_A16B16G16R16;
+        if(FAILED(m_dev->CreateOffscreenPlainSurface(m_w, m_h, fmt, D3DPOOL_SYSTEMMEM, &m_overSys, NULL))
+           || FAILED(m_dev->CreateTexture(m_w, m_h, 1, 0, fmt, D3DPOOL_DEFAULT, &m_overTex, NULL))
+           || FAILED(m_overTex->GetSurfaceLevel(0, &m_overSurf)))
+        {
+            ReleaseOver();
+            return false;
+        }
+        return true;
+    }
+
+    // our own renderer, where the provider is one
+    static CRenderedTextSubtitle* Text(ISubPicProvider* p)
+    {
+        CComQIPtr<ISubStream> ss = p;
+        CLSID clsid;
+        if(ss && SUCCEEDED(ss->GetClassID(&clsid)) && clsid == __uuidof(CRenderedTextSubtitle))
+            return static_cast<CRenderedTextSubtitle*>(static_cast<ISubStream*>(ss));
+        return NULL;
+    }
+
+    // the script, locked and told to say in the alpha how much of the picture still shows; let go whatever happens
+    struct Held
+    {
+        ISubPicProvider* p;
+        CRenderedTextSubtitle* rts;
+        Held(ISubPicProvider* provider) : p(provider), rts(Text(provider))
+        {
+            p->Lock();
+            if(rts) rts->m_share = true;
+        }
+        ~Held() { End(); }
+        void End()
+        {
+            if(!p) return;
+            if(rts)
+            {
+                rts->m_share = false;
+                rts->m_hdrPass = 0;
+            }
+            p->Unlock();
+            p = NULL;
+        }
+    };
+
+    // The script onto the film's picture D.pic (A8R8G8B8): what it changed has alpha set after, clear elsewhere.
+    void DrawSdr(Drawing& D)
+    {
+        ISubPicProvider* const p = D.provider;
+        const int w = D.w(), h = D.h(), pitch = w * 4;
+        BYTE* const bits = (BYTE*)D.pic.data();
+        CRect box(w, h, 0, 0);
         int changed = 0;
-        m_orig.resize((size_t)w * h);
-        for(int y = 0; y < h; y++)
-            memcpy(&m_orig[(size_t)y * w], bits + (size_t)y * pitch, (size_t)w * 4);
 
         // the script drawn onto it
         SubPicDesc spd;
@@ -180,9 +323,9 @@ class CMadVROsd : public IOsdRenderCallback
         spd.bits = bits;
         spd.vidrect = CRect(0, 0, w, h);
         RECT bbox = {0, 0, 0, 0};
-        p->Lock();
-        p->Render(spd, rt, fps, bbox);
-        p->Unlock();
+        Held held(p);
+        p->Render(spd, D.rt, D.fps, bbox);
+        held.End();
 
         // what it changed, within the box Render tells (and a pixel around it): alpha set there and clear elsewhere,
         // and the bounds of it
@@ -192,10 +335,12 @@ class CMadVROsd : public IOsdRenderCallback
         for(int y = b.top; y < b.bottom; y++)
         {
             DWORD* row = (DWORD*)(bits + (size_t)y * pitch);
-            const DWORD* o = &m_orig[(size_t)y * w];
+            const DWORD* o = &D.orig[(size_t)y * w];
+            BYTE* left = &D.left[(size_t)y * w];
             int x0 = -1, x1 = -1;
             for(int x = b.left; x < b.right; x++)
             {
+                left[x] = (BYTE)(row[x] >> 24);
                 if((row[x] ^ o[x]) & 0xFFFFFF)
                 {
                     row[x] |= 0xFF000000;
@@ -214,7 +359,9 @@ class CMadVROsd : public IOsdRenderCallback
                 box.bottom = y + 1;
             }
         }
-        return changed;
+        D.touched = b;
+        D.box = box;
+        D.changed = changed;
     }
 
     // Windows has the display madVR draws on in HDR mode (Windows 10 on; DXGI tells)
@@ -267,14 +414,19 @@ class CMadVROsd : public IOsdRenderCallback
         return m_pq;
     }
 
-    // The script onto the film's PQ picture at bits (A2R10G10B10, w by h): what it changed is written there with alpha
-    // set, clear elsewhere; returns the number of pixels changed and their bounds.
-    int DrawHdr(ISubPicProvider* p, unsigned gen, REFERENCE_TIME rt, double fps, int w, int h, BYTE* bits, int pitch,
-                RECT& box)
+    // The script onto the film's PQ picture D.pic (A2R10G10B10): what it changed is written there with alpha set, clear
+    // elsewhere.
+    void DrawHdr(Drawing& D)
     {
+        ISubPicProvider* const p = D.provider;
+        const unsigned gen = D.gen;
+        const REFERENCE_TIME rt = D.rt;
+        const double fps = D.fps;
+        const int w = D.w(), h = D.h(), pitch = w * 4;
+        BYTE* const bits = (BYTE*)D.pic.data();
         const HdrTables& T = Hdr();
         const float top = (float)(kHdrTop - 1);
-        m_orig.resize((size_t)w * h);
+        m_white.resize((size_t)w * h);
 
         // the picture up to white, in the script's terms
         volatile LONG beyond = 0;
@@ -284,7 +436,7 @@ class CMadVROsd : public IOsdRenderCallback
             for(int y = y0; y < y1; y++)
             {
                 const DWORD* s = (const DWORD*)(bits + (size_t)y * pitch);
-                DWORD* d = &m_orig[(size_t)y * w];
+                DWORD* d = &m_white[(size_t)y * w];
                 DWORD last = 0, code = 0xFF000000;
                 for(int x = 0; x < w; x++)
                 {
@@ -302,7 +454,7 @@ class CMadVROsd : public IOsdRenderCallback
             }
             if(any) InterlockedExchange(&beyond, 1);
         });
-        m_drawn = m_orig;
+        m_drawn = m_white;
 
         SubPicDesc spd;
         spd.type = MSP_RGB32;
@@ -313,15 +465,8 @@ class CMadVROsd : public IOsdRenderCallback
         spd.bits = m_drawn.data();
         spd.vidrect = CRect(0, 0, w, h);
 
-        CRenderedTextSubtitle* rts = NULL;
-        {
-            CComQIPtr<ISubStream> ss = p;
-            CLSID clsid;
-            if(ss && SUCCEEDED(ss->GetClassID(&clsid)) && clsid == __uuidof(CRenderedTextSubtitle))
-                rts = static_cast<CRenderedTextSubtitle*>(static_cast<ISubStream*>(ss));
-        }
-
-        p->Lock();
+        Held held(p);
+        CRenderedTextSubtitle* const rts = held.rts;
         if(rts && (m_hdrTag.provider != p || m_hdrTag.gen != gen))
         {
             m_hdrTag.provider = p;
@@ -332,6 +477,7 @@ class CMadVROsd : public IOsdRenderCallback
         }
         RECT bbox = {0, 0, 0, 0};
         p->Render(spd, rt, fps, bbox);
+        if(rts) rts->m_share = false; // the first drawing says it
         CRect b(bbox);
         b.InflateRect(1, 1);
         b &= CRect(0, 0, w, h);
@@ -373,7 +519,7 @@ class CMadVROsd : public IOsdRenderCallback
             b2.InflateRect(1, 1);
             b |= b2 & CRect(0, 0, w, h);
         }
-        p->Unlock();
+        held.End();
 
         // The sum, where either changed. What the two parts lost of the picture (their 8 bits, colours outside BT.709,
         // light beyond the top) is added back as far as the picture still shows: whole at the faint edge of a glow, so
@@ -391,7 +537,8 @@ class CMadVROsd : public IOsdRenderCallback
                 const size_t at = (size_t)y * w;
                 for(int x = b.left; x < b.right; x++)
                 {
-                    const DWORD o = m_orig[at + x], c = m_drawn[at + x];
+                    const DWORD o = m_white[at + x], c = m_drawn[at + x];
+                    D.left[at + x] = (BYTE)(c >> 24);
                     const DWORD xo = second ? m_over[at + x] : 0, xc = second ? m_overDrawn[at + x] : 0;
                     if(!(((o ^ c) | (xo ^ xc)) & 0xFFFFFF))
                     {
@@ -433,12 +580,262 @@ class CMadVROsd : public IOsdRenderCallback
                 all.bottom = std::max<LONG>(all.bottom, bb.bottom);
             }
         });
-        box = all;
-        return changed;
+        D.touched = b;
+        D.box = all;
+        D.changed = changed;
     }
 
-    // m_tex's `box` onto the same place in rt, only the texels whose alpha is set; madVR's state is put back after
-    HRESULT DrawBack(IDirect3DSurface9* rt, const D3DSURFACE_DESC& d, const RECT& box)
+    // What a drawing is laid over another frame with. A pixel of it is out = in * left + own: what it shows of the
+    // film's picture `in` it was made on, and what is its own. Where it is darker than that share of the picture, the
+    // share is taken smaller.
+    static void MakeOver(Drawing& D)
+    {
+        const CRect b = D.touched;
+        const int w = D.w(), n = b.Width();
+        if(D.hdr) D.over16.resize((size_t)n * b.Height());
+        else D.over8.resize((size_t)n * b.Height());
+        vsfm::ParallelRows(b.Height(), n, [&](int y0, int y1)
+        {
+            for(int y = y0; y < y1; y++)
+            {
+                const size_t at = (size_t)(b.top + y) * w + b.left;
+                const DWORD* in = &D.orig[at];
+                const DWORD* out = &D.pic[at];
+                const BYTE* left = &D.left[at];
+                const int bits = D.hdr ? 10 : 8, most = D.hdr ? 1023 : 255;
+                DWORD last[3] = {0, 0, 0};
+                unsigned __int64 made = 0;
+                bool any = false;
+                for(int x = 0; x < n; x++)
+                {
+                    if(!any || in[x] != last[0] || out[x] != last[1] || left[x] != last[2])
+                    {
+                        last[0] = in[x];
+                        last[1] = out[x];
+                        last[2] = left[x];
+                        any = true;
+                        float share = left[x] / 255.0f;
+                        int i[3], o[3];
+                        for(int k = 0; k < 3; k++)
+                        {
+                            i[k] = (in[x] >> (bits * k)) & most;
+                            o[k] = (out[x] >> (bits * k)) & most;
+                            if(i[k] * share > o[k]) share = (float)o[k] / i[k];
+                        }
+                        // the channels stand blue, green, red from the lowest bits up, but in 16 bits red, green, blue
+                        if(D.hdr)
+                        {
+                            const int a = (int)(share * 65535);
+                            made = (unsigned __int64)a << 48;
+                            for(int k = 0; k < 3; k++)
+                                made |= (unsigned __int64)((o[k] - i[k] * (a / 65535.0f)) * (65535.0f / 1023) + 0.5f) << (32 - 16 * k);
+                        }
+                        else
+                        {
+                            const int a = (int)(share * 255 + 0.001f);
+                            made = (unsigned)a << 24;
+                            for(int k = 0; k < 3; k++) made |= (unsigned)(o[k] - i[k] * (a / 255.0f) + 0.5f) << (8 * k);
+                        }
+                    }
+                    if(D.hdr) D.over16[(size_t)y * n + x] = made;
+                    else D.over8[(size_t)y * n + x] = (DWORD)made;
+                }
+            }
+        }, 16);
+        D.made = true;
+    }
+
+    static double Now()
+    {
+        LARGE_INTEGER t, f;
+        QueryPerformanceCounter(&t);
+        QueryPerformanceFrequency(&f);
+        return t.QuadPart * 1000.0 / f.QuadPart;
+    }
+
+    static unsigned __stdcall ThreadProc(void* p)
+    {
+        AFX_MANAGE_STATE(AfxGetStaticModuleState());
+        ((CMadVROsd*)p)->Work();
+        return 0;
+    }
+
+    void Work()
+    {
+        EnterCriticalSection(&m_workLock);
+        for(;;)
+        {
+            while(m_state != Asked && !m_stop) SleepConditionVariableCS(&m_workDone, &m_workLock, INFINITE);
+            if(m_stop) break;
+            const bool ahead = m_workAhead;
+            LeaveCriticalSection(&m_workLock);
+            const double t0 = Now();
+            Drawing& D = m_work;
+            D.made = false;
+            D.changed = 0;
+            D.touched.SetRectEmpty();
+            try
+            {
+                D.orig = D.pic;
+                D.left.resize(D.pic.size());
+                if(D.hdr) DrawHdr(D);
+                else DrawSdr(D);
+                if(ahead) MakeOver(D);
+            }
+            catch(...) // no memory: nothing is drawn
+            {
+                D.made = false;
+                D.changed = 0;
+                D.touched.SetRectEmpty();
+            }
+            D.ms = Now() - t0;
+            D.frames = std::max<int>(1, std::min<int>(30, (int)(m_frames - m_askedAt) + 1));
+            EnterCriticalSection(&m_workLock);
+            m_state = Done;
+            WakeAllConditionVariable(&m_workDone);
+        }
+        LeaveCriticalSection(&m_workLock);
+    }
+
+    // waits until the thread is done with what it was asked for; false: it is not within ms (below 0: however long)
+    bool Await(double ms)
+    {
+        const double until = Now() + ms;
+        EnterCriticalSection(&m_workLock);
+        while(m_state == Asked)
+        {
+            const double rest = ms < 0 ? 0 : until - Now();
+            if(ms >= 0 && rest <= 0) break;
+            SleepConditionVariableCS(&m_workDone, &m_workLock, ms < 0 ? INFINITE : (DWORD)ceil(rest));
+        }
+        const bool done = m_state != Asked;
+        LeaveCriticalSection(&m_workLock);
+        return done;
+    }
+
+    // m_work, filled in, is the thread's
+    bool Ask(bool ahead)
+    {
+        if(!m_thread) m_thread = (HANDLE)_beginthreadex(NULL, 0, ThreadProc, this, 0, NULL);
+        if(!m_thread) return false;
+        // what the film waits for is as urgent as the film; what it does not wait for gives way to it
+        SetThreadPriority(m_thread, ahead ? THREAD_PRIORITY_BELOW_NORMAL : GetThreadPriority(GetCurrentThread()));
+        EnterCriticalSection(&m_workLock);
+        m_workAhead = ahead;
+        m_askedAt = m_frames;
+        m_state = Asked;
+        WakeAllConditionVariable(&m_workDone);
+        LeaveCriticalSection(&m_workLock);
+        return true;
+    }
+
+    // Takes up what the thread has done, and the next drawing once its time has come: rt is the frame's. True: the
+    // thread is free to be asked.
+    bool Collect(REFERENCE_TIME rt)
+    {
+        if(!Await(0)) return false;
+        for(;;)
+        {
+            if(m_next.id && m_next.rt <= rt + m_step / 2)
+            {
+                m_shown.Swap(m_next);
+                m_next.Clear();
+            }
+            if(m_state != Done) return true;
+            if(m_workAhead)
+            {
+                if(m_next.id) return false; // its place is taken until the next one's time
+                m_next.Swap(m_work);
+                m_lagBefore = m_lag;
+                m_lag = m_next.frames;
+            }
+            else m_shown.Swap(m_work);
+            m_cost = m_cost > 0 ? m_cost * 0.7 + (m_workAhead ? m_next : m_shown).ms * 0.3 : (m_workAhead ? m_next : m_shown).ms;
+            m_state = Idle;
+        }
+    }
+
+    // the picture in m_work's rectangle of the window, as madVR has it now, into m_work.pic
+    bool ReadBack(IDirect3DSurface9* target, const Drawing& at)
+    {
+        D3DLOCKED_RECT lr;
+        if(FAILED(m_dev->StretchRect(target, NULL, m_rt8, NULL, D3DTEXF_NONE))
+           || FAILED(m_dev->GetRenderTargetData(m_rt8, m_sys))
+           || FAILED(m_sys->LockRect(&lr, NULL, D3DLOCK_READONLY)))
+            return false;
+        Drawing& D = m_work;
+        D.id = ++m_ids ? m_ids : ++m_ids;
+        D.provider = at.provider;
+        D.gen = at.gen;
+        D.fps = at.fps;
+        D.hdr = at.hdr;
+        D.ww = at.ww;
+        D.wh = at.wh;
+        D.film = at.film;
+        const CRect seen = at.film & CRect(0, 0, at.ww, at.wh);
+        const int w = D.w(), h = D.h();
+        if(seen == at.film) D.pic.resize((size_t)w * h);
+        else D.pic.assign((size_t)w * h, at.hdr ? 0 : 0xFF000000); // what the window does not show of it is black
+        const DWORD opaque = at.hdr ? 0 : 0xFF000000; // from which Render counts down how much of it still shows
+        vsfm::ParallelRows(seen.Height(), seen.Width(), [&](int y0, int y1)
+        {
+            for(int y = seen.top + y0; y < seen.top + y1; y++)
+            {
+                const DWORD* s = (const DWORD*)((const BYTE*)lr.pBits + (size_t)y * lr.Pitch) + seen.left;
+                DWORD* d = &D.pic[(size_t)(y - at.film.top) * w + (seen.left - at.film.left)];
+                for(int x = 0, n = seen.Width(); x < n; x++) d[x] = s[x] | opaque;
+            }
+        }, 32);
+        m_sys->UnlockRect();
+        return true;
+    }
+
+    // a drawing made on this very frame: the pixels it changed take the place of the frame's
+    bool PutExact(IDirect3DSurface9* target, const D3DSURFACE_DESC& d, const Drawing& D, CRect& box)
+    {
+        box = CRect(D.box.TopLeft() + D.film.TopLeft(), D.box.Size()) & CRect(0, 0, D.ww, D.wh);
+        if(!D.changed || box.IsRectEmpty()) return false;
+        D3DLOCKED_RECT lr;
+        if(FAILED(m_sys->LockRect(&lr, &box, 0))) return false;
+        for(int y = 0; y < box.Height(); y++)
+            memcpy((BYTE*)lr.pBits + (size_t)y * lr.Pitch,
+                   &D.pic[(size_t)(box.top + y - D.film.top) * D.w() + (box.left - D.film.left)], (size_t)box.Width() * 4);
+        m_sys->UnlockRect();
+        POINT pt = {box.left, box.top};
+        if(FAILED(m_dev->UpdateSurface(m_sys, &box, m_texSurf, &pt))) return false;
+        DrawBack(target, d, m_tex, box, false);
+        return true;
+    }
+
+    // a drawing made on another frame
+    void PutOver(IDirect3DSurface9* target, const D3DSURFACE_DESC& d, Drawing& D)
+    {
+        const CRect box = CRect(D.touched.TopLeft() + D.film.TopLeft(), D.touched.Size()) & CRect(0, 0, D.ww, D.wh);
+        if(D.touched.IsRectEmpty() || box.IsRectEmpty() || !AllocOver()) return;
+        if(!D.made) MakeOver(D);
+        if(m_overId != D.id)
+        {
+            m_overId = 0;
+            D3DLOCKED_RECT lr;
+            if(FAILED(m_overSys->LockRect(&lr, &box, 0))) return;
+            const size_t n = D.touched.Width(), x0 = box.left - D.film.left - D.touched.left;
+            for(int y = 0; y < box.Height(); y++)
+            {
+                const size_t at = (size_t)(box.top + y - D.film.top - D.touched.top) * n + x0;
+                if(D.hdr) memcpy((BYTE*)lr.pBits + (size_t)y * lr.Pitch, &D.over16[at], (size_t)box.Width() * 8);
+                else memcpy((BYTE*)lr.pBits + (size_t)y * lr.Pitch, &D.over8[at], (size_t)box.Width() * 4);
+            }
+            m_overSys->UnlockRect();
+            POINT pt = {box.left, box.top};
+            if(FAILED(m_dev->UpdateSurface(m_overSys, &box, m_overSurf, &pt))) return;
+            m_overId = D.id;
+        }
+        DrawBack(target, d, m_overTex, box, true);
+    }
+
+    // `box` of a texture of the window's size onto the same place in rt: only the texels whose alpha is set, or (over)
+    // each added to as much of the picture as its alpha says; madVR's state is put back after
+    HRESULT DrawBack(IDirect3DSurface9* rt, const D3DSURFACE_DESC& d, IDirect3DTexture9* tex, const RECT& box, bool over)
     {
         CComPtr<IDirect3DStateBlock9> sb;
         HRESULT hr = m_dev->CreateStateBlock(D3DSBT_ALL, &sb);
@@ -447,7 +844,7 @@ class CMadVROsd : public IOsdRenderCallback
         m_dev->SetVertexShader(NULL);
         m_dev->SetPixelShader(NULL);
         m_dev->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1);
-        m_dev->SetTexture(0, m_tex);
+        m_dev->SetTexture(0, tex);
         m_dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
         m_dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
         m_dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
@@ -461,8 +858,12 @@ class CMadVROsd : public IOsdRenderCallback
         m_dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
         m_dev->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
         m_dev->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
-        m_dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-        m_dev->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
+        m_dev->SetRenderState(D3DRS_ALPHABLENDENABLE, over);
+        m_dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+        m_dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+        m_dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+        m_dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_SRCALPHA);
+        m_dev->SetRenderState(D3DRS_ALPHATESTENABLE, !over);
         m_dev->SetRenderState(D3DRS_ALPHAREF, 0x80);
         m_dev->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATEREQUAL);
         m_dev->SetRenderState(D3DRS_ZENABLE, FALSE);
@@ -472,7 +873,7 @@ class CMadVROsd : public IOsdRenderCallback
         m_dev->SetRenderState(D3DRS_LIGHTING, FALSE);
         m_dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
         m_dev->SetRenderState(D3DRS_CLIPPLANEENABLE, 0);
-        m_dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
+        m_dev->SetRenderState(D3DRS_COLORWRITEENABLE, over ? 0x7 : 0xF);
         D3DVIEWPORT9 vp = {0, 0, d.Width, d.Height, 0, 1};
         m_dev->SetViewport(&vp);
         const float u0 = (float)box.left / m_w, u1 = (float)box.right / m_w;
@@ -502,8 +903,13 @@ class CMadVROsd : public IOsdRenderCallback
 
 public:
     CMadVROsd(CMadVRSubFilter* filter, IUnknown* mvr)
-        : m_ref(1), m_filter(filter), m_w(0), m_h(0), m_fmt(D3DFMT_UNKNOWN), m_pq(false), m_pqAsked(0)
+        : m_ref(1), m_filter(filter), m_w(0), m_h(0), m_fmt(D3DFMT_UNKNOWN), m_overId(0), m_pq(false), m_pqAsked(0)
+        , m_ids(0), m_state(Idle), m_workAhead(false), m_stop(false), m_thread(NULL), m_behind(false), m_leadMost(0)
+        , m_cost(0), m_easy(0.75), m_period(40), m_step(400000), m_rt(0), m_start(0), m_frames(0), m_askedAt(0)
+        , m_lag(1), m_lagBefore(1), m_late(0)
     {
+        InitializeCriticalSection(&m_workLock);
+        InitializeConditionVariable(&m_workDone);
         m_last.valid = false;
         m_hdrTag.provider = NULL;
         m_hdrTag.gen = 0;
@@ -512,9 +918,34 @@ public:
         mvr->QueryInterface(__uuidof(IMadVRSettings), (void**)&m_settings);
     }
 
+    ~CMadVROsd()
+    {
+        EndThread();
+        DeleteCriticalSection(&m_workLock);
+    }
+
+    void EndThread()
+    {
+        if(!m_thread) return;
+        EnterCriticalSection(&m_workLock);
+        m_stop = true;
+        WakeAllConditionVariable(&m_workDone);
+        LeaveCriticalSection(&m_workLock);
+        WaitForSingleObject(m_thread, INFINITE);
+        CloseHandle(m_thread);
+        m_thread = NULL;
+    }
+
+    // whether a frame since the last call got a drawing not its own
+    bool TakeLate() { return InterlockedExchange(&m_late, 0) != 0; }
+
     void Detach()
     {
         CAutoLock cAutoLock(&m_cs);
+        EndThread();
+        m_work = Drawing();
+        m_shown = Drawing();
+        m_next = Drawing();
         m_filter = NULL;
         m_info = NULL;
         m_settings = NULL;
@@ -562,110 +993,160 @@ public:
         CAutoLock cAutoLock(&m_cs);
         if(!m_filter || !m_dev) return CALLBACK_EMPTY;
 
-        CComPtr<ISubPicProvider> p;
+
+        Drawing at; // what a drawing for this frame is made for
         REFERENCE_TIME rt = 0;
-        double fps = 25;
-        unsigned gen = 0;
-        if(!m_filter->FrameSubs(frameStart, p, rt, fps, gen) || !Showing(p, rt, fps))
+        if(!m_filter->FrameSubs(frameStart, at.provider, rt, at.fps, at.gen))
             return CALLBACK_INFO_DISPLAY;
+        ISubPicProvider* const p = at.provider;
+        const double fps = at.fps;
+
+        // the time between frames, the film's and the script's; madVR asks for some frames more than once
+        if(rt != m_rt)
+        {
+            const REFERENCE_TIME step = rt - m_rt, real = frameStart - m_start;
+            if(step > 0 && step < 2000000 && real > 0 && real < 2000000)
+            {
+                m_step = step;
+                m_period = real / 10000.0;
+            }
+            m_rt = rt;
+            m_start = frameStart;
+            m_frames++;
+        }
+
+        // how long the film can wait, ms; below 0: as long as it takes, while it stands
+        double wait = -1, lead = 0;
+        if(m_filter->Lead(frameStart, lead))
+        {
+            if(_isnan(lead)) lead = m_leadMost = m_period; // half a frame's time, then
+            m_leadMost = lead > m_leadMost ? lead : m_leadMost - (m_leadMost - lead) * 0.01;
+            wait = std::max<double>(m_period * 0.25, lead - m_leadMost / 2);
+            // the script has caught up: its drawings are quick again, and madVR has its frames ready or need not wait
+            if(m_behind && (m_cost < 0.2 * m_period || (m_cost < m_easy * m_period && lead > m_leadMost * 0.75))) m_behind = false;
+        }
+        else
+        {
+            m_leadMost = 0;
+            m_behind = false;
+        }
+        const double until = Now() + wait;
+        auto rest = [&] { return wait < 0 ? -1.0 : std::max<double>(0, until - Now()); };
+
+        // what the thread is at is waited for now, though the film ran on without it before
+        if(wait < 0 && m_thread) SetThreadPriority(m_thread, GetThreadPriority(GetCurrentThread()));
+
+        // the script may be asked for something while the thread is not at it, which holds its lock
+        if(!m_behind) m_next.Clear(); // each frame gets its own again
+        bool free = Await(m_behind ? 0 : rest()) && Collect(rt);
+        bool shows = true;
+        if(free)
+        {
+            shows = Showing(p, rt, fps);
+            if(!shows && !m_behind)
+            {
+                m_shown.Clear();
+                m_next.Clear();
+                return CALLBACK_INFO_DISPLAY;
+            }
+        }
 
         CComPtr<IDirect3DSurface9> target;
         D3DSURFACE_DESC d;
-        const bool hdr = PictureInPQ();
-        if(FAILED(m_dev->GetRenderTarget(0, &target)) || FAILED(target->GetDesc(&d)) || !Alloc(d.Width, d.Height, hdr))
+        at.hdr = PictureInPQ();
+        if(FAILED(m_dev->GetRenderTarget(0, &target)) || FAILED(target->GetDesc(&d)) || !Alloc(d.Width, d.Height, at.hdr))
             return CALLBACK_INFO_DISPLAY;
-        const int w = m_w, h = m_h;
+        const int w = at.ww = m_w, h = at.wh = m_h;
 
         // the same frame again: what was drawn on it last time
-        if(m_last.valid && m_last.rt == rt && m_last.provider == p && m_last.gen == gen && m_last.w == w && m_last.h == h
-           && m_last.hdr == hdr && EqualRect(&m_last.vid, activeVideoRect))
+        if(m_last.valid && m_last.rt == rt && m_last.provider == p && m_last.gen == at.gen && m_last.w == w && m_last.h == h
+           && m_last.hdr == at.hdr && EqualRect(&m_last.vid, activeVideoRect))
         {
-            if(m_last.changed) DrawBack(target, d, m_last.box);
+            if(m_last.changed) DrawBack(target, d, m_tex, m_last.box, false);
             return CALLBACK_INFO_DISPLAY;
         }
-        m_last.valid = false;
-
-        // the picture, read back in 8 bits (10 in HDR)
-        D3DLOCKED_RECT lr;
-        if(FAILED(m_dev->StretchRect(target, NULL, m_rt8, NULL, D3DTEXF_NONE))
-           || FAILED(m_dev->GetRenderTargetData(m_rt8, m_sys))
-           || FAILED(m_sys->LockRect(&lr, NULL, 0)))
-            return CALLBACK_INFO_DISPLAY;
-        BYTE* bits = (BYTE*)lr.pBits;
 
         // The script is drawn on the film's rectangle alone, as the filter in the video chain draws on the film itself:
         // a window of another shape, with black bars beside the film, changes nothing of where its lines stand. Where
         // the film is larger than the window (zoomed, up to twice the window's area), it is drawn on a picture of the
         // film's size, of which the window shows a part; larger still, on the part that shows.
-        const CRect win(0, 0, w, h);
-        CRect film(*activeVideoRect);
-        const CRect seen = film & win;
-        if(seen.IsRectEmpty())
+        at.film = CRect(*activeVideoRect);
+        const CRect seen = at.film & CRect(0, 0, w, h);
+        if(seen.IsRectEmpty()) return CALLBACK_INFO_DISPLAY;
+        if(at.film != seen && (__int64)at.film.Width() * at.film.Height() > 2 * (__int64)w * h) at.film = seen;
+
+        if(free && !m_behind)
         {
-            m_sys->UnlockRect();
-            return CALLBACK_INFO_DISPLAY;
+            m_last.valid = false;
+            m_work.rt = rt;
+            if(!ReadBack(target, at) || !Ask(false)) return CALLBACK_INFO_DISPLAY;
+            if(Await(rest()))
+            {
+                Collect(rt);
+                m_next.Clear();
+                CRect box(0, 0, 0, 0);
+                m_last.changed = PutExact(target, d, m_shown, box);
+                m_last.valid = true;
+                m_last.rt = rt;
+                m_last.provider = p;
+                m_last.gen = at.gen;
+                m_last.hdr = at.hdr;
+                m_last.w = w;
+                m_last.h = h;
+                m_last.vid = *activeVideoRect;
+                m_last.box = box;
+                return CALLBACK_INFO_DISPLAY;
+            }
+            // it goes on without the film
+            SetThreadPriority(m_thread, THREAD_PRIORITY_BELOW_NORMAL);
+            free = false;
         }
-        if(film != seen && (__int64)film.Width() * film.Height() > 2 * (__int64)w * h) film = seen;
-        const bool whole = film == seen;
-        const int fw = film.Width(), fh = film.Height();
-        const CRect part = seen - film.TopLeft(); // what the window shows, within the film
-        BYTE* fbits;
-        int fpitch;
-        if(whole)
+        if(!m_behind)
         {
-            fbits = bits + (size_t)film.top * lr.Pitch + (size_t)film.left * 4;
-            fpitch = lr.Pitch;
-            if(m_film.capacity()) std::vector<DWORD>().swap(m_film);
-        }
-        else
-        {
-            m_film.assign((size_t)fw * fh, 0);
-            for(int y = part.top; y < part.bottom; y++)
-                memcpy(&m_film[(size_t)y * fw + part.left], bits + (size_t)(y + film.top) * lr.Pitch + (size_t)seen.left * 4,
-                       (size_t)part.Width() * 4);
-            fbits = (BYTE*)m_film.data();
-            fpitch = fw * 4;
+            m_behind = true;
+            m_easy = std::max<double>(0.3, m_easy * 0.85); // so that it is not tried again too soon
+            m_lag = m_lagBefore = std::max<int>(1, std::min<int>(30, (int)ceil(m_cost / m_period)));
         }
 
-        CRect box(fw, fh, 0, 0);
-        int changed = 0;
-        if(hdr)
-            changed = DrawHdr(p, gen, rt, fps, fw, fh, fbits, fpitch, box);
-        else
-            changed = DrawSdr(p, rt, fps, fw, fh, fbits, fpitch, box);
-        if(changed)
+        if(free)
         {
-            box &= part;
-            if(box.IsRectEmpty())
-                changed = 0;
-            else if(!whole)
-                for(int y = box.top; y < box.bottom; y++)
-                    memcpy(bits + (size_t)(y + film.top) * lr.Pitch + (size_t)(box.left + film.left) * 4,
-                           &m_film[(size_t)y * fw + box.left], (size_t)box.Width() * 4);
-            box.OffsetRect(film.TopLeft());
+            // a drawing for the frame it will be ready at, and none for one that has its drawing
+            REFERENCE_TIME then = rt + std::max<int>(m_lag, m_lagBefore) * m_step;
+            const Drawing& last = m_next.id ? m_next : m_shown;
+            if(last.Fits(at) && then <= last.rt && last.rt - then < 10000000) then = last.rt + m_step;
+            if(Showing(p, then, fps))
+            {
+                m_work.rt = then;
+                if(ReadBack(target, at)) Ask(true);
+            }
+            else if(!shows)
+            {
+                m_behind = false; // nothing shows any more
+                m_shown.Clear();
+                m_next.Clear();
+            }
+            else if(!m_next.id)
+            {
+                // from then on there is nothing
+                m_next.id = ++m_ids ? m_ids : ++m_ids;
+                m_next.provider = at.provider;
+                m_next.gen = at.gen;
+                m_next.rt = then;
+                m_next.hdr = at.hdr;
+                m_next.ww = w;
+                m_next.wh = h;
+                m_next.film = at.film;
+                m_next.touched.SetRectEmpty();
+                m_next.changed = 0;
+            }
         }
-        m_sys->UnlockRect();
 
-        bool ok = true;
-        if(changed)
+        // the drawing there is, unless it is from another place in the film
+        if(m_shown.Fits(at) && m_shown.rt <= rt + m_step && rt - m_shown.rt < 20000000)
         {
-            POINT pt = {box.left, box.top};
-            ok = SUCCEEDED(m_dev->UpdateSurface(m_sys, &box, m_texSurf, &pt));
-            if(ok)
-                DrawBack(target, d, box);
+            PutOver(target, d, m_shown);
         }
-        if(ok)
-        {
-            m_last.valid = true;
-            m_last.changed = changed > 0;
-            m_last.rt = rt;
-            m_last.provider = p;
-            m_last.gen = gen;
-            m_last.w = w;
-            m_last.h = h;
-            m_last.vid = *activeVideoRect;
-            m_last.box = box;
-        }
+        InterlockedExchange(&m_late, 1);
         return CALLBACK_INFO_DISPLAY;
     }
 };
@@ -694,6 +1175,8 @@ CMadVRSubFilter::CMadVRSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUID& clsid
     , m_segOld(false)
     , m_segIn(0)
     , m_segOut(0)
+    , m_runs(false)
+    , m_runStart(0)
 {
     m_fNoQueue = true;
 }
@@ -928,6 +1411,22 @@ bool CMadVRSubFilter::FrameSubs(REFERENCE_TIME frameStart, CComPtr<ISubPicProvid
     return true;
 }
 
+// How long it is until the display is to show the frame, ms (NaN: not known); false: the film stands.
+bool CMadVRSubFilter::Lead(REFERENCE_TIME frameStart, double& ms)
+{
+    CComPtr<IReferenceClock> clock;
+    REFERENCE_TIME began, now;
+    {
+        CAutoLock cAutoLock(&m_csQueueLock);
+        if(!m_runs) return false;
+        clock = m_runClock;
+        began = m_runStart - m_segStart; // madVR's times count on from where the segment began
+    }
+    ms = clock && SUCCEEDED(clock->GetTime(&now)) ? (frameStart - (now - began)) / 10000.0 : NAN;
+    if(!(ms > -5000 && ms < 5000)) ms = NAN; // the segment is not known
+    return true;
+}
+
 // madVR gives a frame the time its sample came with, counted from where the playing segment began. The splitter has
 // divided that time by the play rate, as it has the times of the lines inside the file, which so need no more. A script
 // beside the film has the film's own times: for it a frame's time is made the film's own again,
@@ -1044,11 +1543,18 @@ STDMETHODIMP CMadVRSubFilter::Run(REFERENCE_TIME tStart)
             m_segSeenN = m_segSeenAt = 0;
         }
     }
+    {
+        CAutoLock cAutoLock(&m_csQueueLock);
+        m_runs = true;
+        m_runStart = tStart;
+        m_runClock = m_pClock;
+    }
     return CBaseFilter::Run(tStart);
 }
 
 STDMETHODIMP CMadVRSubFilter::Pause()
 {
+    const bool ran = m_State == State_Running;
     if(m_State == State_Stopped)
         TakeSegment();
     else if(m_State == State_Running)
@@ -1069,12 +1575,32 @@ STDMETHODIMP CMadVRSubFilter::Pause()
         UpdateSubtitle(false);
     }
     Attach();
-    return CBaseFilter::Pause();
+    Stands();
+    const HRESULT hr = CBaseFilter::Pause();
+    if(ran)
+    {
+        // the frame that stands may have got another frame's drawing: now there is time for its own
+        CComPtr<IMadVROsdServices> mvr;
+        {
+            CAutoLock cAutoLock2(&m_csOsd);
+            if(m_osd && m_osd->TakeLate()) mvr = m_mvr;
+        }
+        if(mvr) mvr->OsdRedrawFrame();
+    }
+    return hr;
 }
 
 STDMETHODIMP CMadVRSubFilter::Stop()
 {
+    Stands();
     return CBaseFilter::Stop();
+}
+
+void CMadVRSubFilter::Stands()
+{
+    CAutoLock cAutoLock(&m_csQueueLock);
+    m_runs = false;
+    m_runClock = NULL;
 }
 
 //

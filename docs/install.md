@@ -18,6 +18,13 @@ What is marked *(r5.3.1-vmod)* is not in r5.2.7b.
 
 **madVR** *(r5.3.1-vmod)*: nothing to set. When madVR draws the video, the filter leaves the video as it is and draws the subtitles beside madVR, in HDR too.
 
+A script can be too heavy to be drawn for every frame. The video then goes on at its full rate, and only the subtitles move in fewer steps *(since r5.3.1-vmod.1; before, the video waited for them)*:
+
+- madVR keeps some frames ready ahead of the display. While it has enough of them, it waits for a slow drawing, so a short heavy moment costs nothing.
+- When they run low, the video goes on without waiting. Each drawing is then made for the moment it will be ready, and stays until the next one is. So the subtitles keep time with the music, but move at, say, 15 steps a second instead of 60.
+- Glass, blur of the picture and other effects that show the video itself show it as it was when their drawing began, a few frames earlier.
+- On pause, and when stepping frame by frame, every frame gets its own exact drawing.
+
 ## Settings without a button
 
 *(r5.3.1-vmod)* DWORD values under `HKEY_CURRENT_USER\Software\Gabest\VSFilterMod`, for DirectShow players:

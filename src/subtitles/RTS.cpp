@@ -3375,6 +3375,7 @@ CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOve
     m_libass = s_useLibass ? new CLibassRenderer() : NULL;
     m_size = CSize(0, 0);
     m_hdrPass = 0;
+    m_share = false;
     m_frames = 0;
 
     m_scene = new RenderScene();
@@ -7019,6 +7020,11 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         HdrPass(float g) { Rasterizer::s_hdrPass = g; }
         ~HdrPass() { Rasterizer::s_hdrPass = 0; }
     } hdrPass(m_hdrPass);
+    struct Share
+    {
+        Share(bool on) { SetBlendShare(on); }
+        ~Share() { SetBlendShare(false); }
+    } share(m_share);
 
     if(m_size != CSize(spd.w * 8, spd.h * 8) || m_vidrect != CRect(spd.vidrect.left * 8, spd.vidrect.top * 8, spd.vidrect.right * 8, spd.vidrect.bottom * 8))
         Init(CSize(spd.w, spd.h), spd.vidrect);

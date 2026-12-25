@@ -92,6 +92,13 @@ class CMadVRSubFilter : public CDirectVobSubFilter, public IAMFilterMiscFlags
     REFERENCE_TIME FilmTime(REFERENCE_TIME t);
     REFERENCE_TIME SegmentTime(REFERENCE_TIME t);
 
+    // while the film runs: the clock and when stream time began by it. Under m_csQueueLock
+    bool m_runs;
+    REFERENCE_TIME m_runStart;
+    CComPtr<IReferenceClock> m_runClock;
+    bool Lead(REFERENCE_TIME frameStart, double& ms);
+    void Stands();
+
     void Attach(); // finds madVR in the graph and gives it the callback
     void Detach();
     void GetRidOfVSFilter();

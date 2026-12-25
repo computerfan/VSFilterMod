@@ -473,6 +473,9 @@ public:
     // white of the lines that have some, (g-1)/(this-1) of it, and every other line as an occluder; below 0, every
     // line as an occluder
     float m_hdrPass;
+    // set: a picture whose alpha begins at 255 comes back with how much of it still shows in each pixel there, for a
+    // drawing that is laid over another picture later (the filter beside madVR)
+    bool m_share;
 
     // what a render puts together for its frame and its helpers read (RTS.cpp), and the lock that lets one render
     // of this script run at a time (renders of other scripts run alongside)

@@ -10,6 +10,7 @@ Compared with r5.3.1-vmod. Every script is drawn as before.
 
 - `\$noise` and `\mask`: with [`screen` 2](docs/tags.md#a-pattern-on-the-letters-screen-2) the pattern is printed on the letters. It scales and turns with them, on `\3d` cards too.
 - The script's own tags: `lx`, `ly`, `lw` and `lh`, [a place on the letters](docs/made-tags.md#a-place-on-the-letters).
+- madVR: a script that is slow to draw [no longer holds up the video](docs/install.md#mpc-be-and-other-directshow-players). The video keeps its full rate, and the subtitles move in fewer steps, still in time.
 
 ## r5.3.1-vmod (2026-12-25)
 

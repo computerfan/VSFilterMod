@@ -36,11 +36,14 @@ namespace vsfm
         LONG n;
         void* scene;
         volatile LONG failed;
+        int priority; // of the thread that started it: helpers of one that gives way to others do so too
     };
 
-    template<class F> VOID CALLBACK ParallelWork(PTP_CALLBACK_INSTANCE, PVOID p, PTP_WORK)
+    template<class F> VOID CALLBACK ParallelWork(PTP_CALLBACK_INSTANCE helper, PVOID p, PTP_WORK)
     {
         ParallelJob<F>* job = (ParallelJob<F>*)p;
+        const bool low = helper && job->priority < THREAD_PRIORITY_NORMAL;
+        if (low) SetThreadPriority(GetCurrentThread(), job->priority);
         void*& scene = CurrentScene();
         void* const was = scene;
         scene = job->scene;
@@ -52,6 +55,7 @@ namespace vsfm
             catch (...) { InterlockedExchange(&job->failed, 1); InterlockedExchange(&job->next, job->n); }
         }
         scene = was;
+        if (low) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     }
 
     template<class F> void ParallelFor(int n, F f)
@@ -60,7 +64,7 @@ namespace vsfm
         const LONG active = ActiveRenders();
         const int share = active > 1 ? (CpuCount() + active - 1) / active : CpuCount();
         const int helpers = (n < share ? n : share) - 1;
-        ParallelJob<F> job = { &f, 0, n, CurrentScene(), 0 };
+        ParallelJob<F> job = { &f, 0, n, CurrentScene(), 0, GetThreadPriority(GetCurrentThread()) };
         PTP_WORK w = helpers > 0 ? CreateThreadpoolWork(ParallelWork<F>, &job, nullptr) : nullptr;
         if (!w)
         {

@@ -275,6 +275,10 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
 // \group: a group's lines are drawn into a buffer of its own, where blend modes recolour only what the group
 // holds (SetBlendIsolated); CompositeGroup puts the finished group onto dst
 void SetBlendIsolated(bool on);
+// while it is set on the thread that draws, the picture's alpha is brought down by how much of the picture each pixel no
+// longer shows, by blend modes, glass, glows and rays too; not set, these count their coverage or nothing. No colour changes
+void SetBlendShare(bool on);
+bool BlendShare();
 void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode, bool hdrPass = false);
 // a layer of the script's own (\~name~tag): its colours put onto spd inside the rectangles and the clip mask (NULL: none).
 // fade: the line's, 0 to 255; light: the share of its light in the HDR passes, below 0: an ordinary render

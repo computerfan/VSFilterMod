@@ -12,6 +12,35 @@
 // \group: set while the lines of a group are drawn into the group's own buffer (see groupAtop)
 static __declspec(thread) bool s_isolated = false;
 void SetBlendIsolated(bool on) { s_isolated = on; }
+static __declspec(thread) bool s_share = false;
+void SetBlendShare(bool on) { s_share = on; }
+bool BlendShare() { return s_share && !s_isolated; }
+
+// How much of a pixel still shows in what a blend mode made of it, 0..255. One that got lighter counts as screened and
+// one that got darker as multiplied: most modes are one or the other at a pixel, and both stay within black and white
+// when another picture takes the pixel's place.
+static __forceinline DWORD shareLeft(DWORD was, DWORD is)
+{
+    DWORD sum = 0;
+    for (int k = 0; k < 24; k += 8)
+    {
+        const DWORD d = (was >> k) & 0xff, b = (is >> k) & 0xff;
+        sum += b >= d ? (d == 255 ? 255 : (255 - b) * 255 / (255 - d)) : b * 255 / d;
+    }
+    return sum / 3;
+}
+// the alpha of a pixel that was `was` once a mode has made `is` of it at the opacity a, 0..255
+static __forceinline DWORD shareAlpha(DWORD was, DWORD is, DWORD a)
+{
+    return ((was >> 24) * (255 * 255 - a * (255 - shareLeft(was, is))) / (255 * 255)) << 24;
+}
+// the same for a row of pixels that light was screened onto
+static void shareRow(const DWORD* was, DWORD* is, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (was[i] != is[i]) is[i] = (is[i] & 0xffffff) | shareAlpha(was[i], is[i], 255);
+}
+static inline bool modeOnly(MOD_BLEND mode) { return mode != BLEND_NORMAL && mode != BLEND_GLASS && mode != BLEND_BLOOM; }
 
 static inline double blendLum(const double* c) { return 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]; }
 
@@ -283,10 +312,13 @@ void COverlayMixer::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_bl
     a += 1;
 
     DWORD blendColor = passLight(*dst, blendMixColor(dst, &color, mod_blendMode), mod_blendMode, Info->hdrK);
+    const bool share = Info->share && modeOnly(mod_blendMode);
+    const DWORD left = share ? shareAlpha(*dst, blendColor, a - 1) : 0;
 
     *dst = ((((*dst & 0x00ff00ff) * ia + (blendColor & 0x00ff00ff) * a) & 0xff00ff00) >> 8)
         | ((((*dst & 0x0000ff00) * ia + (blendColor & 0x0000ff00) * a) & 0x00ff0000) >> 8)
         | ((((*dst >> 8) & 0x00ff0000) * ia) & 0xff000000);
+    if (share) *dst = (*dst & 0xffffff) | left;
 }
 
 DWORD COverlayMixer::SafeSubstract(DWORD a, DWORD b)
@@ -347,6 +379,8 @@ void COverlayMixerSSE2::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mo
 
     // TODO: use sse2
     DWORD blendColor = passLight(*dst, blendMixColor(dst, &color, mod_blendMode), mod_blendMode, Info->hdrK);
+    const bool share = Info->share && modeOnly(mod_blendMode);
+    const DWORD left = share ? shareAlpha(*dst, blendColor, palpha) : 0;
 
     __m128i zero = _mm_setzero_si128();
     __m128i a = _mm_set1_epi32(((palpha + 1) << 16) | (0x100 - palpha));
@@ -360,6 +394,7 @@ void COverlayMixerSSE2::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mo
     r = _mm_packus_epi16(r, r);
 
     *dst = (DWORD)_mm_cvtsi128_si32(r);
+    if (share) *dst = (*dst & 0xffffff) | left;
 }
 
 DWORD COverlayMixerSSE2::SafeSubstract(DWORD a, DWORD b)
@@ -839,6 +874,8 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 const int ti = (int)(ta + 0.5f);
                 dst[c] = (DWORD)(255 - (ti < 0 ? 0 : (ti > 255 ? 255 : ti))) << 24 | out;
             }
+            else if (Info->share) // what is seen through it is a picture bent, not the one at this place
+                dst[c] = (DWORD)((dst[c] >> 24) * (1 - (edge ? cover * min(1.0f, opq) : op / 255.0f)) + 0.5f) << 24 | out;
             else
                 dst[c] = (dst[c] & 0xff000000) | out;
         }
@@ -1345,6 +1382,8 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     auto screenRow = [&](int y, const float* a, int xa, int xb, BloomBox& bb)
     {
         DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)(Y0 + y) * Info->pitch) + X0;
+        std::vector<DWORD> was;
+        if (Info->share && xb > xa) was.assign(dst + xa, dst + xb);
         int x = xa;
         if (avx2)
         {
@@ -1368,6 +1407,7 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             dst[x] = o;
             bb.add(x, y);
         }
+        if (!was.empty()) shareRow(was.data(), dst + xa, xb - xa);
     };
     std::vector<BloomBox> hit;
     bool screened = false;
@@ -2133,6 +2173,8 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                     }
                     ar = row.data();
                 }
+                std::vector<DWORD> was;
+                if (Info->share) was.assign(dst + X0, dst + X0 + bw);
                 int xx = 0;
                 if (avx2)
                 {
@@ -2165,6 +2207,7 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                     dst[Xfr] = o;
                     bb.add(Xfr, Yfr);
                 }
+                if (!was.empty()) shareRow(was.data(), dst + X0, bw);
             }
         }, 8);
         for (size_t i = 0; i < hit.size(); i++)
@@ -2217,7 +2260,7 @@ void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const R
                 const DWORD b = passLight(d[x], blendMixColor(&d[x], &cs, mode), mode, hdrPass ? 0.0f : -1.0f);
                 for (int k = 0; k < 24; k += 8)
                     o |= ((((d[x] >> k) & 0xff) * (255 - a) + ((b >> k) & 0xff) * a) / 255) << k;
-                T = 255 - a;
+                T = s_share ? 255 - a * (255 - shareLeft(d[x], b)) / 255 : 255 - a;
             }
             d[x] = o | (((d[x] >> 24) * T / 255) << 24);
         }
@@ -2685,7 +2728,7 @@ public:
     CRect at;            // the pixels asked for
     MOD_BLEND mode;
     float opacity, light;
-    bool isolated;
+    bool isolated, share;
 
     LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m) {}
     void Run(int x, int y, int n, const float* const c[4])
@@ -2733,7 +2776,14 @@ private:
                 s = _mm_sub_ps(full, _mm_mul_ps(_mm_mul_ps(_mm_sub_ps(full, s), _mm_sub_ps(full, d)), _mm_set_ps(0, 1.0f / 255, 1.0f / 255, 1.0f / 255)));
             const __m128 o = _mm_add_ps(_mm_add_ps(d, _mm_mul_ps(_mm_sub_ps(s, d), _mm_set1_ps(a))), _mm_set1_ps(s_bayer4[y & 3][X & 3]));
             const __m128i q = _mm_cvttps_epi32(o);
+            const DWORD was = dst[X];
             dst[X] = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
+            if (share && mode != BLEND_NORMAL)
+            {
+                const __m128i sq = _mm_cvttps_epi32(_mm_add_ps(s, _mm_set1_ps(0.5f)));
+                dst[X] = (dst[X] & 0xffffff)
+                    | shareAlpha(was, (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(sq, sq), zero)), (DWORD)(a * 255 + 0.5f));
+            }
         }
     }
     void Mix(DWORD* d, DWORD colour, BYTE cover)
@@ -2743,9 +2793,11 @@ private:
         else
         {
             const DWORD b = passLight(*d, blendMixColor(d, &colour, mode), mode, light), ia = 256 - a, a1 = a + 1;
+            const DWORD left = share && modeOnly(mode) ? shareAlpha(*d, b, a) : 0;
             *d = ((((*d & 0x00ff00ff) * ia + (b & 0x00ff00ff) * a1) & 0xff00ff00) >> 8)
                 | ((((*d & 0x0000ff00) * ia + (b & 0x0000ff00) * a1) & 0x00ff0000) >> 8)
                 | ((((*d >> 8) & 0x00ff0000) * ia) & 0xff000000);
+            if (share && modeOnly(mode)) *d = (*d & 0xffffff) | left;
         }
     }
 };
@@ -2775,6 +2827,7 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     to.opacity = (255 - fade) / 255.0f;
     to.light = light;
     to.isolated = s_isolated;
+    to.share = BlendShare();
     vsfm::made::PaintLayer(use, scene, word, r.left, r.top, r.Width(), r.Height(), to);
     return r;
 }
