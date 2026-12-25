@@ -44,6 +44,7 @@ CHdmvSub::CHdmvSub(void)
     m_pCurrentObject			= NULL;
     m_pDefaultPalette			= NULL;
     m_nDefaultPaletteNbEntry	= 0;
+    m_nObjectBytes				= 0;
 
     memset(&m_VideoDescriptor, 0, sizeof(VIDEO_DESCRIPTOR));
 }
@@ -70,6 +71,17 @@ void CHdmvSub::AllocSegment(int nSize)
     m_nSegSize       = nSize;
 }
 
+void CHdmvSub::DropFirst()
+{
+    CompositionObject* pObject = m_pObjects.RemoveHead();
+    m_nObjectBytes -= pObject->GetRLEDataSize();
+    delete pObject;
+}
+
+// What is held of the pictures that have come and not gone by yet: a disc's own decoder has 4 MB for them, and a player
+// sends some seconds ahead. Past this the oldest go.
+static const size_t kMostObjects = 4096, kMostObjectBytes = 128 << 20;
+
 POSITION CHdmvSub::GetStartPosition(REFERENCE_TIME rt, double fps)
 {
     CompositionObject*	pObject;
@@ -82,8 +94,7 @@ POSITION CHdmvSub::GetStartPosition(REFERENCE_TIME rt, double fps)
         {
             TRACE_HDMVSUB("CHdmvSub:HDMV remove object %d  %S => %S (rt=%S)\n", pObject->GetRLEDataSize(),
                           ReftimeToString(pObject->m_rtStart), ReftimeToString(pObject->m_rtStop), ReftimeToString(rt));
-            m_pObjects.RemoveHead();
-            delete pObject;
+            DropFirst();
         }
         else
             break;
@@ -159,6 +170,8 @@ HRESULT CHdmvSub::ParseSample(IMediaSample* pSample)
                     {
                         m_pCurrentObject->m_rtStop = rtStart;
                         m_pObjects.AddTail(m_pCurrentObject);
+                        m_nObjectBytes += m_pCurrentObject->GetRLEDataSize();
+                        while(m_pObjects.GetCount() > 1 && (m_pObjects.GetCount() > kMostObjects || m_nObjectBytes > kMostObjectBytes)) DropFirst();
                         TRACE_HDMVSUB("CHdmvSub:HDMV : %S => %S\n", ReftimeToString(m_pCurrentObject->m_rtStart), ReftimeToString(rtStart));
                         m_pCurrentObject = NULL;
                     }
@@ -342,12 +355,7 @@ HRESULT CHdmvSub::GetTextureSize(POSITION pos, SIZE& MaxTextureSize, SIZE& Video
 
 void CHdmvSub::Reset()
 {
-    CompositionObject*	pObject;
-    while(m_pObjects.GetCount() > 0)
-    {
-        pObject = m_pObjects.RemoveHead();
-        delete pObject;
-    }
+    while(m_pObjects.GetCount() > 0) DropFirst();
 }
 
 CompositionObject*	CHdmvSub::FindObject(REFERENCE_TIME rt)

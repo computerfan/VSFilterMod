@@ -107,6 +107,8 @@ private :
 
     CompositionObject*				m_pCurrentObject;
     CAtlList<CompositionObject*>	m_pObjects;
+    size_t							m_nObjectBytes;		// of the pictures in m_pObjects
+    void							DropFirst();
 
     HDMV_PALETTE*					m_pDefaultPalette;
     int								m_nDefaultPaletteNbEntry;
