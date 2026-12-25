@@ -31,6 +31,11 @@
 const int kSdrWhite = 203;
 #endif
 
+// coverage: how much of a pixel a line covers, or a clip lets through, in a byte. This is all of it
+const int kCovered = 255;
+// x / 255, rounded, for x up to 255 * 255: a coverage times an opacity
+inline DWORD Of255(DWORD x) { return (x + 128 + ((x + 128) >> 8)) >> 8; }
+
 #ifdef _VSMOD // patch m006. moveable vector clip
 class MOD_MOVEVC
 {
@@ -281,7 +286,7 @@ public:
     Lit3D mLit;
     // \cast: the painted coverage (0..1) at a point of the frame, for the body drawn at (ax, ay) in 1/8 pixels
     float CoverageAt(double u, double v, int ax, int ay, bool border) const;
-    // the coverage painted (64: full; two bytes a pixel, the second with the border), its size, and where Draw
+    // the coverage painted (kCovered: full; two bytes a pixel, the second with the border), its size, and where Draw
     // puts its top left pixel for the body drawn at (ax, ay) (1/8 pixels); NULL when nothing is painted
     const BYTE* Coverage(int ax, int ay, int& w, int& h, int& x, int& y) const;
     // the box around its outline (no border, shadow or blur) there: left, top, right, bottom, pixels of the frame

@@ -306,12 +306,12 @@ void COverlayMixer::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_bl
 {
     if (mod_blendMode != BLEND_NORMAL && s_isolated)
     {
-        groupAtop(dst, color, ((alpha * (color >> 24) + (1 << 5)) >> 6) & 0xff, mod_blendMode, Info->hdrK);
+        groupAtop(dst, color, Of255(alpha * (color >> 24)), mod_blendMode, Info->hdrK);
         return;
     }
-    // coverage alpha is 6-bit (0..64): rounded to nearest on the >> 6, not truncated, which darkened mid tones (as in
-    // Masaiki's fork of VSFilterMod, 1d0fc536); so is the coverage times the clip mask below
-    DWORD a = ((alpha * (color >> 24) + (1 << 5)) >> 6) & 0xff;
+    // rounded to nearest, not truncated, which darkened mid tones (as in Masaiki's fork of VSFilterMod, 1d0fc536); so is
+    // the coverage times the clip mask below
+    DWORD a = Of255(alpha * (color >> 24));
     DWORD ia = 256 - a;
     a += 1;
 
@@ -340,6 +340,48 @@ DWORD COverlayMixer::SafeSubstract(DWORD a, DWORD b)
 #endif
 }
 
+// One row of one colour, not blended in any other way than by its opacity, eight pixels at a time: every pixel as PixMix
+// makes it. s: the row's coverage (two bytes a pixel), of the body, or of the border without the body. True when the row
+// is done; without AVX2 it is left to PixMix
+static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, bool body)
+{
+    if (!vsfm::HasAVX2()) return false;
+    const __m256i low = _mm256_set1_epi16(0x00ff), half = _mm256_set1_epi16(128), one = _mm256_set1_epi16(1), whole = _mm256_set1_epi16(256);
+    const __m256i opacity = _mm256_set1_epi16((short)(color >> 24)), zero = _mm256_setzero_si256();
+    const __m256i c = _mm256_unpacklo_epi8(_mm256_set1_epi32((int)(color & 0xffffff)), zero);
+    const __m256i lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    for (int x = x0; x < x1; x += 8)
+    {
+        const int n = x1 - x;
+        const __m256i mask = _mm256_cmpgt_epi32(_mm256_set1_epi32(n), lanes); // the row's own pixels
+        __m128i v;
+        if (n >= 8) v = _mm_loadu_si128((const __m128i*)(s + 2 * x));
+        else
+        {
+            __declspec(align(16)) byte rest[16] = {0};
+            memcpy(rest, s + 2 * x, 2 * n);
+            v = _mm_load_si128((const __m128i*)rest);
+        }
+        const __m128i in = _mm_and_si128(v, _mm256_castsi256_si128(low));
+        const __m128i k = body ? in : _mm_subs_epu16(_mm_srli_epi16(v, 8), in);
+        if (_mm_movemask_epi8(_mm_cmpeq_epi16(k, _mm_setzero_si128())) == 0xffff) continue;
+        // the opacity of each pixel, in all four of its channels
+        const __m128i t = _mm_add_epi16(_mm_mullo_epi16(k, _mm256_castsi256_si128(opacity)), _mm256_castsi256_si128(half));
+        const __m128i a8 = _mm_srli_epi16(_mm_add_epi16(t, _mm_srli_epi16(t, 8)), 8);
+        const __m256i a32 = _mm256_cvtepu16_epi32(a8);
+        const __m256i a16 = _mm256_or_si256(a32, _mm256_slli_epi32(a32, 16));
+        const __m256i lo = _mm256_unpacklo_epi32(a16, a16), hi = _mm256_unpackhi_epi32(a16, a16);
+        const __m256i d = n >= 8 ? _mm256_loadu_si256((const __m256i*)(dst + x)) : _mm256_maskload_epi32((const int*)(dst + x), mask);
+        const __m256i p = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpacklo_epi8(d, zero), _mm256_sub_epi16(whole, lo)), _mm256_mullo_epi16(c, _mm256_add_epi16(lo, one)));
+        const __m256i q = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpackhi_epi8(d, zero), _mm256_sub_epi16(whole, hi)), _mm256_mullo_epi16(c, _mm256_add_epi16(hi, one)));
+        const __m256i r = _mm256_packus_epi16(_mm256_srli_epi16(p, 8), _mm256_srli_epi16(q, 8));
+        if (n >= 8) _mm256_storeu_si256((__m256i*)(dst + x), r);
+        else _mm256_maskstore_epi32((int*)(dst + x), mask, r);
+    }
+    _mm256_zeroupper();
+    return true;
+}
+
 // Draw
 void COverlayMixer::Draw(bool Body)
 {
@@ -349,6 +391,7 @@ void COverlayMixer::Draw(bool Body)
     const int gran = (Info->sw[1] == 0xffffffff) ? W : min(Info->sw[3] + 1 - Info->xo, W);
     const byte* base = Body ? Info->s : Info->src;
     const bool iso = s_isolated;
+    const bool plain = Info->mod_blendMode == BLEND_NORMAL && Color->plain();
     auto rows = [&](int r0, int r1)
     {
         s_isolated = iso;
@@ -357,6 +400,9 @@ void COverlayMixer::Draw(bool Body)
             const int h = H - 1 - r;
             const byte* s = base + (ptrdiff_t)2 * Info->overlayp * r;
             DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
+            if (plain && PlainRow(dst, s, 0, max(0, min(gran, W)), Color->getcolor1(0, h), Body)
+                && PlainRow(dst, s, max(0, min(gran, W)), W, Color->getcolor2(0, h), Body))
+                continue;
             for (int wt = 0; wt < W; ++wt)
             {
                 const BYTE a = Body ? s[wt * 2] : (s[wt * 2 + 1] > s[wt * 2] ? s[wt * 2 + 1] - s[wt * 2] : 0);
@@ -373,7 +419,7 @@ void COverlayMixer::Draw(bool Body)
 
 void COverlayMixerSSE2::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_blendMode = BLEND_NORMAL)
 {
-    BYTE palpha = ((alpha * (color >> 24) + (1 << 5)) >> 6) & 0xff;
+    BYTE palpha = (BYTE)Of255(alpha * (color >> 24));
     color &= 0xffffff;
     if (mod_blendMode != BLEND_NORMAL && s_isolated)
     {
@@ -430,7 +476,7 @@ template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
                 const DWORD c = Body ? s[wt * 2] : (s[wt * 2 + 1] > s[wt * 2] ? s[wt * 2 + 1] - s[wt * 2] : 0);
                 if (!c)
                     continue;
-                const BYTE a = (c * (wt < gran ? Alpha->getcolor1(wt, h) : Alpha->getcolor2(wt, h)) + (1 << 5)) >> 6;
+                const BYTE a = (BYTE)Of255(c * (wt < gran ? Alpha->getcolor1(wt, h) : Alpha->getcolor2(wt, h)));
                 if (a)
                     PixMix(&dst[wt], wt < gran ? Color->getcolor1(wt, h) : Color->getcolor2(wt, h), a, Info->mod_blendMode);
             }
@@ -522,7 +568,7 @@ template<class T> int lua_RendererMix(lua_State* L)
         byte* src = &Mix->Info->s[2 * Mix->Info->overlayp * (Mix->Info->h - y - 1)];
         byte A = (Mix->m_body) ? src[x * 2] : Mix->SafeSubstract(src[x * 2 + 1], src[x * 2]);
 
-        if (Mix->Alpha) A = (A * Mix->Alpha->getcolor1(x, y) + (1 << 5)) >> 6;
+        if (Mix->Alpha) A = Of255(A * Mix->Alpha->getcolor1(x, y));
 
         if (Mix->m_body)
             Mix->PixMix(&dst[x], color, A, Mix->Info->mod_blendMode);
@@ -633,7 +679,7 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
 
     const byte* base = Body ? Info->s : Info->src;
     const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
-    // every pixel's coverage, 0..64, worked out once: it is read many times below
+    // every pixel's coverage, 0..255, worked out once: it is read many times below
     std::vector<byte> cvp((size_t)w * h);
     vsfm::ParallelRows(h, Alpha ? w * 2 : w, [&](int r0, int r1)
     {
@@ -643,8 +689,8 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             for (int c = 0; c < w; c++)
             {
                 int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
-                if (Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
-                cvp[(size_t)r * w + c] = (byte)(a < 0 ? 0 : (a > 64 ? 64 : a));
+                if (Alpha) a = (int)Of255(a * Alpha->getcolor1(c, h - 1 - r));
+                cvp[(size_t)r * w + c] = (byte)a;
             }
         }
     });
@@ -668,7 +714,7 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         hk = (float)(2.5066282746 * se / 2 * 64);
         hm.resize((size_t)w * h);
         for (int r = 0; r < h; r++)
-            for (int c = 0; c < w; c++) hm[(size_t)r * w + c] = cov(c, r) / 64.0f;
+            for (int c = 0; c < w; c++) hm[(size_t)r * w + c] = cov(c, r) / (float)kCovered;
         // three running sums of width 2 rb + 1 along a line of n values step apart
         auto pass = [rb](float* p, int n, int step, std::vector<float>& t, std::vector<float>& o)
         {
@@ -722,8 +768,8 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 }
                 else
                 {
-                    gx = (float)(cov(c + 1, r) - cov(c - 1, r));
-                    gy = (float)(cov(c, r + 1) - cov(c, r - 1));
+                    gx = (cov(c + 1, r) - cov(c - 1, r)) * (64.0f / kCovered);
+                    gy = (cov(c, r + 1) - cov(c, r - 1)) * (64.0f / kCovered);
                 }
                 slx[(size_t)r * w + c] = gx;
                 sly[(size_t)r * w + c] = gy;
@@ -760,7 +806,7 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             const int a = cov(c, r);
             if (a == 0) continue;
             const DWORD col = c < gran ? Color->getcolor1(c, hh) : Color->getcolor2(c, hh);
-            const int op = (a * (int)(col >> 24)) >> 6; // 0..255
+            const int op = (int)Of255(a * (col >> 24)); // 0..255
             if (op <= 0) continue;
             const size_t at = (size_t)r * w + c;
             const float gx0 = slx[at], gy0 = sly[at]; // -64..64
@@ -777,7 +823,7 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             // Where they differ little (a blurred or a faded line) the pixel is covered whole, at its own opacity
             float opq = 0, cover = 1;
             bool edge = false;
-            if (a < 64)
+            if (a < kCovered)
             {
                 int lo = a, hi = a;
                 for (int q = 0; q < 9; q++)
@@ -794,7 +840,7 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 {
                     const float top = a + (hi - a) * hard;
                     edge = true;
-                    opq = top * (float)(col >> 24) / (64.0f * 255.0f);
+                    opq = top * (float)(col >> 24) / (kCovered * 255.0f);
                     cover = a / top;
                 }
             }
@@ -1294,12 +1340,12 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             for (int c = 0; c < w; c++)
             {
                 int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
-                if (a && Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
+                if (a && Alpha) a = (int)Of255(a * Alpha->getcolor1(c, h - 1 - r));
                 if (!a) continue;
                 const int X = Info->fx + c - X0;
                 if (X < 0 || X >= bw) continue;
                 const DWORD col = c < gran ? Color->getcolor1(c, h - 1 - r) : Color->getcolor2(c, h - 1 - r);
-                const float op = a * (float)(col >> 24) / (64.0f * 255.0f * 255.0f);
+                const float op = a * (float)(col >> 24) / (kCovered * 255.0f * 255.0f);
                 if (op <= 0) continue;
                 float* p = &L0[((size_t)Y * bw + X) * 3];
                 p[0] = op * (col & 0xff); p[1] = op * ((col >> 8) & 0xff); p[2] = op * ((col >> 16) & 0xff);
@@ -1812,9 +1858,9 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
             for (int c = 0; c < w; c++)
             {
                 int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
-                if (a && Alpha) a = (a * (int)Alpha->getcolor1(c, h - 1 - r)) >> 6;
+                if (a && Alpha) a = (int)Of255(a * Alpha->getcolor1(c, h - 1 - r));
                 if (!a) { o[c] = 0; continue; }
-                o[c] = min(1.0f, a / 64.0f);
+                o[c] = a / (float)kCovered;
                 if (c < b.x0) b.x0 = c;
                 if (c + 1 > b.x1) b.x1 = c + 1;
                 if (r < b.y0) b.y0 = r;
@@ -2757,7 +2803,7 @@ private:
             float a = c[3][i];
             if (!(a > 0)) continue;
             a = (a < 1 ? a : 1) * opacity;
-            int cover = 64;
+            int cover = kCovered;
             if (mask)
             {
                 cover = mod_vc.GetAlphaValue(X - at.left, at.bottom - y);
@@ -2771,7 +2817,7 @@ private:
                 Mix(&dst[X], (rgb & 0xffffff) | (DWORD)(a * 255 + 0.5f) << 24, (BYTE)cover);
                 continue;
             }
-            a *= cover * (1.0f / 64);
+            a *= cover * (1.0f / kCovered);
             // the channels blue, green, red and the transparency left, which goes to 0
             const __m128 d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(dst[X]), zero), zero));
             s = _mm_mul_ps(_mm_mul_ps(s, full), _mm_set1_ps(k));
@@ -2792,7 +2838,7 @@ private:
     }
     void Mix(DWORD* d, DWORD colour, BYTE cover)
     {
-        const DWORD a = (cover * (colour >> 24) + (1 << 5)) >> 6;
+        const DWORD a = Of255(cover * (colour >> 24));
         if (isolated) groupAtop(d, colour & 0xffffff, a, mode, light);
         else
         {

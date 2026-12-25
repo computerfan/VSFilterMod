@@ -13,6 +13,8 @@ public:
     virtual DWORD getcolor2(int x, int y) { return 0; }
     // worth spreading over threads: colour computed per pixel
     virtual bool costly() { return false; }
+    // getcolor1 and getcolor2 each give one colour wherever they are asked
+    virtual bool plain() { return false; }
 };
 
 // Solid color
@@ -26,6 +28,7 @@ public:
 
     DWORD getcolor1(int x, int y) { return c1; }
     DWORD getcolor2(int x, int y) { return c2; }
+    bool plain() { return true; }
 };
 
 #ifdef _VSMOD
@@ -104,6 +107,7 @@ public:
     DWORD getcolor1(int x, int y) { return scale(in->getcolor1(x, y), k); }
     DWORD getcolor2(int x, int y) { return scale(in->getcolor2(x, y), k2); }
     bool costly() { return in->costly(); }
+    bool plain() { return in->plain(); }
 };
 
 // \light: another getter's colours on a lit \3d card (owns the getter it wraps)

@@ -1,0 +1,403 @@
+#pragma once
+
+// The blurs of the overlay: \blur (a Gaussian) and \be (a small blur, many times over). The overlay holds two planes,
+// every other byte each (the body's coverage and the border's), 0 to 255. Both blurs work in 16 bits and round once, at
+// the end, so a wide soft edge goes up by one level at a time.
+//
+// The Gaussian's weights are whole numbers (GaussianKernel), and few of them differ: at \blur20 a pixel weighs 2 to 5, at
+// \blur60 1 or 2. Such a kernel is a pile of boxes, one on the other, and the sum under a box is had from the one before
+// it by adding what comes in and taking away what falls out (running sums; for the Gaussian: Elboher and Werman,
+// "Efficient and accurate Gaussian image filtering using running sums", 2012). So a wide blur takes no longer than a
+// narrow one, and its result is exact: the very same kernel, not one like it. Narrow kernels are summed tap by tap.
+
+#include <vector>
+#include <algorithm>
+#include <cstring>
+#include "SeparableFilter.h"
+#include "Parallel.h"
+
+namespace vsfm
+{
+    // the 16-bit values between the two passes: 64 to a level, so that two of them still add up within 15 bits
+    const int kBlurUnit = 64;
+    // kernels that reach farther than this to either side go by running sums
+    const int kBlurTaps = 8;
+
+    struct BlurKernel
+    {
+        int r;                 // reach to either side
+        int divisor;           // the sum of the weights
+        std::vector<int> tap;  // tap[t]: the weight of the pixels t away, t = 0..r
+        struct Box { int t, weight; };
+        std::vector<Box> box;  // the same kernel as boxes from -t to t
+
+        explicit BlurKernel(const GaussianKernel& f) : r(f.width / 2), divisor(f.divisor)
+        {
+            tap.assign(f.kernel + r, f.kernel + f.width);
+            while(r > 0 && !tap[r]) tap.pop_back(), r--;
+            for(int t = 0; t <= r; t++)
+            {
+                const Box b = { t, tap[t] - (t < r ? tap[t + 1] : 0) };
+                if(b.weight) box.push_back(b);
+            }
+        }
+        bool boxes() const { return r > kBlurTaps; }
+    };
+
+    // two weights as SumPairs takes them
+    inline int WeightPair(int a, int b) { return (int)((unsigned)b << 16 | ((unsigned)a & 0xffff)); }
+
+    // a pair of rows of 16-bit values, added or subtracted value by value
+    struct RowPair { const short* a; const short* b; };
+
+    // acc[x] = (add ? acc[x] : 0) + the sum over j of (a_j[x] + b_j[x]) * w_j, or of (a_j[x] - b_j[x]) * w_j, for x0 <= x < x1.
+    // n is even, weights come in pairs (WeightPair). Works in blocks of 16: reads and writes up to 15 values more
+    template<bool SUB> void SumPairs_AVX2(const RowPair* rows, const int* weights, int n, bool add, int* acc, int x0, int x1)
+    {
+        for(int x = x0; x < x1; x += 16)
+        {
+            // (lo: values 0-3 and 8-11, hi: 4-7 and 12-15)
+            __m256i lo = _mm256_setzero_si256(), hi = lo;
+            for(int j = 0; j < n; j += 2)
+            {
+                const __m256i a = _mm256_loadu_si256((const __m256i*)(rows[j].a + x)), b = _mm256_loadu_si256((const __m256i*)(rows[j].b + x));
+                const __m256i c = _mm256_loadu_si256((const __m256i*)(rows[j + 1].a + x)), d = _mm256_loadu_si256((const __m256i*)(rows[j + 1].b + x));
+                const __m256i p = SUB ? _mm256_sub_epi16(a, b) : _mm256_add_epi16(a, b), q = SUB ? _mm256_sub_epi16(c, d) : _mm256_add_epi16(c, d);
+                const __m256i w = _mm256_set1_epi32(weights[j / 2]);
+                lo = _mm256_add_epi32(lo, _mm256_madd_epi16(_mm256_unpacklo_epi16(p, q), w));
+                hi = _mm256_add_epi32(hi, _mm256_madd_epi16(_mm256_unpackhi_epi16(p, q), w));
+            }
+            __m256i s = _mm256_permute2x128_si256(lo, hi, 0x20), t = _mm256_permute2x128_si256(lo, hi, 0x31);
+            if(add)
+            {
+                s = _mm256_add_epi32(s, _mm256_loadu_si256((const __m256i*)(acc + x)));
+                t = _mm256_add_epi32(t, _mm256_loadu_si256((const __m256i*)(acc + x + 8)));
+            }
+            _mm256_storeu_si256((__m256i*)(acc + x), s);
+            _mm256_storeu_si256((__m256i*)(acc + x + 8), t);
+        }
+        _mm256_zeroupper();
+    }
+
+    template<bool SUB> void SumPairs_SSE2(const RowPair* rows, const int* weights, int n, bool add, int* acc, int x0, int x1)
+    {
+        for(int x = x0; x < x1; x += 8)
+        {
+            __m128i lo = _mm_setzero_si128(), hi = lo;
+            for(int j = 0; j < n; j += 2)
+            {
+                const __m128i a = _mm_loadu_si128((const __m128i*)(rows[j].a + x)), b = _mm_loadu_si128((const __m128i*)(rows[j].b + x));
+                const __m128i c = _mm_loadu_si128((const __m128i*)(rows[j + 1].a + x)), d = _mm_loadu_si128((const __m128i*)(rows[j + 1].b + x));
+                const __m128i p = SUB ? _mm_sub_epi16(a, b) : _mm_add_epi16(a, b), q = SUB ? _mm_sub_epi16(c, d) : _mm_add_epi16(c, d);
+                const __m128i w = _mm_set1_epi32(weights[j / 2]);
+                lo = _mm_add_epi32(lo, _mm_madd_epi16(_mm_unpacklo_epi16(p, q), w));
+                hi = _mm_add_epi32(hi, _mm_madd_epi16(_mm_unpackhi_epi16(p, q), w));
+            }
+            if(add)
+            {
+                lo = _mm_add_epi32(lo, _mm_loadu_si128((const __m128i*)(acc + x)));
+                hi = _mm_add_epi32(hi, _mm_loadu_si128((const __m128i*)(acc + x + 4)));
+            }
+            _mm_storeu_si128((__m128i*)(acc + x), lo);
+            _mm_storeu_si128((__m128i*)(acc + x + 4), hi);
+        }
+    }
+
+    template<bool SUB> void SumPairs(const RowPair* rows, const int* weights, int n, bool add, int* acc, int x0, int x1)
+    {
+        if(HasAVX2()) SumPairs_AVX2<SUB>(rows, weights, n, add, acc, x0, x1);
+        else SumPairs_SSE2<SUB>(rows, weights, n, add, acc, x0, x1);
+    }
+
+    // out[x] = acc[x] * k, rounded, for x0 <= x < x1 (0 <= acc < 2^24, the result below 2^15); up to 7 values more
+    inline void ScaleRow(const int* acc, float k, short* out, int x0, int x1)
+    {
+        const __m128 f = _mm_set1_ps(k);
+        for(int x = x0; x < x1; x += 8)
+        {
+            const __m128i a = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_loadu_si128((const __m128i*)(acc + x))), f));
+            const __m128i b = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_loadu_si128((const __m128i*)(acc + x + 4))), f));
+            _mm_storeu_si128((__m128i*)(out + x), _mm_packs_epi32(a, b));
+        }
+    }
+
+    // the same into one plane of the overlay, 0 to 255; the other plane stays. Nothing is touched beyond x1
+    inline void PutRow(const int* acc, float k, unsigned char* row, int plane, int x0, int x1)
+    {
+        const __m128 f = _mm_set1_ps(k);
+        const __m128i keep = _mm_set1_epi16(plane ? (short)0x00ff : (short)0xff00), top = _mm_set1_epi16(255);
+        unsigned char last[16];
+        for(int x = x0; x < x1; x += 8)
+        {
+            const __m128i a = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_loadu_si128((const __m128i*)(acc + x))), f));
+            const __m128i b = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_loadu_si128((const __m128i*)(acc + x + 4))), f));
+            __m128i v = _mm_min_epi16(_mm_packs_epi32(a, b), top);
+            if(plane) v = _mm_slli_epi16(v, 8);
+            unsigned char* o = row + 2 * x;
+            const int n = 2 * (x1 - x);
+            if(n < 16)
+            {
+                memcpy(last, o, n);
+                _mm_storeu_si128((__m128i*)last, _mm_or_si128(_mm_and_si128(_mm_loadu_si128((const __m128i*)last), keep), v));
+                memcpy(o, last, n);
+            }
+            else
+                _mm_storeu_si128((__m128i*)o, _mm_or_si128(_mm_and_si128(_mm_loadu_si128((const __m128i*)o), keep), v));
+        }
+    }
+
+    // acc[x] = the sum of the boxes about x, for x0 <= x < x1; s[x] is the sum of the row's pixels left of x. Writes up to
+    // 7 values more, for which it reads s as far as they need it
+    inline void SumBoxes(const BlurKernel& k, const int* s, int* acc, int x0, int x1)
+    {
+        const int n = (int)k.box.size();
+        if(HasAVX2())
+        {
+            for(int x = x0; x < x1; x += 8)
+            {
+                __m256i a = _mm256_setzero_si256();
+                for(int j = 0; j < n; j++)
+                {
+                    const int t = k.box[j].t, w = k.box[j].weight;
+                    const __m256i d = _mm256_sub_epi32(_mm256_loadu_si256((const __m256i*)(s + x + t + 1)), _mm256_loadu_si256((const __m256i*)(s + x - t)));
+                    a = _mm256_add_epi32(a, w == 1 ? d : _mm256_mullo_epi32(d, _mm256_set1_epi32(w)));
+                }
+                _mm256_storeu_si256((__m256i*)(acc + x), a);
+            }
+            _mm256_zeroupper();
+            return;
+        }
+        for(int x = x0; x < x1; x++) acc[x] = 0;
+        for(int j = 0; j < n; j++)
+        {
+            const int w = k.box[j].weight;
+            const int* const p = s + k.box[j].t + 1;
+            const int* const q = s - k.box[j].t;
+            for(int x = x0; x < x1; x++) acc[x] += (p[x] - q[x]) * w;
+        }
+    }
+
+    // One plane of the overlay blurred by f, across (unless direction is 2) and down (unless it is 1). from[y] <= x < to[y]
+    // are the pixels of row y that are covered (from >= to: none). What lies outside the overlay counts as not covered.
+    // False when there is no memory
+    inline bool BlurPlane(unsigned char* buf, int plane, int w, int h, const GaussianKernel& f, int direction,
+                          const std::vector<int>& from, const std::vector<int>& to)
+    {
+        int top = h, bottom = -1;
+        for(int y = 0; y < h; y++)
+            if(from[y] < to[y]) top = (std::min)(top, y), bottom = y;
+        if(bottom < 0) return true;
+        const BlurKernel ker(f);
+        const int rx = direction == 2 ? 0 : ker.r, ry = direction == 1 ? 0 : ker.r;
+
+        // the rows that come out, in bands; and the columns each band can hold anything in
+        const int y0 = (std::max)(0, top - ry), y1 = (std::min)(h, bottom + ry + 1);
+        const int band = ker.boxes() && ry ? (std::max)(48, ry) : 32;
+        const int bands = (y1 - y0 + band - 1) / band;
+        std::vector<int> b0(bands, w), b1(bands, 0);
+        for(int k = 0; k < bands; k++)
+            for(int y = (std::max)(top, y0 + k * band - ry); y <= (std::min)(bottom, y0 + (k + 1) * band - 1 + ry); y++)
+                if(from[y] < to[y])
+                {
+                    b0[k] = (std::min)(b0[k], (std::max)(0, from[y] - rx));
+                    b1[k] = (std::max)(b1[k], (std::min)(w, to[y] + rx));
+                }
+
+        const int pad = 32;                                      // the vector loops' blocks reach past a row's end
+        const size_t pitch = ((size_t)w + pad + 15) & ~(size_t)15;
+        const int rows = bottom - top + 1;
+        short* const mid = (short*)BigAlloc(pitch * rows * sizeof(short));
+        if(!mid) return false;
+        const std::vector<short> none(pitch, 0);
+        auto Mid = [&](int y) -> const short* { return y < top || y > bottom ? none.data() : mid + pitch * (y - top); };
+
+        // the weights in pairs
+        const int nt = (ker.r + 2) & ~1, nb = ((int)ker.box.size() + 1) & ~1;
+        std::vector<int> tw(nt / 2), bw(nb / 2);
+        auto Tap = [&](int t) { return t <= ker.r ? ker.tap[t] : 0; };
+        for(int j = 0; j < nt; j += 2) tw[j / 2] = WeightPair(Tap(j), Tap(j + 1));
+        auto Weight = [&](int j) { return j < (int)ker.box.size() ? ker.box[j].weight : 0; };
+        for(int j = 0; j < nb; j += 2) bw[j / 2] = WeightPair(Weight(j), Weight(j + 1));
+
+        struct Free { short* p; ~Free() { BigFree(p); } } freed = { mid };
+
+        // across: the covered rows, in the columns the bands that read them need
+        const int work = (int)(std::min<long long>)(1 << 20, (long long)w * (direction == 2 ? 1 : ker.boxes() ? 4 : 2));
+        ParallelRows(rows, work, [&](int r0, int r1)
+        {
+            const int m = ker.r + pad;
+            std::vector<short> line((size_t)w + 2 * m, 0);      // line[m + x]: the plane's pixel x, 0 beyond both ends
+            std::vector<int> acc((size_t)w + pad), sum;
+            std::vector<RowPair> pairs(nt);
+            for(int k = r0; k < r1; k++)
+            {
+                const int y = top + k;
+                short* const o = mid + pitch * k;
+                int v0 = w, v1 = 0;
+                for(int q = (std::max)(0, (y - ry - y0) / band); q < bands && y0 + q * band - ry <= y; q++)
+                    if(y <= y0 + (q + 1) * band - 1 + ry) v0 = (std::min)(v0, b0[q]), v1 = (std::max)(v1, b1[q]);
+                if(v0 >= v1) continue;
+                const int a = from[y], b = to[y];
+                if(a >= b)
+                {
+                    memset(o + v0, 0, (size_t)(v1 - v0) * sizeof(short));
+                    continue;
+                }
+                const unsigned char* const in = buf + 2 * (size_t)w * y + plane;
+                short* const l = line.data() + m;
+                const int c0 = (std::max)(0, a - rx), c1 = (std::min)(w, b + rx); // where it is not 0
+                if(v0 < c0) memset(o + v0, 0, (size_t)(c0 - v0) * sizeof(short));
+                if(!rx)
+                    for(int x = a; x < b; x++) o[x] = (short)(in[2 * x] * kBlurUnit);
+                else if(!ker.boxes())
+                {
+                    for(int x = a; x < b; x++) l[x] = in[2 * x];
+                    // (tap 0 is one pixel, not two: the other row of its pair is the empty one)
+                    for(int t = 0; t < nt; t++)
+                    {
+                        const RowPair p = { t ? l - t : l, t && t <= ker.r ? l + t : none.data() };
+                        pairs[t] = p;
+                    }
+                    SumPairs<false>(pairs.data(), tw.data(), nt, false, acc.data(), c0, c1);
+                    ScaleRow(acc.data(), (float)kBlurUnit / ker.divisor, o, c0, c1);
+                    memset(l + a, 0, (size_t)(b - a) * sizeof(short));
+                }
+                else
+                {
+                    // s[x]: the sum of the pixels left of x
+                    sum.resize((size_t)w + 2 * m + 2);
+                    int* const s = sum.data() + m;
+                    int all = 0;
+                    for(int x = c0 - ker.r - 1; x <= a; x++) s[x] = 0;
+                    for(int x = a; x < b; x++) s[x + 1] = all += in[2 * x];
+                    for(int x = b + 1; x < c1 + ker.r + 18; x++) s[x] = all;
+                    SumBoxes(ker, s, acc.data(), c0, c1);
+                    ScaleRow(acc.data(), (float)kBlurUnit / ker.divisor, o, c0, c1);
+                }
+                if(c1 < v1) memset(o + c1, 0, (size_t)(v1 - c1) * sizeof(short));
+            }
+        }, 16);
+
+        // down, back into the plane
+        auto down = [&](int k)
+        {
+            const int a = b0[k], b = b1[k];
+            if(a >= b) return;
+            const int s0 = y0 + k * band, s1 = (std::min)(y1, s0 + band);
+            std::vector<int> acc((size_t)w + pad, 0);
+            std::vector<RowPair> pairs((std::max)(nt, nb));
+            const float scale = 1.0f / ((float)kBlurUnit * (ry ? ker.divisor : 1));
+            for(int y = s0; y < s1; y++)
+            {
+                unsigned char* const o = buf + 2 * (size_t)w * y;
+                if(!ry)
+                {
+                    const short* const m = Mid(y);
+                    for(int x = a; x < b; x++) acc[x] = m[x];
+                }
+                else if(!ker.boxes() || y == s0)
+                {
+                    for(int t = 0; t < nt; t++)
+                    {
+                        const RowPair p = { t <= ker.r ? Mid(y - t) : none.data(), t && t <= ker.r ? Mid(y + t) : none.data() };
+                        pairs[t] = p;
+                    }
+                    SumPairs<false>(pairs.data(), tw.data(), nt, false, acc.data(), a, b);
+                }
+                else
+                {
+                    // from the row above: each box takes one row in and lets one go
+                    for(int j = 0; j < nb; j++)
+                    {
+                        const int t = j < (int)ker.box.size() ? ker.box[j].t : 0;
+                        const RowPair p = { Mid(y + t), Mid(y - 1 - t) };
+                        pairs[j] = p;
+                    }
+                    SumPairs<true>(pairs.data(), bw.data(), nb, true, acc.data(), a, b);
+                }
+                PutRow(acc.data(), scale, o, plane, a, b);
+            }
+        };
+        if((long long)(y1 - y0) * w < 16384) for(int k = 0; k < bands; k++) down(k);
+        else ParallelFor(bands, down);
+        return true;
+    }
+
+    // \be: each pixel becomes the mean of itself (4 parts), its four neighbours (2 each) and the four at the corners (1
+    // each), and that n times. The outermost pixels stay as they are. This always rounded down, in 64ths of full
+    // coverage, which took half of a 64th away with each pass wherever the coverage is not even: a part of its look, so
+    // it is taken away here too, though the values are 16 times as fine as the overlay's. False when there is no memory
+    inline bool EdgeBlur(unsigned char* buf, int plane, int w, int h, int n)
+    {
+        if(w < 3 || h < 3 || n <= 0) return true;
+        const int kUnit = 16;                                     // 255 * 16 * 16 fits 16 bits
+        const int kLoss = (int)(7.5 / 16 * 255 / 64 * kUnit * 16 - 7.5 + 0.5); // (what the shift lets go is part of it)
+        const size_t pitch = ((size_t)w + 31) & ~(size_t)15;
+        unsigned short* const v = (unsigned short*)BigAlloc(pitch * h * sizeof(short));
+        if(!v) return false;
+        struct Free { unsigned short* p; ~Free() { BigFree(p); } } freed = { v };
+        for(int y = 0; y < h; y++)
+        {
+            const unsigned char* const in = buf + 2 * (size_t)w * y + plane;
+            unsigned short* const o = v + pitch * y;
+            for(int x = 0; x < w; x++) o[x] = (unsigned short)(in[2 * x] * kUnit);
+        }
+
+        // rows of sums across: 1 2 1
+        std::vector<unsigned short> sums(3 * pitch, 0);
+        const __m128i loss = _mm_set1_epi16((short)kLoss);
+        for(int pass = 0; pass < n; pass++)
+        {
+            unsigned short* s[3] = { sums.data(), sums.data() + pitch, sums.data() + 2 * pitch };
+            auto across = [&](int y, unsigned short* o)
+            {
+                const unsigned short* const p = v + pitch * y;
+                int x = 1;
+                for(; x + 8 < w; x += 8)
+                {
+                    const __m128i c = _mm_loadu_si128((const __m128i*)(p + x));
+                    const __m128i e = _mm_add_epi16(_mm_loadu_si128((const __m128i*)(p + x - 1)), _mm_loadu_si128((const __m128i*)(p + x + 1)));
+                    _mm_storeu_si128((__m128i*)(o + x), _mm_add_epi16(e, _mm_add_epi16(c, c)));
+                }
+                for(; x < w - 1; x++) o[x] = (unsigned short)(p[x - 1] + 2 * p[x] + p[x + 1]);
+            };
+            across(0, s[0]);
+            across(1, s[1]);
+            bool still = true;
+            for(int y = 1; y < h - 1; y++)
+            {
+                across(y + 1, s[2]);
+                unsigned short* const p = v + pitch * y;
+                int x = 1;
+                __m128i moved = _mm_setzero_si128();
+                for(; x + 8 < w; x += 8)
+                {
+                    const __m128i c = _mm_loadu_si128((const __m128i*)(p + x)), m = _mm_loadu_si128((const __m128i*)(s[1] + x));
+                    const __m128i q = _mm_add_epi16(_mm_add_epi16(_mm_loadu_si128((const __m128i*)(s[0] + x)), _mm_loadu_si128((const __m128i*)(s[2] + x))), _mm_add_epi16(m, m));
+                    const __m128i even = _mm_cmpeq_epi16(q, _mm_slli_epi16(c, 4));
+                    const __m128i r = _mm_srli_epi16(_mm_subs_epu16(q, _mm_andnot_si128(even, loss)), 4);
+                    moved = _mm_or_si128(moved, _mm_xor_si128(r, c));
+                    _mm_storeu_si128((__m128i*)(p + x), r);
+                }
+                if(_mm_movemask_epi8(_mm_cmpeq_epi8(moved, _mm_setzero_si128())) != 0xffff) still = false;
+                for(; x < w - 1; x++)
+                {
+                    const int q = s[0][x] + 2 * s[1][x] + s[2][x], c = p[x], r = q == 16 * c ? c : (std::max)(0, q - kLoss) >> 4;
+                    if(r != c) still = false;
+                    p[x] = (unsigned short)r;
+                }
+                unsigned short* const t = s[0];
+                s[0] = s[1], s[1] = s[2], s[2] = t;
+            }
+            if(still) break; // the rest of the passes would change nothing
+        }
+
+        for(int y = 0; y < h; y++)
+        {
+            unsigned char* const o = buf + 2 * (size_t)w * y + plane;
+            const unsigned short* const p = v + pitch * y;
+            for(int x = 0; x < w; x++) o[2 * x] = (unsigned char)((p[x] + kUnit / 2) / kUnit);
+        }
+        return true;
+    }
+}

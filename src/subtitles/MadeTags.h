@@ -282,7 +282,7 @@ namespace made
     };
     struct Word
     {
-        const unsigned char* cover;   // two bytes a pixel, 0 to 64: the body, and body and border
+        const unsigned char* cover;   // two bytes a pixel, 0 to 255: the body, and body and border
         ptrdiff_t pitch;              // bytes
         int x, y, w, h;               // where they lie on the frame, pixels
         double left, top, across, down; // the box around the outline, which bx, by, w and h go by, pixels

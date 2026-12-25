@@ -118,6 +118,9 @@
     <ClInclude Include="SeparableFilter.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="Blur.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="SSF.h">
       <Filter>Header Files</Filter>
     </ClInclude>

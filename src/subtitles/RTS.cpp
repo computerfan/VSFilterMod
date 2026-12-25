@@ -2564,7 +2564,7 @@ void CClipper::ParseLuaTable(STSStyle& style, CPoint & pos, CPoint & org)
     {
         BYTE* dst = m_pAlphaMask;
         for(ptrdiff_t i = size.cx * size.cy; i > 0; --i, ++dst)
-            *dst = 0x40 - *dst; // mask is 6 bit
+            *dst = kCovered - *dst;
     }
 }
 
@@ -6431,7 +6431,7 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
                     for(int c = 0; c < W && same; c++)
                     {
                         const int gx = x0 - 1 + c - word.x, gy = y0 - 1 + r - word.y;
-                        const float g = gx >= 0 && gy >= 0 && gx < word.w && gy < word.h ? word.cover[word.pitch * gy + gx * 2] * (1.0f / 64) : 0.0f;
+                        const float g = gx >= 0 && gy >= 0 && gx < word.w && gy < word.h ? word.cover[word.pitch * gy + gx * 2] * (1.0f / kCovered) : 0.0f;
                         const float d = field[(size_t)W * r + c] - g;
                         same = d < 0.01f && d > -0.01f;
                     }

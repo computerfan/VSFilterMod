@@ -2276,7 +2276,7 @@ static void Cover(Glyphs& g, const Scene& s, const Piece* pieces, int npieces)
                 for(int i = 0; i < g.w; i++)
                 {
                     const double here = upTo((c0 + i + 1) * cx - p.x8 / 8.0);
-                    line[i] = (here - last) / (64 * cx * cy);
+                    line[i] = (here - last) / (255 * cx * cy);
                     last = here;
                 }
                 const double top = p.y8 / 8.0 + y;
@@ -2995,8 +2995,8 @@ void Made::Glyphs(int q, const Scene& s, const Word& word)
             }
             const unsigned char* const c = word.cover + word.pitch * (r - 1);
             d[0] = d[gp - 1] = 0;
-            if(q == 0) for(int k = 0; k < word.w; k++) d[k + 1] = c[k * 2] * (1.0f / 64);
-            else for(int k = 0; k < word.w; k++) d[k + 1] = std::max(c[k * 2], c[k * 2 + 1]) * (1.0f / 64);
+            if(q == 0) for(int k = 0; k < word.w; k++) d[k + 1] = c[k * 2] * (1.0f / 255);
+            else for(int k = 0; k < word.w; k++) d[k + 1] = std::max(c[k * 2], c[k * 2 + 1]) * (1.0f / 255);
         }
     }, 16, 65536);
     Picture& p = pics[q == 0 ? pBody : pEdge];

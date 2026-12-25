@@ -28,7 +28,7 @@
 #include "BigBlocks.h"
 #include "Limits.h"
 #include "Rasterizer.h"
-#include "SeparableFilter.h"
+#include "Blur.h"
 #include "OverlayMix.h"
 
 #ifndef _MAX	/* avoid collision with common (nonconforming) macros */
@@ -57,7 +57,7 @@ float Rasterizer::CoverageAt(double u, double v, int ax, int ay, bool border) co
         return mpOverlayBuffer[2 * ((size_t)yy * mOverlayWidth + xx) + ch];
     };
     const double c = (1 - fy) * ((1 - fx) * at(x0, y0) + fx * at(x0 + 1, y0)) + fy * ((1 - fx) * at(x0, y0 + 1) + fx * at(x0 + 1, y0 + 1));
-    return (float)min(1.0, c / 64);
+    return (float)min(1.0, c / kCovered);
 }
 
 const BYTE* Rasterizer::Coverage(int ax, int ay, int& w, int& h, int& x, int& y) const
@@ -1261,113 +1261,6 @@ static int EndCovered(const byte* row, int plane, int x, int e)
     return x;
 }
 
-// The Gaussian blur of one plane of the overlay as SeparableFilterX<2> then SeparableFilterY<2> give it, worked out
-// only where it can be more than 0, for big overlays where little is covered (a long thin trail, a few glyphs far
-// apart). Across, each row is summed over its covered span widened by the taps on either side and by as much again as
-// the rows within reach below and above need; down, each row over the spans of the rows within reach. Everywhere else
-// the blur is 0, which is what the plane holds there already. Nothing is done (false) when taps would wrap around an
-// edge, when the blur goes one way only or when a weight is too big for SumTapPairs.
-static bool SparseGaussian(byte* buf, int plane, int w, int h, const GaussianKernel& f, int direction)
-{
-    const int r = f.width / 2;
-    if(direction != 0 || w < 4 * r + 1 || h < 4 * r + 1) return false;
-    const std::vector<int> pairs = vsfm::TapPairs(f.kernel, f.width);
-    if(pairs.empty()) return false;
-    const int npairs = (int)pairs.size();
-    const size_t pitch = 2 * (size_t)w;
-
-    // the covered span of each row
-    std::vector<int> c0(h), c1(h);
-    vsfm::ParallelRows(h, w, [&](int y0, int y1)
-    {
-        for(int y = y0; y < y1; y++)
-        {
-            const byte* row = buf + pitch * y;
-            const int a = FirstCovered(row, plane, 0, w);
-            c0[y] = a;
-            c1[y] = a < w ? EndCovered(row, plane, a, w) : a;
-        }
-    }, 64, 1 << 18);
-    int top = h, bottom = -1;
-    for(int y = 0; y < h; y++)
-    {
-        if(c0[y] >= c1[y]) continue;
-        if(c0[y] < 2 * r || c1[y] > w - 2 * r) return false;
-        if(top == h) top = y;
-        bottom = y;
-    }
-    if(bottom < 0) return true; // nothing covered: the blur is 0 all over
-    if(top < 2 * r || bottom >= h - 2 * r) return false;
-
-    // u: the columns row y's blur down can cover (the spans across of the rows within reach);
-    // v: the columns of row y the pass across must work out (as the rows within reach read them)
-    std::vector<int> u0(h, INT_MAX), u1(h, INT_MIN), v0(h, INT_MAX), v1(h, INT_MIN);
-    for(int y = top - r; y <= bottom + r; y++)
-        for(int j = max(y - r, top); j <= min(y + r, bottom); j++)
-            if(c0[j] < c1[j]) u0[y] = min(u0[y], c0[j] - r), u1[y] = max(u1[y], c1[j] + r);
-    for(int y = top - 2 * r; y <= bottom + 2 * r; y++)
-        for(int j = max(y - r, top - r); j <= min(y + r, bottom + r); j++)
-            if(u0[j] < u1[j]) v0[y] = min(v0[y], u0[j]), v1[y] = max(v1[y], u1[j]);
-
-    byte* tmp = (byte*)vsfm::BigAlloc(pitch * h + 32); // (vector loads past the last row: see Rasterize)
-    if(!tmp) return false;
-    const ExactDivider div(f.divisor);
-    const int* kernel = f.kernel;
-    const int kw = f.width;
-
-    // across, into the plane of tmp
-    vsfm::ParallelRows(h, w / 4, [&](int y0, int y1)
-    {
-        std::vector<int> acc(w);
-        std::vector<const unsigned char*> taps(npairs * 2);
-        for(int y = y0; y < y1; y++)
-        {
-            const int a = v0[y], b = v1[y];
-            if(a >= b) continue;
-            const byte* in = buf + pitch * y + plane;
-            byte* out = tmp + pitch * y;
-            for(int k = 0; k < npairs * 2; k++) taps[k] = in + 2 * (min(k, kw - 1) - r);
-            const int xs = a + (b - a) / 16 * 16;
-            if(xs > a) vsfm::SumTapPairs(taps.data(), pairs.data(), npairs, acc.data(), a, xs);
-            for(int x = xs; x < b; x++)
-            {
-                int sum = 0;
-                for(int k = 0; k < kw; k++) sum += in[2 * (x + k - r)] * kernel[k];
-                acc[x] = sum;
-            }
-            for(int x = a + vsfm::DivideRow(acc.data() + a, out + 2 * a, b - a, f.divisor, false); x < b; x++)
-                out[2 * x] = (byte)max(0, min(255, div(acc[x])));
-        }
-    }, 32);
-
-    // down, back into the plane
-    vsfm::ParallelRows(h, w / 4, [&](int y0, int y1)
-    {
-        std::vector<int> acc(w);
-        std::vector<const unsigned char*> taps(npairs * 2);
-        for(int y = y0; y < y1; y++)
-        {
-            const int a = u0[y], b = u1[y];
-            if(a >= b) continue;
-            for(int k = 0; k < npairs * 2; k++) taps[k] = tmp + pitch * (y + min(k, kw - 1) - r);
-            const int xs = a + (b - a) / 16 * 16;
-            if(xs > a) vsfm::SumTapPairs(taps.data(), pairs.data(), npairs, acc.data(), a, xs);
-            for(int x = xs; x < b; x++)
-            {
-                int sum = 0;
-                for(int k = 0; k < kw; k++) sum += taps[k][2 * x] * kernel[k];
-                acc[x] = sum;
-            }
-            byte* out = buf + pitch * y + plane;
-            for(int x = a + vsfm::DivideRow(acc.data() + a, out + 2 * a, b - a, f.divisor, true); x < b; x++)
-                out[2 * x] = (byte)max(0, min(255, div(acc[x])));
-        }
-    }, 32);
-
-    vsfm::BigFree(tmp);
-    return true;
-}
-
 // \shutter, with AVX2: a band of sums (rows d0..d1, columns from xb0, cwp a row; the columns are wide enough for
 // every step that lands in the band within the overlay, those that land anywhere else are let go)
 struct MotionBand
@@ -1845,7 +1738,7 @@ void Rasterizer::LensBlur()
             float* o = &out[(size_t)y * lw];
             if(avx2)
             {
-                const __m256 vk = _mm256_set1_ps(k), cap = _mm256_set1_ps(64.0f);
+                const __m256 vk = _mm256_set1_ps(k), cap = _mm256_set1_ps((float)kCovered);
                 const __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
                 for(int x = 0; x < lw; x += 8)
                 {
@@ -1882,7 +1775,7 @@ void Rasterizer::LensBlur()
                         else
                             ac += t.s[x + t.a] * t.wa + (t.p[x + t.b] - t.p[x + t.a + 1]) + t.s[x + t.b] * t.wb;
                     }
-                    o[x] = min(64.0f, ac * k);
+                    o[x] = min((float)kCovered, ac * k);
                 }
             }
         }
@@ -2015,6 +1908,13 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     // Are we doing a border?
 
     tSpanBuffer* pOutline[2] = {&mOutline, &mWideOutline};
+    // the pixels of each row that are covered, from the first to the last: of the body, of the border
+    std::vector<int> from[2], to[2];
+    for(int i = 0; i < 2; i++)
+    {
+        from[i].assign(mOverlayHeight, mOverlayWidth); // (a row without any: from its end to its start)
+        to[i].assign(mOverlayHeight, 0);
+    }
 
     for(ptrdiff_t i = countof(pOutline) - 1; i >= 0; i--)
     {
@@ -2032,6 +1932,8 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
                 size_t first = x1 >> 3;
                 size_t last = (x2 - 1) >> 3;
                 byte* dst = mpOverlayBuffer + 2 * (mOverlayWidth * (y >> 3) + first) + i;
+                from[i][y >> 3] = min(from[i][y >> 3], (int)first);
+                to[i][y >> 3] = max(to[i][y >> 3], (int)last + 1);
 
                 if(first == last)
                     *dst += x2 - x1;
@@ -2052,9 +1954,40 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
         }
     }
 
+    // from the 8 x 8 points of a pixel to 255ths
+    for(int y = 0; y < mOverlayHeight; y++)
+    {
+        byte* const row = mpOverlayBuffer + 2 * (size_t)mOverlayWidth * y;
+        const __m128i low = _mm_set1_epi16(0x00ff), half = _mm_set1_epi16(32);
+        int x = min(from[0][y], from[1][y]);
+        const int end = max(to[0][y], to[1][y]);
+        for(; x + 8 <= end; x += 8)
+        {
+            __m128i* const p = (__m128i*)(row + 2 * x);
+            const __m128i v = _mm_loadu_si128(p), u = _mm_and_si128(v, low), o = _mm_srli_epi16(v, 8);
+            const __m128i a = _mm_srli_epi16(_mm_add_epi16(_mm_sub_epi16(_mm_slli_epi16(u, 8), u), half), 6);
+            const __m128i b = _mm_srli_epi16(_mm_add_epi16(_mm_sub_epi16(_mm_slli_epi16(o, 8), o), half), 6);
+            _mm_storeu_si128(p, _mm_or_si128(a, _mm_slli_epi16(b, 8)));
+        }
+        for(; x < end; x++)
+        {
+            row[2 * x] = (byte)((row[2 * x] * kCovered + 32) >> 6);
+            row[2 * x + 1] = (byte)((row[2 * x + 1] * kCovered + 32) >> 6);
+        }
+    }
+
+    const int blurred = !mWideOutline.empty() ? 1 : 0; // the plane that is: the border's, of a body without one its own
 #ifdef _VSMOD
     if(moveR) MotionBlur();
     if(lens) LensBlur();
+    if((moveR || lens) && fGaussianBlur > 0 && !blurredAway)
+        for(int y = 0; y < mOverlayHeight; y++)
+        {
+            const byte* const row = mpOverlayBuffer + 2 * (size_t)mOverlayWidth * y;
+            const int a = FirstCovered(row, blurred, 0, mOverlayWidth);
+            from[blurred][y] = a;
+            to[blurred][y] = a < mOverlayWidth ? EndCovered(row, blurred, a, mOverlayWidth) : a;
+        }
 #endif
 
     // Do some gaussian blur magic
@@ -2066,64 +1999,16 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     }
     else if(fGaussianBlur > 0)
     {
-        GaussianKernel filter(fGaussianBlur);
+        const GaussianKernel filter(fGaussianBlur);
         if(mOverlayWidth >= filter.width && mOverlayHeight >= filter.width
-           && !((size_t)mOverlayWidth * mOverlayHeight >= 65536
-                && SparseGaussian(mpOverlayBuffer, !mWideOutline.empty() ? 1 : 0, mOverlayWidth, mOverlayHeight, filter, direction)))
-        {
-            size_t pitch = mOverlayWidth * 2;
-
-            byte *tmp = (byte*)vsfm::BigAlloc(pitch*mOverlayHeight);
-            if(!tmp) return(false);
-
-            int border = !mWideOutline.empty() ? 1 : 0;
-
-            byte *src = mpOverlayBuffer + border;
-
-            
-
-            SeparableFilterX<2>(src, tmp, mOverlayWidth, mOverlayHeight, pitch, filter.kernel, filter.width, filter.divisor, direction);
-            SeparableFilterY<2>(tmp, src, mOverlayWidth, mOverlayHeight, pitch, filter.kernel, filter.width, filter.divisor, direction);
-
-            vsfm::BigFree(tmp);
-        }
+           && !vsfm::BlurPlane(mpOverlayBuffer, blurred, mOverlayWidth, mOverlayHeight, filter, direction, from[blurred], to[blurred]))
+            return(false);
     }
 
-    // If we're blurring, do a 3x3 box blur
-    // Can't do it on subpictures smaller than 3x3 pixels
-    for(int pass = 0; pass < fBlur && (double)pass * mOverlayWidth * mOverlayHeight < vsfm::kMostEdgeBlur; pass++)
-    {
-        if(mOverlayWidth >= 3 && mOverlayHeight >= 3)
-        {
-            int pitch = mOverlayWidth * 2;
-
-            byte* tmp = (byte*)vsfm::BigAlloc(pitch*mOverlayHeight);
-            if(!tmp) return(false);
-
-            memcpy(tmp, mpOverlayBuffer, pitch * mOverlayHeight);
-
-            int border = !mWideOutline.empty() ? 1 : 0;
-
-            // This could be done in a separated way and win some speed
-            for(ptrdiff_t j = 1; j < mOverlayHeight - 1; j++)
-            {
-                byte* src = tmp + pitch * j + 2 + border;
-                byte* dst = mpOverlayBuffer + pitch * j + 2 + border;
-
-                for(ptrdiff_t i = 1; i < mOverlayWidth - 1; i++, src += 2, dst += 2)
-                {
-                    *dst = (src[-2-pitch] + (src[-pitch] << 1) + src[+2-pitch]
-                            + (src[-2] << 1) + (src[0] << 2) + (src[+2] << 1)
-                            + src[-2+pitch] + (src[+pitch] << 1) + src[+2+pitch]) >> 4;
-                }
-            }
-
-            // (many passes come to rest: the rest of them would change nothing)
-            const bool still = pass >= 8 && !(pass & 7) && !memcmp(tmp, mpOverlayBuffer, (size_t)pitch * mOverlayHeight);
-            vsfm::BigFree(tmp);
-            if(still) break;
-        }
-    }
+    // \be, as many passes as there is time for
+    if(fBlur > 0 && !vsfm::EdgeBlur(mpOverlayBuffer, blurred, mOverlayWidth, mOverlayHeight,
+                                    (int)min((double)fBlur, vsfm::kMostEdgeBlur / ((double)mOverlayWidth * mOverlayHeight) + 1)))
+        return(false);
 
     return true;
 }
@@ -2132,9 +2017,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
 
 static __forceinline void pixmix(DWORD *dst, DWORD color, DWORD alpha, MOD_BLEND mod_blendMode = BLEND_NORMAL)
 {
-    // coverage alpha is 6-bit (0..64): rounded to nearest on the >> 6, not truncated, which darkened mid tones (as in
-    // Masaiki's fork of VSFilterMod, 1d0fc536)
-    DWORD a = (((alpha) * (color >> 24) + (1 << 5)) >> 6) & 0xff;
+    DWORD a = Of255(alpha * (color >> 24));
     DWORD ia = 256 - a;
     a += 1;
 
@@ -2149,7 +2032,7 @@ static __forceinline void pixmix(DWORD *dst, DWORD color, DWORD alpha, MOD_BLEND
 
 static __forceinline void pixmix_sse2(DWORD* dst, DWORD color, DWORD alpha, MOD_BLEND mod_blendMode = BLEND_NORMAL)
 {
-    alpha = (((alpha) * (color >> 24) + (1 << 5)) >> 6) & 0xff;
+    alpha = Of255(alpha * (color >> 24));
     color &= 0xffffff;
 
     __m128i zero = _mm_setzero_si128();
@@ -2657,10 +2540,10 @@ void Rasterizer::FillSolidRect(SubPicDesc& spd, int x, int y, int nWidth, int nH
 
         if(fSSE2)
             for(int wt = 0; wt < nWidth; ++wt)
-                pixmix_sse2(&dst[wt], lColor, 0x40);	// 0x40 because >> 6 in pixmix (to preserve tranparency)
+                pixmix_sse2(&dst[wt], lColor, kCovered);
         else
             for(int wt = 0; wt < nWidth; ++wt)
-                pixmix(&dst[wt], lColor, 0x40);
+                pixmix(&dst[wt], lColor, kCovered);
     }
 }
 #endif
@@ -2701,9 +2584,9 @@ byte MOD_MOVEVC::GetAlphaValue(int wx, int wy)
 
     //check if the point is in canvas, in case of crash
     if (xInCanvas < 0 || xInCanvas >= spd.cx)
-        alpham = isInverse ? 0x40 : 0; // assume content outside canvas is visible when using iclip. mask is 6 bit
+        alpham = isInverse ? kCovered : 0; // assume content outside canvas is visible when using iclip
     else if (yInCanvas < 0 || yInCanvas >= spd.cy)
-        alpham = isInverse ? 0x40 : 0;
+        alpham = isInverse ? kCovered : 0;
     else
     {
         if ((wx - pos.x) < -curpos.x + 1) alpham = 0;

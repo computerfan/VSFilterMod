@@ -18,6 +18,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\distort` | [Moves the corners](#distortion) | r1 |  |
 | `\rnd` `\rndx` `\rndy` `\rndz` `\rnds` | [Roughens the outline](#boundaries-deforming) | r1 | r5.3.1-vmod |
 | `\xblur` `\yblur` | [Blurs in one direction](#directional-blur) | r5.2.7b | r5.3.1-vmod |
+| `\blur` `\be` | [Soft edges without steps](#soft-edges-without-steps) | VSFilter | r5.3.1-vmod.1 |
 
 **[Movement](#movement)**
 
@@ -285,6 +286,40 @@ Similar to \blur but only blurs in x or y direction. Animatable by \t.
 ```
 
 ![blur_sample](https://user-images.githubusercontent.com/6381290/179325320-a787db20-b13a-4137-8e53-96f71f83bf26.png)
+
+### Soft edges without steps
+
+> *Changed in r5.3.1-vmod.1* for `\blur`, `\xblur`, `\yblur` and `\be`, and for the blur of `\dof` and `\shutter`. There is nothing to switch on.
+
+A blurred edge goes from the line's colour to the video in small steps. They come from how finely the filter counts how much of a pixel the line covers. It looks at 8 × 8 points in each pixel, so it used to count in 64ths. A screen has 256 levels of brightness. A white glow on black therefore climbed four levels at a time.
+
+With `\blur2` nobody sees that. In a wide, faint glow each step is several pixels wide, and the glow is surrounded by rings, as a hill is by the lines on a map. This is called *banding*, and it shows most where a wide, faint light lies on a dark picture.
+
+Now the filter counts in 255ths and rounds a blur only once, when it is done. A faint glow changes by one level at a time, the finest step a picture with 8 bits has. The glow below had 32 levels, and has 123.
+
+![A wide, pale glow twice, with the contrast raised so that its rim can be seen: before, about ten rings around it, each with a sharp edge; now, it fades out evenly, and a little further](img/soft-edges.png)
+
+*Example*
+
+`{\an5\pos(480,135)\bord0\blur60\1c&HFFE0C0&\p1}m 0 0 l 500 0 500 60 0 60`
+
+**What changes in an old script**
+
+| | |
+|---|---|
+| Letters without blur | nothing to see. Where two soft things meet, as the edge of a letter and the edge of a vector clip, a pixel may differ by a level or two of 255. The coverage of glass is no longer rounded down, which makes up to 5 levels |
+| `\blur`, `\xblur`, `\yblur` | the same shape and the same reach, but about 3 levels of 255 brighter on average, 8 at most. The old blur rounded down twice, so glows came out a little too dark and lost their faintest rim |
+| `\be` | the same brightness on average, without the steps. With few passes a pixel differs by a few levels, with `\be30` by up to 15. Every pass of `\be` has always taken a little light away. That is part of how it looks, so it still does |
+
+**Speed.** A wide blur no longer costs more than a narrow one. The old one multiplied every pixel by every weight of the blur, and a wide blur has many. The new one keeps running sums, as programs that blur pictures commonly do, but adds up exactly the same weights, so the shape of the blur stays. A line of large letters at 1920 × 1080 takes a quarter less time with `\blur60`, and 40% less with `\be30`. Up to about `\blur10` there is little difference.
+
+**If a glow still shows bands**
+
+- One level of 255 can still be seen on a very dark, even picture. Encoding in 10 bits with dithering helps: [Burning a script into a video](install.md#burning-a-script-into-a-video).
+- Many faint, half-transparent glows on one spot still add up in coarse steps, because each line is put into the 8-bit picture by itself. One line with a stronger glow is smoother, and faster to draw.
+- Video compression makes bands of its own in dark, smooth areas. If the bands are in the encoded file but not in the player, give the encoder more bits for dark areas (in x264, `--aq-mode 3`).
+
+Compositing programs treat this the same way. After Effects offers 8, 16 and 32 bits for a project, and glows are the usual reason to leave 8; Nuke always works in 32. The filter's picture stays at 8 bits, because that is what players and AviSynth's RGB32 take, but what goes into it is now worked out finer than that.
 
 ## Movement
 
