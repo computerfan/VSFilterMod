@@ -22,6 +22,7 @@
 #include "StdAfx.h"
 #include "usfsubtitles.h"
 #include <msxml.h>
+#include <string>
 
 #define DeclareNameAndValue(pNode, name, val) \
     CComBSTR name; \
@@ -60,14 +61,14 @@ static CStringW GetXML(CComPtr<IXMLDOMNode> pNode)
     CComBSTR bstr;
     pNode->get_xml(&bstr);
     CStringW str(bstr);
-    str.Remove('\r');
-    str.Replace('\n', ' ');
-    for(size_t i = 0; (i = str.Find(L" ", i)) >= 0;)
+    // line ends are spaces, and spaces that follow each other are one
+    std::wstring out;
+    for(const wchar_t* p = str, *e = p + str.GetLength(); p < e; p++)
     {
-        for(++i; i < str.GetLength() && (str[i] == '\n' || str[i] == ' ');)
-            str.Delete(i);
+        const wchar_t c = *p == L'\n' ? L' ' : *p;
+        if(c != L'\r' && (c != L' ' || out.empty() || out.back() != L' ')) out += c;
     }
-    return(str);
+    return(CStringW(out.c_str(), (int)out.size()));
 }
 
 static CStringW GetAttrib(CStringW attrib, CComPtr<IXMLDOMNode> pNode)
@@ -185,8 +186,15 @@ bool CUSFSubtitles::Read(LPCTSTR fn)
     VARIANT_BOOL vb;
     CComPtr<IXMLDOMDocument> pDoc;
     if(FAILED(pDoc.CoCreateInstance(CLSID_DOMDocument))
-       || FAILED(pDoc->put_async(VARIANT_FALSE))
-       || FAILED(pDoc->load(CComVariant(fn), &vb)) || vb != VARIANT_TRUE)
+       || FAILED(pDoc->put_async(VARIANT_FALSE)))
+        return(false);
+    // the file alone: nothing it names is fetched, and it defines no entities of its own
+    if(FAILED(pDoc->put_resolveExternals(VARIANT_FALSE)) || FAILED(pDoc->put_validateOnParse(VARIANT_FALSE)))
+        return(false);
+    CComVariant property(L"ProhibitDTD"), on(true);
+    if(FAILED(CComDispatchDriver(pDoc).Invoke2(L"setProperty", &property, &on)))
+        return(false);
+    if(FAILED(pDoc->load(CComVariant(fn), &vb)) || vb != VARIANT_TRUE)
         return(false);
 
     styles.RemoveAll();

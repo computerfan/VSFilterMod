@@ -79,6 +79,7 @@ Large scripts also open faster, and several scripts are drawn at the same time i
 - DirectShow: RGB video is no longer upside down in programs that take it from the bottom up
 - DirectShow: a YUV video no longer crashes or turns black in programs that only take RGB
 - DirectShow: when the film plays faster or slower, a line of a script beside it begins with its frame. It came a frame late
+- USF files (`.usf`) open and are shown
 - `\$img` looks for its file beside the script first, and opens no files on a network
 - The size, memory and time a script can ask for are limited, so that no single line can stop the program
 
