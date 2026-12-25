@@ -2885,7 +2885,7 @@ int CSubtitle::GetWrapWidth(POSITION pos, int maxwidth)
 //			int fullwidth = GetFullWidth();
             int fullwidth = GetFullLineWidth(pos);
 
-            int minwidth = fullwidth / ((abs(fullwidth) / maxwidth) + 1);
+            int minwidth = (int)(fullwidth / (abs((__int64)fullwidth) / maxwidth + 1));
 
             int width = 0, wordwidth = 0;
 
@@ -3479,11 +3479,17 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& 
     return;
 }
 
+// what \p<n> and the scale of a \clip divide a drawing's sizes by: 2^(n-1), up to 2^30
+static int DrawingScale(int n)
+{
+    return 1 << (min(max(n, 1), 31) - 1);
+}
+
 void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, CStringW str, STSStyle& style)
 {
     if(!sub || !str.GetLength() || !m_nPolygon) return;
 
-    if(CWord* w = DNew CPolygon(style, str, m_ktype, m_kstart, m_kend, sub->m_scalex / (1 << (m_nPolygon - 1)), sub->m_scaley / (1 << (m_nPolygon - 1)), m_polygonBaselineOffset))
+    if(CWord* w = DNew CPolygon(style, str, m_ktype, m_kstart, m_kend, sub->m_scalex / DrawingScale(m_nPolygon), sub->m_scaley / DrawingScale(m_nPolygon), m_polygonBaselineOffset))
     {
 #if defined (_VSMOD) && defined(_LUA)
         w->L = L;
@@ -5151,9 +5157,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 int scale = max(wcstol(p, NULL, 10), 1);
 #if defined (_VSMOD) && defined(_LUA)
-                sub->m_pClipper = DNew CClipper(params[1], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex / (1 << (scale - 1)), sub->m_scaley / (1 << (scale - 1)), invert, style.LuaClipStyleHandler, L, LuaLog, m_entry);
+                sub->m_pClipper = DNew CClipper(params[1], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex / DrawingScale(scale), sub->m_scaley / DrawingScale(scale), invert, style.LuaClipStyleHandler, L, LuaLog, m_entry);
 #else
-                sub->m_pClipper = DNew CClipper(params[1], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex / (1 << (scale - 1)), sub->m_scaley / (1 << (scale - 1)), invert);
+                sub->m_pClipper = DNew CClipper(params[1], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex / DrawingScale(scale), sub->m_scaley / DrawingScale(scale), invert);
 #endif       
             }
             else if(params.GetCount() == 4)
@@ -6586,8 +6592,8 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     }
     else
     {
-        sub->m_scalex = m_dstScreenSize.cx > 0 ? 1.0 * (stss.relativeTo == 1 ? m_vidrect.Width() : m_size.cx) / (m_dstScreenSize.cx * 8) : 1.0;
-        sub->m_scaley = m_dstScreenSize.cy > 0 ? 1.0 * (stss.relativeTo == 1 ? m_vidrect.Height() : m_size.cy) / (m_dstScreenSize.cy * 8) : 1.0;
+        sub->m_scalex = m_dstScreenSize.cx > 0 ? 1.0 * (stss.relativeTo == 1 ? m_vidrect.Width() : m_size.cx) / (m_dstScreenSize.cx * 8.0) : 1.0;
+        sub->m_scaley = m_dstScreenSize.cy > 0 ? 1.0 * (stss.relativeTo == 1 ? m_vidrect.Height() : m_size.cy) / (m_dstScreenSize.cy * 8.0) : 1.0;
     }
 
 #if defined(_VSMOD) && defined(_LUA)
@@ -7607,6 +7613,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 
                 fPosOverride = true;
             }
+            break;
 #ifdef _VSMOD // patch m006. moveable vector clip
             case EF_VECTCLP:
             {

@@ -589,7 +589,7 @@ static bool OpenSubViewer(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet
 {
     STSStyle def;
     CStringW font, color, size;
-    bool fBold, fItalic, fStriked, fUnderline;
+    bool fBold = false, fItalic = false, fStriked = false, fUnderline = false;
 
     CStringW buff;
     while(file->ReadString(buff))
@@ -622,7 +622,7 @@ static bool OpenSubViewer(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet
                 if(tag == L"font")
                     font = def.fontName.CompareNoCase(WToT(param)) ? param : L"";
                 else if(tag == L"colf")
-                    color = def.colors[0] != wcstol(((LPCWSTR)param) + 2, 0, 16) ? param : L"";
+                    color = def.colors[0] != wcstol(param.Mid(2), 0, 16) ? param : L"";
                 else if(tag == L"size")
                     size = def.fontSize != wcstol(param, 0, 10) ? param : L"";
                 else if(tag == L"style")
