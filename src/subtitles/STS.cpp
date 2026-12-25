@@ -1233,6 +1233,15 @@ static bool OpenVPlayer(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
     return(ret.GetCount() > 0);
 }
 
+// The Encoding of a style, or of \fe, as the character set to ask Windows for. libass reads -1 as "find the direction
+// of the text yourself", so scripts have it; Windows keeps a set in a byte, where -1 would be a set of its own (255, OEM)
+// that few fonts have, and another font would be drawn. A negative number asks for any set.
+// After xy-VSFilter: Oneric's pinterf/xy-VSFilter@1028971, pull request 46 there.
+int FontCharSet(int encoding)
+{
+    return encoding < 0 ? DEFAULT_CHARSET : encoding;
+}
+
 CStringW GetStr(CStringW& buff, char sep = ',') //throw(...)
 {
     buff.TrimLeft();
@@ -1987,7 +1996,7 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
                 style->marginRect.top = style->marginRect.bottom = GetInt(buff);
                 if(sver >= 6)	style->marginRect.bottom = GetInt(buff);
                 if(sver <= 4)	alpha = GetInt(buff);
-                style->charSet = GetInt(buff);
+                style->charSet = FontCharSet(GetInt(buff));
                 if(sver >= 6)	style->relativeTo = GetInt(buff);
 
                 if(sver <= 4)	style->colors[2] = style->colors[3]; // style->colors[2] is used for drawing the outline
@@ -2194,7 +2203,7 @@ static bool OpenXombieSub(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet
                 style->marginRect.left = GetInt(buff);
                 style->marginRect.right = GetInt(buff);
                 style->marginRect.top = style->marginRect.bottom = GetInt(buff);
-                style->charSet = GetInt(buff);
+                style->charSet = FontCharSet(GetInt(buff));
 
                 style->fontScaleX = max(style->fontScaleX, 0);
                 style->fontScaleY = max(style->fontScaleY, 0);

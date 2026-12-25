@@ -5277,7 +5277,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"fe")
         {
-            int n = wcstol(p, NULL, 10);
+            int n = FontCharSet(wcstol(p, NULL, 10));
             style.charSet = !p.IsEmpty()
                             ? n
                             : org.charSet;

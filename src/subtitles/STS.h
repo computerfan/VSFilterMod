@@ -599,6 +599,7 @@ public:
 extern BYTE CharSetList[];
 extern TCHAR* CharSetNames[];
 extern int CharSetLen;
+int FontCharSet(int encoding); // the Encoding of a style or of \fe as a character set of Windows
 
 class CHtmlColorMap : public CAtlMap<CString, DWORD, CStringElementTraits<CString> >
 {

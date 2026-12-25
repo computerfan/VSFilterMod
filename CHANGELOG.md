@@ -92,6 +92,10 @@ From Masaiki's VSFilterMod and xy-VSFilter:
 - DVB subtitles have their own colours and places
 - Headers of scripts inside Matroska files are read as UTF-8
 
+From pinterf's xy-VSFilter:
+
+- A negative `Encoding` in a style, and `\fe-1`, ask for any character set, which is what libass means by them. They drew another font, or broken letters
+
 ## r5.2.7b (2022-07-16)
 
 The first release of the Vmoe mod, a pre-release.
