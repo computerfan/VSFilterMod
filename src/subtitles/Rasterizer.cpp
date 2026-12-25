@@ -2243,6 +2243,10 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 {
     CRect bbox(0, 0, 0, 0);
 
+#ifdef _VSMOD
+    // (on the frame's first walk too, which draws nothing: so this is known before anything is painted)
+    if(mod_blendMode != BLEND_NORMAL || (typ == 0 && mod_grad.raysK > 0 && mod_grad.raysL > 0)) NotePictureRead();
+#endif
     if(!switchpts || !fBody && !fBorder || s_noting) return(bbox);
 #ifdef _VSMOD
     if(mLit.castOnly) return(bbox); // \cast2: only its shadow is seen

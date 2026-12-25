@@ -476,6 +476,11 @@ public:
     // set: a picture whose alpha begins at 255 comes back with how much of it still shows in each pixel there, for a
     // drawing that is laid over another picture later (the filter beside madVR)
     bool m_share;
+    // of the last render: something in it goes by the picture's own colours (PictureRead in OverlayMix.h)
+    bool m_read;
+    // set: the picture is an empty one that stands for another. A render that would have to read it stops there, and
+    // what it has drawn by then is of no use
+    bool m_blank;
 
     // what a render puts together for its frame and its helpers read (RTS.cpp), and the lock that lets one render
     // of this script run at a time (renders of other scripts run alongside)

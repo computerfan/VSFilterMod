@@ -86,17 +86,21 @@ static const HdrTables& Hdr()
 //
 // CMadVROsd: the callback madVR calls once it is done with a frame
 //
-// The frame is copied to 8 bits on the GPU and read back; the script is drawn onto that copy as onto any RGB32
-// picture; the pixels it changed are marked in alpha and only they go back, through an alpha test, so the rest of
-// the picture stays as madVR made it (10 bits, dithered). Nothing is read back while no subtitle is showing.
+// The script is drawn on an empty picture, which says for each pixel how much of the film still shows, and that is laid
+// over the frame on the graphics card: the frame stays as madVR made it (10 bits, dithered) as far as it shows. What
+// goes by the film's own colours (blend modes, glass, glows, rays, tags that read the video) cannot be drawn so, nor
+// what is drawn on PQ. For these the frame is copied to 8 bits on the GPU and read back, for which the card has to stop
+// until it is done with all it was asked for; the script is drawn onto that copy as onto any RGB32 picture, the pixels
+// it changed are marked in alpha, and only they go back, through an alpha test. The renderer says which of the two a
+// drawing is, and the next one is made the same way.
 //
 // madVR calls from its own drawing thread and draws nothing more until it is answered. So the script is drawn on a
 // thread of the filter's, and the callback waits for it only while the frames madVR has ready ahead of the display
-// last: down to half of the time they make, and a quarter of a frame's time in any case. A drawing that takes longer goes on by itself. Until it is done, a frame
-// gets the last drawing there is, laid over it by how much of the film each pixel of the drawing lets through. As long
-// as the script is slower than the film, each drawing is made for the frame at which it will be ready: the subtitles
-// then change in fewer steps, each at its right time, and the film runs on. While the film stands, every frame waits
-// for its own drawing.
+// last: down to half of the time they make, and a quarter of a frame's time in any case. A drawing that takes longer
+// goes on by itself. Until it is done, a frame gets the last drawing there is, laid over it by how much of the film each
+// pixel of the drawing lets through. As long as the script is slower than the film, each drawing is made for the frame
+// at which it will be ready: the subtitles then change in fewer steps, each at its right time, and the film runs on.
+// While the film stands, every frame waits for its own drawing.
 
 // a DLL of Windows, from the system's folder by its whole path
 static HMODULE SystemDll(const wchar_t* name)
@@ -150,10 +154,13 @@ class CMadVROsd : public IOsdRenderCallback
         std::vector<DWORD> over8;         // the texels of `touched` to lay it over another frame with (HDR: over16)
         std::vector<unsigned __int64> over16;
         bool made;                        // they are there
+        bool apart;                       // made on an empty picture: `pic` holds, within `touched`, what to lay over any frame
+        bool clean;                       // ... and outside of that it is still empty
+        bool reads;                       // it goes by the film's own colours: made apart from the film it is of no use
         double ms;                        // how long it took
         int frames;                       // how many frames after the one it was asked at could have it first
 
-        Drawing() : id(0), gen(0), rt(0), fps(25), hdr(false), ww(0), wh(0), film(0, 0, 0, 0), touched(0, 0, 0, 0), box(0, 0, 0, 0), changed(0), made(false), ms(0), frames(1) {}
+        Drawing() : id(0), gen(0), rt(0), fps(25), hdr(false), ww(0), wh(0), film(0, 0, 0, 0), touched(0, 0, 0, 0), box(0, 0, 0, 0), changed(0), made(false), apart(false), clean(false), reads(false), ms(0), frames(1) {}
         int w() const { return film.Width(); }
         int h() const { return film.Height(); }
         bool Fits(const Drawing& d) const
@@ -185,6 +192,9 @@ class CMadVROsd : public IOsdRenderCallback
             over8.swap(d.over8);
             over16.swap(d.over16);
             std::swap(made, d.made);
+            std::swap(apart, d.apart);
+            std::swap(clean, d.clean);
+            std::swap(reads, d.reads);
             std::swap(ms, d.ms);
             std::swap(frames, d.frames);
         }
@@ -206,12 +216,15 @@ class CMadVROsd : public IOsdRenderCallback
     REFERENCE_TIME m_step, m_rt, m_start; // ... in the script's time; the last frame's time there, and madVR's of it
     volatile unsigned m_frames, m_askedAt; // frames so far, and when the thread was last asked
     int m_lag, m_lagBefore;   // how many frames a drawing took, the last and the one before
+    bool m_needsFilm;         // the last drawing goes by the film's colours: the next is made on the film's picture at once
     volatile LONG m_late;     // a frame got a drawing not its own since the film last stood
 
-    // the last frame drawn, which madVR may ask for again (it renders a frame more than once): m_tex holds it
+    // the last frame drawn, which madVR may ask for again (it renders a frame more than once): m_tex holds what was
+    // drawn on it
     struct Last
     {
         bool valid, changed, hdr;
+        unsigned over;             // the drawing laid over it, which m_overTex holds instead; 0: none
         REFERENCE_TIME rt;
         ISubPicProvider* provider; // compared only
         unsigned gen;
@@ -280,15 +293,18 @@ class CMadVROsd : public IOsdRenderCallback
         return NULL;
     }
 
-    // the script, locked and told to say in the alpha how much of the picture still shows; let go whatever happens
+    // the script, locked and told to say in the alpha how much of the picture still shows, and whether the picture is
+    // an empty one; let go whatever happens
     struct Held
     {
         ISubPicProvider* p;
         CRenderedTextSubtitle* rts;
-        Held(ISubPicProvider* provider) : p(provider), rts(Text(provider))
+        Held(ISubPicProvider* provider, bool blank = false) : p(provider), rts(Text(provider))
         {
             p->Lock();
-            if(rts) rts->m_share = true;
+            if(!rts) return;
+            rts->m_share = true;
+            rts->m_blank = blank;
         }
         ~Held() { End(); }
         void End()
@@ -297,6 +313,7 @@ class CMadVROsd : public IOsdRenderCallback
             if(rts)
             {
                 rts->m_share = false;
+                rts->m_blank = false;
                 rts->m_hdrPass = 0;
             }
             p->Unlock();
@@ -304,7 +321,8 @@ class CMadVROsd : public IOsdRenderCallback
         }
     };
 
-    // The script onto the film's picture D.pic (A8R8G8B8): what it changed has alpha set after, clear elsewhere.
+    // The script onto the film's picture D.pic (A8R8G8B8): what it changed has alpha set after, clear elsewhere. Onto an
+    // empty picture (D.apart): each pixel has its own colour, and in alpha how much of a picture under it still shows.
     void DrawSdr(Drawing& D)
     {
         ISubPicProvider* const p = D.provider;
@@ -323,8 +341,11 @@ class CMadVROsd : public IOsdRenderCallback
         spd.bits = bits;
         spd.vidrect = CRect(0, 0, w, h);
         RECT bbox = {0, 0, 0, 0};
-        Held held(p);
-        p->Render(spd, D.rt, D.fps, bbox);
+        Held held(p, D.apart);
+        // (what other providers draw is not known to be right on an empty picture)
+        D.reads = !held.rts;
+        if(!D.apart || held.rts) p->Render(spd, D.rt, D.fps, bbox);
+        if(held.rts) D.reads = held.rts->m_read;
         held.End();
 
         // what it changed, within the box Render tells (and a pixel around it): alpha set there and clear elsewhere,
@@ -332,6 +353,12 @@ class CMadVROsd : public IOsdRenderCallback
         CRect b(bbox);
         b.InflateRect(1, 1);
         b &= CRect(0, 0, w, h);
+        if(D.apart)
+        {
+            D.touched = D.box = b;
+            D.changed = !b.IsRectEmpty();
+            return;
+        }
         for(int y = b.top; y < b.bottom; y++)
         {
             DWORD* row = (DWORD*)(bits + (size_t)y * pitch);
@@ -672,15 +699,17 @@ class CMadVROsd : public IOsdRenderCallback
             const double t0 = Now();
             Drawing& D = m_work;
             D.made = false;
+            D.reads = false;
+            D.clean = false;
             D.changed = 0;
             D.touched.SetRectEmpty();
             try
             {
-                D.orig = D.pic;
-                D.left.resize(D.pic.size());
+                if(!D.apart) D.left.resize(D.pic.size());
                 if(D.hdr) DrawHdr(D);
                 else DrawSdr(D);
-                if(ahead) MakeOver(D);
+                if(ahead && !D.apart) MakeOver(D);
+                D.clean = D.apart;
             }
             catch(...) // no memory: nothing is drawn
             {
@@ -742,6 +771,12 @@ class CMadVROsd : public IOsdRenderCallback
                 m_next.Clear();
             }
             if(m_state != Done) return true;
+            m_needsFilm = m_work.reads;
+            if(m_work.apart && m_work.reads)
+            {
+                m_state = Idle; // to be made again, on the film's picture
+                return true;
+            }
             if(m_workAhead)
             {
                 if(m_next.id) return false; // its place is taken until the next one's time
@@ -755,14 +790,9 @@ class CMadVROsd : public IOsdRenderCallback
         }
     }
 
-    // the picture in m_work's rectangle of the window, as madVR has it now, into m_work.pic
-    bool ReadBack(IDirect3DSurface9* target, const Drawing& at)
+    // m_work begun as a drawing for a frame like `at`
+    void Begin(const Drawing& at)
     {
-        D3DLOCKED_RECT lr;
-        if(FAILED(m_dev->StretchRect(target, NULL, m_rt8, NULL, D3DTEXF_NONE))
-           || FAILED(m_dev->GetRenderTargetData(m_rt8, m_sys))
-           || FAILED(m_sys->LockRect(&lr, NULL, D3DLOCK_READONLY)))
-            return false;
         Drawing& D = m_work;
         D.id = ++m_ids ? m_ids : ++m_ids;
         D.provider = at.provider;
@@ -772,18 +802,65 @@ class CMadVROsd : public IOsdRenderCallback
         D.ww = at.ww;
         D.wh = at.wh;
         D.film = at.film;
+    }
+
+    // The picture for m_work to be drawn on. The film's has to be fetched from the graphics card, which stops until all
+    // it has been asked for is done, so that is left to the drawings that go by its colours (and to PQ, where a pixel
+    // half covered is no sum of the two codes): the others are made on an empty one and laid over the frame.
+    bool Prepare(IDirect3DSurface9* target, const Drawing& at)
+    {
+        try { return at.hdr || m_needsFilm ? ReadBack(target, at) : Blank(at); }
+        catch(...) { return false; } // no memory
+    }
+
+    bool Blank(const Drawing& at)
+    {
+        Drawing& D = m_work;
+        const int w = at.w(), h = at.h();
+        const bool kept = D.apart && D.clean && D.w() == w && D.h() == h && D.pic.size() == (size_t)w * h;
+        const CRect was = kept ? D.touched : CRect(0, 0, w, h);
+        D.clean = false;
+        Begin(at);
+        D.apart = true;
+        D.pic.resize((size_t)w * h);
+        vsfm::ParallelRows(was.Height(), was.Width(), [&](int y0, int y1)
+        {
+            for(int y = was.top + y0; y < was.top + y1; y++)
+            {
+                DWORD* const d = &D.pic[(size_t)y * w];
+                std::fill(d + was.left, d + was.right, 0xFF000000);
+            }
+        }, 32);
+        return true;
+    }
+
+    // the picture in m_work's rectangle of the window, as madVR has it now, into m_work.orig and m_work.pic
+    bool ReadBack(IDirect3DSurface9* target, const Drawing& at)
+    {
         const CRect seen = at.film & CRect(0, 0, at.ww, at.wh);
-        const int w = D.w(), h = D.h();
-        if(seen == at.film) D.pic.resize((size_t)w * h);
-        else D.pic.assign((size_t)w * h, at.hdr ? 0 : 0xFF000000); // what the window does not show of it is black
+        const int w = at.w(), h = at.h();
         const DWORD opaque = at.hdr ? 0 : 0xFF000000; // from which Render counts down how much of it still shows
+        Drawing& D = m_work;
+        D.apart = false;
+        std::vector<DWORD>* const to[2] = { &D.orig, &D.pic };
+        for(int k = 0; k < 2; k++)
+            if(seen == at.film) to[k]->resize((size_t)w * h);
+            else to[k]->assign((size_t)w * h, opaque); // what the window does not show of it is black
+        D3DLOCKED_RECT lr;
+        if(FAILED(m_dev->StretchRect(target, NULL, m_rt8, NULL, D3DTEXF_NONE))
+           || FAILED(m_dev->GetRenderTargetData(m_rt8, m_sys))
+           || FAILED(m_sys->LockRect(&lr, NULL, D3DLOCK_READONLY)))
+            return false;
+        Begin(at);
         vsfm::ParallelRows(seen.Height(), seen.Width(), [&](int y0, int y1)
         {
             for(int y = seen.top + y0; y < seen.top + y1; y++)
             {
                 const DWORD* s = (const DWORD*)((const BYTE*)lr.pBits + (size_t)y * lr.Pitch) + seen.left;
-                DWORD* d = &D.pic[(size_t)(y - at.film.top) * w + (seen.left - at.film.left)];
-                for(int x = 0, n = seen.Width(); x < n; x++) d[x] = s[x] | opaque;
+                const size_t at0 = (size_t)(y - at.film.top) * w + (seen.left - at.film.left);
+                DWORD* const o = &D.orig[at0];
+                DWORD* const d = &D.pic[at0];
+                for(int x = 0, n = seen.Width(); x < n; x++) o[x] = d[x] = s[x] | opaque;
             }
         }, 32);
         m_sys->UnlockRect();
@@ -807,30 +884,34 @@ class CMadVROsd : public IOsdRenderCallback
         return true;
     }
 
-    // a drawing made on another frame
-    void PutOver(IDirect3DSurface9* target, const D3DSURFACE_DESC& d, Drawing& D)
+    // a drawing made on another frame, or apart from any
+    bool PutOver(IDirect3DSurface9* target, const D3DSURFACE_DESC& d, Drawing& D, CRect& box)
     {
-        const CRect box = CRect(D.touched.TopLeft() + D.film.TopLeft(), D.touched.Size()) & CRect(0, 0, D.ww, D.wh);
-        if(D.touched.IsRectEmpty() || box.IsRectEmpty() || !AllocOver()) return;
-        if(!D.made) MakeOver(D);
+        box = CRect(D.touched.TopLeft() + D.film.TopLeft(), D.touched.Size()) & CRect(0, 0, D.ww, D.wh);
+        if(D.touched.IsRectEmpty() || box.IsRectEmpty() || !AllocOver()) return false;
+        if(!D.made && !D.apart) MakeOver(D);
         if(m_overId != D.id)
         {
             m_overId = 0;
             D3DLOCKED_RECT lr;
-            if(FAILED(m_overSys->LockRect(&lr, &box, 0))) return;
-            const size_t n = D.touched.Width(), x0 = box.left - D.film.left - D.touched.left;
+            if(FAILED(m_overSys->LockRect(&lr, &box, 0))) return false;
+            // the texels: those of `touched` in a row, or in the picture of an apart one
+            const CRect in = D.apart ? CRect(0, 0, D.w(), D.h()) : D.touched;
+            const size_t n = in.Width(), x0 = box.left - D.film.left - in.left;
             for(int y = 0; y < box.Height(); y++)
             {
-                const size_t at = (size_t)(box.top + y - D.film.top - D.touched.top) * n + x0;
-                if(D.hdr) memcpy((BYTE*)lr.pBits + (size_t)y * lr.Pitch, &D.over16[at], (size_t)box.Width() * 8);
-                else memcpy((BYTE*)lr.pBits + (size_t)y * lr.Pitch, &D.over8[at], (size_t)box.Width() * 4);
+                const size_t at = (size_t)(box.top + y - D.film.top - in.top) * n + x0;
+                BYTE* const to = (BYTE*)lr.pBits + (size_t)y * lr.Pitch;
+                if(D.hdr) memcpy(to, &D.over16[at], (size_t)box.Width() * 8);
+                else memcpy(to, D.apart ? &D.pic[at] : &D.over8[at], (size_t)box.Width() * 4);
             }
             m_overSys->UnlockRect();
             POINT pt = {box.left, box.top};
-            if(FAILED(m_dev->UpdateSurface(m_overSys, &box, m_overSurf, &pt))) return;
+            if(FAILED(m_dev->UpdateSurface(m_overSys, &box, m_overSurf, &pt))) return false;
             m_overId = D.id;
         }
         DrawBack(target, d, m_overTex, box, true);
+        return true;
     }
 
     // `box` of a texture of the window's size onto the same place in rt: only the texels whose alpha is set, or (over)
@@ -906,7 +987,7 @@ public:
         : m_ref(1), m_filter(filter), m_w(0), m_h(0), m_fmt(D3DFMT_UNKNOWN), m_overId(0), m_pq(false), m_pqAsked(0)
         , m_ids(0), m_state(Idle), m_workAhead(false), m_stop(false), m_thread(NULL), m_behind(false), m_leadMost(0)
         , m_cost(0), m_easy(0.75), m_period(40), m_step(400000), m_rt(0), m_start(0), m_frames(0), m_askedAt(0)
-        , m_lag(1), m_lagBefore(1), m_late(0)
+        , m_lag(1), m_lagBefore(1), m_needsFilm(false), m_late(0)
     {
         InitializeCriticalSection(&m_workLock);
         InitializeConditionVariable(&m_workDone);
@@ -1060,9 +1141,10 @@ public:
 
         // the same frame again: what was drawn on it last time
         if(m_last.valid && m_last.rt == rt && m_last.provider == p && m_last.gen == at.gen && m_last.w == w && m_last.h == h
-           && m_last.hdr == at.hdr && EqualRect(&m_last.vid, activeVideoRect))
+           && m_last.hdr == at.hdr && EqualRect(&m_last.vid, activeVideoRect)
+           && (!m_last.changed || !m_last.over || m_last.over == m_overId))
         {
-            if(m_last.changed) DrawBack(target, d, m_tex, m_last.box, false);
+            if(m_last.changed) DrawBack(target, d, m_last.over ? m_overTex : m_tex, m_last.box, m_last.over != 0);
             return CALLBACK_INFO_DISPLAY;
         }
 
@@ -1078,14 +1160,21 @@ public:
         if(free && !m_behind)
         {
             m_last.valid = false;
-            m_work.rt = rt;
-            if(!ReadBack(target, at) || !Ask(false)) return CALLBACK_INFO_DISPLAY;
-            if(Await(rest()))
+            bool done = false;
+            for(int k = 0; k < 2 && !done; k++)
             {
+                m_work.rt = rt;
+                if(!Prepare(target, at) || !Ask(false)) return CALLBACK_INFO_DISPLAY;
+                if(!Await(rest())) break;
+                done = !m_work.apart || !m_work.reads; // else once more, on the film's picture
                 Collect(rt);
+            }
+            if(done)
+            {
                 m_next.Clear();
                 CRect box(0, 0, 0, 0);
-                m_last.changed = PutExact(target, d, m_shown, box);
+                m_last.over = m_shown.apart ? m_shown.id : 0;
+                m_last.changed = m_shown.apart ? PutOver(target, d, m_shown, box) : PutExact(target, d, m_shown, box);
                 m_last.valid = true;
                 m_last.rt = rt;
                 m_last.provider = p;
@@ -1117,7 +1206,7 @@ public:
             if(Showing(p, then, fps))
             {
                 m_work.rt = then;
-                if(ReadBack(target, at)) Ask(true);
+                if(Prepare(target, at)) Ask(true);
             }
             else if(!shows)
             {
@@ -1144,7 +1233,8 @@ public:
         // the drawing there is, unless it is from another place in the film
         if(m_shown.Fits(at) && m_shown.rt <= rt + m_step && rt - m_shown.rt < 20000000)
         {
-            PutOver(target, d, m_shown);
+            CRect box;
+            PutOver(target, d, m_shown, box);
         }
         InterlockedExchange(&m_late, 1);
         return CALLBACK_INFO_DISPLAY;

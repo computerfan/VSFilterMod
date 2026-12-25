@@ -3376,6 +3376,8 @@ CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOve
     m_size = CSize(0, 0);
     m_hdrPass = 0;
     m_share = false;
+    m_read = false;
+    m_blank = false;
     m_frames = 0;
 
     m_scene = new RenderScene();
@@ -4282,6 +4284,7 @@ static vsfm::made::Move MoveOf(CSubtitle* s, int delay, double start)
 // a copy of the frame for video() to read
 static void CopyFrame(const SubPicDesc& spd, std::vector<DWORD>& to, vsfm::made::Scene& scene)
 {
+    NotePictureRead(true);
     if(!spd.bits || spd.bpp != 32 || spd.w <= 0 || spd.h <= 0) return;
     to.resize((size_t)spd.w * spd.h);
     DWORD* const d = &to[0];
@@ -6974,6 +6977,7 @@ static int lscomp(const void* ls1, const void* ls2)
 // a frame that runs out of memory keeps what is drawn of it by then
 STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
 {
+    m_read = false;
     if(m_libass)
     {
         vsfm::Held held(m_renderLock);
@@ -7032,6 +7036,14 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         Share(bool on) { SetBlendShare(on); }
         ~Share() { SetBlendShare(false); }
     } share(m_share);
+#ifdef _VSMOD
+    struct Read
+    {
+        bool& at;
+        Read(bool& to) : at(to) { SetPictureRead(false); }
+        ~Read() { at = PictureRead(); }
+    } read(m_read);
+#endif
 
     if(m_size != CSize(spd.w * 8, spd.h * 8) || m_vidrect != CRect(spd.vidrect.left * 8, spd.vidrect.top * 8, spd.vidrect.right * 8, spd.vidrect.bottom * 8))
         Init(CSize(spd.w, spd.h), spd.vidrect);
@@ -7329,6 +7341,9 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         groups[g].last = i;
         subGroup[i] = (int)g;
     }
+    for(size_t g = 0; g < groups.size(); g++)
+        if(!groups[g].hide && groups[g].mode != BLEND_NORMAL && groups[g].mode != BLEND_GLASS && groups[g].mode != BLEND_BLOOM)
+            NotePictureRead(true);
     if(!groups.empty() && !m_groupBufs.empty() && m_groupBufs[0].size() != (size_t)spd.w * spd.h)
         m_groupBufs.clear();
     while(m_groupBufs.size() < groups.size())
@@ -7397,6 +7412,13 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         const ptrdiff_t i = noting ? ii : ii - nsubs;
         s_paintNotes = NULL;
         Rasterizer::s_noting = false;
+#ifdef _VSMOD
+        if(m_blank && !noting && PictureRead())
+        {
+            for(size_t k = 0; ii == nsubs && k < notes.size(); k++) notes[k].w->m_fNoted = false; // not painted after all
+            break;
+        }
+#endif
         if(ii == nsubs)
         {
             PaintNoted(notes);
@@ -7891,6 +7913,16 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             gspd.pitch = spd.w * 4;
             lspdp = &gspd;
             lboxp = &groups[subGroup[i]].rc;
+        }
+        // the script's own tags: those on a fill or on the outline that read the video, and the layers that do or have
+        // a blend mode
+        if(s->m_fMadeVideo) NotePictureRead(true);
+        for(size_t k = 0; noting && s->m_layers && k < s->m_layers->uses.size(); k++)
+        {
+            const vsfm::made::Tag& tag = *s->m_layers->uses[k].tag;
+            if(BlendByName(CStringW(tag.blend.c_str()), BLEND_NORMAL) != BLEND_NORMAL) NotePictureRead();
+            for(size_t q = 0; q <= tag.passes.size(); q++)
+                if(tag.Code(q) && tag.Code(q)->Uses(vsfm::made::pVideo)) NotePictureRead(true);
         }
 #endif
         SubPicDesc& lspd = *lspdp;

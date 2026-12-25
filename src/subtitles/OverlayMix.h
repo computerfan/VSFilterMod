@@ -279,6 +279,12 @@ void SetBlendIsolated(bool on);
 // longer shows, by blend modes, glass, glows and rays too; not set, these count their coverage or nothing. No colour changes
 void SetBlendShare(bool on);
 bool BlendShare();
+// Whether something drawn on this thread since the last SetPictureRead(false) goes by the colours of the picture it is
+// drawn on (a blend mode, glass, a glow, rays, a tag that reads the video): what was drawn is right on that picture
+// alone. In a group a blend mode reads only what the group holds, which does not count; frame: the frame itself is read
+void SetPictureRead(bool on);
+void NotePictureRead(bool frame = false);
+bool PictureRead();
 void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode, bool hdrPass = false);
 // a layer of the script's own (\~name~tag): its colours put onto spd inside the rectangles and the clip mask (NULL: none).
 // fade: the line's, 0 to 255; light: the share of its light in the HDR passes, below 0: an ordinary render

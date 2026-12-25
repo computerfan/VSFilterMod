@@ -15,6 +15,10 @@ void SetBlendIsolated(bool on) { s_isolated = on; }
 static __declspec(thread) bool s_share = false;
 void SetBlendShare(bool on) { s_share = on; }
 bool BlendShare() { return s_share && !s_isolated; }
+static __declspec(thread) bool s_read = false;
+void SetPictureRead(bool on) { s_read = on; }
+void NotePictureRead(bool frame) { if (frame || !s_isolated) s_read = true; }
+bool PictureRead() { return s_read; }
 
 // How much of a pixel still shows in what a blend mode made of it, 0..255. One that got lighter counts as screened and
 // one that got darker as multiplied: most modes are one or the other at a pixel, and both stay within black and white
@@ -2813,6 +2817,7 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     CRect r(box[0], box[1], box[2], box[3]);
     r &= seen;
     if (r.IsRectEmpty() || fade >= 255) return CRect(0, 0, 0, 0);
+    if (mode != BLEND_NORMAL) NotePictureRead();
     LayerRows to(spd, mod_vc);
     std::vector<CRect> inside(nclips);
     for (int k = 0; k < nclips; k++) inside[k] = clips[k] & r;
