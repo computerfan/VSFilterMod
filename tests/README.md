@@ -22,6 +22,7 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_sim.py` | sims against the same rules written in Python; frames played in any order give the same pictures; a line that moves |
 | `t_wrong.py` | a mistake turns off its own tag and no other; impossible values and broken uses are drawn without a fault |
 | `t_curve.py` | curves in a `\t`: from the header and in the line, beyond the ends, with colours and alphas, with mistakes |
+| `t_middle.py` | `\1noise` and `\mask` with `screen` 0, `\1img` and `bx` `by` of a made tag stay where they are on a word that lies between two pixels, and a pattern stays at the middle of a word that grows, turns, or gets a blur or a border |
 | `t_moves.py` | a curve behind a move or a fade, a curve that gives the place, the ready-made curves; `\3dsbas`, and `\ortho` and `\jitter` on a `\camera` line |
 | `t_bloom.py` | glows of lines that follow one another, [drawn as one](../docs/tags.md#glow-bloom), against the same glows drawn one by one and against one glow of the summed strength; that what is drawn between and above them stays in its place, and that nothing flickers while the letters move |
 | `t_blur.py` | `\blur`, `\xblur` and `\yblur` of a box against the same blur worked out in Python, `\be` against its own rule; that a faint glow has [every level there is](../docs/tags.md#soft-edges-without-steps), and that letters without blur are as they were |

@@ -734,7 +734,7 @@ A gradient of one colour comes out a level or two darker than the plain colour, 
 
 ### Images instead of color fills
 
-> Since r1. *Changed in r5:* absolute paths and file names in any language. *Changed in r5.3.1-vmod:* [turns and scales](#turning-and-scaling-an-image), counts in script pixels, looks beside the script first, and opens no files on a network (`\\server\...`).
+> Since r1. *Changed in r5:* absolute paths and file names in any language. *Changed in r5.3.1-vmod:* [turns and scales](#turning-and-scaling-an-image), counts in script pixels, looks beside the script first, and opens no files on a network (`\\server\...`). *Changed in r5.3.1-vmod.1:* the image stays in place on a word that moves up or down.
 
 `\$img(path_to_png_file[,xoffset,yoffset])`
 
@@ -763,7 +763,7 @@ At 100 percent, one pixel of the image is one script pixel.
 
 ### Moving pattern: `\$noise`
 
-> Since r5.3.1-vmod. *Changed in r5.3.1-vmod.1:* a pattern can be [printed on the letters](#a-pattern-on-the-letters-screen-2).
+> Since r5.3.1-vmod. *Changed in r5.3.1-vmod.1:* a pattern can be [printed on the letters](#a-pattern-on-the-letters-screen-2), and it no longer shakes on a word that grows, turns or moves.
 
 `\$noise(scale,speed,octaves,seed,warp,contrast,screen,type,angle,stretch,offset)`, text
 
@@ -779,7 +779,7 @@ The pattern is the soft random noise that computer graphics uses for clouds, smo
 | seed | 0 | another number gives another pattern (*fixed*) |
 | warp | 0 | how much the pattern is bent; 1 looks like marble |
 | contrast | 1 | |
-| screen | 0 | 0: every word has its own pattern; 1: one pattern over the whole picture; 2: every word has its own, [printed on the letters](#a-pattern-on-the-letters-screen-2) (*fixed*) |
+| screen | 0 | 0: every word has its own pattern, laid out from its middle; 1: one pattern over the whole picture; 2: every word has its own, [printed on the letters](#a-pattern-on-the-letters-screen-2) (*fixed*) |
 | type | 0 | 0 clouds, 1 veins, 2 one band of light (*fixed*) |
 | angle | 0 | turns the pattern |
 | stretch | 100 | percent, longer in one direction |
@@ -815,7 +815,7 @@ The first row: a `scale` of 48 and of 12, and one octave, which is smooth. The s
 
 > Since r5.3.1-vmod.1. r5.3.1-vmod draws it as 1.
 
-With 0 the pattern goes along when a word moves, but it stays upright and keeps its size. The letters are scaled and turned first, and the pattern is laid over what comes out, as if a projector shone it on them. That suits light, shine and mist. A material is something else: the veins of a marble letter belong to the letter. With 2 the pattern is printed on the letters, and they take it with them however they are scaled and turned.
+With 0 the pattern goes along when a word moves, but it stays upright and keeps its size. Its middle is the middle of the word. The letters are scaled and turned first, and the pattern is laid over what comes out, as if a projector shone it on them. That suits light, shine and mist. A material is something else: the veins of a marble letter belong to the letter. With 2 the pattern is printed on the letters, and they take it with them however they are scaled and turned.
 
 <!-- shot: anim=0:4 ms=60 -->
 ```ass
@@ -823,9 +823,11 @@ With 0 the pattern goes along when a word moves, but it stays upright and keeps 
 {\an5\pos(490,135)\fscx90\fscy90\1noise(44,0,2,3,0.6,1.8,1,&H4A1E08&,&HE89038&,&HFFFFFF&)\t(0,2000,\frz35\fscx150\fscy150)\t(2000,4000,\frz0\fscx90\fscy90)}one
 {\an5\pos(800,135)\fscx90\fscy90\1noise(44,0,2,3,0.6,1.8,2,&H4A1E08&,&HE89038&,&HFFFFFF&)\t(0,2000,\frz35\fscx150\fscy150)\t(2000,4000,\frz0\fscx90\fscy90)}two
 ```
-![The words zero, one and two grow, turn and shrink again. On zero and one the pattern slides under the letters, on two it grows and turns with them](img/noise-letters.webp)
+![The words zero, one and two grow, turn and shrink again. On zero and one the pattern stands still and the letters pass over it, on two it grows and turns with them](img/noise-letters.webp)
 
 The three words name their `screen`. `speed` is 0, so nothing in the pattern moves by itself.
+
+*Until r5.3.1-vmod* a pattern with 0 shook, by up to two pixels, while its word grew, turned, or moved up or down.
 
 | With `screen` 2, when the letters have | the pattern |
 |---|---|

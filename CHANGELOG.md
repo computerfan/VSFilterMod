@@ -6,12 +6,13 @@ A version has the number of the community release it goes with, and `vmod` after
 
 ## r5.3.1-vmod.1 (not released yet)
 
-Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps any more. Everything else looks as before.
+Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps any more. The patterns of `\$noise` on letters lie up to a pixel or two beside where they were. Everything else looks as before.
 
 - `\blur`, `\xblur`, `\yblur` and `\be`: [soft edges without steps](docs/tags.md#soft-edges-without-steps). A wide glow no longer shows bands, and wide blurs take less time.
 - `\dither1`: new, [fine noise in place of the last steps](docs/tags.md#fine-noise-instead-of-steps-dither) of a soft edge, a gradient or a fade. Only for lines that have it.
 - `\bloom`: the glows of lines that follow one another are [drawn as one](docs/tags.md#glow-bloom). A light for each letter now costs little more than one for the whole line.
 - `\$noise` and `\mask`: with [`screen` 2](docs/tags.md#a-pattern-on-the-letters-screen-2) the pattern is printed on the letters. It scales and turns with them, on `\3d` cards too.
+- `\$noise`, `\mask` and `\$img`: the pattern [no longer shakes](docs/tags.md#a-pattern-on-the-letters-screen-2) on a word that slowly moves up or down. With `screen` 0 it holds still too when the word grows or turns.
 - The script's own tags: `lx`, `ly`, `lw` and `lh`, [a place on the letters](docs/made-tags.md#a-place-on-the-letters).
 - The script's own tags: `samples 8` gives [smooth edges](docs/made-tags.md#smooth-edges-and-colours) to patterns made with `<` or `? :`.
 - madVR: a script that is slow to draw [no longer holds up the video](docs/install.md#mpc-be-and-other-directshow-players). The video keeps its full rate, and the subtitles move in fewer steps, still in time.

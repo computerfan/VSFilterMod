@@ -2270,6 +2270,8 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     rnfo.mod_grad.clipDiff = clipRect.bottom < yBeforeClip + mOverlayHeight ? yBeforeClip + mOverlayHeight - clipRect.bottom : 0;
     rnfo.mod_grad.scrLeft = x - xo;
     rnfo.mod_grad.scrBottom = yBeforeClip + mOverlayHeight - 1;
+    rnfo.mod_grad.midX = xsub / 8.0 + (mPathBox[0] + mPathBox[2]) / 2;
+    rnfo.mod_grad.midY = ysub / 8.0 + (mPathBox[1] + mPathBox[3]) / 2;
     Face face;
     rnfo.mod_grad.face = BitmapFace(face) ? &face : NULL;
 #else

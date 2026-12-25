@@ -273,6 +273,7 @@ public:
 
     int clipDiff;
     int scrLeft, scrBottom; // screen position of the unclipped overlay (left column, bottom row)
+    double midX, midY; // the middle of the box around the outline, on the screen, to parts of a pixel
 
     MOD_GRADIENT();
     bool operator == (MOD_GRADIENT& mg);
@@ -292,7 +293,7 @@ public:
     void maskfine(float c[4], int tx, int ty);
     // \mask at a pixel, through its levels, 0 to 1. True: a value each for red, green and blue; false: t[0], of the opacity
     bool matte(int tx, int ty, double t[3]);
-    void basecoords(int tx, int ty, int screen, double& u, double& v, double& cx, double& cy);
+    void basecoords(int tx, int ty, int screen, double& u, double& v);
     DWORD applymask(DWORD c, int tx, int ty);
 };
 #endif

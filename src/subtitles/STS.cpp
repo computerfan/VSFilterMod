@@ -4682,6 +4682,7 @@ void MOD_GRADIENT::clear()
     clipDiff = 0;
     scrLeft = 0;
     scrBottom = 0;
+    midX = midY = 0;
     glass = 40;
     glassHi = 0.5f;
     glassBevel = 0;
@@ -4758,8 +4759,9 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
         const MOD_PNGIMAGE& im = b_images[i];
         if(im.width <= 0 || im.height <= 0 || !im.pointer)
             return PlainFill(colors[i], alphas[i], fadalpha);
-        double u, v, cx, cy;
-        basecoords(tx, ty, 0, u, v, cx, cy);
+        // from the bottom left corner of the glyph's bitmap, and with the glyph between two pixels. Rows count up here and
+        // the parts of a pixel down. A picture at rest lies on whole pixels and stays sharp
+        double u = tx - subpixx / 8.0, v = ty + clipDiff + subpixy / 8.0, cx = width / 2.0, cy;
         if(im.angle != 0 || im.xscale != 100 || im.yscale != 100 || im.vidx != 1 || im.vidy != 1)
         {
             const double vx = im.vidx > 0 ? im.vidx : 1, vy = im.vidy > 0 ? im.vidy : 1;
@@ -4785,9 +4787,9 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
     if(mode[i] == 3)
     {
         const MOD_NOISE& n = noise[i];
-        double u, v, cx, cy;
-        basecoords(tx, ty, n.screen, u, v, cx, cy);
-        double t = noiseField(n, u - cx, v - cy, 0);
+        double u, v;
+        basecoords(tx, ty, n.screen, u, v);
+        double t = noiseField(n, u, v, 0);
         t = (t - 0.5) * n.contrast + 0.5;
         const DWORD c = stopColor(n, t);
         const DWORD al = div_255_fast(div_255_fast((c >> 24) * (0xff - (alphas[i] & 0xff))) * (0xff - fadalpha));
@@ -4817,9 +4819,9 @@ void MOD_GRADIENT::mixfine(int tx, int ty, int i, float c[4])
     if(mode[i] == 3 && noise[i].nstops > 1)
     {
         const MOD_NOISE& n = noise[i];
-        double u, v, cx, cy;
-        basecoords(tx + xoffset, ty, n.screen, u, v, cx, cy);
-        double t = (noiseField(n, u - cx, v - cy, 0) - 0.5) * n.contrast + 0.5;
+        double u, v;
+        basecoords(tx + xoffset, ty, n.screen, u, v);
+        double t = (noiseField(n, u, v, 0) - 0.5) * n.contrast + 0.5;
         t = (t > 0 ? t < 1 ? t : 1 : 0) * (n.nstops - 1);
         const int k = (int)t < n.nstops - 2 ? (int)t : n.nstops - 2;
         for(int j = 0; j < 4; j++)
@@ -4840,7 +4842,7 @@ void MOD_GRADIENT::mixfine(int tx, int ty, int i, float c[4])
 // their own instead (exact for add and screen layers)
 bool MOD_GRADIENT::matte(int tx, int ty, double t[3])
 {
-    double u, v, cx, cy;
+    double u, v;
     const double span = fabs(maskHi - maskLo) < 0.0001 ? (maskHi >= maskLo ? 0.0001 : -0.0001) : maskHi - maskLo;
     const double gam = maskGamma > 0.01 ? 1.0 / maskGamma : 100.0;
     auto lev = [&](double t) -> double
@@ -4864,13 +4866,13 @@ bool MOD_GRADIENT::matte(int tx, int ty, double t[3])
                    : matteChan >= 2 && matteChan <= 4 ? ch[matteChan - 2] : (255 - (g >> 24)) / 255.0);
         return false;
     }
-    basecoords(tx + xoffset, ty, mask.screen, u, v, cx, cy);
+    basecoords(tx + xoffset, ty, mask.screen, u, v);
     if(maskChan == 0)
     {
-        t[0] = lev(noiseField(mask, u - cx, v - cy, 0));
+        t[0] = lev(noiseField(mask, u, v, 0));
         return false;
     }
-    for(int k = 0; k < 3; k++) t[k] = lev(noiseField(mask, u - cx, v - cy, 13.7 * (k + 1)));
+    for(int k = 0; k < 3; k++) t[k] = lev(noiseField(mask, u, v, 13.7 * (k + 1)));
     return true;
 }
 
@@ -4892,28 +4894,27 @@ void MOD_GRADIENT::maskfine(float c[4], int tx, int ty)
     else for(int k = 0; k < 3; k++) c[2 - k] = (float)(c[2 - k] * t[k]);
 }
 
-// texture space of a fill: 0 the glyph bitmap (subpixel shift included), 1 the screen, 2 the glyphs before they are
-// scaled and turned (the bitmap where the way back to them is not known), with the centre that turning and scaling use. tx already includes the clip offset; ty counts rows up from the bottom of the clipped overlay.
-void MOD_GRADIENT::basecoords(int tx, int ty, int screen, double& u, double& v, double& cx, double& cy)
+// where a pixel lies in the pattern of a fill or a matte: 0 from the middle of the word, 1 on the screen, 2 on the glyphs
+// before they are scaled and turned (as 0 where the way back to them is not known). tx already includes the clip offset;
+// ty counts rows up from the bottom of the clipped overlay.
+void MOD_GRADIENT::basecoords(int tx, int ty, int screen, double& u, double& v)
 {
     if(screen == 2 && face)
     {
         face->At(tx, height - 1 - (ty + clipDiff), u, v);
         v = -v;
-        cx = cy = 0;
     }
     else if(screen == 1)
     {
         u = scrLeft + tx;
         v = scrBottom - (ty + clipDiff);
-        cx = cy = 0;
     }
     else
     {
-        u = tx - subpixx / 8.0;
-        v = ty + clipDiff - subpixy / 8.0;
-        cx = width / 2.0;
-        cy = height / 2.0;
+        // the outline's own box, not the bitmap's: that has whole pixels, and its middle jumps when the word grows, turns
+        // or moves slowly. The pixel taken off keeps the pattern of a word that covers whole pixels where it always was
+        u = scrLeft + tx - midX - 1;
+        v = midY - (scrBottom - (ty + clipDiff));
     }
 }
 #endif
