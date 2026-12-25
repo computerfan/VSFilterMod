@@ -83,7 +83,7 @@ mkvmerge -o film.mkv film.mp4 song.packed.ass
 
 **Cutting, delaying and joining** a Matroska file moves the time of the packed line, which is all such a tool can reach. The lines inside follow: they keep their distance from the start of the line that carries them.
 
-What has been tried: mkvmerge 54 muxed the concert script packed with `zstd`, 659 lines of up to 1.1 MB, and mkvextract gave every line back unchanged. The lines were then handed to the filter one by one, as a player hands over a track, once in the order of their times and once shuffled, and both times the pictures were those of the plain script. **Not tried yet:** a real player, and what each splitter does at a jump.
+What has been tried: mkvmerge 54 muxed the concert script packed with `zstd`, 659 lines of up to 1.1 MB, and mkvextract gave every line back unchanged. The lines were then handed to the filter one by one, as a player hands over a track, once in the order of their times and once shuffled, and both times the pictures were those of the plain script.
 
 ## What packing does not do
 

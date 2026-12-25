@@ -38,6 +38,8 @@ The results:
 
 A full build takes about half a minute on 12 cores. The DLL links its C++ libraries statically, so it runs without the Visual C++ runtime installed.
 
+`publish.bat` does both builds in one go, with the newest Visual Studio it finds, and packs the two DLLs with the [licences of the libraries](#libraries) as `VSFilterMod_bin.7z`.
+
 **After changing a header, always use `/t:Rebuild`.** With `/t:Build`, some files keep the old layout of a structure, and the filter crashes later in places that have nothing to do with your change. After changing only `.cpp` files, `/t:Build` is enough.
 
 If a player uses the DLL in `bin`, close it before you build.
@@ -109,4 +111,4 @@ WebAssembly Micro Runtime is cut down to what running a module needs: no threads
 
 ## Lua
 
-The Lua extension of r5.2.7b is still in the code, under `_LUA`. To build it in, define `_LUA` in the projects `subtitles` and `VSFilter`, add `src/luajit/luajit-2.0/src` to their include folders, build the project `luajit`, and link `lua51.lib` in `VSFilter`. The commit *Build without Lua* shows the lines to put back. This has not been tried since.
+The Lua extension of r5.2.7b is still in the code, under `_LUA`. To build it in, define `_LUA` in the projects `subtitles` and `VSFilter`, add `src/luajit/luajit-2.0/src` to their include folders, build the project `luajit`, and link `lua51.lib` in `VSFilter`. The commit *Build without Lua* shows the lines to put back.

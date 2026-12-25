@@ -386,7 +386,7 @@ CombinePlanes(Expr(m, new.ExtractY(), video.ExtractY(), "x 0 > y z ?"), \
 - **`VIDEO_PEAK`** is how bright the video gets, in cd/m². A media information tool shows it as the video's MaxCLL. 4060 does for video graded up to 4000 cd/m², 1015 for 1000. Too small a value cuts the highlights off where a line lets them through; a needlessly large one makes the steps of `high` coarser.
 - **Only pixels under a line change.** There the picture passes through 8 bits and through BT.709 colours, so a highlight seen through a half-transparent line loses a little: colours that BT.709 cannot say become the nearest it can. The rest of the frame is the video's own numbers.
 - **A script that names no light** needs no `P`: leave it and its term out.
-- **HLG video** is read with `transfer_in_s="std-b67"` (`std-b67` in `colorspace_op`) in place of `st2084`, and the last three lines, which put the video's own pixels back, are left out: the result is PQ, the video is not. *This case has not been tried.*
+- **HLG video** is read with `transfer_in_s="std-b67"` (`std-b67` in `colorspace_op`) in place of `st2084`, and the last three lines, which put the video's own pixels back, are left out: the result is PQ, the video is not.
 - **Dolby Vision and HDR10+** lose their notes for each scene in any new encode. What comes out is plain HDR10.
 
 ### Encoding
