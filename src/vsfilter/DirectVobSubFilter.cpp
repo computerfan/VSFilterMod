@@ -56,6 +56,7 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
     , m_aheadW(0)
     , m_aheadH(0)
     , m_fNoQueue(false)
+    , m_fEmbeddedSub(false)
     , m_subGen(0)
     , m_fSteppedAside(false)
 {
@@ -181,7 +182,11 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
     {
         double dRate = m_pInput->CurrentRate();
 
-        m_tPrev = m_pInput->CurrentStartTime() + dRate * rtStart;
+        // The lines of a stream inside the file have their times from the splitter, which has divided them by the play
+        // rate as it has this frame's; the lines of a script beside the film have the film's own times.
+        // After xy-VSFilter: Masaiki's pinterf/xy-VSFilter@c00ea8d and @69c2ea0 (pull requests 31 and 32 there), which
+        // follow v0lt/VSFilter@94f8239.
+        m_tPrev = m_pInput->CurrentStartTime() + (m_fEmbeddedSub ? 1.0 : dRate) * rtStart;
 
         REFERENCE_TIME rtAvgTimePerFrame = rtStop - rtStart;
         if(CComQIPtr<ISubClock2> pSC2 = m_pSubClock)
@@ -2011,6 +2016,11 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
 
     m_nSubtitleId = (DWORD_PTR)pSubStream;
     m_pProvider = CComQIPtr<ISubPicProvider>(pSubStream);
+
+    bool embedded = false;
+    for(size_t i = 0; pSubStream && i < m_pTextInput.GetCount(); i++)
+        embedded = embedded || m_pTextInput[i]->IsConnected() && m_pTextInput[i]->GetSubStream() == pSubStream;
+    m_fEmbeddedSub = embedded;
 
     if(m_pSubPicQueue)
         m_pSubPicQueue->SetSubPicProvider(m_pProvider);

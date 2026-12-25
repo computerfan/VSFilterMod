@@ -180,6 +180,7 @@ protected:
     DWORD_PTR m_nSubtitleId;
     CComPtr<ISubPicProvider> m_pProvider; // the script SetSubtitle chose, NULL for none
     bool m_fNoQueue; // subtitles are chosen without a queue of pictures (MadVRSub.h draws them itself)
+    bool m_fEmbeddedSub; // the chosen stream comes through a pin, from inside the file: its times are the splitter's
     unsigned m_subGen; // InvalidateSubtitle calls so far, under m_csQueueLock: what was drawn before is stale
 
     // madVR below: the subtitles are drawn beside it instead (MadVRSub.h), and this filter takes no more video
