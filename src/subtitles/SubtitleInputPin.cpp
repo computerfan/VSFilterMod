@@ -236,59 +236,49 @@ STDMETHODIMP CSubtitleInputPin::Receive(IMediaSample* pSample)
         CAutoLock cAutoLock(m_pSubLock);
         CRenderedTextSubtitle* pRTS = (CRenderedTextSubtitle*)(ISubStream*)m_pSubStream;
 
-        if(!strncmp((char*)pData, __GAB1__, strlen(__GAB1__)))
+        // records behind a mark of four letters and a zero: a tag, the size of what follows (two bytes in GAB1, four in
+        // GAB2), and that many bytes. The first that says it is longer than the sample ends it
+        const bool gab1 = len > 5 && !memcmp(pData, __GAB1__, 4), gab2 = len > 5 && !memcmp(pData, __GAB2__, 4);
+        if(gab1 || gab2)
         {
-            char* ptr = (char*)&pData[strlen(__GAB1__)+1];
-            char* end = (char*)&pData[len];
-
-            while(ptr < end)
+            const int head = gab1 ? 4 : 6;
+            for(const BYTE* ptr = pData + 5, *end = pData + len; end - ptr >= head;)
             {
-                WORD tag = *((WORD*)(ptr));
-                ptr += 2;
-                WORD size = *((WORD*)(ptr));
-                ptr += 2;
+                WORD tag, size2;
+                DWORD size;
+                memcpy(&tag, ptr, 2);
+                if(gab1) memcpy(&size2, ptr + 2, 2), size = size2;
+                else memcpy(&size, ptr + 2, 4);
+                ptr += head;
+                if(size > (DWORD)(end - ptr)) break;
 
-                if(tag == __GAB1_LANGUAGE__)
+                // a text begins at byte n of the record and goes up to its zero, or to the record's end
+                auto narrow = [&](DWORD n) { return CStringA((LPCSTR)ptr + n, (int)strnlen((LPCSTR)ptr + n, size - n)); };
+                auto wide = [&](DWORD n) { return CStringW((LPCWSTR)(ptr + n), (int)wcsnlen((LPCWSTR)(ptr + n), (size - n) / 2)); };
+                int time[2] = {0};
+                if(size >= 8) memcpy(time, ptr, 8);
+
+                if(tag == __GAB1_LANGUAGE__ && gab1)
                 {
-                    pRTS->m_name = CString(ptr);
+                    pRTS->m_name = CString(narrow(0));
                 }
-                else if(tag == __GAB1_ENTRY__)
+                else if(tag == __GAB1_ENTRY__ && gab1 && size >= 8)
                 {
-                    pRTS->Add(AToW(&ptr[8]), false, *(int*)ptr, *(int*)(ptr + 4));
+                    pRTS->Add(AToW(narrow(8)), false, time[0], time[1]);
                     fInvalidate = true;
                 }
                 else if(tag == __GAB1_LANGUAGE_UNICODE__)
                 {
-                    pRTS->m_name = (WCHAR*)ptr;
+                    pRTS->m_name = wide(0);
                 }
-                else if(tag == __GAB1_ENTRY_UNICODE__)
+                else if(tag == __GAB1_ENTRY_UNICODE__ && gab1 && size >= 8)
                 {
-                    pRTS->Add((WCHAR*)(ptr + 8), true, *(int*)ptr, *(int*)(ptr + 4));
+                    pRTS->Add(wide(8), true, time[0], time[1]);
                     fInvalidate = true;
                 }
-
-                ptr += size;
-            }
-        }
-        else if(!strncmp((char*)pData, __GAB2__, strlen(__GAB2__)))
-        {
-            char* ptr = (char*)&pData[strlen(__GAB2__)+1];
-            char* end = (char*)&pData[len];
-
-            while(ptr < end)
-            {
-                WORD tag = *((WORD*)(ptr));
-                ptr += 2;
-                DWORD size = *((DWORD*)(ptr));
-                ptr += 4;
-
-                if(tag == __GAB1_LANGUAGE_UNICODE__)
+                else if(tag == __GAB1_RAWTEXTSUBTITLE__ && gab2 && size <= INT_MAX)
                 {
-                    pRTS->m_name = (WCHAR*)ptr;
-                }
-                else if(tag == __GAB1_RAWTEXTSUBTITLE__)
-                {
-                    pRTS->Open((BYTE*)ptr, size, DEFAULT_CHARSET, pRTS->m_name);
+                    pRTS->Open((BYTE*)ptr, (int)size, DEFAULT_CHARSET, pRTS->m_name);
                     fInvalidate = true;
                 }
 
