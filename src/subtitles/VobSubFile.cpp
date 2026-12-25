@@ -730,26 +730,59 @@ bool CVobSubFile::ReadSub(CString fn)
     return(true);
 }
 
-static unsigned char* RARbuff = NULL;
-static unsigned int RARpos = 0;
+// The .sub of an archive goes into the reader's memory as it is unpacked, whatever size the archive's list gives for it
+// (one archive at a time)
+static CCritSec s_rarLock;
+static CMemFile* s_rarTo = NULL;
+static const ULONGLONG kMostSub = 1 << 30;
 
 static int PASCAL MyProcessDataProc(unsigned char* Addr, int Size)
 {
-    ASSERT(RARbuff);
+    if(!s_rarTo || Size < 0 || s_rarTo->GetLength() + Size > kMostSub) return(0); // 0: stop
 
-    memcpy(&RARbuff[RARpos], Addr, Size);
-    RARpos += Size;
+    TRY
+    {
+        s_rarTo->Write(Addr, Size);
+    }
+    CATCH_ALL(e)
+    {
+        return(0);
+    }
+    END_CATCH_ALL
 
     return(1);
 }
 
-bool CVobSubFile::ReadRar(CString fn)
+// The library that opens .rar is the user's to install: beside the filter, beside the program or in the system folder.
+// It is asked for in those places by its whole path, never in the folder the film happens to be in.
+static HMODULE LoadUnrar()
 {
 #ifdef _WIN64
-    HMODULE h = LoadLibrary(_T("unrar64.dll"));
+    static const TCHAR name[] = _T("unrar64.dll");
 #else
-    HMODULE h = LoadLibrary(_T("unrar.dll"));
+    static const TCHAR name[] = _T("unrar.dll");
 #endif
+    for(int i = 0; i < 3; i++)
+    {
+        TCHAR path[MAX_PATH + 16] = _T("");
+        const DWORD n = i < 2 ? GetModuleFileName(i ? NULL : AfxGetInstanceHandle(), path, MAX_PATH) : GetSystemDirectory(path, MAX_PATH);
+        if(!n || n >= MAX_PATH) continue;
+        if(i == 2) _tcscat_s(path, _T("\\"));
+        TCHAR* slash = _tcsrchr(path, _T('\\'));
+        if(!slash) continue;
+        slash[1] = 0;
+        _tcscat_s(path, name);
+        if(HMODULE h = LoadLibrary(path)) return h;
+    }
+    return NULL;
+}
+
+bool CVobSubFile::ReadRar(CString fn)
+{
+    // (the library is asked for only when there is an archive)
+    if(GetFileAttributes(fn) == INVALID_FILE_ATTRIBUTES) return(false);
+    CAutoLock cAutoLock(&s_rarLock);
+    HMODULE h = LoadUnrar();
     if(!h) return(false);
 
     RAROpenArchiveEx OpenArchiveEx = (RAROpenArchiveEx)GetProcAddress(h, "RAROpenArchiveEx");
@@ -771,9 +804,8 @@ bool CVobSubFile::ReadRar(CString fn)
     memset(&ArchiveDataEx, 0, sizeof(ArchiveDataEx));
 #ifdef UNICODE
     ArchiveDataEx.ArcNameW = (LPTSTR)(LPCTSTR)fn;
-    char fnA[MAX_PATH];
-    if(wcstombs(fnA, fn, fn.GetLength() + 1) == -1) fnA[0] = 0;
-    ArchiveDataEx.ArcName = fnA;
+    CStringA fnA(fn);
+    ArchiveDataEx.ArcName = (LPSTR)(LPCSTR)fnA;
 #else
     ArchiveDataEx.ArcName = (LPTSTR)(LPCTSTR)fn;
 #endif
@@ -789,49 +821,38 @@ bool CVobSubFile::ReadRar(CString fn)
     SetProcessDataProc(hrar, MyProcessDataProc);
 
     struct RARHeaderDataEx HeaderDataEx;
-    HeaderDataEx.CmtBuf = NULL;
+    memset(&HeaderDataEx, 0, sizeof(HeaderDataEx));
 
     while(ReadHeaderEx(hrar, &HeaderDataEx) == 0)
     {
 #ifdef UNICODE
-        CString subfn(HeaderDataEx.FileNameW);
+        CString subfn(HeaderDataEx.FileNameW, (int)wcsnlen(HeaderDataEx.FileNameW, _countof(HeaderDataEx.FileNameW)));
 #else
         CString subfn(HeaderDataEx.FileName);
 #endif
 
         if(!subfn.Right(4).CompareNoCase(_T(".sub")))
         {
-            CAutoVectorPtr<BYTE> buff;
-            if(!buff.Allocate(HeaderDataEx.UnpSize))
+            m_sub.SetLength(0);
+            m_sub.SeekToBegin();
+            s_rarTo = &m_sub;
+            const int failed = ProcessFile(hrar, RAR_TEST, NULL, NULL);
+            s_rarTo = NULL;
+            if(failed)
             {
-                CloseArchive(hrar);
-                FreeLibrary(h);
-                return(false);
-            }
-
-            RARbuff = buff;
-            RARpos = 0;
-
-            if(ProcessFile(hrar, RAR_TEST, NULL, NULL))
-            {
+                m_sub.SetLength(0);
                 CloseArchive(hrar);
                 FreeLibrary(h);
 
                 return(false);
             }
 
-            m_sub.SetLength(HeaderDataEx.UnpSize);
             m_sub.SeekToBegin();
-            m_sub.Write(buff, HeaderDataEx.UnpSize);
-            m_sub.SeekToBegin();
-
-            RARbuff = NULL;
-            RARpos = 0;
 
             break;
         }
 
-        ProcessFile(hrar, RAR_SKIP, NULL, NULL);
+        if(ProcessFile(hrar, RAR_SKIP, NULL, NULL)) break;
     }
 
     CloseArchive(hrar);
