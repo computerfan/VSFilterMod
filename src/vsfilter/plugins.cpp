@@ -54,6 +54,35 @@ CString AnsiFileName(const char* fn)
     return s;
 }
 
+// The matrix of a video for a script that leaves the choice to it ("YCbCr Matrix: None"): what the frame says in
+// _Matrix (-1: nothing), else what videos of its size mostly have. From Asd-g, 9b4701f3; a frame 3840 wide counts as
+// UHD here even when it is cropped lower than 2160.
+int DetectMatrix(int isoValue, int width, int height)
+{
+    switch (isoValue)
+    {
+    case 1: return YCbCrMatrix_BT709;
+    case 5:
+    case 6: return YCbCrMatrix_BT601;
+    case 9:
+    case 10: return YCbCrMatrix_BT2020;
+    default: break;
+    }
+
+    if (height >= 2160 || width >= 3840)
+        return YCbCrMatrix_BT2020;
+    else if (height >= 720 || width >= 1280)
+        return YCbCrMatrix_BT709;
+
+    return YCbCrMatrix_BT601;
+}
+
+// The range from a frame's _ColorRange: 0 is full, 1 and nothing (-1) are limited
+int DetectRange(int isoValue)
+{
+    return (isoValue == 0) ? YCbCrRange_PC : YCbCrRange_TV;
+}
+
 //
 // Generic interface
 //
@@ -75,11 +104,30 @@ protected:
 
     CSimpleTextSubtitle::YCbCrMatrix m_script_selected_yuv;
     CSimpleTextSubtitle::YCbCrRange m_script_selected_range;
+    bool m_video_matrix_wanted; // the script says "YCbCr Matrix: None", and the video has not been asked yet
 
 public:
-    CFilter() : m_fps(-1), m_SubPicProviderId(0)
+    CFilter() : m_fps(-1), m_SubPicProviderId(0), m_script_selected_yuv(CSimpleTextSubtitle::YCbCrMatrix_AUTO),
+        m_script_selected_range(CSimpleTextSubtitle::YCbCrRange_AUTO), m_video_matrix_wanted(false)
     {
         CAMThread::Create();
+    }
+
+    // A script that names its matrix keeps it, and one that names none is drawn with BT.601 as VSFilter always drew:
+    // only "YCbCr Matrix: None" follows the video. Asked before the first picture is drawn, which fixes the matrix.
+    bool WantsVideoMatrix()
+    {
+        CAutoLock cAutoLock(this);
+        return m_video_matrix_wanted;
+    }
+    // matrix: the frame's _Matrix, range: its _ColorRange, -1 where it has none (reading them is from Asd-g, 9b4701f3)
+    void SetVideoMatrix(int matrix, int range, int width, int height)
+    {
+        CAutoLock cAutoLock(this);
+        if(!m_video_matrix_wanted) return;
+        m_video_matrix_wanted = false;
+        m_script_selected_yuv = static_cast<CSimpleTextSubtitle::YCbCrMatrix>(DetectMatrix(matrix, width, height));
+        m_script_selected_range = static_cast<CSimpleTextSubtitle::YCbCrRange>(DetectRange(range));
     }
     virtual ~CFilter()
     {
@@ -306,6 +354,7 @@ public:
 
                 m_script_selected_yuv = rts->m_eYCbCrMatrix;
                 m_script_selected_range = rts->m_eYCbCrRange;
+                m_video_matrix_wanted = rts->m_fYCbCrNone;
             }
         }
 
@@ -864,26 +913,24 @@ public:
         int totalSize = 0;
         const int planes[3] = { PLANAR_Y, PLANAR_U, PLANAR_V };
 
-        const int heightY = frame->GetHeight(planes[0]);
-        const int heightUV = frame->GetHeight(planes[1]);
-
         for (int i = 0; i < 3; ++i)
         {
             BufStrides[i] = frame->GetPitch(planes[i]);
             totalSize += BufStrides[i] * frame->GetHeight(planes[i]);
         }
+
         Buffer = (uint8_t*)malloc(totalSize);
 
         if (BITDEPTH <= 8)
         {
-            BufDatas[0] = Buffer;
-            BufDatas[1] = BufDatas[0] + BufStrides[0] * heightY;
-            BufDatas[2] = BufDatas[1] + BufStrides[1] * heightUV;
-
+            uint8_t* currPtr = Buffer;
             for (int i = 0; i < 3; ++i)
             {
+                BufDatas[i] = currPtr;
+                currPtr += static_cast<size_t>(BufStrides[i]) * frame->GetHeight(planes[i]);
+
                 const uint8_t* p = frame->GetReadPtr(planes[i]);
-                memcpy(BufDatas[i], p, frame->GetPitch(planes[i]) * frame->GetHeight(planes[i]));
+                memcpy(BufDatas[i], p, static_cast<size_t>(frame->GetPitch(planes[i]) * frame->GetHeight(planes[i])));
             }
         }
         else
@@ -891,22 +938,26 @@ public:
             for (int i = 0; i < 3; ++i)
                 BufStrides[i] /= 2;
 
-            BufDatas[0] = Buffer;
-            BufDatas[1] = BufDatas[0] + BufStrides[0] * heightY;
-            BufDatas[2] = BufDatas[1] + BufStrides[1] * heightUV;
-            BufDatas2[0] = BufDatas[2] + BufStrides[2] * heightUV;
-            BufDatas2[1] = BufDatas2[0] + BufStrides[0] * vi.height;
-            BufDatas2[2] = BufDatas2[1] + BufStrides[1] * heightUV;
+            uint8_t* currPtr = Buffer;
+
+            for (int i = 0; i < 3; ++i)
+            {
+                BufDatas[i] = currPtr;
+                currPtr += static_cast<size_t>(BufStrides[i] * frame->GetHeight(planes[i]));
+            }
+
+            for (int i = 0; i < 3; ++i)
+            {
+                BufDatas2[i] = currPtr;
+                currPtr += static_cast<size_t>(BufStrides[i] * frame->GetHeight(planes[i]));
+            }
 
             for (int i = 0; i < 3; ++i)
             {
                 const uint8_t* p = frame->GetReadPtr(planes[i]);
                 int srcStride = frame->GetPitch(planes[i]);
-
                 int wEnd = frame->GetRowSize(planes[i]) / 2;
                 int hEnd = frame->GetHeight(planes[i]);
-                uint8_t* pDst = BufDatas[i];
-                uint8_t* pDst2 = BufDatas2[i];
 
                 for (int h = 0; h < hEnd; ++h)
                 {
@@ -939,12 +990,13 @@ public:
             subpic2.bpp = 8;
         }
 
-        if (BITDEPTH <= 8)
-            subpic.type = vi.pixel_type == VideoInfo::CS_YV12 ? (s_fSwapUV ? MSP_IYUV : MSP_YV12) :
-            vi.pixel_type == VideoInfo::CS_IYUV ? (s_fSwapUV ? MSP_YV12 : MSP_IYUV) :
-            -1;
-        else // drawn as YV12 only when its chroma is laid out so: a clip of 4:2:0 (one of grey has none)
-            subpic.type = subpic2.type = !vi.Is420() ? -1 : s_fSwapUV ? MSP_IYUV : MSP_YV12;
+        // planar YUV of 4:2:0, 4:2:2 and 4:4:4 (the two last from Asd-g, 32b0d59e); a clip of grey has no chroma to
+        // draw on, and other layouts are left as they are
+        subpic.type = vi.Is444() ? MSP_YV24 : vi.Is422() ? MSP_YV16 : !vi.Is420() ? -1 :
+            (BITDEPTH <= 8 && vi.pixel_type == VideoInfo::CS_IYUV) != s_fSwapUV ? MSP_IYUV : MSP_YV12;
+
+        if (BITDEPTH > 8)
+            subpic2.type = subpic.type;
     }
 
     void WriteTo(PVideoFrame& frame) override
@@ -999,12 +1051,13 @@ class CAvisynthFilter : public GenericVideoFilter, virtual public CFilter
     bool accurate;
     bool blend_video;
     bool rgba; // the script's RGBA when the filter was made: MT worker threads do not see the script's variables
+    bool v8;   // AviSynth+ with frame properties
 
 public:
     VFRTranslator *vfr;
 
     CAvisynthFilter(PClip c, IScriptEnvironment* env, VFRTranslator *_vfr = 0, bool _accurate = false, bool _blend_video = false)
-        : GenericVideoFilter(c), accurate(_accurate), blend_video(_blend_video), vfr(_vfr)
+        : GenericVideoFilter(c), accurate(_accurate), blend_video(_blend_video), vfr(_vfr), v8(env->FunctionExists("propShow"))
     {
         if (blend_video && !vi.IsRGB32())
             env->ThrowError("TextSubMod: blend_video needs an RGB32 clip");
@@ -1026,6 +1079,23 @@ public:
     PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment* env)
     {
         PVideoFrame frame = child->GetFrame(n, env);
+
+        if (WantsVideoMatrix())
+        {
+            int matrix = -1, range = -1;
+
+            if (v8)
+            {
+                const AVSMap* props = env->getFramePropsRO(frame);
+                int error = 0;
+                const int64_t m = env->propGetInt(props, "_Matrix", 0, &error);
+                if (!error) matrix = static_cast<int>(m);
+                const int64_t r = env->propGetInt(props, "_ColorRange", 0, &error);
+                if (!error) range = static_cast<int>(r);
+            }
+
+            SetVideoMatrix(matrix, range, vi.width, vi.height);
+        }
 
         env->MakeWritable(&frame);
 
@@ -1478,7 +1548,15 @@ namespace VapourSynth {
 			subpic.bitsU = BufDatas[1];
 			subpic.bitsV = BufDatas[2];
 			subpic.bpp = 8;
-			subpic.type = MSP_YV12;
+
+            int mspType = MSP_YV12;
+
+            if (d->vi->format->subSamplingW == 0 && d->vi->format->subSamplingH == 0)
+                mspType = MSP_YV24;
+            else if (d->vi->format->subSamplingW == 1 && d->vi->format->subSamplingH == 0)
+                mspType = MSP_YV16;
+
+            subpic.type = mspType;
 
             if (BITDEPTH > 8)
             {
@@ -1490,7 +1568,7 @@ namespace VapourSynth {
                 subpic2.bitsU = BufDatas2[1];
                 subpic2.bitsV = BufDatas2[2];
                 subpic2.bpp = 8;
-                subpic2.type = MSP_YV12;
+                subpic2.type = mspType;
             }
 		}
 
@@ -1620,6 +1698,18 @@ namespace VapourSynth {
             vsapi->requestFrameFilter(n, d->node, frameCtx);
         } else if (activationReason == arAllFramesReady) {
             const VSFrameRef * src = vsapi->getFrameFilter(n, d->node, frameCtx);
+
+            if (d->textsub && d->textsub->WantsVideoMatrix())
+            {
+                const VSMap* props = vsapi->getFramePropsRO(src);
+                int err = 0;
+                const int64_t m = vsapi->propGetInt(props, "_Matrix", 0, &err);
+                const int matrix = err ? -1 : static_cast<int>(m);
+                const int64_t r = vsapi->propGetInt(props, "_ColorRange", 0, &err);
+                const int range = err ? -1 : static_cast<int>(r);
+                d->textsub->SetVideoMatrix(matrix, range, d->vi->width, d->vi->height);
+            }
+
             VSFrameRef * dst = vsapi->copyFrame(src, core);
 
 			std::unique_ptr<VSFFrameBuf> frameBuf;

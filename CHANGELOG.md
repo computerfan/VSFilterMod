@@ -17,6 +17,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 - The times in `\org(x1,y1,x2,y2,t1,t2)` are milliseconds.
 - `\z`, `\fsvp`, `\fshp`, `\jitter`, `\$img`, and `\movevc` with times follow the script's size. So do `\blur`, `\xblur` and `\yblur` in scripts with `ScaledBorderAndShadow: yes`. Nothing changes where the video has the script's size.
 - A plain colour beside a gradient, an image or a pattern is drawn now: `\1c` after `\1vc`, or the karaoke colour beside `\1vc`, `\1img` or `\1noise`. Older builds left those letters out. And a colour reached by `\t` on a gradient is no longer blue for red. [What changed](docs/tags.md#a-plain-colour-beside-a-gradient).
+- AviSynth and VapourSynth: a script that says `YCbCr Matrix: None` is drawn on a YUV clip with [the clip's own matrix](docs/install.md#the-colours-on-a-yuv-clip): BT.709 on HD video and BT.2020 on UHD, where it was BT.601. Scripts that name a matrix, and scripts without the line, are drawn as before.
 - SSF scripts (`.ssf`) are not opened any more.
 - Lua scripts are not read any more. An effect made with one can be written as a [tag of the script's own](docs/lua-extension.md#moving-a-lua-effect-to-the-new-tags); otherwise use r5.2.7b for them.
 
@@ -43,7 +44,8 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 ### New in the programs
 
 - Aegisub: the subtitles provider is `CSRI/vmoe-vsfiltermod_textsub`, so that it can stand beside other builds of VSFilterMod. Choose it once after updating
-- AviSynth: 10-bit and 16-bit YUV 4:2:0, `accurate`, and use with multithreading in AviSynth+ (by Asd-g)
+- AviSynth: 10-bit and 16-bit YUV, planar 4:2:2 and 4:4:4 beside 4:2:0, `accurate`, and use with multithreading in AviSynth+ (by Asd-g)
+- AviSynth and VapourSynth: for a script that says `YCbCr Matrix: None`, the matrix and the range are read from the frame's properties `_Matrix` and `_ColorRange`, or else taken from the clip's size (by Asd-g)
 - AviSynth and VapourSynth: `blend_video`, `hdr` (the script's brightest light in cd/m², for the passes of an [HDR render](docs/hdr.md#burning-into-a-video)) and `renderer`
 - DirectShow: draws several frames ahead
 - DirectShow: draws beside madVR, over its 10-bit picture, in SDR and HDR10. The idea comes from XySubFilter

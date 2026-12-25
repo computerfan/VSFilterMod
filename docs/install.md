@@ -41,7 +41,7 @@ MaskSubMod(string file, int width, int height, float fps, int length,
            int charset, string vfr, bool utf8, bool accurate)
 ```
 
-`TextSubMod` takes RGB32, RGB24, YUY2 and YUV 4:2:0 with 8, 10 or 16 bits. *(10 and 16 bits: r5.3.1-vmod)*
+`TextSubMod` takes RGB32, RGB24, YUY2, and planar YUV 4:2:0, 4:2:2 and 4:4:4 with 8, 10 or 16 bits. *(10 and 16 bits, 4:2:2 and 4:4:4: r5.3.1-vmod)*
 
 `MaskSubMod` makes a clip of its own: the script on black, RGB32, with how much each pixel covers in the alpha channel, to lay over a video with `Layer` or `Overlay`. Its picture comes out upside down, as that of VSFilter's `MaskSub` does, so put `FlipVertical()` behind it:
 
@@ -71,6 +71,23 @@ It takes YUV420P8, YUV420P10, YUV420P16 and RGB24.
 | `blend_video` | false | *(r5.3.1-vmod)* blend modes, glass, bloom and rays see the video. Needs an RGB clip (RGB32 in AviSynth) |
 | `hdr` | 0 | *(r5.3.1-vmod)* draws one of the passes of an [HDR render](hdr.md#burning-into-a-video): 203 or more the light that colours have beyond white, where the number is the brightest light the script names, in cd/m², -1 what the lines hide |
 | `renderer` | `"vsfiltermod"` | *(r5.3.1-vmod)* `"libass"`: [libass](#libass) draws the script |
+
+### The colours on a YUV clip
+
+A script writes its colours as red, green and blue. A YUV clip stores brightness and colour apart, and there is more than one rule for getting from one to the other, called the matrix: BT.601 for SD video, BT.709 for HD, BT.2020 for UHD. Drawn with another matrix than the video's, the colours come out a little off, most of all the reds and greens.
+
+A script says which matrix its colours were chosen for in the line `YCbCr Matrix` of `[Script Info]`. Aegisub writes it from the video that was open.
+
+| The script says | `TextSubMod` uses |
+|---|---|
+| `TV.601`, `TV.709`, `TV.2020` | that matrix, limited range (16 to 235) |
+| `PC.601`, `PC.709`, `PC.2020` | that matrix, full range (0 to 255) |
+| `None` | *(r5.3.1-vmod)* the clip's own: what its frames say in the properties `_Matrix` and `_ColorRange` (AviSynth+ 3.6, VapourSynth). Where they say nothing, the size decides: BT.2020 from 2160 lines or 3840 columns, BT.709 from 720 lines or 1280 columns, BT.601 below, in limited range |
+| nothing | BT.601, limited range |
+
+A script without the line gets BT.601 on any video because VSFilter always drew so, and old scripts were made looking at that picture. libass asks players to read the line the same way.
+
+On an RGB clip none of this applies: the colours are drawn as written.
 
 ### Burning a script into a video
 

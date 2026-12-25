@@ -503,6 +503,7 @@ public:
     };
     YCbCrMatrix    m_eYCbCrMatrix;
     YCbCrRange     m_eYCbCrRange;
+    bool           m_fYCbCrNone; // the script says "YCbCr Matrix: None": its colours are meant for the video's own matrix
     int            m_sver; // the script's styles: 4 SSA, 5 ASS, 6 ASS2 (4.00++); 3: not told
     double         m_dVideoFPS; // the script's "VideoFPS": for a program that does not tell its video's; 0: not given
     std::shared_ptr<vsfm::made::Library> m_made; // the tags the script brings (lines "vmoe ..." in [Script Info]); NULL: none

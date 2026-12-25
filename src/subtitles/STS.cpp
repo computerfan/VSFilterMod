@@ -1863,7 +1863,8 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
         {
             buff = GetStr(buff);
             buff.MakeLower();
-            if (buff.Left(4) == L"none")
+            ret.m_fYCbCrNone = buff.Left(4) == L"none";
+            if (ret.m_fYCbCrNone)
             {
                 ret.m_eYCbCrMatrix = CSimpleTextSubtitle::YCbCrMatrix_AUTO;
                 ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_AUTO;
@@ -2336,6 +2337,7 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_dPARCompensation = 1.0;
     m_eYCbCrMatrix = YCbCrMatrix_AUTO;
     m_eYCbCrRange = YCbCrRange_AUTO;
+    m_fYCbCrNone = false;
     m_sver = 3;
     m_dVideoFPS = 0;
     m_vmoeMajor = m_vmoeMinor = 0;
