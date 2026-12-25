@@ -49,6 +49,7 @@ private:
     RGBQUAD* lpTemp2;
 
     WORD nOffset[2], nPlane;
+    int nPacket; // the packet's bytes: nothing past them is read
     bool fCustomPal;
     char fAligned; // we are also using this for calculations, that's why it is char instead of bool...
     int tridx;

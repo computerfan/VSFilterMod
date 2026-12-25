@@ -28,6 +28,11 @@ CVobSubImage::CVobSubImage()
 	fForced = false;
 	start = delay = 0;
 	rect = CRect(0,0,0,0);
+	nOffset[0] = nOffset[1] = nPlane = 0;
+	nPacket = 0;
+	fForced = false;
+	start = delay = 0;
+	memset(pal, 0, sizeof(pal));
 	lpPixels = lpTemp1 = lpTemp2 = NULL;
 	org = CSize(0,0);
 }
@@ -81,6 +86,7 @@ bool CVobSubImage::Decode(BYTE* lpData, int packetsize, int datasize,
 {
 	GetPacketInfo(lpData, packetsize, datasize);
 
+	if(rect.Width() <= 0 || rect.Height() <= 0) return(false);
 	if(!Alloc(rect.Width(), rect.Height())) return(false);
 
 	lpPixels = lpTemp1;
@@ -95,8 +101,8 @@ bool CVobSubImage::Decode(BYTE* lpData, int packetsize, int datasize,
 
 	CPoint p(rect.left, rect.top);
 
-	int end0 = nOffset[1];
-	int end1 = datasize;
+	int end0 = min((int)nOffset[1], packetsize);
+	int end1 = min(datasize, packetsize);
 
 	while((nPlane == 0 && nOffset[0] < end0) || (nPlane == 1 && nOffset[1] < end1))
 	{
@@ -134,9 +140,13 @@ void CVobSubImage::GetPacketInfo(BYTE* lpData, int packetsize, int datasize)
 	int i, nextctrlblk = datasize;
 	WORD pal = 0, tr = 0;
 
+	nPacket = packetsize;
+	nOffset[0] = nOffset[1] = 0; // where no command names them there is no picture
+
 	do
 	{
 		i = nextctrlblk;
+		if(i < 0 || i + 4 > packetsize) return;
 
 		int t = (lpData[i] << 8) | lpData[i+1]; i += 2;
 		nextctrlblk = (lpData[i] << 8) | lpData[i+1]; i += 2;
@@ -149,7 +159,7 @@ void CVobSubImage::GetPacketInfo(BYTE* lpData, int packetsize, int datasize)
 
 		bool fBreak = false;
 
-		while(!fBreak)
+		while(!fBreak && i < packetsize)
 		{
 			int len = 0;
 
@@ -221,6 +231,7 @@ void CVobSubImage::GetPacketInfo(BYTE* lpData, int packetsize, int datasize)
 BYTE CVobSubImage::GetNibble(BYTE* lpData)
 {
 	WORD& off = nOffset[nPlane];
+	if(off >= nPacket) return(0); // past the end: the end of a line
 	BYTE ret = (lpData[off] >> (fAligned << 2)) & 0x0f;
 	fAligned = !fAligned;
 	off += fAligned;

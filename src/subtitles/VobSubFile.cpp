@@ -1411,6 +1411,8 @@ static void StretchBlt(SubPicDesc& spd, CRect dstrect, CVobSubImage& src)
         dw = dstrect.Width(),
         dh = dstrect.Height();
 
+    if(sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+
     int srcx = 0,
         srcy = 0,
         srcdx = (sw << 16) / dw >> 1,
@@ -2462,9 +2464,10 @@ STDMETHODIMP CVobSubStream::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fp
             if(m_img.iIdx != (int)pos)
             {
                 BYTE* pData = sp->pData.GetData();
-                m_img.Decode(
+                m_img.iIdx = -1;
+                if(!m_img.Decode(
                     pData, (pData[0] << 8) | pData[1], (pData[2] << 8) | pData[3],
-                    m_fCustomPal, m_tridx, m_orgpal, m_cuspal, true);
+                    m_fCustomPal, m_tridx, m_orgpal, m_cuspal, true)) return E_FAIL;
                 m_img.iIdx = (int)pos;
             }
 
