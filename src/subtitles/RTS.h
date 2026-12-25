@@ -486,6 +486,9 @@ public:
     // set: a picture whose alpha begins at 255 comes back with how much of it still shows in each pixel there, for a
     // drawing that is laid over another picture later (the filter beside madVR)
     bool m_share;
+    // set: the drawing will be laid over another frame than the one it is drawn on. The tags of the script's own that
+    // read the video are then drawn by how much of a video they leave and what they add to it (Scene::late)
+    bool m_late;
     // of the last render: something in it goes by the picture's own colours (PictureRead in OverlayMix.h)
     bool m_read;
     // set: the picture is an empty one that stands for another. A render that would have to read it stops there, and

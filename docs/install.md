@@ -22,7 +22,8 @@ A script can be too heavy to be drawn for every frame. The video then goes on at
 
 - madVR keeps some frames ready ahead of the display. While it has enough of them, it waits for a slow drawing, so a short heavy moment costs nothing.
 - When they run low, the video goes on without waiting. Each drawing is then made for the moment it will be ready, and stays until the next one is. So the subtitles keep time with the music, but move at, say, 15 steps a second instead of 60.
-- Glass, blur of the picture and other effects that show the video itself show it as it was when their drawing began, a few frames earlier.
+- [Tags of a script's own](made-tags.md) that repaint the video, such as hot air over a fire, let it through unchanged meanwhile. A tint or a shade stays ([why](made-tags.md#the-video-in-a-tag)).
+- Glass shows the video as it was when its drawing began, a few frames earlier.
 - On pause, and when stepping frame by frame, every frame gets its own exact drawing.
 
 ## Settings without a button

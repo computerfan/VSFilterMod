@@ -2261,6 +2261,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     rnfo.mod_blendMode = mod_blendMode; // vpatch v003. blending mode
     rnfo.hdrK = -1;
     rnfo.share = BlendShare();
+    rnfo.film = false;
     for(int k = 0; k < 2; k++) rnfo.fine[k] = mpFine[k] ? mpFine[k] + ((size_t)mOverlayWidth * yo + xo) : NULL;
     rnfo.dither = mod_grad.dither != 0;
     // the pattern lies on the frame, moved for each piece: two after another by one pixel, four of them to every place in
@@ -2363,7 +2364,9 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         vsfm::made::Word word = { mpOverlayBuffer, (ptrdiff_t)2 * mOverlayWidth, x - xo, yBeforeClip, mOverlayWidth, mOverlayHeight,
                                           xsub / 8.0 + mPathBox[0], ysub / 8.0 + mPathBox[1], mPathBox[2] - mPathBox[0], mPathBox[3] - mPathBox[1] };
         word.letters = FrameFace(xsub, ysub, word.face, word.faceSize);
-        Color = new COverlayMade(Color, rnfo, *s_madeScene, word, typ, madeFade);
+        COverlayMade* const made = new COverlayMade(Color, rnfo, *s_madeScene, word, typ, madeFade);
+        rnfo.film = made->film;
+        Color = made;
     }
     if (mod_grad.maskOn == 2)
     {
@@ -2657,7 +2660,7 @@ byte MOD_MOVEVC::GetAlphaValue(int wx, int wy)
 RasterizerNfo::RasterizerNfo()
 {
     hdrK = -1;
-    share = false;
+    share = film = false;
     fine[0] = fine[1] = NULL;
     dither = false;
     ditherX = ditherY = 0;

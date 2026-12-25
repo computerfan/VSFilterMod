@@ -176,10 +176,17 @@ namespace made
         vsfm::Key128 Key() const { return id; }
         // what is wrong with the tag; empty: nothing
         const std::string& Error() const;
+        // whether its formulas read a picture (Pictures), in the last ones or in a pass
+        bool Reads(int picture) const;
+        // what drawing it for another frame than the one at hand has shown of it (Scene::late), kept from then on
+        enum { kTints = 1,   // it leaves more of one colour of the video than of another
+               kTurns = 2 }; // more light in the video gives less in what it makes of it
+        int OnFilm() const { return shown; }
+        void NoteOnFilm(int what) const { shown = shown | what; }
 
     private:
         friend class Library;
-        Tag() : on(None), fill(0), blend("normal"), samples(1), logic(false), declared(false), own(false), lock(NULL), done(false), letters(false), places(false), id() {}
+        Tag() : on(None), fill(0), blend("normal"), samples(1), logic(false), declared(false), own(false), lock(NULL), done(false), letters(false), places(false), shown(0), id() {}
         void Read();
         void Declare(const std::string& s);
 
@@ -191,6 +198,7 @@ namespace made
         mutable bool done;
         mutable bool letters;
         mutable bool places; // of a curve: its formulas set x, y or z
+        mutable volatile int shown;
         bool RunCurve(const float* params, double p, double span, double t, double now, double dur, int part,
                       const double* in, float* o) const;
         mutable std::string error;
@@ -273,6 +281,11 @@ namespace made
         ptrdiff_t videoPitch;         // pixels
         int videoW, videoH;
         Move move;
+        // The drawing is for another frame than the one the video is known of: a tag that reads the video is asked over
+        // a black and over a white one, which tells how much it leaves of a pixel under it and what it adds there
+        bool late;
+        // the same scene over a video of one colour (it keeps no copy of it)
+        Scene Over(const unsigned int& colour) const;
     };
     // a part of the glyphs for the sims: its place is the one at the line's start, and the same in every frame
     struct Piece

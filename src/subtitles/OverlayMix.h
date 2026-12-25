@@ -21,6 +21,15 @@ public:
     virtual bool costly() { return false; }
     // getcolor1 and getcolor2 each give one colour wherever they are asked
     virtual bool plain() { return false; }
+#ifdef _VSMOD
+    // Colours made from a video that is not at hand (Scene::late): over() then tells what the colour takes of a pixel of
+    // the video and what it adds to that, each as blue, green and red from 0 to 1 and times the opacity, for a pixel that
+    // is covered whole. add[3]: the opacity. second: of the second colour
+    virtual bool late() { return false; }
+    virtual void over(int x, int y, bool second, float add[4], float takes[3]) {}
+    // the pixel it takes that of: the one of the picture before the line
+    virtual DWORD under(int x, int y) { return 0xff000000; }
+#endif
 };
 
 // Solid color
@@ -71,6 +80,9 @@ public:
     void fine1(int x, int y, float c[4]) { in->fine1(x, y, c); mod_grad.maskfine(c, x, y); }
     void fine2(int x, int y, float c[4]) { in->fine2(x, y, c); mod_grad.maskfine(c, x, y); }
     bool costly() { return true; }
+    bool late() { return in->late(); }
+    void over(int x, int y, bool second, float add[4], float takes[3]);
+    DWORD under(int x, int y) { return in->under(x, y); }
 };
 
 // the script's own tags on a fill: another getter's colours changed by their formulas, all at once when it is made (owns
@@ -82,16 +94,24 @@ private:
     int width, height;
     std::unique_ptr<DWORD[]> colours;
     std::unique_ptr<unsigned short[]> fine; // with \dither, instead: red, green, blue and opacity, 65535 the most
+    std::unique_ptr<unsigned short[]> white; // late: there `fine` is over a black video, and this over a white one
+    float whole;                             // ... and what the fade leaves of both
+    const unsigned int* before;              // the picture before the line, from the first pixel on
+    ptrdiff_t beforePitch;
 
 public:
     COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, const vsfm::made::Scene& scene,
                  const vsfm::made::Word& word, int fill, int fade);
     ~COverlayMade() { delete in; }
+    bool film; // its colours are made from those of the video that is at hand
 
     DWORD getcolor1(int x, int y);
     DWORD getcolor2(int x, int y) { return getcolor1(x, y); }
     void fine1(int x, int y, float c[4]);
     void fine2(int x, int y, float c[4]) { fine1(x, y, c); }
+    bool late() { return white != NULL; }
+    void over(int x, int y, bool second, float add[4], float takes[3]);
+    DWORD under(int x, int y) { return before[beforePitch * (height - 1 - y) + x]; }
 };
 
 // the HDR pass: another getter's colours times k, their alpha kept (owns the getter it wraps)
@@ -124,6 +144,13 @@ public:
     void fine2(int x, int y, float c[4]) { in->fine2(x, y, c); scale(c, k2); }
     bool costly() { return in->costly(); }
     bool plain() { return in->plain(); }
+    bool late() { return in->late(); }
+    DWORD under(int x, int y) { return in->under(x, y); }
+    void over(int x, int y, bool second, float add[4], float takes[3])
+    {
+        in->over(x, y, second, add, takes);
+        for (int j = 0; j < 3; j++) add[j] *= (second ? k2 : k) / 256.0f;
+    }
 };
 
 // \light: another getter's colours on a lit \3d card (owns the getter it wraps)
@@ -324,6 +351,9 @@ bool BlendShare();
 void SetPictureRead(bool on);
 void NotePictureRead(bool frame = false);
 bool PictureRead();
+// whether a tag of the script's own that reads the video can be drawn for a frame that is not at hand (Scene::late);
+// grouped: into a \group, which keeps one number of what shows through it
+bool CanBeLate(const vsfm::made::Tag& tag, bool grouped);
 void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode, bool hdrPass = false);
 // a layer of the script's own (\~name~tag): its colours put onto spd inside the rectangles and the clip mask (NULL: none).
 // fade: the line's, 0 to 255; light: the share of its light in the HDR passes, below 0: an ordinary render

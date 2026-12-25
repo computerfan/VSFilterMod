@@ -3376,6 +3376,7 @@ CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOve
     m_size = CSize(0, 0);
     m_hdrPass = 0;
     m_share = false;
+    m_late = false;
     m_read = false;
     m_blank = false;
     m_frames = 0;
@@ -4283,11 +4284,34 @@ static vsfm::made::Move MoveOf(CSubtitle* s, int delay, double start)
     return m;
 }
 
-// a copy of the frame for video() to read
-static void CopyFrame(const SubPicDesc& spd, std::vector<DWORD>& to, vsfm::made::Scene& scene)
+// Whether a line whose tags on its letters read the video can be drawn for a frame that is not at hand (m_late). Tags on
+// a blend mode, on lit cards and beside \rays go on what is known of the video, a few frames old
+static bool LineCanBeLate(CSubtitle* s, bool grouped)
+{
+    if(s->m_f3d && !SceneLights().empty()) return false;
+    for(POSITION lp = s->GetHeadPosition(); lp; )
+    {
+        CLine* const l = s->GetNext(lp);
+        for(POSITION wp = l->GetHeadPosition(); wp; )
+        {
+            const STSStyle& style = l->GetNext(wp)->m_style;
+            if(!style.mod_grad.made) continue;
+            const std::vector<vsfm::made::Use>& uses = style.mod_grad.made->uses;
+            for(size_t k = 0; k < uses.size(); k++)
+                if(uses[k].tag->Reads(vsfm::made::pVideo)
+                   && (uses[k].tag->on != vsfm::made::Tag::Fill || style.mod_blendMode != BLEND_NORMAL
+                       || style.mod_grad.raysK > 0 || !CanBeLate(*uses[k].tag, grouped)))
+                    return false;
+        }
+    }
+    return true;
+}
+
+// a copy of the frame for video() to read. late: for what is drawn over it by what stays of it, whatever it is
+static void CopyFrame(const SubPicDesc& spd, std::vector<DWORD>& to, vsfm::made::Scene& scene, bool late = false)
 {
     DrawGlows();
-    NotePictureRead(true);
+    if(!late) NotePictureRead(true);
     if(!spd.bits || spd.bpp != 32 || spd.w <= 0 || spd.h <= 0) return;
     to.resize((size_t)spd.w * spd.h);
     DWORD* const d = &to[0];
@@ -6634,10 +6658,11 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
                     if(const BYTE* const b = places[i].w->Coverage(places[i].at.x, places[i].at.y, q, q, q, q)) word.cover = b;
             }
         }
-        bool reads = false;
-        for(size_t i = 0; i <= u.tag->passes.size(); i++) reads = reads || (u.tag->Code(i) && u.tag->Code(i)->Uses(pVideo));
+        const bool reads = u.tag->Reads(pVideo);
         scene.video = NULL;
-        if(reads) CopyFrame(frame, video, scene); // as it is now: what the line has drawn so far is on it
+        scene.late = m_late && reads && BlendByName(CStringW(u.tag->blend.c_str()), BLEND_NORMAL) == BLEND_NORMAL
+                     && CanBeLate(*u.tag, spd.bits != frame.bits);
+        if(reads && !scene.late) CopyFrame(frame, video, scene); // as it is now: what the line has drawn so far is on it
         drawn |= DrawMadeLayer(spd, u, scene, word, clips, nclips, pAlphaMask, mod_vc, BlendByName(CStringW(u.tag->blend.c_str()), BLEND_NORMAL),
                                alpha, light);
     }
@@ -7929,13 +7954,15 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         SetGlowBox(lboxp);
         // the script's own tags: those on a fill or on the outline that read the video, and the layers that do or have
         // a blend mode
-        if(s->m_fMadeVideo) NotePictureRead(true);
+        const bool grouped = subGroup[i] >= 0;
+        const bool late = m_late && s->m_fMadeVideo && LineCanBeLate(s, grouped);
+        if(s->m_fMadeVideo && !late) NotePictureRead(true);
         for(size_t k = 0; noting && s->m_layers && k < s->m_layers->uses.size(); k++)
         {
             const vsfm::made::Tag& tag = *s->m_layers->uses[k].tag;
-            if(BlendByName(CStringW(tag.blend.c_str()), BLEND_NORMAL) != BLEND_NORMAL) NotePictureRead();
-            for(size_t q = 0; q <= tag.passes.size(); q++)
-                if(tag.Code(q) && tag.Code(q)->Uses(vsfm::made::pVideo)) NotePictureRead(true);
+            const bool mode = BlendByName(CStringW(tag.blend.c_str()), BLEND_NORMAL) != BLEND_NORMAL;
+            if(mode) NotePictureRead();
+            if(tag.Reads(vsfm::made::pVideo) && (mode || !m_late || !CanBeLate(tag, grouped))) NotePictureRead(true);
         }
 #endif
         SubPicDesc& lspd = *lspdp;
@@ -7973,7 +8000,8 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                                s->m_clipInverse ? 4 : 1, pAlphaMask, mod_vc);
         vsfm::made::Scene madeScene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time,
                                         (float)m_absTime, (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
-        if(s->m_fMadeVideo && !noting) CopyFrame(spd, madeVideo, madeScene);
+        madeScene.late = late;
+        if(s->m_fMadeVideo && !noting) CopyFrame(spd, madeVideo, madeScene, late);
         struct MadeScene // until the line is drawn, however that ends
         {
             MadeScene(const vsfm::made::Scene* m) { Rasterizer::s_madeScene = m; }

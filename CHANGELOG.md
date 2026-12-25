@@ -15,7 +15,7 @@ Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps
 - `\$noise`, `\mask` and `\$img`: the pattern [no longer shakes](docs/tags.md#a-pattern-on-the-letters-screen-2) on a word that slowly moves up or down. With `screen` 0 it holds still too when the word grows or turns.
 - The script's own tags: `lx`, `ly`, `lw` and `lh`, [a place on the letters](docs/made-tags.md#a-place-on-the-letters).
 - The script's own tags: `samples 8` gives [smooth edges](docs/made-tags.md#smooth-edges-and-colours) to patterns made with `<` or `? :`.
-- madVR: a script that is slow to draw [no longer holds up the video](docs/install.md#mpc-be-and-other-directshow-players). The video keeps its full rate, and the subtitles move in fewer steps, still in time.
+- madVR: a script that is slow to draw [no longer holds up the video](docs/install.md#mpc-be-and-other-directshow-players). The video keeps its full rate, and the subtitles move in fewer steps, still in time. [What a script's own tags make of the video](docs/made-tags.md#the-video-in-a-tag) is then laid over the frame on the screen.
 
 ## r5.3.1-vmod (2026-12-25)
 

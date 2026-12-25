@@ -114,6 +114,26 @@ The items are parted by `;`.
 
 Nothing stops a formula: a division by 0 gives 0. `//` begins a note.
 
+### The video in a tag
+
+`video(x,y)` is the picture as it is under the line. A tag can move it, blur it or colour it. This one makes the air shimmer, as over a fire:
+
+```
+vmoe tag my~heat: on fill; amount = 4 in 0..20
+vmoe formula my~heat: v = video(x + amount * noise(x / 22, y / 26, now / 500, 2), y); out = rgba(v.r, v.g, v.b, out.a)
+```
+
+Beside madVR, a script that is [slow to draw](install.md#mpc-be-and-other-directshow-players) is drawn ahead, for a frame whose picture is not there yet *(since r5.3.1-vmod.1)*. The tag is then asked twice, once over a black video and once over a white one. From that the filter knows how much of the video the tag leaves, and what it adds, and does the same to the new frame:
+
+| The tag | While the script is too slow |
+|---|---|
+| darkens the video, or mixes a colour into it | looks the same |
+| tints it: takes more of one colour than of another | looks nearly the same |
+| moves or blurs the video | shows it unmoved and sharp |
+| turns light into dark (a negative), has a `blend`, or is on a [lit card](tags.md#lights-light) | goes by the video of a few frames earlier |
+
+When the script is fast enough, in Aegisub and in a render, every frame has its own picture, and nothing of this applies.
+
 ### A place on the letters
 
 > Since r5.3.1-vmod.1.

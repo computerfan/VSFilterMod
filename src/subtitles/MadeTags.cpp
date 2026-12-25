@@ -1693,6 +1693,13 @@ void Tag::Read()
     if(!points) throw Bad(why);
 }
 
+bool Tag::Reads(int picture) const
+{
+    for(size_t i = 0; i <= passes.size(); i++)
+        if(Code(i) && Code(i)->Uses(picture)) return true;
+    return false;
+}
+
 bool Tag::Sims() const
 {
     for(size_t i = 0; i < passes.size(); i++) if(passes[i].sim || passes[i].points) return true;
@@ -2985,6 +2992,15 @@ Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], in
     Floats rules;
     end->Start(still->get(), given, u.value, &pics[0]);
     last = end;
+}
+
+Scene Scene::Over(const unsigned int& colour) const
+{
+    Scene s = *this;
+    s.video = &colour;
+    s.videoPitch = 0;
+    s.videoW = s.videoH = 1;
+    return s;
 }
 
 // the glyphs, with a pixel of nothing around them

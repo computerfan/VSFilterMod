@@ -89,6 +89,7 @@ public:
     DWORD* fbits;   // the whole frame, for effects that read around the line (\blend(glass))
     float hdrK;     // the HDR pass: the factor on the line's own light, gamma-encoded (-1: an ordinary render)
     bool share;     // the picture's alpha tells how much of it still shows (SetBlendShare)
+    bool film;      // the colours are made from the picture's own: it still shows in them as in what a blend mode made
     int fw, fh;     // frame size
     int fx, fy;     // frame position of dst
     const unsigned short* fine[2]; // the finer planes beside src, overlayp values to a row, or NULL

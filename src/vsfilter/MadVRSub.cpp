@@ -100,6 +100,8 @@ static const HdrTables& Hdr()
 // goes on by itself. Until it is done, a frame gets the last drawing there is, laid over it by how much of the film each
 // pixel of the drawing lets through. As long as the script is slower than the film, each drawing is made for the frame
 // at which it will be ready: the subtitles then change in fewer steps, each at its right time, and the film runs on.
+// The film at hand is then not that of the frame the drawing is for. A tag that reads the video is asked over black and
+// over white in place of it, and what it lets through comes from the frame it is laid over (Scene::late).
 // While the film stands, every frame waits for its own drawing.
 
 // a DLL of Windows, from the system's folder by its whole path
@@ -293,17 +295,18 @@ class CMadVROsd : public IOsdRenderCallback
         return NULL;
     }
 
-    // the script, locked and told to say in the alpha how much of the picture still shows, and whether the picture is
-    // an empty one; let go whatever happens
+    // the script, locked and told to say in the alpha how much of the picture still shows, whether the picture is an
+    // empty one, and whether the drawing is for another frame than the picture's; let go whatever happens
     struct Held
     {
         ISubPicProvider* p;
         CRenderedTextSubtitle* rts;
-        Held(ISubPicProvider* provider, bool blank = false) : p(provider), rts(Text(provider))
+        Held(ISubPicProvider* provider, bool late, bool blank = false) : p(provider), rts(Text(provider))
         {
             p->Lock();
             if(!rts) return;
             rts->m_share = true;
+            rts->m_late = late;
             rts->m_blank = blank;
         }
         ~Held() { End(); }
@@ -313,6 +316,7 @@ class CMadVROsd : public IOsdRenderCallback
             if(rts)
             {
                 rts->m_share = false;
+                rts->m_late = false;
                 rts->m_blank = false;
                 rts->m_hdrPass = 0;
             }
@@ -323,7 +327,7 @@ class CMadVROsd : public IOsdRenderCallback
 
     // The script onto the film's picture D.pic (A8R8G8B8): what it changed has alpha set after, clear elsewhere. Onto an
     // empty picture (D.apart): each pixel has its own colour, and in alpha how much of a picture under it still shows.
-    void DrawSdr(Drawing& D)
+    void DrawSdr(Drawing& D, bool ahead)
     {
         ISubPicProvider* const p = D.provider;
         const int w = D.w(), h = D.h(), pitch = w * 4;
@@ -341,7 +345,7 @@ class CMadVROsd : public IOsdRenderCallback
         spd.bits = bits;
         spd.vidrect = CRect(0, 0, w, h);
         RECT bbox = {0, 0, 0, 0};
-        Held held(p, D.apart);
+        Held held(p, ahead, D.apart);
         // (what other providers draw is not known to be right on an empty picture)
         D.reads = !held.rts;
         if(!D.apart || held.rts) p->Render(spd, D.rt, D.fps, bbox);
@@ -443,7 +447,7 @@ class CMadVROsd : public IOsdRenderCallback
 
     // The script onto the film's PQ picture D.pic (A2R10G10B10): what it changed is written there with alpha set, clear
     // elsewhere.
-    void DrawHdr(Drawing& D)
+    void DrawHdr(Drawing& D, bool ahead)
     {
         ISubPicProvider* const p = D.provider;
         const unsigned gen = D.gen;
@@ -492,7 +496,7 @@ class CMadVROsd : public IOsdRenderCallback
         spd.bits = m_drawn.data();
         spd.vidrect = CRect(0, 0, w, h);
 
-        Held held(p);
+        Held held(p, ahead);
         CRenderedTextSubtitle* const rts = held.rts;
         if(rts && (m_hdrTag.provider != p || m_hdrTag.gen != gen))
         {
@@ -706,8 +710,8 @@ class CMadVROsd : public IOsdRenderCallback
             try
             {
                 if(!D.apart) D.left.resize(D.pic.size());
-                if(D.hdr) DrawHdr(D);
-                else DrawSdr(D);
+                if(D.hdr) DrawHdr(D, ahead);
+                else DrawSdr(D, ahead);
                 if(ahead && !D.apart) MakeOver(D);
                 D.clean = D.apart;
             }

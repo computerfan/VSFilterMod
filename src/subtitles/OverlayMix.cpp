@@ -47,6 +47,40 @@ static void shareRow(const DWORD* was, DWORD* is, int n)
         if (was[i] != is[i]) is[i] = (is[i] & 0xffffff) | shareAlpha(was[i], is[i], 255);
 }
 static inline bool modeOnly(MOD_BLEND mode) { return mode != BLEND_NORMAL && mode != BLEND_GLASS && mode != BLEND_BLOOM; }
+#ifdef _VSMOD
+// (a colour made from the picture's own counts as a mode does: most of it is that picture)
+static inline bool shares(const RasterizerNfo* I) { return I->share && (modeOnly(I->mod_blendMode) || (I->film && I->mod_blendMode == BLEND_NORMAL)); }
+
+bool CanBeLate(const vsfm::made::Tag& tag, bool grouped)
+{
+    return !(tag.OnFilm() & (grouped ? vsfm::made::Tag::kTints | vsfm::made::Tag::kTurns : vsfm::made::Tag::kTurns));
+}
+
+// A pixel d with a late colour on it, by the coverage a. under: the pixel the colour is made from. In a group (iso) that
+// is not in the picture but lies under the group: what is taken of it goes into the transparency alone. t: what is
+// rounded up by, 0.5 or \dither's
+static __forceinline DWORD overLate(DWORD d, DWORD under, const float add[4], const float takes[3], float a, bool iso, float t)
+{
+    DWORD out = 0;
+    float all = 0;
+    for (int k = 0; k < 3; k++)
+    {
+        // (less light from more of it: as over grey)
+        const float s = takes[k] > 0 ? takes[k] : 0, o = takes[k] < 0 ? add[k] + takes[k] / 2 : add[k];
+        const float v = ((d >> (8 * k)) & 0xff) * (1 - a * add[3]) + a * (o * 255 + (iso ? 0 : s * ((under >> (8 * k)) & 0xff))) + t;
+        out |= (DWORD)(v < 255 ? v : 255) << (8 * k);
+        all += s;
+    }
+    const float left = (d >> 24) * (1 - a * add[3]) + a * all * (1 / 3.0f) * (iso ? 255 : under >> 24) + 1 - t;
+    return out | (DWORD)(left < 255 ? left : 255) << 24;
+}
+// what a late colour shows of its tag (Tag::NoteOnFilm)
+static __forceinline int lateShows(const float takes[3])
+{
+    const float lo = min(takes[0], min(takes[1], takes[2])), hi = max(takes[0], max(takes[1], takes[2]));
+    return (hi - lo > 0.1f ? vsfm::made::Tag::kTints : 0) | (lo < -0.05f ? vsfm::made::Tag::kTurns : 0);
+}
+#endif
 
 static inline double blendLum(const double* c) { return 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]; }
 
@@ -264,7 +298,16 @@ COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, con
 {
     std::unique_ptr<COverlayGetter> owner(in); // if there is no memory
     const int gran = (info.sw[1] == 0xffffffff) ? width : min((int)info.sw[3] + 1 - info.xo, width);
-    if (info.dither)
+    const std::vector<vsfm::made::Use>& uses = info.mod_grad.made->uses;
+    auto mine = [&](size_t k) { return uses[k].tag->on == vsfm::made::Tag::Fill && uses[k].tag->fill == fill; };
+    bool reads = false;
+    for (size_t k = 0; k < uses.size(); k++) reads = reads || (mine(k) && uses[k].tag->Reads(vsfm::made::pVideo));
+    const bool other = reads && scene.late && scene.video;
+    film = reads && scene.video && !scene.late;
+    whole = (255 - fade) / 255.0f;
+    before = other ? scene.video + scene.videoPitch * (word.y + info.yo) + word.x + info.xo : NULL;
+    beforePitch = scene.videoPitch;
+    if (info.dither || other)
     {
         const size_t n = (size_t)width * height;
         fine.reset(new unsigned short[n * 4]);
@@ -283,11 +326,41 @@ COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, con
                     for (int k = 0; k < 4; k++) d[k] = (unsigned short)(c[k < 3 ? 2 - k : 3] * 257 + 0.5f);
                 }
         }, 4, 2048);
-        for (size_t k = 0; k < info.mod_grad.made->uses.size(); k++)
+        const unsigned int dark = 0xff000000, light = 0xffffffff;
+        for (size_t k = 0; k < uses.size(); k++)
         {
-            const vsfm::made::Use& u = info.mod_grad.made->uses[k];
-            if (u.tag->on == vsfm::made::Tag::Fill && u.tag->fill == fill)
-                vsfm::made::PaintFill(u, scene, word, word.x + info.xo, word.y + info.yo, width, height, fine.get(), (ptrdiff_t)width * 4);
+            if (!mine(k)) continue;
+            if (other && !white && uses[k].tag->Reads(vsfm::made::pVideo))
+            {
+                white.reset(new unsigned short[n * 4]);
+                memcpy(white.get(), fine.get(), n * 4 * sizeof(fine[0]));
+            }
+            if (white)
+                vsfm::made::PaintFill(uses[k], scene.Over(light), word, word.x + info.xo, word.y + info.yo, width, height, white.get(), (ptrdiff_t)width * 4);
+            vsfm::made::PaintFill(uses[k], white ? scene.Over(dark) : scene, word, word.x + info.xo, word.y + info.yo, width, height, fine.get(), (ptrdiff_t)width * 4);
+        }
+        if (white)
+        {
+            // what the tags show here: they are drawn otherwise from the next time on, where this does not do
+            volatile LONG shown = 0;
+            vsfm::ParallelRows(height, width, [&](int r0, int r1)
+            {
+                int s = 0;
+                for (int r = r0; r < r1; r++)
+                    for (int x = 0; x < width; x++)
+                    {
+                        if (!info.covers(x, r)) continue;
+                        float add[4], takes[3];
+                        over(x, height - 1 - r, false, add, takes);
+                        s |= lateShows(takes);
+                    }
+                if (s) InterlockedOr(&shown, s);
+            }, 8, 8192);
+            for (size_t k = 0; shown && k < uses.size(); k++)
+                if (mine(k) && uses[k].tag->Reads(vsfm::made::pVideo)) uses[k].tag->NoteOnFilm(shown);
+            if (shown) NotePictureRead(true);
+            owner.release();
+            return;
         }
         for (size_t k = 0; k < n && fade > 0; k++) fine[k * 4 + 3] = (unsigned short)((fine[k * 4 + 3] * (255 - fade) + 127) / 255);
         owner.release();
@@ -316,6 +389,35 @@ COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, con
         for (size_t k = 0; k < (size_t)width * height; k++)
             colours[k] = (colours[k] & 0x00ffffff) | (((colours[k] >> 24) * (255 - fade) + 127) / 255) << 24;
     owner.release();
+}
+
+void COverlayMade::over(int x, int y, bool, float add[4], float takes[3])
+{
+    x = x < 0 ? 0 : x < width ? x : width - 1;
+    y = y < 0 ? 0 : y < height ? y : height - 1;
+    const size_t at = ((size_t)width * (height - 1 - y) + x) * 4;
+    const unsigned short* const d = &fine[at];
+    const unsigned short* const l = &white[at];
+    const float unit = 1 / 65535.0f, ad = d[3] * unit * whole, al = l[3] * unit * whole;
+    add[3] = max(ad, al);
+    for (int k = 0; k < 3; k++)
+    {
+        add[k] = d[2 - k] * unit * ad;
+        takes[k] = add[3] - al + l[2 - k] * unit * al - add[k];
+    }
+}
+
+void COverlayMasked::over(int x, int y, bool second, float add[4], float takes[3])
+{
+    in->over(x, y, second, add, takes);
+    float c[4] = { 1, 1, 1, 1 }; // what the matte leaves of the colours, or of the opacity
+    mod_grad.maskfine(c, x, y);
+    for (int k = 0; k < 3; k++)
+    {
+        add[k] *= c[k] * c[3];
+        takes[k] *= c[k] * c[3];
+    }
+    add[3] *= c[3];
 }
 
 DWORD COverlayMade::getcolor1(int x, int y)
@@ -365,7 +467,11 @@ void COverlayMixer::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_bl
     a += 1;
 
     DWORD blendColor = passLight(*dst, blendMixColor(dst, &color, mod_blendMode), mod_blendMode, Info->hdrK);
-    const bool share = Info->share && modeOnly(mod_blendMode);
+#ifdef _VSMOD
+    const bool share = shares(Info);
+#else
+    const bool share = false;
+#endif
     const DWORD left = share ? shareAlpha(*dst, blendColor, a - 1) : 0;
 
     *dst = ((((*dst & 0x00ff00ff) * ia + (blendColor & 0x00ff00ff) * a) & 0xff00ff00) >> 8)
@@ -450,7 +556,7 @@ static void DitherDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGe
     const int own = I->s != I->src ? 1 : 0; // the plane that is the body: with the border drawn at once, the border's
     const MOD_BLEND mode = I->mod_blendMode;
     const bool iso = s_isolated && mode != BLEND_NORMAL, was = s_isolated, plain = Color->plain();
-    const bool share = I->share && modeOnly(mode);
+    const bool share = shares(I);
     vsfm::ParallelRows(H, W, [&](int r0, int r1)
     {
         s_isolated = was;
@@ -515,12 +621,44 @@ static void DitherDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGe
         }
     }, 4, Color->costly() ? 2048 : 16384);
 }
+
+// a piece whose colours are late. Alpha: the clip mask, or NULL
+static void LateDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGetter* Alpha, bool Body)
+{
+    const int H = I->h, W = I->w;
+    const int gran = (I->sw[1] == 0xffffffff) ? W : min((int)I->sw[3] + 1 - I->xo, W);
+    const int own = I->s != I->src ? 1 : 0;
+    const bool iso = s_isolated;
+    vsfm::ParallelRows(H, W, [&](int r0, int r1)
+    {
+        for (int r = r0; r < r1; r++)
+        {
+            const int h = H - 1 - r;
+            DWORD* const dst = (DWORD*)((char*)I->dst + (ptrdiff_t)I->pitch * r);
+            for (int x = 0; x < W; x++)
+            {
+                const int cover = Body ? I->cover(own, x, r) : I->cover(1, x, r) - I->cover(0, x, r);
+                if (cover <= 0) continue;
+                float a = cover * (1.0f / vsfm::kFineCovered), add[4], takes[3];
+                if (Alpha) a *= (x < gran ? Alpha->getcolor1(x, h) : Alpha->getcolor2(x, h)) * (1 / 255.0f);
+                if (!(a > 0)) continue;
+                Color->over(x, h, x >= gran, add, takes);
+                dst[x] = overLate(dst[x], Color->under(x, h), add, takes, a, iso, I->dither ? Threshold8(I->ditherX + x, I->ditherY + r) : 0.5f);
+            }
+        }
+    }, 4, 8192);
+}
 #endif
 
 // Draw
 void COverlayMixer::Draw(bool Body)
 {
 #ifdef _VSMOD
+    if (Color->late())
+    {
+        LateDraw(Info, Color, NULL, Body);
+        return;
+    }
     if (Info->dither)
     {
         DitherDraw(Info, Color, NULL, Body);
@@ -571,7 +709,11 @@ void COverlayMixerSSE2::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mo
 
     // TODO: use sse2
     DWORD blendColor = passLight(*dst, blendMixColor(dst, &color, mod_blendMode), mod_blendMode, Info->hdrK);
-    const bool share = Info->share && modeOnly(mod_blendMode);
+#ifdef _VSMOD
+    const bool share = shares(Info);
+#else
+    const bool share = false;
+#endif
     const DWORD left = share ? shareAlpha(*dst, blendColor, palpha) : 0;
 
     __m128i zero = _mm_setzero_si128();
@@ -602,6 +744,11 @@ DWORD COverlayMixerSSE2::SafeSubstract(DWORD a, DWORD b)
 template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
 {
 #ifdef _VSMOD
+    if (Color->late())
+    {
+        LateDraw(Info, Color, Alpha, Body);
+        return;
+    }
     if (Info->dither)
     {
         DitherDraw(Info, Color, Alpha, Body);
@@ -3097,7 +3244,7 @@ public:
     CRect at;            // the pixels asked for
     MOD_BLEND mode;
     float opacity, light;
-    bool isolated, share;
+    bool isolated, share, film; // film: its colours are made from the picture's own
 
     LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m) {}
     void Run(int x, int y, int n, const float* const c[4])
@@ -3147,7 +3294,7 @@ private:
             const __m128i q = _mm_cvttps_epi32(o);
             const DWORD was = dst[X];
             dst[X] = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
-            if (share && mode != BLEND_NORMAL)
+            if (share && (mode != BLEND_NORMAL || film))
             {
                 const __m128i sq = _mm_cvttps_epi32(_mm_add_ps(s, _mm_set1_ps(0.5f)));
                 dst[X] = (dst[X] & 0xffffff)
@@ -3170,6 +3317,77 @@ private:
         }
     }
 };
+
+// keeps the layer's pixels: red, green and blue times the opacity, and the opacity, 65535 the most
+class LateRows : public vsfm::made::Rows
+{
+public:
+    std::vector<unsigned short> to;
+    CRect at;
+    LateRows(const CRect& r) : to((size_t)4 * r.Width() * r.Height()), at(r) {}
+    void Run(int x, int y, int n, const float* const c[4])
+    {
+        unsigned short* const d = &to[((size_t)at.Width() * (y - at.top) + (x - at.left)) * 4];
+        for (int i = 0; i < n; i++)
+        {
+            const float a = c[3][i] > 0 ? min(c[3][i], 1.0f) : 0;
+            for (int k = 0; k < 3; k++) d[4 * i + k] = (unsigned short)(min(max(c[k][i], 0.0f), 1.0f) * a * 65535 + 0.5f);
+            d[4 * i + 3] = (unsigned short)(a * 65535 + 0.5f);
+        }
+    }
+};
+
+// a layer that reads a video that is not at hand (Scene::late), from what it makes of a black and of a white one
+static void LateLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
+                      const LayerRows& to)
+{
+    const CRect r = to.at;
+    const unsigned int dark = 0xff000000, light = 0xffffffff;
+    LateRows black(r), white(r);
+    if (!vsfm::made::PaintLayer(use, scene.Over(dark), word, r.left, r.top, r.Width(), r.Height(), black)
+        || !vsfm::made::PaintLayer(use, scene.Over(light), word, r.left, r.top, r.Width(), r.Height(), white))
+        return;
+    volatile LONG shown = 0;
+    const float unit = 1 / 65535.0f, lit = to.light < 0 ? 1.0f : to.light;
+    vsfm::ParallelRows(r.Height(), r.Width(), [&](int r0, int r1)
+    {
+        MOD_MOVEVC vc = to.mod_vc;
+        int s = 0;
+        for (int y = r.top + r0; y < r.top + r1; y++)
+        {
+            DWORD* const dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)spd.pitch * y);
+            for (int q = 0; q < to.nclips; q++)
+            {
+                if (y < to.clips[q].top || y >= to.clips[q].bottom) continue;
+                for (int x = to.clips[q].left; x < to.clips[q].right; x++)
+                {
+                    const size_t i = ((size_t)r.Width() * (y - r.top) + (x - r.left)) * 4;
+                    const unsigned short* const d = &black.to[i];
+                    const unsigned short* const l = &white.to[i];
+                    if (!(d[3] | l[3])) continue;
+                    float a = to.opacity, add[4], takes[3];
+                    if (to.mask) a *= vc.GetAlphaValue(x - r.left, r.bottom - y) * (1.0f / kCovered);
+                    if (!(a > 0)) continue;
+                    const int most = max(d[3], l[3]);
+                    add[3] = most * unit;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        add[k] = d[2 - k] * unit * lit;
+                        takes[k] = (most - l[3] + l[2 - k] - d[2 - k]) * unit;
+                    }
+                    s |= lateShows(takes);
+                    dst[x] = overLate(dst[x], dst[x], add, takes, a, to.isolated, 0.5f); // (nothing of the line is under it that it does not show)
+                }
+            }
+        }
+        if (s) InterlockedOr(&shown, s);
+    }, 4, 8192);
+    if (shown)
+    {
+        use.tag->NoteOnFilm(shown);
+        NotePictureRead(true);
+    }
+}
 
 CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
                     const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc, MOD_BLEND mode, int fade, float light)
@@ -3199,6 +3417,12 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     to.light = light;
     to.isolated = s_isolated;
     to.share = BlendShare();
+    to.film = use.tag->Reads(vsfm::made::pVideo);
+    if (scene.late && to.film && mode == BLEND_NORMAL)
+    {
+        LateLayer(spd, use, scene, word, to);
+        return r;
+    }
     vsfm::made::PaintLayer(use, scene, word, r.left, r.top, r.Width(), r.Height(), to);
     return r;
 }
