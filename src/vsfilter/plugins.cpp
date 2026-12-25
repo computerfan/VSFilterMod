@@ -1383,6 +1383,7 @@ namespace VapourSynth {
 		uint8_t* BufDatas[3];
 		uint8_t* BufDatas2[3]; 
 		int BufStrides[3];
+		int ssW, ssH; // how many times the chroma planes are halved across and down
 
 		const VSAPI* api;
 		const VSFilterData* d;
@@ -1488,11 +1489,16 @@ namespace VapourSynth {
 		VSFYUVBuf(const VSAPI* api, VSCore *core, const VSFilterData* d, const VSFrameRef* frame)
 			: api(api), d(d)
 		{
+			// the chroma planes are as large as the format says: 4:2:0, 4:2:2 or 4:4:4
+			ssW = d->vi->format->subSamplingW;
+			ssH = d->vi->format->subSamplingH;
+			const int hUV = d->vi->height >> ssH;
+
 			int totalSize = 0;
 			for (int i = 0; i < 3; ++i)
 			{
 				BufStrides[i] = api->getStride(frame, i);
-				totalSize += BufStrides[i] * d->vi->height / (i == 0 ? 1 : 2);
+				totalSize += BufStrides[i] * (i == 0 ? d->vi->height : hUV);
 			}
 			Buffer = (uint8_t*)malloc(totalSize);
 
@@ -1500,12 +1506,12 @@ namespace VapourSynth {
 			{
 				BufDatas[0] = Buffer;
 				BufDatas[1] = BufDatas[0] + BufStrides[0] * d->vi->height;
-				BufDatas[2] = BufDatas[1] + BufStrides[1] * d->vi->height / 2;
+				BufDatas[2] = BufDatas[1] + BufStrides[1] * hUV;
 
 				for (int i = 0; i < 3; ++i)
 				{
 					const uint8_t* p = api->getReadPtr(frame, i);
-					memcpy(BufDatas[i], p, api->getStride(frame, i) * d->vi->height / (i == 0 ? 1 : 2));
+					memcpy(BufDatas[i], p, api->getStride(frame, i) * (i == 0 ? d->vi->height : hUV));
 				}
 			}
 			else
@@ -1515,18 +1521,18 @@ namespace VapourSynth {
 
 				BufDatas[0] = Buffer;
 				BufDatas[1] = BufDatas[0] + BufStrides[0] * d->vi->height;
-				BufDatas[2] = BufDatas[1] + BufStrides[1] * d->vi->height / 2;
-				BufDatas2[0] = BufDatas[2] + BufStrides[2] * d->vi->height / 2;
+				BufDatas[2] = BufDatas[1] + BufStrides[1] * hUV;
+				BufDatas2[0] = BufDatas[2] + BufStrides[2] * hUV;
 				BufDatas2[1] = BufDatas2[0] + BufStrides[0] * d->vi->height;
-				BufDatas2[2] = BufDatas2[1] + BufStrides[1] * d->vi->height / 2;
+				BufDatas2[2] = BufDatas2[1] + BufStrides[1] * hUV;
 
 				for (int i = 0; i < 3; ++i)
 				{
 					const uint8_t* p = api->getReadPtr(frame, i);
 					int srcStride = api->getStride(frame, i);
 
-					int wEnd = d->vi->width / (i == 0 ? 1 : 2);
-					int hEnd = d->vi->height / (i == 0 ? 1 : 2);
+					int wEnd = i == 0 ? d->vi->width : d->vi->width >> ssW;
+					int hEnd = i == 0 ? d->vi->height : d->vi->height >> ssH;
 					uint8_t* pDst = BufDatas[i];
 					uint8_t* pDst2 = BufDatas2[i];
 
@@ -1549,12 +1555,8 @@ namespace VapourSynth {
 			subpic.bitsV = BufDatas[2];
 			subpic.bpp = 8;
 
-            int mspType = MSP_YV12;
-
-            if (d->vi->format->subSamplingW == 0 && d->vi->format->subSamplingH == 0)
-                mspType = MSP_YV24;
-            else if (d->vi->format->subSamplingW == 1 && d->vi->format->subSamplingH == 0)
-                mspType = MSP_YV16;
+            // (4:2:2 and 4:4:4 from Asd-g, 32b0d59e; the filter takes no other layout)
+            const int mspType = ssW == 0 && ssH == 0 ? MSP_YV24 : ssW == 1 && ssH == 0 ? MSP_YV16 : MSP_YV12;
 
             subpic.type = mspType;
 
@@ -1582,8 +1584,8 @@ namespace VapourSynth {
 					uint8_t* pDst = api->getWritePtr(frame, i);
 					int srcStride = BufStrides[i];
 					const uint8_t* pSrc = BufDatas[i];
-					int wEnd = d->vi->width / (i == 0 ? 1 : 2);
-					int hEnd = d->vi->height / (i == 0 ? 1 : 2);
+					int wEnd = i == 0 ? d->vi->width : d->vi->width >> ssW;
+					int hEnd = i == 0 ? d->vi->height : d->vi->height >> ssH;
 					for (int h = 0; h < hEnd; ++h)
 					{
 						uint8_t* pDstRow = pDst + h * dstStride;
@@ -1601,8 +1603,8 @@ namespace VapourSynth {
 					int srcStride = BufStrides[i];
 					const uint8_t* pSrc = BufDatas[i];
 					const uint8_t* pSrc2 = BufDatas2[i];
-					int wEnd = d->vi->width / (i == 0 ? 1 : 2);
-					int hEnd = d->vi->height / (i == 0 ? 1 : 2);
+					int wEnd = i == 0 ? d->vi->width : d->vi->width >> ssW;
+					int hEnd = i == 0 ? d->vi->height : d->vi->height >> ssH;
 					for (int h = 0; h < hEnd; ++h)
 					{
 						uint16_t* pDstSample = reinterpret_cast<uint16_t*>(pDst + h * dstStride);
@@ -1720,11 +1722,11 @@ namespace VapourSynth {
 			}
 			else if (d->vi->format->colorFamily == cmYUV)
 			{
-				if (d->vi->format->id == pfYUV420P8)
+				if (d->vi->format->bitsPerSample == 8)
 					frameBuf.reset(new VSFYUVBuf<8>(vsapi, core, d, src));
-				else if (d->vi->format->id == pfYUV420P10)
+				else if (d->vi->format->bitsPerSample == 10)
 					frameBuf.reset(new VSFYUVBuf<10>(vsapi, core, d, src));
-				else if (d->vi->format->id == pfYUV420P16)
+				else if (d->vi->format->bitsPerSample == 16)
 					frameBuf.reset(new VSFYUVBuf<16>(vsapi, core, d, src));
 			}
 
@@ -1785,9 +1787,12 @@ namespace VapourSynth {
         d.node = vsapi->propGetNode(in, "clip", 0, nullptr);
         d.vi = vsapi->getVideoInfo(d.node);
 
-        if (!isConstantFormat(d.vi) || (d.vi->format->id != pfYUV420P8 && d.vi->format->id != pfRGB24 
-			&& d.vi->format->id != pfYUV420P10 && d.vi->format->id != pfYUV420P16)) {
-            vsapi->setError(out, (filterName + ": only constant format YUV420P8, YUV420P10, YUV420P16 and RGB24 input supported").c_str());
+        static const int taken[] = { pfRGB24, pfYUV420P8, pfYUV420P10, pfYUV420P16, pfYUV422P8, pfYUV422P10, pfYUV422P16,
+                                     pfYUV444P8, pfYUV444P10, pfYUV444P16 };
+        bool known = false;
+        for (int id : taken) known = known || d.vi->format->id == id;
+        if (!isConstantFormat(d.vi) || !known) {
+            vsapi->setError(out, (filterName + ": only constant format RGB24 and YUV 4:2:0, 4:2:2 and 4:4:4 of 8, 10 and 16 bits input supported").c_str());
             vsapi->freeNode(d.node);
             return;
         }

@@ -57,7 +57,7 @@ core.vsfm.TextSubMod(clip clip, string file[, int charset, float fps, string vfr
 core.vsfm.VobSub(clip clip, string file[, int accurate=0])
 ```
 
-It takes YUV420P8, YUV420P10, YUV420P16 and RGB24.
+It takes RGB24, and YUV 4:2:0, 4:2:2 and 4:4:4 with 8, 10 or 16 bits (`YUV420P8` to `YUV444P16`). *(4:2:2 and 4:4:4: r5.3.1-vmod)*
 
 ### Parameters
 

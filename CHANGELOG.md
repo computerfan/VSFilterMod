@@ -46,6 +46,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 - Aegisub: the subtitles provider is `CSRI/vmoe-vsfiltermod_textsub`, so that it can stand beside other builds of VSFilterMod. Choose it once after updating
 - AviSynth: 10-bit and 16-bit YUV, planar 4:2:2 and 4:4:4 beside 4:2:0, `accurate`, and use with multithreading in AviSynth+ (by Asd-g)
 - AviSynth and VapourSynth: for a script that says `YCbCr Matrix: None`, the matrix and the range are read from the frame's properties `_Matrix` and `_ColorRange`, or else taken from the clip's size (by Asd-g)
+- VapourSynth: YUV 4:2:2 and 4:4:4 with 8, 10 or 16 bits
 - AviSynth and VapourSynth: `blend_video`, `hdr` (the script's brightest light in cd/m², for the passes of an [HDR render](docs/hdr.md#burning-into-a-video)) and `renderer`
 - DirectShow: draws several frames ahead
 - DirectShow: draws beside madVR, over its 10-bit picture, in SDR and HDR10. The idea comes from XySubFilter
