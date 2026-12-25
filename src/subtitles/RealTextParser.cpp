@@ -26,13 +26,24 @@ bool CRealTextParser::ParseRealText(wstring p_szFile)
     list<Tag> listTags;
     list<Tag> listPreviousOpenTags;
 
-    while(p_szFile.length() > 0)
+    // the lines a <time> ends are put together from all the tags since the last <clear>: this much work, and no more
+    const size_t iMostWork = 1 << 24;
+    size_t iWork = 0;
+
+    for(size_t iAt = 0; iAt < p_szFile.length();)
     {
-        if(p_szFile.at(0) == '<')
+        // a tag with its end, or the text up to the next tag with that one's first letter
+        const bool bTag = p_szFile.at(iAt) == '<';
+        const size_t iEnd = p_szFile.find(bTag ? L'>' : L'<', iAt);
+        wstring szPart = p_szFile.substr(iAt, iEnd == wstring::npos ? wstring::npos : iEnd + 1 - iAt);
+        const size_t iPart = szPart.length();
+
+        if(bTag)
         {
             Tag oTag;
-            if(!ExtractTag(p_szFile, oTag))
+            if(!ExtractTag(szPart, oTag) || szPart.length() >= iPart)
                 return false;
+            iAt += iPart - szPart.length();
 
             if(oTag.m_bComment)
                 continue;
@@ -44,6 +55,8 @@ bool CRealTextParser::ParseRealText(wstring p_szFile)
 
 //				FilterReduntantTags(listTags);
                 wstring szLine = RenderTags(listTags);
+                iWork += listTags.size() + szLine.length();
+                if(iWork > iMostWork) break;
 
                 if(bPrevEndTimeMissing)
                 {
@@ -124,8 +137,9 @@ bool CRealTextParser::ParseRealText(wstring p_szFile)
         else
         {
             Tag oTextTag;
-            if(!ExtractTextTag(p_szFile, oTextTag))
+            if(!ExtractTextTag(szPart, oTextTag) || szPart.length() >= iPart)
                 return false;
+            iAt += iPart - szPart.length();
 
             listTags.push_back(oTextTag);
         }

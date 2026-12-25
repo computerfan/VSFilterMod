@@ -3813,9 +3813,10 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
             param.Trim();
 
             // split at commas until a backslash comes first: from there on it is one parameter (the tags of \t)
-            for(LPCWSTR q = param, e = q + param.GetLength(); q < e; )
+            const LPCWSTR e = (LPCWSTR)param + param.GetLength(), b = wmemchr((LPCWSTR)param, '\\', param.GetLength());
+            for(LPCWSTR q = param; q < e; )
             {
-                LPCWSTR c = wmemchr(q, ',', e - q), b = wmemchr(q, '\\', e - q);
+                LPCWSTR c = wmemchr(q, ',', e - q);
                 const bool comma = c && (!b || c < b);
                 CStringW p(q, int((comma ? c : e) - q));
                 p.Trim();
@@ -6618,35 +6619,33 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 #endif
     ParseEffect(sub, GetAt(entry).effect);
 
-    while(!str.IsEmpty())
+    // the text from at on. brace and angle are the next } and > from there on, found once for all that stand before them
+    const LPCWSTR text = str;
+    const int length = str.GetLength();
+    const int kMostHtml = 4096; // letters: the longest <font face=...> there may be
+    auto next = [&](int from, wchar_t c) { const wchar_t* p = wcschr(text + from, c); return p ? int(p - text) : INT_MAX; };
+    int brace = -1, angle = -1;
+    for(int at = 0, i; at < length; at = i)
     {
         bool fParsed = false;
 
-        int i;
+        if(text[at] == '{')
+        {
+            if(brace < at) brace = next(at, L'}');
+            if(brace < length && (fParsed = ParseSSATag(sub, str.Mid(at + 1, brace - at - 1), stss, orgstss)))
+                at = brace + 1;
+        }
+        else if(text[at] == '<')
+        {
+            if(angle < at) angle = next(at, L'>');
+            if(angle < length && angle - at <= kMostHtml && (fParsed = ParseHtmlTag(sub, str.Mid(at + 1, angle - at - 1), stss, orgstss)))
+                at = angle + 1;
+        }
 
-        if(str[0] == '{' && (i = str.Find(L'}')) > 0)
-        {
-            if(fParsed = ParseSSATag(sub, str.Mid(1, i - 1), stss, orgstss))
-                str = str.Mid(i + 1);
-        }
-        else if(str[0] == '<' && (i = str.Find(L'>')) > 0)
-        {
-            if(fParsed = ParseHtmlTag(sub, str.Mid(1, i - 1), stss, orgstss))
-                str = str.Mid(i + 1);
-        }
-
-        if(fParsed)
-        {
-            i = str.FindOneOf(L"{<");
-            if(i < 0) i = str.GetLength();
-            if(i == 0) continue;
-        }
-        else
-        {
-            i = str.Mid(1).FindOneOf(L"{<");
-            if(i < 0) i = str.GetLength() - 1;
-            i++;
-        }
+        // the text up to the next of the two, or, where a tag was none, with its first letter
+        const wchar_t* p = at < length ? wcspbrk(text + at + (fParsed ? 0 : 1), L"{<") : NULL;
+        i = p ? int(p - text) : length;
+        if(i == at) continue;
 
         STSStyle tmp;
 
@@ -6679,14 +6678,12 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
         if(m_nPolygon)
         {
-            ParsePolygon(sub, str.Left(i), tmp);
+            ParsePolygon(sub, str.Mid(at, i - at), tmp);
         }
         else
         {
-            ParseString(sub, str.Left(i), tmp);
+            ParseString(sub, str.Mid(at, i - at), tmp);
         }
-
-        str = str.Mid(i);
     }
 
 #ifdef _VSMOD

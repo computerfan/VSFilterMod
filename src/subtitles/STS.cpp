@@ -974,21 +974,19 @@ static void ReplaceNoCase(CStringW& str, CStringW from, CStringW to)
     CStringW lstr = str;
     lstr.MakeLower();
 
-    int i, j, k;
+    int i = 0, k = lstr.Find(from);
+    if(k < 0) return;
 
-    for(i = 0, j = str.GetLength(); i < j;)
+    CStringW out;
+    out.Preallocate(str.GetLength());
+    for(; k >= 0; k = lstr.Find(from, i))
     {
-        if((k = lstr.Find(from, i)) >= 0)
-        {
-            str.Delete(k, from.GetLength());
-            lstr.Delete(k, from.GetLength());
-            str.Insert(k, to);
-            lstr.Insert(k, to);
-            i = k + to.GetLength();
-            j = str.GetLength();
-        }
-        else break;
+        out.Append((LPCWSTR)str + i, k - i);
+        out += to;
+        i = k + from.GetLength();
     }
+    out.Append((LPCWSTR)str + i, str.GetLength() - i);
+    str = out;
 }
 
 static CStringW SMI2SSA(CStringW str, int CharSet)
@@ -1005,34 +1003,36 @@ static CStringW SMI2SSA(CStringW str, int CharSet)
     lstr.MakeLower();
 
     // maven@maven.de
-    // now parse line
-    for(ptrdiff_t i = 0, j = str.GetLength(); i < j;)
+    // now parse line: out is the text without its tags, and with the colours they give
+    CStringW out;
+    int i = 0;
+    for(const int j = str.GetLength(); i < j;)
     {
         int k;
         if((k = lstr.Find('<', i)) < 0) break;
-
-        int chars_inserted = 0;
 
         int l = 1;
         for(; k + l < j && lstr[k+l] != '>'; l++);
         l++;
 
+        out.Append((LPCWSTR)str + i, k - i);
+
 // Modified by Cookie Monster
-        if(lstr.Find(L"<font ", k) == k)
+        if(!wcsncmp((LPCWSTR)lstr + k, L"<font ", 6))
         {
             CStringW args = lstr.Mid(k + 6, l - 6);	// delete "<font "
-            CStringW arg ;
+            CStringW arg;
 
             args.Remove('\"');
             args.Remove('#');	// may include 2 * " + #
-            arg.TrimLeft();
-            arg.TrimRight(L" >");
 
-            for(;;)
+            for(int at = 0;;)
             {
-                args.TrimLeft();
-                arg = args.SpanExcluding(L" \t>");
-                args = args.Mid(arg.GetLength());
+                while(at < args.GetLength() && iswspace(args[at])) at++;
+                int to = at;
+                while(to < args.GetLength() && args[to] != L' ' && args[to] != L'\t' && args[to] != L'>') to++;
+                arg = args.Mid(at, to - at);
+                at = to;
 
                 if(arg.IsEmpty())
                     break;
@@ -1051,71 +1051,20 @@ static CStringW SMI2SSA(CStringW str, int CharSet)
                         color = 0x00ffffff;  // default is white
 
                     arg.Format(L"%02x%02x%02x", color & 0xff, (color >> 8) & 0xff, (color >> 16) & 0xff);
-                    lstr.Insert(k + l + chars_inserted, CStringW(L"{\\c&H") + arg + L"&}");
-                    str.Insert(k + l + chars_inserted, CStringW(L"{\\c&H") + arg + L"&}");
-                    chars_inserted += 5 + arg.GetLength() + 2;
+                    out += CStringW(L"{\\c&H") + arg + L"&}";
                 }
-                /*
-                else if (arg.Find(_T("size=" )) == 0 )
-                {
-                    uint fsize;
-
-                    arg = arg.Mid(5);	// delete "size="
-                    if ( arg.GetLength() == 0)
-                        continue;
-
-                    if ( fsize = _tcstol(arg, &tmp, 10) == 0 )
-                        continue;
-
-                    lstr.Insert(k + l + chars_inserted, CString(_T("{\\fs")) + arg + _T("&}"));
-                    str.Insert(k + l + chars_inserted, CString(_T("{\\fs")) + arg + _T("&}"));
-                    chars_inserted += 4 + arg.GetLength() + 2;
-                }
-                */
             }
         }
-
-// Original Code
-        /*
-        if (lstr.Find(L"<font color=", k) == k)
+        else if(!wcsncmp((LPCWSTR)lstr + k, L"</font>", 7))
         {
-            CStringW arg = lstr.Mid(k+12, l-12); // may include 2 * " + #
-
-            arg.Remove('\"');
-            arg.Remove('#');
-            arg.TrimLeft(); arg.TrimRight(L" >");
-
-            if(arg.GetLength() > 0)
-            {
-                DWORD color;
-
-                CString key = WToT(arg);
-                void* val;
-                if(g_colors.Lookup(key, val)) color = (DWORD)val;
-                else color = wcstol(arg, NULL, 16);
-
-                arg.Format(L"%02x%02x%02x", color&0xff, (color>>8)&0xff, (color>>16)&0xff);
-            }
-
-            lstr.Insert(k + l + chars_inserted, L"{\\c&H" + arg + L"&}");
-            str.Insert(k + l + chars_inserted, L"{\\c&H" + arg + L"&}");
-            chars_inserted += 5 + arg.GetLength() + 2;
-        }
-        */
-        else if(lstr.Find(L"</font>", k) == k)
-        {
-            lstr.Insert(k + l + chars_inserted, L"{\\c}");
-            str.Insert(k + l + chars_inserted, L"{\\c}");
-            chars_inserted += 4;
+            out += L"{\\c}";
         }
 
-        str.Delete(k, l);
-        lstr.Delete(k, l);
-        i = k + chars_inserted;
-        j = str.GetLength();
+        i = min(k + l, j);
     }
+    if(i < str.GetLength()) out.Append((LPCWSTR)str + i, str.GetLength() - i);
 
-    return(str);
+    return(out);
 }
 
 static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
