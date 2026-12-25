@@ -91,6 +91,16 @@ public:
     bool share;     // the picture's alpha tells how much of it still shows (SetBlendShare)
     int fw, fh;     // frame size
     int fx, fy;     // frame position of dst
+    const unsigned short* fine[2]; // the finer planes beside src, overlayp values to a row, or NULL
+    bool dither;    // \dither
+    int ditherX, ditherY; // where in the pattern dst is
+    // the coverage of a pixel in one of the planes, 0 to vsfm::kFineCovered; and whether it has any
+    int cover(int plane, int x, int r) const
+    {
+        const ptrdiff_t at = (ptrdiff_t)overlayp * r + x;
+        return fine[plane] ? fine[plane][at] : src[2 * at + plane] * 256;
+    }
+    bool covers(int x, int r) const { return cover(0, x, r) || cover(1, x, r); }
 #else
     byte* am;
 #endif
@@ -221,6 +231,9 @@ protected:
     bool mTooMuch; // the outline has more edges than there may be
     int mInkHeight; // the bitmap's height before it is made whole pixels with a margin, eighths of a pixel
     byte *mpOverlayBuffer;
+    // \dither: a plane of the overlay in 256ths of its levels, a value a pixel (the body's, the border's), where a blur
+    // has made it soft; NULL: the overlay itself is exact
+    unsigned short* mpFine[2];
 #ifdef _VSMOD
     // lens blur, set by a \3d word's camera (\dof): radius in pixels (0: none), iris blades (0: round) turned by an
     // angle in degrees, and a gain on the blurred coverage
@@ -263,7 +276,8 @@ public:
     bool ScanConvert();
     bool CreateWidenedRegion(int borderX, int borderY);
     void DeleteOutlines();
-    bool Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY);
+    // fine: soft edges are kept finer than the overlay's levels too (\dither)
+    bool Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY, bool fine = false);
     int getOverlayWidth();
     // set while a frame is only walked to note what its words are painted with (see CRenderedTextSubtitle::Render):
     // Draw draws nothing then
@@ -271,6 +285,9 @@ public:
 #ifdef _VSMOD
     // where and when the line now drawn is drawn, for the script's own tags; NULL: they are left out
     static thread_local const vsfm::made::Scene* s_madeScene;
+    // \dither: which place in the pattern the next piece starts at. Set for each line and counted on with its pieces,
+    // so that each has a place of its own, the same in every frame
+    static thread_local unsigned s_ditherAt;
 #endif
     // the HDR pass of the render on this thread (CRenderedTextSubtitle::m_hdrPass; 0: an ordinary render;
     // below 0: the occluder pass), as a multiple of SDR white

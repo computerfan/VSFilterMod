@@ -148,6 +148,7 @@ int Rasterizer::getOverlayWidth()
 Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0), mpOverlayBuffer(NULL)
 {
     mOverlayWidth = mOverlayHeight = 0;
+    mpFine[0] = mpFine[1] = NULL;
     mInkHeight = 0;
     mOverlayKept = 0;
     mTooMuch = false;
@@ -191,6 +192,11 @@ void Rasterizer::_TrashOverlay()
 {
     vsfm::BigFree(mpOverlayBuffer);
     mpOverlayBuffer = NULL;
+    for(int k = 0; k < 2; k++)
+    {
+        vsfm::BigFree(mpFine[k]);
+        mpFine[k] = NULL;
+    }
     if(mOverlayKept) InterlockedExchangeAdd64(&s_overlaysKept, -mOverlayKept);
     mOverlayKept = 0;
 }
@@ -1261,6 +1267,12 @@ static int EndCovered(const byte* row, int plane, int x, int e)
     return x;
 }
 
+// a row of coverage, 0 to 255, as a finer plane has it
+static void FineRow(const float* v, unsigned short* fine, int n)
+{
+    for(int x = 0; x < n; x++) fine[x] = (unsigned short)min(vsfm::kFineCovered, (int)(v[x] * vsfm::kFineUnit + 0.5f));
+}
+
 // \shutter, with AVX2: a band of sums (rows d0..d1, columns from xb0, cwp a row; the columns are wide enough for
 // every step that lands in the band within the overlay, those that land anywhere else are let go)
 struct MotionBand
@@ -1373,7 +1385,7 @@ static void MotionRow_AVX2(const MotionBand& b, const byte* row, int sx0, int sx
 }
 
 // \shutter, with AVX2: a band's sums into its rows of a plane (columns x0..x1), rounded, 255 at most
-static void MotionWrite_AVX2(const MotionBand& b, byte* overlay, int w, int plane, int x0, int x1)
+static void MotionWrite_AVX2(const MotionBand& b, byte* overlay, unsigned short* fine, int w, int plane, int x0, int x1)
 {
     const __m256 half = _mm256_set1_ps(0.5f);
     const __m128i keep = _mm_set1_epi16(plane ? (short)0x00ff : (short)0xff00), top = _mm_set1_epi16(255);
@@ -1395,6 +1407,7 @@ static void MotionWrite_AVX2(const MotionBand& b, byte* overlay, int w, int plan
             const int v = (int)(a[x] + 0.5f);
             o[2 * x + plane] = (byte)(v > 255 ? 255 : v);
         }
+        if(fine) FineRow(a + x0, fine + (size_t)y * w + x0, x1 - x0);
     }
 }
 
@@ -1518,7 +1531,7 @@ void Rasterizer::MotionBlur()
                                        t * (m[0] + m[1] * cx + m[2] * Y), t * m[1], t * (m[3] + m[4] * cx + m[5] * Y), t * m[4], wk);
                     }
                 }
-                MotionWrite_AVX2(b, mpOverlayBuffer, w, plane, max(0, b.xb0), min(w, b.xb0 + b.cwp));
+                MotionWrite_AVX2(b, mpOverlayBuffer, mpFine[plane], w, plane, max(0, b.xb0), min(w, b.xb0 + b.cwp));
                 vsfm::BigFree(b.acc);
             }, max(32, 2 * R));
             continue;
@@ -1579,6 +1592,7 @@ void Rasterizer::MotionBlur()
                     const int v = (int)(a[x] + 0.5f);
                     o[2 * x] = (byte)(v > 255 ? 255 : v);
                 }
+                if(mpFine[plane]) FineRow(a, mpFine[plane] + (size_t)y * w + c0, cw);
             }
             vsfm::BigFree(acc);
         }, max(16, 2 * R));
@@ -1698,6 +1712,8 @@ void Rasterizer::LensBlur()
     {
         if(plane == 1 && mWideOutline.empty()) break;
         byte* buf = mpOverlayBuffer + plane;
+        unsigned short* const fine = mpFine[plane];
+        std::vector<float> soft(fine ? w : 0);
         // shrunk by f: each pixel the mean of its f x f block
         std::fill(src.begin(), src.begin() + (size_t)pw * lh, 0.0f);
         const float inv = 1.0f / (f * f);
@@ -1705,7 +1721,9 @@ void Rasterizer::LensBlur()
         {
             const byte* row = buf + (size_t)2 * w * y;
             float* d = &src[(size_t)(y / f) * pw + P];
-            if(f == 1)
+            if(fine)
+                for(int x = 0; x < w; x++) d[x / f] += fine[(size_t)w * y + x] * (inv / vsfm::kFineUnit);
+            else if(f == 1)
                 for(int x = 0; x < w; x++) d[x] = row[2 * x];
             else
                 for(int x = 0, q = 0, c = 0; x < w; x++)
@@ -1787,6 +1805,7 @@ void Rasterizer::LensBlur()
             {
                 const float* o = &out[(size_t)y * lw];
                 for(int x = 0; x < w; x++) row[2 * x] = (byte)(o[x] + 0.5f);
+                if(fine) FineRow(o, fine + (size_t)w * y, w);
                 continue;
             }
             const float fy = max(0.0f, min((float)(lh - 1), (y + 0.5f) * invf - 0.5f));
@@ -1800,13 +1819,15 @@ void Rasterizer::LensBlur()
                 const float tx = stx[x];
                 const float v = (o0[x0] + (o0[x1] - o0[x0]) * tx) * (1 - ty) + (o1[x0] + (o1[x1] - o1[x0]) * tx) * ty;
                 row[2 * x] = (byte)(v + 0.5f);
+                if(fine) soft[x] = v;
             }
+            if(fine) FineRow(soft.data(), fine + (size_t)w * y, w);
         }
     }
 }
 #endif
 
-bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY)
+bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY, bool fine)
 {
     _TrashOverlay();
 
@@ -1977,6 +1998,17 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     }
 
     const int blurred = !mWideOutline.empty() ? 1 : 0; // the plane that is: the border's, of a body without one its own
+    // (without the room for a finer plane the edges are as they are without \dither)
+    for(int k = 0; k < 2 && fine; k++)
+    {
+        if(k == blurred ? !(moveR || lens || fGaussianBlur > 0 || fBlur > 0) : k > blurred || !(moveR || lens)) continue;
+        const long long more = 2LL * mOverlayWidth * mOverlayHeight;
+        mOverlayKept += more;
+        if(InterlockedExchangeAdd64(&s_overlaysKept, more) + more > vsfm::kMostKept) break;
+        mpFine[k] = (unsigned short*)vsfm::BigAlloc((size_t)more);
+        for(size_t q = 0, n = (size_t)mOverlayWidth * mOverlayHeight; q < n && mpFine[k]; q++)
+            mpFine[k][q] = (unsigned short)(mpOverlayBuffer[2 * q + k] * vsfm::kFineUnit);
+    }
 #ifdef _VSMOD
     if(moveR) MotionBlur();
     if(lens) LensBlur();
@@ -1984,9 +2016,17 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
         for(int y = 0; y < mOverlayHeight; y++)
         {
             const byte* const row = mpOverlayBuffer + 2 * (size_t)mOverlayWidth * y;
-            const int a = FirstCovered(row, blurred, 0, mOverlayWidth);
+            int a = FirstCovered(row, blurred, 0, mOverlayWidth), b = a < mOverlayWidth ? EndCovered(row, blurred, a, mOverlayWidth) : a;
+            if(const unsigned short* const f = mpFine[blurred] ? mpFine[blurred] + (size_t)mOverlayWidth * y : NULL)
+            {
+                // it goes on where the overlay has less than half a level
+                if(a == b) b = 0;
+                for(int x = 0; x < a; x++) if(f[x]) { a = x; b = max(b, x + 1); }
+                for(int x = mOverlayWidth; x > b; x--) if(f[x - 1]) b = x;
+                if(a >= b) a = b = mOverlayWidth;
+            }
             from[blurred][y] = a;
-            to[blurred][y] = a < mOverlayWidth ? EndCovered(row, blurred, a, mOverlayWidth) : a;
+            to[blurred][y] = b;
         }
 #endif
 
@@ -1996,18 +2036,19 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
         // (the border's: a body with one is not blurred)
         byte* const b = mpOverlayBuffer + 1;
         for(size_t k = 0, n = (size_t)mOverlayWidth * mOverlayHeight; k < n; k++) b[2 * k] = 0;
+        if(mpFine[1]) memset(mpFine[1], 0, 2 * (size_t)mOverlayWidth * mOverlayHeight);
     }
     else if(fGaussianBlur > 0)
     {
         const GaussianKernel filter(fGaussianBlur);
         if(mOverlayWidth >= filter.width && mOverlayHeight >= filter.width
-           && !vsfm::BlurPlane(mpOverlayBuffer, blurred, mOverlayWidth, mOverlayHeight, filter, direction, from[blurred], to[blurred]))
+           && !vsfm::BlurPlane(mpOverlayBuffer, blurred, mOverlayWidth, mOverlayHeight, filter, direction, from[blurred], to[blurred], mpFine[blurred]))
             return(false);
     }
 
     // \be, as many passes as there is time for
     if(fBlur > 0 && !vsfm::EdgeBlur(mpOverlayBuffer, blurred, mOverlayWidth, mOverlayHeight,
-                                    (int)min((double)fBlur, vsfm::kMostEdgeBlur / ((double)mOverlayWidth * mOverlayHeight) + 1)))
+                                    (int)min((double)fBlur, vsfm::kMostEdgeBlur / ((double)mOverlayWidth * mOverlayHeight) + 1), mpFine[blurred]))
         return(false);
 
     return true;
@@ -2055,6 +2096,7 @@ static __forceinline void pixmix_sse2(DWORD* dst, DWORD color, DWORD alpha, MOD_
 thread_local bool Rasterizer::s_noting = false;
 #ifdef _VSMOD
 thread_local const vsfm::made::Scene* Rasterizer::s_madeScene = NULL;
+thread_local unsigned Rasterizer::s_ditherAt = 0;
 #endif
 thread_local float Rasterizer::s_hdrPass = 0;
 thread_local const Rasterizer::GroupLayer* Rasterizer::s_groupLayers = NULL;
@@ -2127,6 +2169,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     CRect bbox(0, 0, 0, 0);
 
 #ifdef _VSMOD
+    const unsigned ditherAt = s_ditherAt++;
     // (on the frame's first walk too, which draws nothing: so this is known before anything is painted)
     if(mod_blendMode != BLEND_NORMAL || (typ == 0 && mod_grad.raysK > 0 && mod_grad.raysL > 0)) NotePictureRead();
 #endif
@@ -2218,6 +2261,12 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     rnfo.mod_blendMode = mod_blendMode; // vpatch v003. blending mode
     rnfo.hdrK = -1;
     rnfo.share = BlendShare();
+    for(int k = 0; k < 2; k++) rnfo.fine[k] = mpFine[k] ? mpFine[k] + ((size_t)mOverlayWidth * yo + xo) : NULL;
+    rnfo.dither = mod_grad.dither != 0;
+    // the pattern lies on the frame, moved for each piece: two after another by one pixel, four of them to every place in
+    // a square of two by two, and so on
+    rnfo.ditherX = x + ((ditherAt & 1) | (ditherAt >> 1 & 2) | (ditherAt >> 2 & 4));
+    rnfo.ditherY = y + (((ditherAt ^ ditherAt >> 1) & 1) | ((ditherAt ^ ditherAt >> 1) >> 1 & 2) | ((ditherAt ^ ditherAt >> 1) >> 2 & 4));
     rnfo.mod_grad.clipDiff = clipRect.bottom < yBeforeClip + mOverlayHeight ? yBeforeClip + mOverlayHeight - clipRect.bottom : 0;
     rnfo.mod_grad.scrLeft = x - xo;
     rnfo.mod_grad.scrBottom = yBeforeClip + mOverlayHeight - 1;
@@ -2607,6 +2656,9 @@ RasterizerNfo::RasterizerNfo()
 {
     hdrK = -1;
     share = false;
+    fine[0] = fine[1] = NULL;
+    dither = false;
+    ditherX = ditherY = 0;
     /*
     w = 0;
     h = 0;

@@ -4460,7 +4460,7 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && !memcmp(hdr, mg.hdr, sizeof(hdr)) && !memcmp(vhdr, mg.vhdr, sizeof(vhdr))
             && bloomR == mg.bloomR && bloomK == mg.bloomK && bloomFall == mg.bloomFall && bloomLv == mg.bloomLv
             && raysL == mg.raysL && raysK == mg.raysK && raysEdge == mg.raysEdge && raysX == mg.raysX && raysY == mg.raysY
-            && raysPt == mg.raysPt
+            && raysPt == mg.raysPt && dither == mg.dither
             && (made == mg.made || (made && mg.made && made->from == mg.made->from && made->uses == mg.made->uses))
             && maskOn == mg.maskOn && (!maskOn || (mask == mg.mask && maskLo == mg.maskLo && maskHi == mg.maskHi
                     && maskGamma == mg.maskGamma && maskChan == mg.maskChan && matteName == mg.matteName
@@ -4715,6 +4715,7 @@ void MOD_GRADIENT::clear()
     matteChan = 0;
     matteBits = NULL;
     matteW = matteH = 0;
+    dither = 0;
     face = NULL;
 }
 
@@ -4796,22 +4797,56 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
     return PlainFill(colors[i], alphas[i], fadalpha);
 }
 
+// the same for \dither, in floats: what a colour has between two levels is not lost. An image is read as above
+void MOD_GRADIENT::mixfine(int tx, int ty, int i, float c[4])
+{
+    if(mode[i] == 1)
+    {
+        const double x = (double)(tx + xoffset) / (double)width, y = (double)ty / (double)height;
+        const double part[4] = { (1 - x) * y, x * y, (1 - y) * (1 - x), x * (1 - y) };
+        double v[4] = { 0, 0, 0, 0 };
+        for(int k = 0; k < 4; k++)
+        {
+            for(int j = 0; j < 3; j++) v[j] += ((color[i][k] >> (8 * j)) & 0xff) * part[k];
+            v[3] += (0xff - alpha[i][k]) * part[k];
+        }
+        v[3] *= (0xff - fadalpha) / 255.0;
+        for(int j = 0; j < 4; j++) c[j] = (float)(v[j] < 0 ? 0 : v[j] < 255 ? v[j] : 255);
+        return;
+    }
+    if(mode[i] == 3 && noise[i].nstops > 1)
+    {
+        const MOD_NOISE& n = noise[i];
+        double u, v, cx, cy;
+        basecoords(tx + xoffset, ty, n.screen, u, v, cx, cy);
+        double t = (noiseField(n, u - cx, v - cy, 0) - 0.5) * n.contrast + 0.5;
+        t = (t > 0 ? t < 1 ? t : 1 : 0) * (n.nstops - 1);
+        const int k = (int)t < n.nstops - 2 ? (int)t : n.nstops - 2;
+        for(int j = 0; j < 4; j++)
+        {
+            const int a = (n.stops[k] >> (8 * j)) & 0xff, b = (n.stops[k + 1] >> (8 * j)) & 0xff;
+            c[j] = (float)(a + (b - a) * (t - k));
+        }
+        c[3] *= (0xff - (alphas[i] & 0xff)) * (0xff - fadalpha) / 65025.0f;
+        return;
+    }
+    const DWORD p = getmixcolor(tx, ty, i);
+    for(int j = 0; j < 4; j++) c[j] = (float)((p >> (8 * j)) & 0xff);
+}
+
 // \mask: a matte through levels (black point, white point, gamma) scales the opacity. The matte is the layer of a
 // group, read at this pixel of the frame (maskOn 2), or a noise field of the tag's own (maskOn 1, the form with
 // numbers alone). With matteChan 5, or maskChan 1, the red, green and blue channels are each scaled by a value of
 // their own instead (exact for add and screen layers)
-DWORD MOD_GRADIENT::applymask(DWORD c, int tx, int ty)
+bool MOD_GRADIENT::matte(int tx, int ty, double t[3])
 {
-    if(!(c >> 24)) return c;
     double u, v, cx, cy;
     const double span = fabs(maskHi - maskLo) < 0.0001 ? (maskHi >= maskLo ? 0.0001 : -0.0001) : maskHi - maskLo;
     const double gam = maskGamma > 0.01 ? 1.0 / maskGamma : 100.0;
-    auto lev = [&](double t) -> DWORD
+    auto lev = [&](double t) -> double
     {
         t = (t - maskLo) / span;
-        if(t <= 0) return 0;
-        if(t >= 1) return 256;
-        return (DWORD)(pow(t, gam) * 256);
+        return t <= 0 ? 0 : t >= 1 ? 1 : pow(t, gam);
     };
     if(maskOn == 2)
     {
@@ -4822,28 +4857,39 @@ DWORD MOD_GRADIENT::applymask(DWORD c, int tx, int ty)
         const double ch[3] = { ((g >> 16) & 0xFF) / 255.0, ((g >> 8) & 0xFF) / 255.0, (g & 0xFF) / 255.0 };
         if(matteChan == 5)
         {
-            DWORD out = c & 0xFF000000;
-            for(int k = 0; k < 3; k++)
-                out |= ((((c >> (8 * (2 - k))) & 0xFF) * lev(ch[k])) >> 8) << (8 * (2 - k));
-            return out;
+            for(int k = 0; k < 3; k++) t[k] = lev(ch[k]);
+            return true;
         }
-        const double t = matteChan == 1 ? 0.3 * ch[0] + 0.59 * ch[1] + 0.11 * ch[2]
-                         : matteChan >= 2 && matteChan <= 4 ? ch[matteChan - 2] : (255 - (g >> 24)) / 255.0;
-        return ((((c >> 24) * lev(t)) >> 8) << 24) | (c & 0x00FFFFFF);
+        t[0] = lev(matteChan == 1 ? 0.3 * ch[0] + 0.59 * ch[1] + 0.11 * ch[2]
+                   : matteChan >= 2 && matteChan <= 4 ? ch[matteChan - 2] : (255 - (g >> 24)) / 255.0);
+        return false;
     }
     basecoords(tx + xoffset, ty, mask.screen, u, v, cx, cy);
     if(maskChan == 0)
     {
-        const DWORD m = lev(noiseField(mask, u - cx, v - cy, 0));
-        return ((((c >> 24) * m) >> 8) << 24) | (c & 0x00FFFFFF);
+        t[0] = lev(noiseField(mask, u - cx, v - cy, 0));
+        return false;
     }
+    for(int k = 0; k < 3; k++) t[k] = lev(noiseField(mask, u - cx, v - cy, 13.7 * (k + 1)));
+    return true;
+}
+
+DWORD MOD_GRADIENT::applymask(DWORD c, int tx, int ty)
+{
+    if(!(c >> 24)) return c;
+    double t[3];
+    if(!matte(tx, ty, t)) return ((((c >> 24) * (DWORD)(t[0] * 256)) >> 8) << 24) | (c & 0x00FFFFFF);
     DWORD out = c & 0xFF000000;
-    for(int k = 0; k < 3; k++)
-    {
-        const DWORD m = lev(noiseField(mask, u - cx, v - cy, 13.7 * (k + 1)));
-        out |= ((((c >> (8 * (2 - k))) & 0xFF) * m) >> 8) << (8 * (2 - k));
-    }
+    for(int k = 0; k < 3; k++) out |= ((((c >> (8 * (2 - k))) & 0xFF) * (DWORD)(t[k] * 256)) >> 8) << (8 * (2 - k));
     return out;
+}
+
+void MOD_GRADIENT::maskfine(float c[4], int tx, int ty)
+{
+    if(!(c[3] > 0)) return;
+    double t[3];
+    if(!matte(tx, ty, t)) c[3] = (float)(c[3] * t[0]);
+    else for(int k = 0; k < 3; k++) c[2 - k] = (float)(c[2 - k] * t[k]);
 }
 
 // texture space of a fill: 0 the glyph bitmap (subpixel shift included), 1 the screen, 2 the glyphs before they are

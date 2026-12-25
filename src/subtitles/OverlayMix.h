@@ -11,6 +11,12 @@ public:
 
     virtual DWORD getcolor1(int x, int y) { return 0; }
     virtual DWORD getcolor2(int x, int y) { return 0; }
+#ifdef _VSMOD
+    // the same for \dither: blue, green, red and opacity, 0 to 255, as finely as they are known
+    virtual void fine1(int x, int y, float c[4]) { spread(getcolor1(x, y), c); }
+    virtual void fine2(int x, int y, float c[4]) { spread(getcolor2(x, y), c); }
+    static void spread(DWORD p, float c[4]) { for (int k = 0; k < 4; k++) c[k] = (float)((p >> (8 * k)) & 0xff); }
+#endif
     // worth spreading over threads: colour computed per pixel
     virtual bool costly() { return false; }
     // getcolor1 and getcolor2 each give one colour wherever they are asked
@@ -44,6 +50,8 @@ public:
 
     DWORD getcolor1(int x, int y) { return mod_grad.getmixcolor(x, y, type); }
     DWORD getcolor2(int x, int y) { return mod_grad.getmixcolor(x, y, 1); }
+    void fine1(int x, int y, float c[4]) { mod_grad.mixfine(x, y, type, c); }
+    void fine2(int x, int y, float c[4]) { mod_grad.mixfine(x, y, 1, c); }
     bool costly() { return true; }
 };
 
@@ -60,6 +68,8 @@ public:
 
     DWORD getcolor1(int x, int y) { return mod_grad.applymask(in->getcolor1(x, y), x, y); }
     DWORD getcolor2(int x, int y) { return mod_grad.applymask(in->getcolor2(x, y), x, y); }
+    void fine1(int x, int y, float c[4]) { in->fine1(x, y, c); mod_grad.maskfine(c, x, y); }
+    void fine2(int x, int y, float c[4]) { in->fine2(x, y, c); mod_grad.maskfine(c, x, y); }
     bool costly() { return true; }
 };
 
@@ -71,6 +81,7 @@ private:
     COverlayGetter* in;
     int width, height;
     std::unique_ptr<DWORD[]> colours;
+    std::unique_ptr<unsigned short[]> fine; // with \dither, instead: red, green, blue and opacity, 65535 the most
 
 public:
     COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, const vsfm::made::Scene& scene,
@@ -79,6 +90,8 @@ public:
 
     DWORD getcolor1(int x, int y);
     DWORD getcolor2(int x, int y) { return getcolor1(x, y); }
+    void fine1(int x, int y, float c[4]);
+    void fine2(int x, int y, float c[4]) { fine1(x, y, c); }
 };
 
 // the HDR pass: another getter's colours times k, their alpha kept (owns the getter it wraps)
@@ -93,6 +106,7 @@ private:
         return (c & 0xff000000) | ((((c >> 16) & 0xff) * k >> 8) << 16) | ((((c >> 8) & 0xff) * k >> 8) << 8)
                | ((c & 0xff) * k >> 8);
     }
+    static void scale(float c[4], int k) { for (int j = 0; j < 3; j++) c[j] *= k / 256.0f; }
 
 public:
     COverlayScaled(COverlayGetter* inner, float factor) { in = inner; k = k2 = (int)(factor * 256 + 0.5f); }
@@ -106,6 +120,8 @@ public:
 
     DWORD getcolor1(int x, int y) { return scale(in->getcolor1(x, y), k); }
     DWORD getcolor2(int x, int y) { return scale(in->getcolor2(x, y), k2); }
+    void fine1(int x, int y, float c[4]) { in->fine1(x, y, c); scale(c, k); }
+    void fine2(int x, int y, float c[4]) { in->fine2(x, y, c); scale(c, k2); }
     bool costly() { return in->costly(); }
     bool plain() { return in->plain(); }
 };
@@ -121,6 +137,8 @@ private:
     double left, bottom;         // screen position of the getter's column 0 and row 0
     double shine;                // the specular exponent
     DWORD light(DWORD c, int x, int y) const;
+    void light(const double base[3], int x, int y, double q[3]) const; // red, green, blue, 0 to 1 (and more, lit)
+    void lightFine(float c[4], int x, int y) const;
     void at(double u, double v, double P[3], double V[3], double N[3]) const;
     double shadow(size_t i, const double P[3], const double Lp[3]) const;
     bool project(const double Q[3], double& u, double& v, double& zc) const;
@@ -131,6 +149,8 @@ public:
 
     DWORD getcolor1(int x, int y) { return light(in->getcolor1(x, y), x, y); }
     DWORD getcolor2(int x, int y) { return light(in->getcolor2(x, y), x, y); }
+    void fine1(int x, int y, float c[4]) { in->fine1(x, y, c); lightFine(c, x, y); }
+    void fine2(int x, int y, float c[4]) { in->fine2(x, y, c); lightFine(c, x, y); }
     bool costly() { return true; }
 
     // \blend(glass) on a lit card: the light on its bevel at the getter's column x, row y, red green blue

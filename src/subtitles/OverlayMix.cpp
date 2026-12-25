@@ -1,6 +1,7 @@
 
 #include "stdafx.h"
 #include "OverlayMix.h"
+#include "Blur.h"
 #include <math.h>
 #include <vector>
 #include <memory>
@@ -262,8 +263,37 @@ COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, con
     : in(inner), width(info.w), height(info.h)
 {
     std::unique_ptr<COverlayGetter> owner(in); // if there is no memory
-    colours.reset(new DWORD[(size_t)width * height]);
     const int gran = (info.sw[1] == 0xffffffff) ? width : min((int)info.sw[3] + 1 - info.xo, width);
+    if (info.dither)
+    {
+        const size_t n = (size_t)width * height;
+        fine.reset(new unsigned short[n * 4]);
+        vsfm::ParallelRows(height, width, [&](int r0, int r1)
+        {
+            for (int r = r0; r < r1; r++)
+                for (int x = 0; x < width; x++)
+                {
+                    unsigned short* const d = &fine[((size_t)width * r + x) * 4];
+                    float c[4] = { 0, 0, 0, 0 };
+                    if (info.covers(x, r))
+                    {
+                        if (x < gran) in->fine1(x, height - 1 - r, c);
+                        else in->fine2(x, height - 1 - r, c);
+                    }
+                    for (int k = 0; k < 4; k++) d[k] = (unsigned short)(c[k < 3 ? 2 - k : 3] * 257 + 0.5f);
+                }
+        }, 4, 2048);
+        for (size_t k = 0; k < info.mod_grad.made->uses.size(); k++)
+        {
+            const vsfm::made::Use& u = info.mod_grad.made->uses[k];
+            if (u.tag->on == vsfm::made::Tag::Fill && u.tag->fill == fill)
+                vsfm::made::PaintFill(u, scene, word, word.x + info.xo, word.y + info.yo, width, height, fine.get(), (ptrdiff_t)width * 4);
+        }
+        for (size_t k = 0; k < n && fade > 0; k++) fine[k * 4 + 3] = (unsigned short)((fine[k * 4 + 3] * (255 - fade) + 127) / 255);
+        owner.release();
+        return;
+    }
+    colours.reset(new DWORD[(size_t)width * height]);
     auto rows = [&](int r0, int r1)
     {
         for (int r = r0; r < r1; r++)
@@ -292,7 +322,25 @@ DWORD COverlayMade::getcolor1(int x, int y)
 {
     x = x < 0 ? 0 : x < width ? x : width - 1;
     y = y < 0 ? 0 : y < height ? y : height - 1;
+    if (fine)
+    {
+        const unsigned short* const p = &fine[((size_t)width * (height - 1 - y) + x) * 4];
+        return (DWORD)((p[3] + 128) / 257) << 24 | ((p[0] + 128) / 257) << 16 | ((p[1] + 128) / 257) << 8 | (p[2] + 128) / 257;
+    }
     return colours[(size_t)width * (height - 1 - y) + x];
+}
+
+void COverlayMade::fine1(int x, int y, float c[4])
+{
+    if (!fine)
+    {
+        spread(getcolor1(x, y), c);
+        return;
+    }
+    x = x < 0 ? 0 : x < width ? x : width - 1;
+    y = y < 0 ? 0 : y < height ? y : height - 1;
+    const unsigned short* const p = &fine[((size_t)width * (height - 1 - y) + x) * 4];
+    for (int k = 0; k < 4; k++) c[k] = p[k < 3 ? 2 - k : 3] * (1 / 257.0f);
 }
 #endif
 
@@ -383,9 +431,102 @@ static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, boo
     return true;
 }
 
+#ifdef _VSMOD
+// an 8 x 8 ordered dither, thresholds in (0, 1): the pixel's place in the pattern, by the bits of x and of x ^ y, the
+// lowest first
+static inline float Threshold8(int x, int y)
+{
+    const int a = x ^ y;
+    return (((a & 1) << 5 | (y & 1) << 4 | (a & 2) << 2 | (y & 2) << 1 | (a & 4) >> 1 | (y & 4) >> 2) + 0.5f) * (1 / 64.0f);
+}
+
+// \dither: a piece mixed in floats and rounded up or down by an even pattern, so that a soft edge, a gradient or a fade
+// shows no steps where its levels are far apart. What comes out as a whole level is that level: the thresholds lie
+// between 0 and 1. The mean over the pattern is what the mixing gave. Alpha: the clip mask, or NULL
+static void DitherDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGetter* Alpha, bool Body)
+{
+    const int H = I->h, W = I->w;
+    const int gran = (I->sw[1] == 0xffffffff) ? W : min((int)I->sw[3] + 1 - I->xo, W);
+    const int own = I->s != I->src ? 1 : 0; // the plane that is the body: with the border drawn at once, the border's
+    const MOD_BLEND mode = I->mod_blendMode;
+    const bool iso = s_isolated && mode != BLEND_NORMAL, was = s_isolated, plain = Color->plain();
+    const bool share = I->share && modeOnly(mode);
+    vsfm::ParallelRows(H, W, [&](int r0, int r1)
+    {
+        s_isolated = was;
+        const __m128 full = _mm_set_ps(0, 255, 255, 255);
+        const __m128i zero = _mm_setzero_si128();
+        __declspec(align(16)) float one[4], two[4], c[4];
+        if (plain)
+        {
+            Color->fine1(0, 0, one);
+            Color->fine2(0, 0, two);
+        }
+        for (int r = r0; r < r1; r++)
+        {
+            const int h = H - 1 - r;
+            DWORD* const dst = (DWORD*)((char*)I->dst + (ptrdiff_t)I->pitch * r);
+            for (int x = 0; x < W; x++)
+            {
+                const int cover = Body ? I->cover(own, x, r) : I->cover(1, x, r) - I->cover(0, x, r);
+                if (cover <= 0) continue;
+                const float* p = x < gran ? one : two;
+                if (!plain)
+                {
+                    if (x < gran) Color->fine1(x, h, c);
+                    else Color->fine2(x, h, c);
+                    p = c;
+                }
+                float a = cover * p[3] * (1 / (255.0f * vsfm::kFineCovered));
+                if (Alpha) a *= (x < gran ? Alpha->getcolor1(x, h) : Alpha->getcolor2(x, h)) * (1 / 255.0f);
+                if (!(a > 0)) continue;
+                const float t = Threshold8(I->ditherX + x, I->ditherY + r);
+                __m128 s = _mm_and_ps(_mm_loadu_ps(p), _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1)));
+                const __m128 d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(dst[x]), zero), zero));
+                if (mode == BLEND_ADD && !iso) s = _mm_min_ps(_mm_add_ps(s, d), full);
+                else if (mode == BLEND_SCREEN && !iso)
+                    s = _mm_sub_ps(full, _mm_mul_ps(_mm_mul_ps(_mm_sub_ps(full, s), _mm_sub_ps(full, d)), _mm_set1_ps(1.0f / 255)));
+                else if (mode != BLEND_NORMAL)
+                {
+                    // the other modes count in whole levels
+                    const __m128i q = _mm_cvttps_epi32(_mm_add_ps(s, _mm_set1_ps(0.5f)));
+                    DWORD rgb = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero)) & 0xffffff;
+                    if (iso)
+                    {
+                        groupAtop(&dst[x], rgb, (DWORD)(min(a, 1.0f) * 255 + t), mode, I->hdrK);
+                        continue;
+                    }
+                    const DWORD light = passLight(dst[x], blendMixColor(&dst[x], &rgb, mode), mode, I->hdrK) & 0xffffff;
+                    s = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)light), zero), zero));
+                }
+                // the alpha byte, the transparency left, goes to 0. It is rounded the other way: where the colour is
+                // brighter by a part of a level, the video under it is let through by so much less
+                const __m128 o = _mm_add_ps(_mm_add_ps(d, _mm_mul_ps(_mm_sub_ps(s, d), _mm_set1_ps(a))), _mm_set_ps(1 - t, t, t, t));
+                const __m128i q = _mm_cvttps_epi32(o);
+                const DWORD before = dst[x];
+                dst[x] = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
+                if (share)
+                {
+                    const __m128i sq = _mm_cvttps_epi32(_mm_add_ps(s, _mm_set1_ps(0.5f)));
+                    dst[x] = (dst[x] & 0xffffff) | shareAlpha(before, (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(sq, sq), zero)),
+                                                              (DWORD)(min(a, 1.0f) * 255 + 0.5f));
+                }
+            }
+        }
+    }, 4, Color->costly() ? 2048 : 16384);
+}
+#endif
+
 // Draw
 void COverlayMixer::Draw(bool Body)
 {
+#ifdef _VSMOD
+    if (Info->dither)
+    {
+        DitherDraw(Info, Color, NULL, Body);
+        return;
+    }
+#endif
     // a pixel with no coverage leaves dst as it is, so its colour (a noise field can be costly) is not asked for.
     // Rows are independent: with a costly colour they are drawn by several threads.
     const int H = Info->h, W = Info->w;
@@ -460,6 +601,13 @@ DWORD COverlayMixerSSE2::SafeSubstract(DWORD a, DWORD b)
 
 template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
 {
+#ifdef _VSMOD
+    if (Info->dither)
+    {
+        DitherDraw(Info, Color, Alpha, Body);
+        return;
+    }
+#endif
     // as COverlayMixer::Draw, with the clip mask
     const int H = Info->h, W = Info->w;
     const int gran = (Info->sw[1] == 0xffffffff) ? W : min(Info->sw[3] + 1 - Info->xo, W);
@@ -2706,9 +2854,8 @@ void COverlayLit::at(double u, double v, double P[3], double V[3], double N[3]) 
         for (int k = 0; k < 3; k++) N[k] = -N[k];
 }
 
-DWORD COverlayLit::light(DWORD c, int x, int y) const
+void COverlayLit::light(const double base[3], int x, int y, double q[3]) const
 {
-    if (!(c >> 24)) return c;
     const Lit3D& L = lit;
     const double u = left + x, v = bottom - y;
     double P[3], V[3], N[3];
@@ -2755,17 +2902,33 @@ DWORD COverlayLit::light(DWORD c, int x, int y) const
             }
         }
     }
+    for (int k = 0; k < 3; k++)
+        q[k] = base[k] * (L.mat.ambient * amb[k] + 2 * L.mat.diffuse * dif[k])
+               + L.mat.specular * spe[k] * ((1 - L.mat.metal) + L.mat.metal * base[k]);
+}
+
+DWORD COverlayLit::light(DWORD c, int x, int y) const
+{
+    if (!(c >> 24)) return c;
+    double base[3], q[3];
+    for (int k = 0; k < 3; k++) base[k] = ((c >> (8 * (2 - k))) & 0xFF) / 255.0;
+    light(base, x, y, q);
     DWORD out = c & 0xFF000000;
     for (int k = 0; k < 3; k++)
     {
-        const int sh = 8 * (2 - k); // red, green, blue
-        const double base = ((c >> sh) & 0xFF) / 255.0;
-        double q = base * (L.mat.ambient * amb[k] + 2 * L.mat.diffuse * dif[k])
-                   + L.mat.specular * spe[k] * ((1 - L.mat.metal) + L.mat.metal * base);
-        const int qi = (int)(q * 255 + 0.5);
-        out |= (DWORD)(qi < 0 ? 0 : qi > 255 ? 255 : qi) << sh;
+        const int qi = (int)(q[k] * 255 + 0.5);
+        out |= (DWORD)(qi < 0 ? 0 : qi > 255 ? 255 : qi) << (8 * (2 - k));
     }
     return out;
+}
+
+void COverlayLit::lightFine(float c[4], int x, int y) const
+{
+    if (!(c[3] > 0)) return;
+    double base[3], q[3];
+    for (int k = 0; k < 3; k++) base[k] = c[2 - k] / 255.0;
+    light(base, x, y, q);
+    for (int k = 0; k < 3; k++) c[2 - k] = (float)(q[k] > 0 ? q[k] < 1 ? q[k] * 255 : 255 : 0);
 }
 
 // \blend(glass) on a lit card: the light on the glass's bevel. Across a pixel to the right the bevel rises hu times

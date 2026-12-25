@@ -2,7 +2,8 @@
 
 // The blurs of the overlay: \blur (a Gaussian) and \be (a small blur, many times over). The overlay holds two planes,
 // every other byte each (the body's coverage and the border's), 0 to 255. Both blurs work in 16 bits and round once, at
-// the end, so a wide soft edge goes up by one level at a time.
+// the end, so a wide soft edge goes up by one level at a time. Where a plane has a finer one beside it (for \dither: a
+// value a pixel, 256 to a level), a blur reads that instead and leaves its result in both.
 //
 // The Gaussian's weights are whole numbers (GaussianKernel), and few of them differ: at \blur20 a pixel weighs 2 to 5, at
 // \blur60 1 or 2. Such a kernel is a pile of boxes, one on the other, and the sum under a box is had from the one before
@@ -15,11 +16,15 @@
 #include <cstring>
 #include "SeparableFilter.h"
 #include "Parallel.h"
+#include "BigBlocks.h"
 
 namespace vsfm
 {
     // the 16-bit values between the two passes: 64 to a level, so that two of them still add up within 15 bits
     const int kBlurUnit = 64;
+    // a finer plane's values, to a level (RasterizerNfo::cover)
+    const int kFineUnit = 256;
+    const int kFineCovered = 255 * kFineUnit;
     // kernels that reach farther than this to either side go by running sums
     const int kBlurTaps = 8;
 
@@ -146,6 +151,12 @@ namespace vsfm
         }
     }
 
+    // the same into a finer plane (k: to its units)
+    inline void PutFineRow(const int* acc, float k, unsigned short* row, int x0, int x1)
+    {
+        for(int x = x0; x < x1; x++) row[x] = (unsigned short)(std::min)(kFineCovered, (int)(acc[x] * k + 0.5f));
+    }
+
     // acc[x] = the sum of the boxes about x, for x0 <= x < x1; s[x] is the sum of the row's pixels left of x. Writes up to
     // 7 values more, for which it reads s as far as they need it
     inline void SumBoxes(const BlurKernel& k, const int* s, int* acc, int x0, int x1)
@@ -179,9 +190,9 @@ namespace vsfm
 
     // One plane of the overlay blurred by f, across (unless direction is 2) and down (unless it is 1). from[y] <= x < to[y]
     // are the pixels of row y that are covered (from >= to: none). What lies outside the overlay counts as not covered.
-    // False when there is no memory
+    // fine: the finer plane, or NULL. False when there is no memory
     inline bool BlurPlane(unsigned char* buf, int plane, int w, int h, const GaussianKernel& f, int direction,
-                          const std::vector<int>& from, const std::vector<int>& to)
+                          const std::vector<int>& from, const std::vector<int>& to, unsigned short* fine)
     {
         int top = h, bottom = -1;
         for(int y = 0; y < h; y++)
@@ -244,14 +255,19 @@ namespace vsfm
                     continue;
                 }
                 const unsigned char* const in = buf + 2 * (size_t)w * y + plane;
+                // the finer plane goes in with as many parts to a level as come out
+                const unsigned short* const soft = fine ? fine + (size_t)w * y : NULL;
+                const int kSoft = kFineUnit / kBlurUnit;
+                const float scale = (float)(soft ? 1 : kBlurUnit) / ker.divisor;
                 short* const l = line.data() + m;
                 const int c0 = (std::max)(0, a - rx), c1 = (std::min)(w, b + rx); // where it is not 0
                 if(v0 < c0) memset(o + v0, 0, (size_t)(c0 - v0) * sizeof(short));
                 if(!rx)
-                    for(int x = a; x < b; x++) o[x] = (short)(in[2 * x] * kBlurUnit);
+                    for(int x = a; x < b; x++) o[x] = (short)(soft ? (soft[x] + kSoft / 2) / kSoft : in[2 * x] * kBlurUnit);
                 else if(!ker.boxes())
                 {
-                    for(int x = a; x < b; x++) l[x] = in[2 * x];
+                    if(soft) for(int x = a; x < b; x++) l[x] = (short)((soft[x] + kSoft / 2) / kSoft);
+                    else for(int x = a; x < b; x++) l[x] = in[2 * x];
                     // (tap 0 is one pixel, not two: the other row of its pair is the empty one)
                     for(int t = 0; t < nt; t++)
                     {
@@ -259,7 +275,7 @@ namespace vsfm
                         pairs[t] = p;
                     }
                     SumPairs<false>(pairs.data(), tw.data(), nt, false, acc.data(), c0, c1);
-                    ScaleRow(acc.data(), (float)kBlurUnit / ker.divisor, o, c0, c1);
+                    ScaleRow(acc.data(), scale, o, c0, c1);
                     memset(l + a, 0, (size_t)(b - a) * sizeof(short));
                 }
                 else
@@ -269,10 +285,11 @@ namespace vsfm
                     int* const s = sum.data() + m;
                     int all = 0;
                     for(int x = c0 - ker.r - 1; x <= a; x++) s[x] = 0;
-                    for(int x = a; x < b; x++) s[x + 1] = all += in[2 * x];
+                    if(soft) for(int x = a; x < b; x++) s[x + 1] = all += (soft[x] + kSoft / 2) / kSoft;
+                    else for(int x = a; x < b; x++) s[x + 1] = all += in[2 * x];
                     for(int x = b + 1; x < c1 + ker.r + 18; x++) s[x] = all;
                     SumBoxes(ker, s, acc.data(), c0, c1);
-                    ScaleRow(acc.data(), (float)kBlurUnit / ker.divisor, o, c0, c1);
+                    ScaleRow(acc.data(), scale, o, c0, c1);
                 }
                 if(c1 < v1) memset(o + c1, 0, (size_t)(v1 - c1) * sizeof(short));
             }
@@ -316,6 +333,7 @@ namespace vsfm
                     SumPairs<true>(pairs.data(), bw.data(), nb, true, acc.data(), a, b);
                 }
                 PutRow(acc.data(), scale, o, plane, a, b);
+                if(fine) PutFineRow(acc.data(), scale * kFineUnit, fine + (size_t)w * y, a, b);
             }
         };
         if((long long)(y1 - y0) * w < 16384) for(int k = 0; k < bands; k++) down(k);
@@ -326,8 +344,9 @@ namespace vsfm
     // \be: each pixel becomes the mean of itself (4 parts), its four neighbours (2 each) and the four at the corners (1
     // each), and that n times. The outermost pixels stay as they are. This always rounded down, in 64ths of full
     // coverage, which took half of a 64th away with each pass wherever the coverage is not even: a part of its look, so
-    // it is taken away here too, though the values are 16 times as fine as the overlay's. False when there is no memory
-    inline bool EdgeBlur(unsigned char* buf, int plane, int w, int h, int n)
+    // it is taken away here too, though the values are 16 times as fine as the overlay's. fine: the finer plane, or NULL.
+    // False when there is no memory
+    inline bool EdgeBlur(unsigned char* buf, int plane, int w, int h, int n, unsigned short* fine)
     {
         if(w < 3 || h < 3 || n <= 0) return true;
         const int kUnit = 16;                                     // 255 * 16 * 16 fits 16 bits
@@ -340,7 +359,9 @@ namespace vsfm
         {
             const unsigned char* const in = buf + 2 * (size_t)w * y + plane;
             unsigned short* const o = v + pitch * y;
-            for(int x = 0; x < w; x++) o[x] = (unsigned short)(in[2 * x] * kUnit);
+            const unsigned short* const soft = fine ? fine + (size_t)w * y : NULL;
+            if(soft) for(int x = 0; x < w; x++) o[x] = (unsigned short)((soft[x] + kFineUnit / kUnit / 2) / (kFineUnit / kUnit));
+            else for(int x = 0; x < w; x++) o[x] = (unsigned short)(in[2 * x] * kUnit);
         }
 
         // rows of sums across: 1 2 1
@@ -397,6 +418,7 @@ namespace vsfm
             unsigned char* const o = buf + 2 * (size_t)w * y + plane;
             const unsigned short* const p = v + pitch * y;
             for(int x = 0; x < w; x++) o[2 * x] = (unsigned char)((p[x] + kUnit / 2) / kUnit);
+            if(fine) for(int x = 0; x < w; x++) fine[(size_t)w * y + x] = (unsigned short)(p[x] * (kFineUnit / kUnit));
         }
         return true;
     }

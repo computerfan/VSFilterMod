@@ -872,11 +872,11 @@ void CWord::Paint(CPoint p, CPoint org)
 
         m_fDrawn = true;
 
-        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY)) return;
+        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges())) return;
     }
     else if((m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
     {
-        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY);
+        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges());
     }
 
     m_p = p;
@@ -935,11 +935,11 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full)
 
         m_fDrawn = true;
 
-        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY)) return;
+        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges())) return;
     }
     else if((m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
     {
-        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY);
+        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges());
     }
 
     m_p = p;
@@ -3832,7 +3832,7 @@ bool HasFullForm(const CStringW& name)
 {
     static const wchar_t* const names[] =
     {
-        L"3d", L"3dsbas", L"accept", L"blend", L"bloom", L"camera", L"cast", L"cpos", L"croll", L"ctarget", L"curve", L"distort", L"dof",
+        L"3d", L"3dsbas", L"accept", L"blend", L"bloom", L"camera", L"cast", L"cpos", L"croll", L"ctarget", L"curve", L"distort", L"dither", L"dof",
         L"fov", L"frs", L"fsc", L"fshp", L"fsvp", L"glass", L"group", L"hdr", L"jitter", L"lcone", L"lens",
         L"lfall", L"light", L"lint", L"lit", L"lpos", L"lshadow", L"ltarget", L"ltype", L"mask", L"mat",
         L"mover", L"moves3", L"moves4", L"movevc", L"occl", L"org", L"ortho", L"pos", L"rays", L"rnd", L"rnds", L"rndx",
@@ -4043,6 +4043,8 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
 #ifdef _VSMOD // patch m008. distort
         else if(StartsWith(cmd, L"distort"))
             ;
+        else if(StartsWith(cmd, L"dither"))
+            params.Add(cmd.Mid(6)), cmd = cmd.Left(6);
 #endif
         else if(StartsWith(cmd, L"fade"))
             ;
@@ -4746,6 +4748,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 g.bloomLv = org.mod_grad.bloomLv;
                 g.bloomFall = org.mod_grad.bloomFall;
             }
+        }
+        else if(cmd == L"dither")
+        {
+            // \dither1 (or \dither): colours, soft edges and opacity are rounded by an even pattern; \dither0: to the
+            // nearest level, as by default
+            if(!fAnimate) style.mod_grad.dither = p.IsEmpty() || wcstol(p, NULL, 10) != 0;
         }
         else if(cmd == L"rays")
         {
@@ -7971,6 +7979,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             MadeScene(const vsfm::made::Scene* m) { Rasterizer::s_madeScene = m; }
             ~MadeScene() { Rasterizer::s_madeScene = NULL; }
         } madeHere(s->m_fMade ? &madeScene : NULL);
+        Rasterizer::s_ditherAt = (unsigned)entry * 5;
 #endif
 
         pos = s->GetHeadPosition();

@@ -268,6 +268,7 @@ public:
     int				matteChan;	// its channel: 0 opacity, 1 brightness, 2 red, 3 green, 4 blue, 5 red, green and blue each for the line's own
     const DWORD*	matteBits;	// that layer in the frame being drawn, NULL: no such group now (set by Rasterizer::Draw)
     int				matteW, matteH;
+    int				dither;		// \dither: rounded up or down by an even pattern, not to the nearest level
     const Face*		face;		// from the word's bitmap (columns and rows, from the top) to its glyphs, NULL: not known (set by Rasterizer::Draw)
 
     int clipDiff;
@@ -286,6 +287,11 @@ public:
     // whether one paints the body so that something may show through it
     bool madeHoles() const;
     DWORD getmixcolor(int tx, int ty, int i);
+    // the same, and applymask, for \dither: blue, green, red and opacity, 0 to 255, with what lies between two levels
+    void mixfine(int tx, int ty, int i, float c[4]);
+    void maskfine(float c[4], int tx, int ty);
+    // \mask at a pixel, through its levels, 0 to 1. True: a value each for red, green and blue; false: t[0], of the opacity
+    bool matte(int tx, int ty, double t[3]);
     void basecoords(int tx, int ty, int screen, double& u, double& v, double& cx, double& cy);
     DWORD applymask(DWORD c, int tx, int ty);
 };

@@ -3471,5 +3471,34 @@ void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int
         }
     }, 8, 4096);
 }
+
+void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, unsigned short* colours,
+               ptrdiff_t pitch)
+{
+    if(w <= 0 || h <= 0 || !u.tag || u.tag->on != Tag::Fill) return;
+    const int area[4] = { word.x, word.y, word.x + word.w, word.y + word.h };
+    const Made made(u, s, word, area, -1, -1);
+    if(!made.last) return;
+    ParallelRows(h, w, [&](int r0, int r1)
+    {
+        Floats rules;
+        Memory m(made.last->Cells() * 8);
+        memcpy(m.get(), made.Still(), made.last->Cells() * 8 * sizeof(float));
+        __declspec(align(32)) float in[4][kRun], out[4][kRun];
+        const float* const pi[4] = { in[0], in[1], in[2], in[3] };
+        float* const po[4] = { out[0], out[1], out[2], out[3] };
+        for(int r = r0; r < r1; r++)
+            for(int a = 0; a < w; a += kRun)
+            {
+                const int n = std::min(kRun, w - a);
+                unsigned short* const c = colours + pitch * r + 4 * a;
+                for(int q = 0; q < n; q++)
+                    for(int k = 0; k < 4; k++) in[k][q] = c[4 * q + k] * (1.0f / 65535);
+                Ask(*u.tag, made, m.get(), s, x + a, y + r, n, pi, po);
+                for(int q = 0; q < n; q++)
+                    for(int k = 0; k < 4; k++) c[4 * q + k] = (unsigned short)(std::min(std::max(out[k][q], 0.0f), 1.0f) * 65535 + 0.5f);
+            }
+    }, 8, 4096);
+}
 }
 }

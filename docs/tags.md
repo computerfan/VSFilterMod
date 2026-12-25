@@ -19,6 +19,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\rnd` `\rndx` `\rndy` `\rndz` `\rnds` | [Roughens the outline](#boundaries-deforming) | r1 | r5.3.1-vmod |
 | `\xblur` `\yblur` | [Blurs in one direction](#directional-blur) | r5.2.7b | r5.3.1-vmod |
 | `\blur` `\be` | [Soft edges without steps](#soft-edges-without-steps) | VSFilter | r5.3.1-vmod.1 |
+| `\dither` | [Fine noise in place of the last steps](#fine-noise-instead-of-steps-dither), for glows, gradients and fades | r5.3.1-vmod.1 |  |
 
 **[Movement](#movement)**
 
@@ -315,11 +316,53 @@ Now the filter counts in 255ths and rounds a blur only once, when it is done. A 
 
 **If a glow still shows bands**
 
-- One level of 255 can still be seen on a very dark, even picture. Encoding in 10 bits with dithering helps: [Burning a script into a video](install.md#burning-a-script-into-a-video).
+- One level of 255 can still be seen on a very dark, even picture. [`\dither1`](#fine-noise-instead-of-steps-dither) on the line breaks these last steps up.
+- For a file, encode in 10 bits with dithering: [Burning a script into a video](install.md#burning-a-script-into-a-video).
 - Many faint, half-transparent glows on one spot still add up in coarse steps, because each line is put into the 8-bit picture by itself. One line with a stronger glow is smoother, and faster to draw.
 - Video compression makes bands of its own in dark, smooth areas. If the bands are in the encoded file but not in the player, give the encoder more bits for dark areas (in x264, `--aq-mode 3`).
 
 Compositing programs treat this the same way. After Effects offers 8, 16 and 32 bits for a project, and glows are the usual reason to leave 8; Nuke always works in 32. The filter's picture stays at 8 bits, because that is what players and AviSynth's RGB32 take, but what goes into it is now worked out finer than that.
+
+### Fine noise instead of steps: `\dither`
+
+> New in r5.3.1-vmod.1.
+
+`\dither<0|1>`, text, fixed
+
+`\dither1` rounds the line's colours with a fine, even noise, so that soft edges, gradients and fades show no bands. `\dither0` ends it. `\dither` alone is `\dither1`. Without the tag a line is drawn as before.
+
+![A dark glow and a dark gradient, each without and with the tag, with the contrast raised: without it there are rings and stripes, with it both are even](img/dither.png)
+
+*Example*
+
+```ass
+{\an5\pos(480,70)\bord0\blur60\1c&H203450&\dither1\p1}m 0 0 l 500 0 500 60 0 60
+{\an5\pos(480,200)\bord0\1vc(&H000000&,&H28121A&,&H000000&,&H28121A&)\dither1\p1}m 0 0 l 960 0 960 100 0 100
+```
+
+**Why there are bands at all.** A picture with 8 bits has 256 levels for each colour. A dark gradient from black to `&H28121A&` uses 40 of them for its strongest colour and 18 for its weakest. Across the width of the picture each level is a stripe of 24 to 53 pixels, and the eye is very good at seeing the edge between two even stripes.
+
+**What dithering does.** Say a pixel ought to have the level 10.3. Rounded, it is 10, and so are all the pixels around it. With dithering, three pixels of ten become 11 and the others stay 10, in a fine pattern. The eye takes the mean, which is 10.3, and the edge is gone. The levels are the same 256 as before; only their mixture says what lies between them.
+
+Everybody who puts smooth pictures into 8 bits does this. Photoshop's gradient tool has a box *Dither*, After Effects has *Ramp Scatter* on its Gradient Ramp, and madVR dithers all that it sends to the screen.
+
+**What it works on**
+
+| | |
+|---|---|
+| soft edges | `\blur`, `\xblur`, `\yblur`, `\be`, and the blur of `\dof` and `\shutter` |
+| colours that change across the letters | gradients (`\$vc`, `\$va`), light on a card (`\lit`), and the [script's own tags](made-tags.md#smooth-edges-and-colours) that paint the letters |
+| opacity | `\fad`, `\fade`, `\alpha` and `\$a`, over a smooth part of the video |
+| nothing to do | what covers the video fully in one plain colour is exact already and stays as it is, to the bit |
+| always dithered | `\bloom`, `\rays`, and most layers of the script's own tags. They need no `\dither` |
+
+- **It stands still.** The pattern belongs to the screen and is the same in every frame, so it does not flicker, and an encoder need not store it again and again.
+- **Each line has its own.** Lines above each other start the pattern at different pixels. With one pattern for all, the same pixels would be rounded up each time, and many faint glows on one spot would build up a grain.
+- **An encoder may take it out again.** The noise is one level strong. An encode in 8 bits with a low bitrate smooths it away, and the bands come back. Encode in 10 bits, or give dark areas more bits (in x264, `--aq-mode 3`).
+- **It needs RGB to work fully.** Players with madVR, Aegisub and [`blend_video=true`](install.md#burning-a-script-into-a-video) draw in RGB, and there no steps are left. Where the filter draws straight onto YUV video, it turns its finished drawing into 8-bit YUV, which rounds once more: about two thirds of the steps stay.
+- **In a [`\group`](#layer-groups-group) it does less**, since the finished group is laid on the video in whole levels.
+- **It costs little**: putting a blurred line on the picture takes about twice as long, which is a fraction of a millisecond.
+- **Put it where you see bands**, on wide faint glows and dark gradients. On small text with a narrow blur there is nothing to see.
 
 ## Movement
 

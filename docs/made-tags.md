@@ -164,6 +164,8 @@ vmoe formula my~stripes: out = mix(out, rgba(tint.r, tint.g, tint.b, out.a), k)
 - `k` goes from 0 to 1 within that one pixel. This is what a shader does with `smoothstep` and `fwidth`.
 - On letters that are scaled, a pixel is another step of `lx`: with `\fscx200\fscy200` divide `px` by 2.
 
+**Colours.** Formulas count in fractions. A layer goes into the picture with a [dither](tags.md#fine-noise-instead-of-steps-dither), so a faint glow made by a formula has no bands. (With a blend mode other than `normal`, `add` and `screen`, it is rounded.) What a tag `on fill` gives is rounded to 256 levels, like every colour of the letters. If a dark gradient made by such a tag shows stripes, put `\dither1` on the line.
+
 ## Passes
 
 A pass is made before the picture, and the formulas after it can read it. Its formulas have its name after the tag's. This glow is wide but quick, since it blurs across in one pass and down in the next:

@@ -458,7 +458,7 @@ With `nominal_luminance=203` instead, the picture is the SDR one again, and ever
 | The whole picture is grey and flat | the player takes the HDR numbers for SDR | encode with the [flags](#encoding); play with a player and a screen that do HDR |
 | Subtitles are blinding, far brighter than the film | they were drawn straight onto the HDR numbers | draw them [as above](#over-hdr-video); in a player, use [madVR](#in-a-player) |
 | Colours with `@n` or `\hdr` look like the others | the output is SDR; or the `P` pass is missing; or the player does not send HDR to the screen | see the three conditions [in a player](#in-a-player); check the render [without an HDR screen](#checking-without-an-hdr-screen) |
-| A soft glow shows steps or bands | the filter draws 8 bits, and HDR stretches their steps | keep `PEAK` no larger than the script needs; keep `dither_type="error_diffusion"`; a debanding filter on the 16-bit picture before it goes to 10 bits helps most |
+| A soft glow shows steps or bands | the filter draws 8 bits, and HDR stretches their steps | put [`\dither1`](tags.md#fine-noise-instead-of-steps-dither) on the line; keep `PEAK` no larger than the script needs; keep `dither_type="error_diffusion"`; a debanding filter on the 16-bit picture before it goes to 10 bits helps most |
 | The brightest lines all look alike | they are brighter than the screen can show, or than `PEAK` | use smaller values; give `PEAK` the largest of them |
 | Subtitles look dim beside the film | white at 203 cd/m² is right, but this film is graded bright | give the text more light: `\hdr300` or `\hdr400` |
 | Highlights behind a see-through line are cut off | `VIDEO_PEAK` is too small for this video | raise it |

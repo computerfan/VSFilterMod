@@ -299,6 +299,10 @@ namespace made
     // word does not cover may stay as they are
     void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, unsigned int* colours,
                    ptrdiff_t pitch);
+    // the same for colours of 16 bits: red, green, blue and opacity, 65535 the most, pitch of them to a row. All of them
+    // are changed, as a soft edge goes on where the word's cover has less than half a level
+    void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, unsigned short* colours,
+                   ptrdiff_t pitch);
 
     // a layer: how far on the frame it may draw, pixels: left, top, right, bottom (they may lie outside the frame)
     void LayerArea(const Use& u, const Scene& s, const Word& word, int box[4]);

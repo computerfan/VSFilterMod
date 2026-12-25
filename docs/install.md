@@ -161,7 +161,7 @@ core.resize.Point(out, format=vs.YUV420P10, dither_type="ordered").set_output() 
 - **Elsewhere the drawn pixel is taken**, and what the copy had rounded off the video is added to it. That stays within 2 levels of 8 bits, which are 512 in 16 bits, so that nothing of the video shows through a letter.
 - **Dithering** (`dither=0`, `ordered`) turns what is left to round into a fine pattern in place of a step. Pixels the script did not touch have nothing to round and stay the same.
 - **10 bits for the encoder** keep smooth places smooth, for an 8-bit video as well. HEVC with 10 bits plays on nearly all present devices, H.264 with 10 bits on computers but on few TVs and phones: for those, encode with x265, or in 8 bits.
-- **The drawing itself has 8 bits.** Where the script's own soft glow shows bands, a debanding filter on the 16-bit picture, before the last line, helps.
+- **The drawing itself has 8 bits.** Where the script's own soft glow or gradient shows bands, put [`\dither1`](tags.md#fine-noise-instead-of-steps-dither) on its line. For a script you cannot change, a debanding filter on the 16-bit picture, before the last line, helps.
 
 A script without these effects is best drawn on the video itself, as in the first example: then nothing is converted. For a video of 10 or 16 bits, add `accurate=true` (`accurate=1` in VapourSynth).
 

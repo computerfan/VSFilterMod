@@ -57,6 +57,16 @@ class CWord : public Rasterizer
 
     bool CreateOpaqueBox();
 
+    // whether its soft edges are kept finer than the 255 levels of a pixel's coverage (\dither)
+    bool FineEdges() const
+    {
+#ifdef _VSMOD
+        return m_style.mod_grad.dither != 0;
+#else
+        return false;
+#endif
+    }
+
 protected:
     double m_scalex, m_scaley;
     CStringW m_str;
