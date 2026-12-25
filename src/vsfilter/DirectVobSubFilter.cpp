@@ -171,6 +171,14 @@ void CDirectVobSubFilter::GetOutputSize(int& w, int& h, int& arx, int& ary)
     }
 }
 
+// The film's own time since the playing segment began, of a time the splitter gave at a play rate. The splitter divided
+// by the rate and dropped what was left of a tick, so the film's time is known to a tick or two only: the latest it can
+// have been is taken. The earliest would be a tick before a line that begins with the frame, and the line a frame late.
+REFERENCE_TIME CDirectVobSubFilter::FilmTimeSince(REFERENCE_TIME rt, double rate)
+{
+    return (REFERENCE_TIME)ceil((rt + 1) * rate) - 1;
+}
+
 HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 {
     HRESULT hr;
@@ -186,7 +194,7 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
         // rate as it has this frame's; the lines of a script beside the film have the film's own times.
         // After xy-VSFilter: Masaiki's pinterf/xy-VSFilter@c00ea8d and @69c2ea0 (pull requests 31 and 32 there), which
         // follow v0lt/VSFilter@94f8239.
-        m_tPrev = m_pInput->CurrentStartTime() + (m_fEmbeddedSub ? 1.0 : dRate) * rtStart;
+        m_tPrev = m_pInput->CurrentStartTime() + (m_fEmbeddedSub || dRate == 1 ? rtStart : FilmTimeSince(rtStart, dRate));
 
         REFERENCE_TIME rtAvgTimePerFrame = rtStop - rtStart;
         if(CComQIPtr<ISubClock2> pSC2 = m_pSubClock)
