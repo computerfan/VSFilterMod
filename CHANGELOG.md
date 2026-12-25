@@ -95,6 +95,7 @@ From Masaiki's VSFilterMod and xy-VSFilter:
 From pinterf's xy-VSFilter:
 
 - A negative `Encoding` in a style, and `\fe-1`, ask for any character set, which is what libass means by them. They drew another font, or broken letters
+- A line inside a Matroska file finds a style whose name ends with a space
 
 ## r5.2.7b (2022-07-16)
 

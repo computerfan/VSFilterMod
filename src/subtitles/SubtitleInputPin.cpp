@@ -351,20 +351,33 @@ STDMETHODIMP CSubtitleInputPin::Receive(IMediaSample* pSample)
 
                 int fields = m_mt.subtype == MEDIASUBTYPE_ASS2 ? 10 : 9;
 
+                // The fields as they are written. A style is found by its name, and the reader of script files keeps
+                // the spaces at a name's end (GetStr in STS.cpp takes away those before it only): a line of the style
+                // "Sign " must ask for "Sign " here too, not for "Sign", which would give it the default style.
+                // After xy-VSFilter: pinterf/xy-VSFilter@b6b27fb, which astiob asked for in issue 16 there.
                 CAtlList<CStringW> sl;
-                Explode(str, sl, ',', fields);
+                for(int i = 0, j = 0; ; i = j + 1)
+                {
+                    j = str.Find(',', i);
+                    if(j < 0 || sl.GetCount() == fields - 1)
+                    {
+                        sl.AddTail(str.Mid(i));
+                        break;
+                    }
+                    sl.AddTail(str.Mid(i, j - i));
+                }
                 if(sl.GetCount() == fields)
                 {
                     stse.readorder = wcstol(sl.RemoveHead(), NULL, 10);
                     stse.layer = wcstol(sl.RemoveHead(), NULL, 10);
-                    stse.style = sl.RemoveHead();
-                    stse.actor = sl.RemoveHead();
+                    stse.style = sl.RemoveHead().TrimLeft();
+                    stse.actor = sl.RemoveHead().Trim();
                     stse.marginRect.left = wcstol(sl.RemoveHead(), NULL, 10);
                     stse.marginRect.right = wcstol(sl.RemoveHead(), NULL, 10);
                     stse.marginRect.top = stse.marginRect.bottom = wcstol(sl.RemoveHead(), NULL, 10);
                     if(fields == 10) stse.marginRect.bottom = wcstol(sl.RemoveHead(), NULL, 10);
-                    stse.effect = sl.RemoveHead();
-                    stse.str = sl.RemoveHead();
+                    stse.effect = sl.RemoveHead().Trim();
+                    stse.str = sl.RemoveHead().Trim();
                 }
 
                 if(!stse.str.IsEmpty())
