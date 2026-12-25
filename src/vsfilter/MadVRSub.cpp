@@ -112,6 +112,7 @@ class CMadVROsd : public IOsdRenderCallback
     int m_w, m_h;
     D3DFORMAT m_fmt;
     std::vector<DWORD> m_orig;
+    std::vector<DWORD> m_film; // the film's picture where it is larger than the window: see RenderOsd
 
     CComPtr<IMadVRInfo> m_info;
     CComPtr<IMadVRSettings> m_settings;
@@ -157,16 +158,15 @@ class CMadVROsd : public IOsdRenderCallback
         m_w = w;
         m_h = h;
         m_fmt = fmt;
-        m_orig.resize((size_t)w * h);
         return true;
     }
 
-    // The script onto the picture at bits (A8R8G8B8): what it changed has alpha set after, clear elsewhere; returns the
-    // number of pixels changed and their bounds.
-    int DrawSdr(ISubPicProvider* p, REFERENCE_TIME rt, double fps, const RECT& vid, BYTE* bits, int pitch, RECT& box)
+    // The script onto the film's picture at bits (A8R8G8B8, w by h): what it changed has alpha set after, clear
+    // elsewhere; returns the number of pixels changed and their bounds.
+    int DrawSdr(ISubPicProvider* p, REFERENCE_TIME rt, double fps, int w, int h, BYTE* bits, int pitch, RECT& box)
     {
-        const int w = m_w, h = m_h;
         int changed = 0;
+        m_orig.resize((size_t)w * h);
         for(int y = 0; y < h; y++)
             memcpy(&m_orig[(size_t)y * w], bits + (size_t)y * pitch, (size_t)w * 4);
 
@@ -178,7 +178,7 @@ class CMadVROsd : public IOsdRenderCallback
         spd.bpp = 32;
         spd.pitch = pitch;
         spd.bits = bits;
-        spd.vidrect = vid;
+        spd.vidrect = CRect(0, 0, w, h);
         RECT bbox = {0, 0, 0, 0};
         p->Lock();
         p->Render(spd, rt, fps, bbox);
@@ -267,14 +267,14 @@ class CMadVROsd : public IOsdRenderCallback
         return m_pq;
     }
 
-    // The script onto the PQ picture at bits (A2R10G10B10): what it changed is written there with alpha set, clear
-    // elsewhere; returns the number of pixels changed and their bounds.
-    int DrawHdr(ISubPicProvider* p, unsigned gen, REFERENCE_TIME rt, double fps, const RECT& vid, BYTE* bits, int pitch,
+    // The script onto the film's PQ picture at bits (A2R10G10B10, w by h): what it changed is written there with alpha
+    // set, clear elsewhere; returns the number of pixels changed and their bounds.
+    int DrawHdr(ISubPicProvider* p, unsigned gen, REFERENCE_TIME rt, double fps, int w, int h, BYTE* bits, int pitch,
                 RECT& box)
     {
         const HdrTables& T = Hdr();
-        const int w = m_w, h = m_h;
         const float top = (float)(kHdrTop - 1);
+        m_orig.resize((size_t)w * h);
 
         // the picture up to white, in the script's terms
         volatile LONG beyond = 0;
@@ -311,7 +311,7 @@ class CMadVROsd : public IOsdRenderCallback
         spd.bpp = 32;
         spd.pitch = w * 4;
         spd.bits = m_drawn.data();
-        spd.vidrect = vid;
+        spd.vidrect = CRect(0, 0, w, h);
 
         CRenderedTextSubtitle* rts = NULL;
         {
@@ -592,12 +592,58 @@ public:
            || FAILED(m_sys->LockRect(&lr, NULL, 0)))
             return CALLBACK_INFO_DISPLAY;
         BYTE* bits = (BYTE*)lr.pBits;
-        RECT box = {w, h, 0, 0};
+
+        // The script is drawn on the film's rectangle alone, as the filter in the video chain draws on the film itself:
+        // a window of another shape, with black bars beside the film, changes nothing of where its lines stand. Where
+        // the film is larger than the window (zoomed, up to twice the window's area), it is drawn on a picture of the
+        // film's size, of which the window shows a part; larger still, on the part that shows.
+        const CRect win(0, 0, w, h);
+        CRect film(*activeVideoRect);
+        const CRect seen = film & win;
+        if(seen.IsRectEmpty())
+        {
+            m_sys->UnlockRect();
+            return CALLBACK_INFO_DISPLAY;
+        }
+        if(film != seen && (__int64)film.Width() * film.Height() > 2 * (__int64)w * h) film = seen;
+        const bool whole = film == seen;
+        const int fw = film.Width(), fh = film.Height();
+        const CRect part = seen - film.TopLeft(); // what the window shows, within the film
+        BYTE* fbits;
+        int fpitch;
+        if(whole)
+        {
+            fbits = bits + (size_t)film.top * lr.Pitch + (size_t)film.left * 4;
+            fpitch = lr.Pitch;
+            if(m_film.capacity()) std::vector<DWORD>().swap(m_film);
+        }
+        else
+        {
+            m_film.assign((size_t)fw * fh, 0);
+            for(int y = part.top; y < part.bottom; y++)
+                memcpy(&m_film[(size_t)y * fw + part.left], bits + (size_t)(y + film.top) * lr.Pitch + (size_t)seen.left * 4,
+                       (size_t)part.Width() * 4);
+            fbits = (BYTE*)m_film.data();
+            fpitch = fw * 4;
+        }
+
+        CRect box(fw, fh, 0, 0);
         int changed = 0;
         if(hdr)
-            changed = DrawHdr(p, gen, rt, fps, *activeVideoRect, bits, lr.Pitch, box);
+            changed = DrawHdr(p, gen, rt, fps, fw, fh, fbits, fpitch, box);
         else
-            changed = DrawSdr(p, rt, fps, *activeVideoRect, bits, lr.Pitch, box);
+            changed = DrawSdr(p, rt, fps, fw, fh, fbits, fpitch, box);
+        if(changed)
+        {
+            box &= part;
+            if(box.IsRectEmpty())
+                changed = 0;
+            else if(!whole)
+                for(int y = box.top; y < box.bottom; y++)
+                    memcpy(bits + (size_t)(y + film.top) * lr.Pitch + (size_t)(box.left + film.left) * 4,
+                           &m_film[(size_t)y * fw + box.left], (size_t)box.Width() * 4);
+            box.OffsetRect(film.TopLeft());
+        }
         m_sys->UnlockRect();
 
         bool ok = true;
