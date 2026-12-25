@@ -419,7 +419,7 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     void ParseEffect(CSubtitle* sub, CString str);
     void ParseString(CSubtitle* sub, CStringW str, STSStyle& style);
     void ParsePolygon(CSubtitle* sub, CStringW str, STSStyle& style);
-    bool ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate = false);
+    bool ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate = false, int nested = 0);
     void ParseMadeTag(CSubtitle* sub, const CStringA& name, const std::vector<CStringW>& params, STSStyle& style, bool fAnimate);
 #ifdef _VSMOD
     bool LoadModImage(const CString& name, MOD_PNGIMAGE& out);

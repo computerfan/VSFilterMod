@@ -29,6 +29,9 @@ namespace vsfm
     // to whole numbers, those beyond them brought to +-1e9
     inline int ToInt(double v) { return v < -1e9 ? -1000000000 : v > 1e9 ? 1000000000 : (int)v; }
 
+    // \t inside \t: the tags of one deeper than this are passed over (each level is read inside the one around it)
+    const int kMostNested = 64;
+
     // a word's bitmap: 16384 x 16384 pixels, or as many in another shape, at most this wide and high. A bigger one is
     // not drawn.
     const double kMostPixels = 268435456.0;

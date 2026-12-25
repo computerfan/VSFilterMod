@@ -4318,7 +4318,7 @@ void CRenderedTextSubtitle::SetColourLight(STSStyle& style, const STSStyle& org,
 }
 #endif
 
-bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate)
+bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate, int nested)
 {
     if(!sub) return(false);
 
@@ -5805,7 +5805,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 
             if(tag.tilde) ReadCurve(p);
             else m_animCurve.reset();
-            ParseSSATag(sub, p, style, org, true);
+            if(nested < vsfm::kMostNested) ParseSSATag(sub, p, style, org, true, nested + 1);
             m_animCurve.reset();
 
             sub->m_fAnimated = true;
