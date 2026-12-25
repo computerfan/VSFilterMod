@@ -3166,10 +3166,15 @@ void CSubtitle::MakeLines(CSize size, CRect marginRect)
 void CScreenLayoutAllocator::Empty()
 {
     m_subrects.RemoveAll();
+    m_byEntry.clear();
 }
 
 void CScreenLayoutAllocator::AdvanceToSegment(int segment, const CAtlArray<int>& sa)
 {
+    m_byEntry.clear();
+    if(m_subrects.IsEmpty()) return;
+
+    std::unordered_set<int> shown(sa.GetData(), sa.GetData() + sa.GetCount());
     POSITION pos = m_subrects.GetHeadPosition();
     while(pos)
     {
@@ -3177,36 +3182,27 @@ void CScreenLayoutAllocator::AdvanceToSegment(int segment, const CAtlArray<int>&
 
         SubRect& sr = m_subrects.GetNext(pos);
 
-        bool fFound = false;
-
-        if(abs(sr.segment - segment) <= 1) // using abs() makes it possible to play the subs backwards, too :)
+        // using abs() makes it possible to play the subs backwards, too :)
+        if(abs(sr.segment - segment) <= 1 && shown.count(sr.entry))
         {
-            for(ptrdiff_t i = 0; i < sa.GetCount() && !fFound; i++)
-            {
-                if(sa[i] == sr.entry)
-                {
-                    sr.segment = segment;
-                    fFound = true;
-                }
-            }
+            sr.segment = segment;
+            m_byEntry.insert(std::make_pair(sr.entry, prev));
         }
-
-        if(!fFound) m_subrects.RemoveAt(prev);
+        else m_subrects.RemoveAt(prev);
     }
 }
 
-CRect CScreenLayoutAllocator::AllocRect(CSubtitle* s, int segment, int entry, int layer, int collisions)
+// height: the frame's, in the unit of the lines' rectangles
+CRect CScreenLayoutAllocator::AllocRect(CSubtitle* s, int segment, int entry, int layer, int collisions, int height)
 {
     // TODO: handle collisions == 1 (reversed collisions)
 
-    POSITION pos = m_subrects.GetHeadPosition();
-    while(pos)
+    POSITION pos;
+    const auto known = m_byEntry.find(entry);
+    if(known != m_byEntry.end())
     {
-        SubRect& sr = m_subrects.GetNext(pos);
-        if(sr.segment == segment && sr.entry == entry)
-        {
-            return(sr.r + CRect(0, -s->m_topborder, 0, -s->m_bottomborder));
-        }
+        const SubRect& sr = m_subrects.GetAt(known->second);
+        if(sr.segment == segment) return(sr.r + CRect(0, -s->m_topborder, 0, -s->m_bottomborder));
     }
 
     CRect r = s->m_rect + CRect(0, s->m_topborder, 0, s->m_bottomborder);
@@ -3220,7 +3216,8 @@ CRect CScreenLayoutAllocator::AllocRect(CSubtitle* s, int segment, int entry, in
         fOK = true;
 
         pos = m_subrects.GetHeadPosition();
-        while(pos)
+        // (a line that has been moved a whole frame's height out of the frame is not seen wherever it goes on to)
+        while(pos && r.top < 2 * height && r.bottom > -height)
         {
             SubRect& sr = m_subrects.GetNext(pos);
 
@@ -3248,7 +3245,7 @@ CRect CScreenLayoutAllocator::AllocRect(CSubtitle* s, int segment, int entry, in
     sr.segment = segment;
     sr.entry = entry;
     sr.layer = layer;
-    m_subrects.AddTail(sr);
+    m_byEntry[entry] = m_subrects.AddTail(sr);
 
     return(sr.r + CRect(0, -s->m_topborder, 0, -s->m_bottomborder));
 }
@@ -7663,7 +7660,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         const bool hidden = false;
 #endif
         if(!fPosOverride && !fOrgOverride && !s->m_fAnimated && !hidden)
-            r = m_sla.AllocRect(s, segment, entry, stse.layer, m_collisions);
+            r = m_sla.AllocRect(s, segment, entry, stse.layer, m_collisions, m_size.cy);
 
         CPoint org;
         org.x = (s->m_scrAlignment % 3) == 1 ? r.left : (s->m_scrAlignment % 3) == 2 ? r.CenterPoint().x : r.right;

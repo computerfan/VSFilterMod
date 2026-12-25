@@ -2564,6 +2564,7 @@ void CSimpleTextSubtitle::Empty()
     m_packNotice.Empty();
     m_dstScreenSize = CSize(0, 0);
     m_styles.Free();
+    m_renamed.RemoveAll();
     m_segments.RemoveAll();
     RemoveAll();
 
@@ -2974,6 +2975,8 @@ void CSimpleTextSubtitle::AddStyle(CString name, STSStyle* style)
         }
 
         idx++;
+        int last;
+        if(m_renamed.Lookup(name, last)) idx = max(idx, last + 1); // (those before are taken)
 
         CString name3;
         do
@@ -2982,6 +2985,7 @@ void CSimpleTextSubtitle::AddStyle(CString name, STSStyle* style)
             idx++;
         }
         while(m_styles.Lookup(name3));
+        m_renamed[name] = idx - 1;
 
         m_styles.RemoveKey(name);
         m_styles[name3] = val;
@@ -3385,19 +3389,42 @@ void CSimpleTextSubtitle::CreateSegments()
         }
     }
 
+    // the segments an entry is seen in: from the first that starts at or after it (the segments are in order) to the last
+    // that ends with it or before
     const int nseg = (int)m_segments.GetCount();
-    for(i = 0; i < GetCount(); i++)
+    auto first = [&](int start)
     {
-        STSEntry& stse = GetAt(i);
-        // the first segment that starts at or after the entry (the segments are in order)
         int lo = 0, hi = nseg;
         while(lo < hi)
         {
             const int mid = (lo + hi) >> 1;
-            if(m_segments[mid].start < stse.start) lo = mid + 1;
+            if(m_segments[mid].start < start) lo = mid + 1;
             else hi = mid;
         }
-        for(j = lo; j < nseg && m_segments[j].end <= stse.end; j++)
+        return lo;
+    };
+    // how many entries each holds, so that its list is made once, as long as it has to be. Entries past kMostPlaces are
+    // not shown
+    std::vector<int> count(nseg + 1, 0);
+    long long places = 0;
+    int shown = 0;
+    for(; shown < (int)GetCount(); shown++)
+    {
+        const STSEntry& stse = GetAt(shown);
+        const int from = first(stse.start), to = max(from, first(stse.end)); // (every end is a border between two)
+        if((places += to - from) > vsfm::kMostPlaces) break;
+        count[from]++;
+        count[to]--;
+    }
+    for(i = 0, j = 0; i < nseg; i++)
+    {
+        j += count[i];
+        if(j) m_segments[i].subs.SetCount(0, j); // (none yet: the first one makes room for j)
+    }
+    for(i = 0; i < shown; i++)
+    {
+        const STSEntry& stse = GetAt(i);
+        for(j = first(stse.start); j < nseg && m_segments[j].end <= stse.end; j++)
             m_segments[j].subs.Add(i);
     }
 

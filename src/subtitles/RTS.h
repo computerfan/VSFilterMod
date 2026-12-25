@@ -22,6 +22,8 @@
 #pragma once
 
 #include <functional>
+#include <unordered_map>
+#include <unordered_set>
 #include "STS.h"
 #include "Rasterizer.h"
 #include "..\SubPic\ISubPic.h"
@@ -371,12 +373,13 @@ class CScreenLayoutAllocator
     } SubRect;
 
     CAtlList<SubRect> m_subrects;
+    std::unordered_map<int, POSITION> m_byEntry; // the first of m_subrects of each entry
 
 public:
     virtual void Empty();
 
     void AdvanceToSegment(int segment, const CAtlArray<int>& sa);
-    CRect AllocRect(CSubtitle* s, int segment, int entry, int layer, int collisions);
+    CRect AllocRect(CSubtitle* s, int segment, int entry, int layer, int collisions, int height);
 };
 
 class CLibassRenderer;

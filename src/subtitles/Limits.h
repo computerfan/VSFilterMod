@@ -50,6 +50,9 @@ namespace vsfm
     // the layers of a frame's groups, bytes: each is as large as the frame (256 of them at 1920 x 1080, 32 in the
     // 32-bit filter). A group beyond that is drawn as plain lines, and one that is hidden not at all
     const long long kMostLayers = sizeof(void*) == 8 ? 2LL << 30 : 1LL << 28;
+    // the lists of the lines on screen, one for each stretch of time between two starts or ends: the places in all of them
+    // together, 4 bytes each. The largest scripts known, of a million lines, come to 23 million
+    const long long kMostPlaces = sizeof(void*) == 8 ? 128LL << 20 : 48LL << 20;
     // a picture's pixels, and the bytes of all a script's pictures together (a small PNG can open into a large one)
     const double kMostPicture = 67108864.0;
     const double kMostPictures = sizeof(void*) == 8 ? 2147483648.0 : 402653184.0;

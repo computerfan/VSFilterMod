@@ -519,6 +519,7 @@ protected:
     long long      m_packAhead;
     int Standing() const { const long long n = (long long)GetCount() + m_packAhead; return n < 0 ? 0 : n > 0x7fffffff ? 0x7fffffff : (int)n; }
     int            m_packTold;
+    CAtlMap<CString, int, CStringElementTraits<CString> > m_renamed; // by a style's name: the last number given to one that had it before
     CString        m_packNotice;
     bool           m_opening;
     void AddPacked(const CStringW& str, int start, int readorder);
