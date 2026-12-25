@@ -1400,6 +1400,7 @@ void Tag::Declare(const std::string& s)
         good = (name[i] >= 'a' && name[i] <= 'z') || IsDigit(name[i]) || name[i] == '_' || i == w || (name[i] == '-' && i < w);
     if(!good && !own) throw Bad("the name is not allowed");
     const char* forLayer = NULL;
+    bool sampled = false;
 
     for(size_t a = 0; a <= s.size(); )
     {
@@ -1430,6 +1431,13 @@ void Tag::Declare(const std::string& s)
             if(!kBlends[k]) throw Bad("no blend \"" + Shown(t[1], 0) + "\"");
             blend = t[1];
             forLayer = "blend";
+        }
+        else if(t[0] == "samples" && t.size() == 2 && t[1] != "=")
+        {
+            if(sampled) throw Bad("it says twice how many samples");
+            if(t[1] != "1" && t[1] != "4" && t[1] != "8" && t[1] != "16") throw Bad("samples are 1, 4, 8 or 16");
+            samples = atoi(t[1].c_str());
+            sampled = true;
         }
         else if((t[0] == "pass" || t[0] == "sim" || t[0] == "points") && t.size() > 1 && t[1] != "=")
         {
@@ -1507,6 +1515,7 @@ void Tag::Declare(const std::string& s)
     if(on == None) throw Bad("it does not say what it is on");
     if(forLayer && on != Behind && on != Over && (on != Shape || blend != "normal")) throw Bad(std::string(forLayer) + " is for layers");
     if(on == Curve && !passes.empty()) throw Bad("a curve has no passes");
+    if(sampled && (on == Shape || on == Curve)) throw Bad("samples are for fills and layers");
 
     // no name twice, and none that means something else
     std::map<std::string, int> used;
@@ -1650,10 +1659,11 @@ void Tag::Read()
                 if(p.all[k].name == params[q].name) throw Bad("\"" + p.all[k].name + "\" cannot be given a value");
         }
         if(!sets) throw Bad("out gets no value");
-        if(p.steps > kMostSteps)
+        const double asked = p.steps * (end ? samples : 1);
+        if(asked > kMostSteps)
         {
             char s[96];
-            sprintf_s(s, "%.0f steps a pixel, %d at most", p.steps, kMostSteps);
+            sprintf_s(s, "%.0f steps a pixel, %d at most", asked, kMostSteps);
             throw Bad(s);
         }
         std::shared_ptr<Program> r(new Program());
@@ -3216,6 +3226,56 @@ void LayerArea(const Use& u, const Scene& s, const Word& word, int box[4])
     box[3] = std::max(box[3], (int)ceil(a[3] * s.sy));
 }
 
+// where the samples of a pixel lie, 16ths of it from its middle: the places that graphics cards take for theirs
+static const signed char* SamplePlaces(int samples)
+{
+    static const signed char four[] = { -2, -6, 6, -2, -6, 2, 2, 6 };
+    static const signed char eight[] = { 1, -3, -1, 3, 5, 1, -3, -5, -5, 5, -7, -1, 3, 7, 7, -7 };
+    static const signed char sixteen[] = { 1, 1, -1, -3, -3, 2, 4, -1, -5, -2, 2, 5, 5, 3, 3, -5,
+                                           -2, 6, 0, -7, -4, -6, -6, 4, -8, 0, 7, -4, 6, 7, -7, -8 };
+    return samples == 4 ? four : samples == 8 ? eight : sixteen;
+}
+
+// the last formulas for n pixels of a row from (x, y) of the frame on. Asked at several places in each pixel they give
+// the mean of the answers: of the opacities, and of the colours by how much each covers
+static void Ask(const Tag& tag, const Made& made, float* m, const Scene& s, int x, int y, int n, const float* const in[4],
+                float* const out[4])
+{
+    if(tag.samples == 1)
+    {
+        made.last->Run(m, made.Pics(), (float)((x + 0.5) / s.sx), made.ix, (float)((y + 0.5) / s.sy), made.boxX, made.boxY, n, in, out);
+        return;
+    }
+    const signed char* const at = SamplePlaces(tag.samples);
+    const __m128 none = _mm_setzero_ps(), one = _mm_set1_ps(1);
+    __declspec(align(32)) float got[4][kRun], sum[4][kRun], cover[kRun];
+    float* const po[4] = { got[0], got[1], got[2], got[3] };
+    memset(sum, 0, sizeof(sum));
+    memset(cover, 0, sizeof(cover));
+    for(int k = 0; k < tag.samples; k++)
+    {
+        made.last->Run(m, made.Pics(), (float)((x + 0.5 + at[2 * k] / 16.0) / s.sx), made.ix,
+                       (float)((y + 0.5 + at[2 * k + 1] / 16.0) / s.sy), made.boxX, made.boxY, n, in, po);
+        for(int q = n; q & 3; q++) for(int c = 0; c < 4; c++) got[c][q] = 0;
+        for(int q = 0; q < n; q += 4)
+        {
+            const __m128 a = _mm_min_ps(_mm_max_ps(_mm_load_ps(got[3] + q), none), one);
+            _mm_store_ps(cover + q, _mm_add_ps(_mm_load_ps(cover + q), a));
+            for(int c = 0; c < 3; c++)
+            {
+                const __m128 v = _mm_min_ps(_mm_max_ps(_mm_load_ps(got[c] + q), none), one);
+                _mm_store_ps(sum[c] + q, _mm_add_ps(_mm_load_ps(sum[c] + q), _mm_mul_ps(v, a)));
+            }
+        }
+    }
+    for(int q = 0; q < n; q++)
+    {
+        const float by = cover[q] > 0 ? 1 / cover[q] : 0;
+        for(int c = 0; c < 3; c++) out[c][q] = sum[c][q] * by;
+        out[3][q] = cover[q] / tag.samples;
+    }
+}
+
 bool PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, Rows& to)
 {
     if(w <= 0 || h <= 0 || word.w <= 0 || word.h <= 0 || !u.tag || u.tag->on == Tag::None || u.tag->on == Tag::Fill) return false;
@@ -3235,8 +3295,7 @@ bool PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, in
             for(int a = 0; a < w; a += kRun)
             {
                 const int n = std::min(kRun, w - a);
-                last->Run(m.get(), made.Pics(), (float)((x + a + 0.5) / s.sx), made.ix, (float)((y + r + 0.5) / s.sy), made.boxX,
-                          made.boxY, n, NULL, po);
+                Ask(*u.tag, made, m.get(), s, x + a, y + r, n, NULL, po);
                 to.Run(x + a, y + r, n, po);
             }
     }, 4, 2048);
@@ -3392,8 +3451,7 @@ void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int
                     in[2][q] = (v & 255) * (1.0f / 255);
                     in[3][q] = (v >> 24) * (1.0f / 255);
                 }
-                last->Run(m.get(), made.Pics(), (float)((x + a + 0.5) / s.sx), made.ix, (float)((y + r + 0.5) / s.sy), made.boxX,
-                          made.boxY, n, pi, po);
+                Ask(*u.tag, made, m.get(), s, x + a, y + r, n, pi, po);
                 const __m128 none = _mm_setzero_ps(), one = _mm_set1_ps(1), half = _mm_set1_ps(0.5f);
                 for(int q = 0; q < whole; q += 4)
                 {

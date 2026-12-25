@@ -71,6 +71,7 @@ The items are parted by `;`.
 | `blend add` | for a layer: a [blend mode](tags.md#blending-mode) by its name |
 | `reach = 120` | for a layer or a shape: how far beyond the word it draws, script pixels, at most 1000. It can be calculated from the values |
 | `pass NAME 1/2` | a picture made first, at `1` or `1/2` to `1/16` of the size |
+| `samples 8` | asks the last formulas at 8 places in each pixel, and takes the mean: [smooth edges](#smooth-edges-and-colours). 1, 4, 8 or 16; 1 if it is not there (r5.3.1-vmod.1) |
 | `sim NAME 1/4 every 33` | a picture that goes on from its last state, every 33 milliseconds |
 | `points NAME 1 every 33` | a picture of [points](#points-tags-with-a-program) that the tag's own program moves, every 33 milliseconds |
 | `amount = 1 in 0..4` | a value: its name, default and range. A colour is written `&HFFFFFF&`. `fixed` at the end: `\t` does not change it |
@@ -120,7 +121,7 @@ Nothing stops a formula: a division by 0 gives 0. `//` begins a note.
 `x` `y` and `bx` `by` count straight across and down the picture, whatever the letters do. So a pattern made from them stays upright on a word that turns, and keeps its size on one that grows. `lx` and `ly` are the same spot of the letters in every frame, so what is made from them is printed on the letters: it goes along with `\fscx` and `\frz`, with `\frx` and `\fry`, and with a `\3d` card.
 
 ```ass
-vmoe tag my~bands: on fill; band = 12 in 1..200; tint = &H3060FF&
+vmoe tag my~bands: on fill; samples 8; band = 12 in 1..200; tint = &H3060FF&
 vmoe formula my~bands: out = fract((lx + ly) / (2 * band)) < 0.5 ? rgba(tint.r, tint.g, tint.b, out.a) : out
 ```
 
@@ -132,6 +133,36 @@ vmoe formula my~bands: out = fract((lx + ly) / (2 * band)) < 0.5 ? rgba(tint.r, 
 - They are script pixels on letters of 100 percent: at `\fscx200` one step of `lx` is two pixels wide.
 - They can be used in passes and layers too, where they go on beyond the word. In a layer they count for the whole line, as its first word is scaled and turned. Not in a `sim` or in `points`, which know the line as it stood at its start: there they are `bx`, `by`, `w` and `h`. In a [curve](#curves) they mean nothing.
 - A tag that has a value or a name of its own called `lx`, `ly`, `lw` or `lh` keeps it. So a tag written for r5.3.1-vmod is drawn as before.
+
+### Smooth edges and colours
+
+> `samples` is new in r5.3.1-vmod.1.
+
+A formula is asked once for each pixel, at the pixel's middle. The bands above say `fract(…) < 0.5 ? … : …`, which is one colour or the other and nothing between. So a slanted band has stairs along its edge, and they crawl when the word turns. The outline of the letters has none, since the filter knows how much of each pixel a letter covers.
+
+`samples 8` asks at 8 places spread over the pixel and mixes the 8 answers. A pixel on the edge of a band then gets some of both colours:
+
+![A piece of a turned letter with slanted bands, three times: with one sample the edges of the bands are stairs, with four they are smoother, with eight they are as smooth as the outline of the letter](img/samples.png)
+
+- **Use it where a formula decides**: with `<` and `>`, `? :`, `step`, `floor`, `fract` or `round`. A formula that only goes softly from one colour to the other, as `my~glimmer` does, gains nothing.
+- **It takes time**: up to 8 times that of the last formulas. Passes, sims and points are made once, whatever `samples` says. 8 is right for nearly all patterns: 16 is hardly smoother, and 4 is enough on letters that move fast. All the samples count for the [limit on the work for a pixel](#limits-and-mistakes): a long formula that is drawn without them can be too much with 16, and then the tag is off.
+- **Not with grain.** `rand(x, y)` gives each pixel a number of its own. The mean of 8 of them is nearly always about a half, and the grain is gone.
+- In graphics this is called *supersampling*, and the places are those that graphics cards use for their 4, 8 and 16 samples.
+- Tags `on shape` and `on curve` don't take it. The outline a shape gives is drawn as smoothly as that of any letter.
+
+**An edge that is soft by itself** is as smooth and takes no more time. Work out how far the pixel is from the edge, and let the colour change over the width of one pixel, instead of at once:
+
+```ass
+vmoe tag my~stripes: on fill; band = 12 in 1..200; tint = &H3060FF&
+vmoe formula my~stripes: u = abs(fract((lx + ly) / (2 * band) - 0.25) - 0.5)
+vmoe formula my~stripes: k = clamp((u - 0.25) * 2 * band / (1.4 * px) + 0.5, 0, 1)
+vmoe formula my~stripes: out = mix(out, rgba(tint.r, tint.g, tint.b, out.a), k)
+```
+
+- `u` is 0.5 in the middle of a coloured band, 0 in the middle of a gap, and 0.25 on the edge between them.
+- `(u - 0.25) * 2 * band` is that distance from the edge as a step of `lx + ly`, and going one pixel straight across the bands changes `lx + ly` by about `1.4 * px`. So the bracket is the distance in pixels, and `+ 0.5` puts the middle of the change on the edge.
+- `k` goes from 0 to 1 within that one pixel. This is what a shader does with `smoothstep` and `fwidth`.
+- On letters that are scaled, a pixel is another step of `lx`: with `\fscx200\fscy200` divide `px` by 2.
 
 ## Passes
 

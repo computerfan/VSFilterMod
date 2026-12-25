@@ -147,6 +147,7 @@ namespace made
         std::string blend;   // of a layer: one of kBlends
         std::vector<Param> params;
         std::vector<Pass> passes;
+        int samples;         // the places in each pixel where the last formulas are asked: 1, 4, 8 or 16
         bool logic;
 
         // the formulas of pass i, or of the last one (i = passes.size()); NULL where the tag has a mistake
@@ -178,7 +179,7 @@ namespace made
 
     private:
         friend class Library;
-        Tag() : on(None), fill(0), blend("normal"), logic(false), declared(false), own(false), lock(NULL), done(false), letters(false), places(false), id() {}
+        Tag() : on(None), fill(0), blend("normal"), samples(1), logic(false), declared(false), own(false), lock(NULL), done(false), letters(false), places(false), id() {}
         void Read();
         void Declare(const std::string& s);
 
