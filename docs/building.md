@@ -95,11 +95,13 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | WebAssembly Micro Runtime | 2.4.6 | Apache 2.0 with LLVM exception | `src/wamr/core` |
 | AsmJit | 1.10.0 | zlib | `src/wamr/asmjit` |
 | libpng | 1.6.59 | libpng | `src/libpng` |
-| zlib | 1.2.5 | zlib | `src/zlib` |
+| zlib | 1.4 | zlib | `src/zlib` |
 | Zstandard | 1.6.0 | BSD, or GPLv2 | `src/zstd` |
 | XZ Embedded | 2026-11-20 (`52f2742`) | 0BSD | `src/xz` |
 
 libass and its three libraries are the files the build needs from the official releases, unchanged. The settings for this build are in `src/libass/msvc`. libass finds fonts through DirectWrite and is built without its assembly.
+
+zlib is the C files of its release, unchanged. `ZLIB.RC` and `ZLIB.DEF` are `zlib1.rc` and `zlib.def` of its `win32` folder.
 
 Zstandard and XZ Embedded are their decoders alone, unchanged: of Zstandard the folders `lib/common` and `lib/decompress` of the release, built without the formats from before 1.0; of XZ Embedded the files for LZMA2 with CRC32 and CRC64, built to open a whole stream in one call. The switches are in `zstd.vcxproj` and `xz.vcxproj`.
 
