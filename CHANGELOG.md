@@ -4,7 +4,7 @@ Each tag is described in [docs/tags.md](docs/tags.md).
 
 A version has the number of the community release it goes with, and `vmod` after it. Later changes on the same release count up: `vmod.1`, `vmod.2`.
 
-## r5.3.1-vmod (next release, not out yet)
+## r5.3.1-vmod (2026-12-25)
 
 Compared with r5.2.7b.
 
