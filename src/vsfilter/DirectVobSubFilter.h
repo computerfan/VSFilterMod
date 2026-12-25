@@ -27,7 +27,6 @@
 #include "..\subpic\MemSubPic.h"
 #include "..\subtitles\VobSubFile.h"
 #include "..\subtitles\RTS.h"
-#include "..\subtitles\SSF.h"
 #include "RenderAhead.h"
 
 typedef struct

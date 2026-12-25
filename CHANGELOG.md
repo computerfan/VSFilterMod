@@ -17,6 +17,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 - The times in `\org(x1,y1,x2,y2,t1,t2)` are milliseconds.
 - `\z`, `\fsvp`, `\fshp`, `\jitter`, `\$img`, and `\movevc` with times follow the script's size. So do `\blur`, `\xblur` and `\yblur` in scripts with `ScaledBorderAndShadow: yes`. Nothing changes where the video has the script's size.
 - A plain colour beside a gradient, an image or a pattern is drawn now: `\1c` after `\1vc`, or the karaoke colour beside `\1vc`, `\1img` or `\1noise`. Older builds left those letters out. And a colour reached by `\t` on a gradient is no longer blue for red. [What changed](docs/tags.md#a-plain-colour-beside-a-gradient).
+- SSF scripts (`.ssf`) are not opened any more.
 - Lua scripts are not read any more. An effect made with one can be written as a [tag of the script's own](docs/lua-extension.md#moving-a-lua-effect-to-the-new-tags); otherwise use r5.2.7b for them.
 
 ### New tags

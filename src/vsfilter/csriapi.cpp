@@ -27,7 +27,6 @@
 #include "..\DSUtil\text.h"
 #include "..\subtitles\VobSubFile.h"
 #include "..\subtitles\RTS.h"
-#include "..\subtitles\SSF.h"
 #include "..\SubPic\MemSubPic.h"
 
 #define CSRIAPI extern "C" __declspec(dllexport)
