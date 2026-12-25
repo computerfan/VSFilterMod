@@ -41,7 +41,13 @@ MaskSubMod(string file, int width, int height, float fps, int length,
            int charset, string vfr, bool utf8, bool accurate)
 ```
 
-It takes RGB32, RGB24, YUY2 and YUV 4:2:0 with 8, 10 or 16 bits. *(10 and 16 bits: r5.3.1-vmod)*
+`TextSubMod` takes RGB32, RGB24, YUY2 and YUV 4:2:0 with 8, 10 or 16 bits. *(10 and 16 bits: r5.3.1-vmod)*
+
+`MaskSubMod` makes a clip of its own: the script on black, RGB32, with how much each pixel covers in the alpha channel, to lay over a video with `Layer` or `Overlay`. Its picture comes out upside down, as that of VSFilter's `MaskSub` does, so put `FlipVertical()` behind it:
+
+```
+MaskSubMod("song.ass", 1920, 1080, 23.976, 5000).FlipVertical()
+```
 
 ### VapourSynth
 
