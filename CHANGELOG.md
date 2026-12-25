@@ -73,6 +73,7 @@ Large scripts also open faster, and several scripts are drawn at the same time i
 - An opaque box (`BorderStyle: 3`) turns with its text
 - Of a line's two fills, the letters sung and those to come, one can be plain while the other is a gradient (`\$vc`), an image or a pattern; `\1c` after `\1vc` ends the gradient; `\t` to a colour on a gradient keeps red as red. All three are faults of the first VSFilterMod
 - A turned line with `\jitter` is drawn the same wherever playing starts
+- Under a `\clip` or `\iclip` drawn as a shape, the border of a line whose fill is more or less see-through than the border is drawn whole. Most of it was left out
 - `<font size=-4>` in SRT files makes the text smaller by 4
 - DirectShow: RGB video is no longer upside down in programs that take it from the bottom up
 - DirectShow: a YUV video no longer crashes or turns black in programs that only take RGB
