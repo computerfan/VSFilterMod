@@ -300,9 +300,7 @@ void CHdmvSub::Render(SubPicDesc& spd, REFERENCE_TIME rt, RECT& bbox)
 {
     CompositionObject*	pObject = FindObject(rt);
 
-    ASSERT(pObject != NULL && spd.w >= pObject->m_width && spd.h >= pObject->m_height);
-
-    if(pObject && spd.w >= pObject->m_width && spd.h >= pObject->m_height)
+    if(pObject && pObject->m_width > 0 && pObject->m_height > 0 && spd.w >= pObject->m_width && spd.h >= pObject->m_height)
     {
         if(!pObject->HavePalette())
             pObject->SetPalette(m_nDefaultPaletteNbEntry, m_pDefaultPalette, m_VideoDescriptor.nVideoWidth > 720);

@@ -98,10 +98,10 @@ void CompositionObject::RenderHdmv(SubPicDesc& spd)
         BYTE			bSwitch;
         bool			bEndOfLine = false;
 
-        BYTE			nPaletteIndex;
-        SHORT			nCount;
-        SHORT			nX	= 0;
-        SHORT			nY	= 0;
+        BYTE			nPaletteIndex = 0;
+        int				nCount;
+        int				nX	= 0;
+        int				nY	= 0;
 
         while((nY < m_height) && !GBuffer.IsEOF())
         {
@@ -145,8 +145,10 @@ void CompositionObject::RenderHdmv(SubPicDesc& spd)
 
             if(nCount > 0)
             {
-                if(nPaletteIndex != 0xFF)		// Fully transparent (§9.14.4.2.2.1.1)
-                    FillSolidRect(spd, nX, nY, nCount, 1, m_Colors[nPaletteIndex]);
+                // what a run has beyond the object's width is not drawn
+                const int nDraw = min(nCount, m_width - nX);
+                if(nPaletteIndex != 0xFF && nDraw > 0)		// Fully transparent (§9.14.4.2.2.1.1)
+                    FillSolidRect(spd, nX, nY, nDraw, 1, m_Colors[nPaletteIndex]);
                 nX += nCount;
             }
             else
