@@ -91,6 +91,7 @@ class COverlayMade : public COverlayGetter
 {
 private:
     COverlayGetter* in;
+    const bool lent; // `in` is another's
     int width, height;
     std::unique_ptr<DWORD[]> colours;
     std::unique_ptr<unsigned short[]> fine; // with \dither, instead: red, green, blue and opacity, 65535 the most
@@ -101,8 +102,8 @@ private:
 
 public:
     COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, const vsfm::made::Scene& scene,
-                 const vsfm::made::Word& word, int fill, int fade);
-    ~COverlayMade() { delete in; }
+                 const vsfm::made::Word& word, int fill, int fade, bool lent = false);
+    ~COverlayMade() { if (!lent) delete in; }
     bool film; // its colours are made from those of the video that is at hand
 
     DWORD getcolor1(int x, int y);
@@ -151,6 +152,37 @@ public:
         in->over(x, y, second, add, takes);
         for (int j = 0; j < 3; j++) add[j] *= (second ? k2 : k) / 256.0f;
     }
+};
+
+// The HDR passes, for colours made from those of the video: the light of the video in them is not the line's and stays
+// as it is, and only what the line adds goes times k. in: the colours; bare: the same made over a black video, which is
+// what the line adds (owns both)
+class COverlayOfVideo : public COverlayGetter
+{
+private:
+    COverlayGetter* in;
+    COverlayGetter* bare;
+    float less; // 1 - k
+
+    void keep(float c[4], const float b[4]) const
+    {
+        const float q = c[3] > 0 ? less * b[3] / c[3] : 0;
+        for (int j = 0; j < 3; j++) c[j] = min(max(c[j] - b[j] * q, 0.0f), 255.0f);
+    }
+    static DWORD whole(const float c[4])
+    {
+        return (DWORD)(c[3] + 0.5f) << 24 | (DWORD)(c[2] + 0.5f) << 16 | (DWORD)(c[1] + 0.5f) << 8 | (DWORD)(c[0] + 0.5f);
+    }
+
+public:
+    COverlayOfVideo(COverlayGetter* colours, COverlayGetter* over_black, float k) { in = colours; bare = over_black; less = 1 - k; }
+    ~COverlayOfVideo() { delete bare; delete in; }
+
+    DWORD getcolor1(int x, int y) { float c[4]; fine1(x, y, c); return whole(c); }
+    DWORD getcolor2(int x, int y) { float c[4]; fine2(x, y, c); return whole(c); }
+    void fine1(int x, int y, float c[4]) { float b[4]; bare->fine1(x, y, b); in->fine1(x, y, c); keep(c, b); }
+    void fine2(int x, int y, float c[4]) { float b[4]; bare->fine2(x, y, b); in->fine2(x, y, c); keep(c, b); }
+    bool costly() { return in->costly(); }
 };
 
 // \light: another getter's colours on a lit \3d card (owns the getter it wraps)

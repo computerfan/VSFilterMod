@@ -134,6 +134,8 @@ Beside madVR, a script that is [slow to draw](install.md#mpc-be-and-other-direct
 
 When the script is fast enough, in Aegisub and in a render, every frame has its own picture, and nothing of this applies.
 
+On [HDR video](hdr.md) the light beyond white (a lamp, the sun) is drawn apart from the rest, and the formula is asked again for it: `video` then gives that light alone, and is black wherever the video has none. What the tag does with the video it does with this light too. What it adds of its own is as bright as the line: white, or what [`\hdr`](tags.md#brighter-than-white-hdr) says. So `v * 0.5` dims a lamp as it dims a wall, but a test such as `v.r > 0.8` does not mean the same for both.
+
 ### A place on the letters
 
 > Since r5.3.1-vmod.1.

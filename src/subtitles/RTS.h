@@ -481,7 +481,8 @@ public:
 
     // the HDR pass (TextSubMod's hdr, as a multiple of SDR white): above 1, Render draws only the light beyond SDR
     // white of the lines that have some, (g-1)/(this-1) of it, and every other line as an occluder; below 0, every
-    // line as an occluder
+    // line as an occluder. The picture is the video's light beyond white: glass and the tags of the script's own that
+    // show the video keep what they show of it
     float m_hdrPass;
     // set: a picture whose alpha begins at 255 comes back with how much of it still shows in each pixel there, for a
     // drawing that is laid over another picture later (the filter beside madVR)

@@ -293,10 +293,10 @@ static __forceinline void groupAtop(DWORD* dst, DWORD color, DWORD alpha, MOD_BL
 
 #ifdef _VSMOD
 COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, const vsfm::made::Scene& scene,
-                           const vsfm::made::Word& word, int fill, int fade)
-    : in(inner), width(info.w), height(info.h)
+                           const vsfm::made::Word& word, int fill, int fade, bool lent)
+    : in(inner), lent(lent), width(info.w), height(info.h)
 {
-    std::unique_ptr<COverlayGetter> owner(in); // if there is no memory
+    std::unique_ptr<COverlayGetter> owner(lent ? NULL : in); // if there is no memory
     const int gran = (info.sw[1] == 0xffffffff) ? width : min((int)info.sw[3] + 1 - info.xo, width);
     const std::vector<vsfm::made::Use>& uses = info.mod_grad.made->uses;
     auto mine = [&](size_t k) { return uses[k].tag->on == vsfm::made::Tag::Fill && uses[k].tag->fill == fill; };
@@ -3245,8 +3245,11 @@ public:
     MOD_BLEND mode;
     float opacity, light;
     bool isolated, share, film; // film: its colours are made from the picture's own
+    // the HDR passes, with colours made from the video's: the same over a black video (KeptRows, of `at`), or NULL. The
+    // rest of them is the video's light, which stays as it is
+    const unsigned short* bare;
 
-    LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m) {}
+    LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m), bare(NULL) {}
     void Run(int x, int y, int n, const float* const c[4])
     {
         DWORD* const dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)spd.pitch * y);
@@ -3286,7 +3289,14 @@ private:
             a *= cover * (1.0f / kCovered);
             // the channels blue, green, red and the transparency left, which goes to 0
             const __m128 d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(dst[X]), zero), zero));
-            s = _mm_mul_ps(_mm_mul_ps(s, full), _mm_set1_ps(k));
+            if (bare)
+            {
+                const unsigned short* const b = &bare[((size_t)at.Width() * (y - at.top) + (X - at.left)) * 4];
+                const float q = (1 - k) / (65535 * min(c[3][i], 1.0f));
+                s = _mm_max_ps(_mm_sub_ps(s, _mm_mul_ps(_mm_set_ps(0, b[0], b[1], b[2]), _mm_set1_ps(q))), none);
+                s = _mm_mul_ps(_mm_min_ps(s, one), full);
+            }
+            else s = _mm_mul_ps(_mm_mul_ps(s, full), _mm_set1_ps(k));
             if (mode == BLEND_ADD) s = _mm_min_ps(_mm_add_ps(s, d), full);
             else if (mode == BLEND_SCREEN)
                 s = _mm_sub_ps(full, _mm_mul_ps(_mm_mul_ps(_mm_sub_ps(full, s), _mm_sub_ps(full, d)), _mm_set_ps(0, 1.0f / 255, 1.0f / 255, 1.0f / 255)));
@@ -3319,12 +3329,12 @@ private:
 };
 
 // keeps the layer's pixels: red, green and blue times the opacity, and the opacity, 65535 the most
-class LateRows : public vsfm::made::Rows
+class KeptRows : public vsfm::made::Rows
 {
 public:
     std::vector<unsigned short> to;
     CRect at;
-    LateRows(const CRect& r) : to((size_t)4 * r.Width() * r.Height()), at(r) {}
+    KeptRows(const CRect& r) : to((size_t)4 * r.Width() * r.Height()), at(r) {}
     void Run(int x, int y, int n, const float* const c[4])
     {
         unsigned short* const d = &to[((size_t)at.Width() * (y - at.top) + (x - at.left)) * 4];
@@ -3343,7 +3353,7 @@ static void LateLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::m
 {
     const CRect r = to.at;
     const unsigned int dark = 0xff000000, light = 0xffffffff;
-    LateRows black(r), white(r);
+    KeptRows black(r), white(r);
     if (!vsfm::made::PaintLayer(use, scene.Over(dark), word, r.left, r.top, r.Width(), r.Height(), black)
         || !vsfm::made::PaintLayer(use, scene.Over(light), word, r.left, r.top, r.Width(), r.Height(), white))
         return;
@@ -3423,6 +3433,10 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
         LateLayer(spd, use, scene, word, to);
         return r;
     }
+    const bool passed = light >= 0 && to.film && scene.video && mode == BLEND_NORMAL;
+    KeptRows bare(passed ? r : CRect(0, 0, 0, 0));
+    const unsigned int dark = 0xff000000;
+    if (passed && vsfm::made::PaintLayer(use, scene.Over(dark), word, r.left, r.top, r.Width(), r.Height(), bare)) to.bare = &bare.to[0];
     vsfm::made::PaintLayer(use, scene, word, r.left, r.top, r.Width(), r.Height(), to);
     return r;
 }

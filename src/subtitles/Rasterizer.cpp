@@ -2359,6 +2359,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #endif
 
 #ifdef _VSMOD
+    COverlayGetter* bare = NULL; // the HDR passes: colours made from the video's, as they are over a black one
     if (madeOn)
     {
         vsfm::made::Word word = { mpOverlayBuffer, (ptrdiff_t)2 * mOverlayWidth, x - xo, yBeforeClip, mOverlayWidth, mOverlayHeight,
@@ -2366,6 +2367,9 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         word.letters = FrameFace(xsub, ysub, word.face, word.faceSize);
         COverlayMade* const made = new COverlayMade(Color, rnfo, *s_madeScene, word, typ, madeFade);
         rnfo.film = made->film;
+        const unsigned int dark = 0xff000000;
+        if (hdrPass && made->film && mod_blendMode == BLEND_NORMAL)
+            bare = new COverlayMade(Color, rnfo, s_madeScene->Over(dark), word, typ, madeFade, true);
         Color = made;
     }
     if (mod_grad.maskOn == 2)
@@ -2382,7 +2386,10 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             }
     }
     if (mod_grad.maskOn)
+    {
         Color = new COverlayMasked(Color, rnfo.mod_grad);
+        if (bare) bare = new COverlayMasked(bare, rnfo.mod_grad);
+    }
     COverlayLit* glassLit = NULL; // glass lights its bevel itself
     COverlayLit* litObj = NULL;   // \rays: the card's lights
     if (mLit.on && typ != 3) // a shadow is not lit
@@ -2390,7 +2397,10 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         if (mod_blendMode == BLEND_GLASS)
             litObj = glassLit = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
         else
+        {
             Color = litObj = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
+            if (bare) bare = new COverlayLit(bare, mLit, rnfo.mod_grad, this);
+        }
     }
     // \rays: drawn after the body, as light of its own (none in the occluder pass), in the line's colour before
     // the HDR pass scales it
@@ -2423,7 +2433,8 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             }
             // fall through
         case BLEND_NORMAL:
-            Color = new COverlayScaled(Color, k);
+            if (bare) Color = new COverlayOfVideo(Color, bare, k);
+            else Color = new COverlayScaled(Color, k);
             break;
         case BLEND_GLASS:
             rnfo.hdrK = k; // glass keeps what is seen through it

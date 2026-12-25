@@ -167,6 +167,7 @@ What a line does to the light of an HDR video under it depends on how it is draw
 | ordinary | is hidden as far as the line covers it. A black box over the sun is black; a half-transparent one dims the sun |
 | `\blend(add)`, `\blend(scr)`, `\bloom`, `\rays` | stays, and the line's light comes on top |
 | `\glass` | is seen through the glass, bent and tinted |
+| [a tag of the script's own](made-tags.md#the-video-in-a-tag) that shows the video, as hot air over a fire | is moved, blurred and coloured with the rest of the video *(since r5.3.1-vmod.1; before, it was hidden, and a lamp behind the hot air was no brighter than white)* |
 
 ## In a player
 
