@@ -3,6 +3,7 @@
 #include "OverlayMix.h"
 #include <math.h>
 #include <vector>
+#include <memory>
 #include "Parallel.h"
 #include "BigBlocks.h"
 #include "SeparableFilter.h"
@@ -1294,39 +1295,124 @@ static thread_local BloomScratch s_bloom;
 // on each thread that sums the levels: two coarse rows stretched across, and a row of the finest level's sum
 static thread_local std::vector<float> s_bloomRows;
 
+// \bloom in two steps: the light of a piece (DrawBloom), and the glow of one piece's light or of several (DrawGlow). The
+// glow is 1 - exp(-strength x light) screened onto the picture. So glows drawn one after another are the glow of their
+// light added up: 1 - (1 - a)(1 - b) = 1 - exp(-(u + v)) for a = 1 - exp(-u), b = 1 - exp(-v). While a frame is drawn the
+// pieces wait (GlowsWait) until something else is drawn or the picture is read, and those of the same radius, levels and
+// falloff, close enough for it to pay, are drawn as one.
+namespace
+{
+    struct BloomPiece
+    {
+        BloomBuf light;     // three floats a pixel: the premultiplied colour, 0 where nothing is covered
+        int x, y, w, h;     // on the picture
+        BloomBox lit;       // where the light is not 0, in the piece
+        float K;
+    };
+    struct BloomGlow
+    {
+        DWORD* bits;        // the picture
+        ptrdiff_t pitch;
+        bool share;
+        CRect* got;         // takes in what the glow touches
+        RECT lim;           // nothing outside is lit or seen
+        float R, F, HK;
+        int N;
+        RECT box;           // around the pieces
+        std::vector<std::unique_ptr<BloomPiece> > pieces;
+
+        int kernel() const { return max(1, (int)ceil(R * 2.5f)); }
+        // what is worked on for a light in b. That of several pieces begins at a whole pixel of the coarsest level, counted
+        // from the picture's corner: so the levels stay in place while the letters move
+        RECT region(const RECT& b, bool several) const
+        {
+            // the glow reaches no more than 1024 pixels past the letters: a radius of 400 already fills that, and a
+            // larger one would only make the kernel longer
+            const int M = min(1024, kernel() * (1 << (N - 1)) + 2), whole = several ? ~((1 << (N - 1)) - 1) : ~0;
+            const RECT r = { max(lim.left, (LONG)((b.left - M) & whole)), max(lim.top, (LONG)((b.top - M) & whole)),
+                             min(lim.right, b.right + M), min(lim.bottom, b.bottom + M) };
+            return r;
+        }
+        static double area(const RECT& r) { return r.right > r.left && r.bottom > r.top ? (double)(r.right - r.left) * (r.bottom - r.top) : 0; }
+        static RECT both(const RECT& a, const RECT& b)
+        {
+            const RECT r = { min(a.left, b.left), min(a.top, b.top), max(a.right, b.right), max(a.bottom, b.bottom) };
+            return r;
+        }
+        // May the two be one? Not with a radius under 1: so narrow a blur does not hide the pixels of the wider levels, which
+        // a light of its own takes along with it and a shared one leaves in place, so that moving letters would flicker
+        bool like(const BloomGlow& g) const
+        {
+            return R >= 1 && bits == g.bits && got == g.got && share == g.share && R == g.R && F == g.F && HK == 1 && g.HK == 1 && N == g.N
+                   && lim.left == g.lim.left && lim.top == g.lim.top && lim.right == g.lim.right && lim.bottom == g.lim.bottom;
+        }
+    };
+    struct WaitingGlows
+    {
+        std::vector<BloomGlow> glows;
+        size_t held;        // floats
+        CRect* got;
+        WaitingGlows() : held(0), got(NULL) {}
+    };
+    thread_local WaitingGlows* s_waiting = NULL;
+    const size_t kMostHeld = (size_t)16 << 20; // of light that waits, floats
+}
+
+static void DrawGlow(const BloomGlow& g, RECT& out);
+
+GlowsWait::GlowsWait() : was(s_waiting) { s_waiting = new WaitingGlows; }
+GlowsWait::~GlowsWait()
+{
+    delete s_waiting;
+    s_waiting = (WaitingGlows*)was;
+}
+void SetGlowBox(CRect* got) { if (s_waiting) s_waiting->got = got; }
+void DropGlows()
+{
+    if (!s_waiting) return;
+    s_waiting->glows.clear();
+    s_waiting->held = 0;
+}
+void DrawGlows()
+{
+    if (!s_waiting || s_waiting->glows.empty()) return;
+    std::vector<BloomGlow> glows;
+    glows.swap(s_waiting->glows);
+    s_waiting->held = 0;
+    for (size_t i = 0; i < glows.size(); i++)
+    {
+        RECT got;
+        DrawGlow(glows[i], got);
+        *glows[i].got |= CRect(got);
+    }
+}
+
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out)
 {
     out.left = out.top = out.right = out.bottom = 0;
     const int w = Info->w, h = Info->h;
     if (w <= 0 || h <= 0 || !Info->fbits) return;
-    // the glow reaches no more than 1024 pixels past the letters (M below): a radius of 400 already fills that, and a
-    // larger one would only make the kernel longer
-    const float R = min(400.0f, max(0.5f, Info->mod_grad.bloomR));
+    BloomGlow g;
+    g.bits = (DWORD*)Info->fbits;
+    g.pitch = Info->pitch;
+    g.share = Info->share;
+    g.got = s_waiting ? s_waiting->got : NULL;
+    g.lim = lim;
+    g.R = min(400.0f, max(0.5f, Info->mod_grad.bloomR));
+    g.F = max(0.0f, Info->mod_grad.bloomFall);
+    g.HK = Info->hdrK < 0 ? 1.0f : Info->hdrK; // the HDR pass: on the finished glow
+    g.N = max(1, min(8, Info->mod_grad.bloomLv));
     const float K = Info->mod_grad.bloomK;
-    const float HK = Info->hdrK < 0 ? 1.0f : Info->hdrK; // the HDR pass: on the finished glow
-    const float F = max(0.0f, Info->mod_grad.bloomFall);
-    const int N = max(1, min(8, Info->mod_grad.bloomLv));
-    if (K <= 0) return;
-    const int kr = max(1, (int)ceil(R * 2.5f));
-    const int M = min(1024, kr * (1 << (N - 1)) + 2);
-    const int X0 = max((int)lim.left, Info->fx - M), X1 = min((int)lim.right, Info->fx + w + M);
-    const int Y0 = max((int)lim.top, Info->fy - M), Y1 = min((int)lim.bottom, Info->fy + h + M);
-    const int bw = X1 - X0, bh = Y1 - Y0;
-    if (bw <= 0 || bh <= 0) return;
+    if (!(K > 0)) return;
     const int BAND = 8;
-    const float* const tone = bloomToneTable(); // made now, before the threads share it
 
-    BloomScratch& S = s_bloom;
-    struct Trim { BloomScratch& s; ~Trim() { s.trim(); } } trimAtEnd = { S };
-
-    // the light: premultiplied colour of every covered pixel. Of each level's buffer only what is read is ever
-    // made zero: here the line's own box; the blur, the halving and the sums write all of what they read after
-    // it, and take what lies outside a level's box as zero
-    BloomBuf& L0 = S.lv[0];
-    if (!L0.need((size_t)bw * bh * 3)) return;
+    // the light: premultiplied colour of every covered pixel
+    std::unique_ptr<BloomPiece> piece(new BloomPiece);
+    BloomPiece& P = *piece;
+    P.x = Info->fx; P.y = Info->fy; P.w = w; P.h = h; P.K = K;
+    if (!P.light.need((size_t)w * h * 3)) return;
     const byte* base = Body ? Info->s : Info->src;
     const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
-    const int zx0 = max(0, Info->fx - X0), zx1 = min(bw, Info->fx + w - X0);
     std::vector<BloomBox> lit((h + BAND - 1) / BAND);
     vsfm::ParallelRows(h, Color->costly() ? w * 8 : w, [&](int r0, int r1)
     {
@@ -1334,28 +1420,98 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         for (int r = r0; r < r1; r++)
         {
             const byte* row = base + 2 * Info->overlayp * r;
-            const int Y = Info->fy + r - Y0;
-            if (Y < 0 || Y >= bh) continue;
-            if (zx1 > zx0) memset(&L0[((size_t)Y * bw + zx0) * 3], 0, (size_t)(zx1 - zx0) * 3 * sizeof(float));
+            float* const o = &P.light[(size_t)r * w * 3];
+            memset(o, 0, (size_t)w * 3 * sizeof(float));
             for (int c = 0; c < w; c++)
             {
                 int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
                 if (a && Alpha) a = (int)Of255(a * Alpha->getcolor1(c, h - 1 - r));
                 if (!a) continue;
-                const int X = Info->fx + c - X0;
-                if (X < 0 || X >= bw) continue;
                 const DWORD col = c < gran ? Color->getcolor1(c, h - 1 - r) : Color->getcolor2(c, h - 1 - r);
                 const float op = a * (float)(col >> 24) / (kCovered * 255.0f * 255.0f);
                 if (op <= 0) continue;
-                float* p = &L0[((size_t)Y * bw + X) * 3];
+                float* p = o + c * 3;
                 p[0] = op * (col & 0xff); p[1] = op * ((col >> 8) & 0xff); p[2] = op * ((col >> 16) & 0xff);
-                bb.add(X, Y);
+                bb.add(c, r);
             }
         }
     }, BAND);
+    for (size_t i = 0; i < lit.size(); i++) P.lit.add(lit[i]);
+    if (P.lit.empty()) return;
+    const RECT box = { P.x, P.y, P.x + w, P.y + h };
+    g.box = box;
+
+    if (!s_waiting || !g.got || g.HK != 1)
+    {
+        g.pieces.push_back(std::move(piece));
+        DrawGlow(g, out);
+        return;
+    }
+    // to the glow it adds the least work to, if that is less than one of its own
+    const size_t floats = (size_t)w * h * 3;
+    if (s_waiting->held + floats > kMostHeld) DrawGlows();
+    s_waiting->held += floats;
+    std::vector<BloomGlow>& glows = s_waiting->glows;
+    size_t to = glows.size();
+    double least = BloomGlow::area(g.region(box, false));
+    for (size_t i = 0; i < glows.size(); i++)
+    {
+        if (!glows[i].like(g)) continue;
+        const double more = BloomGlow::area(g.region(BloomGlow::both(glows[i].box, box), true)) - BloomGlow::area(g.region(glows[i].box, glows[i].pieces.size() > 1));
+        if (more <= least) { least = more; to = i; }
+    }
+    if (to == glows.size()) glows.push_back(std::move(g));
+    else glows[to].box = BloomGlow::both(glows[to].box, box);
+    glows[to].pieces.push_back(std::move(piece));
+}
+
+static void DrawGlow(const BloomGlow& g, RECT& out)
+{
+    out.left = out.top = out.right = out.bottom = 0;
+    const float R = g.R, F = g.F, HK = g.HK, K = g.pieces[0]->K;
+    const int N = g.N, kr = g.kernel(), BAND = 8;
+    const RECT at = g.region(g.box, g.pieces.size() > 1);
+    const int X0 = at.left, X1 = at.right, Y0 = at.top, Y1 = at.bottom, bw = X1 - X0, bh = Y1 - Y0;
+    if (bw <= 0 || bh <= 0) return;
+    const float* const tone = bloomToneTable(); // made now, before the threads share it
+
+    BloomScratch& S = s_bloom;
+    struct Trim { BloomScratch& s; ~Trim() { s.trim(); } } trimAtEnd = { S };
+
+    // the light of all pieces, those of another strength brought to that of the first. Of each level's buffer only what
+    // is read is ever made zero: here the box around the light; the blur, the halving and the sums write all of what they
+    // read after it, and take what lies outside a level's box as zero
+    BloomBuf& L0 = S.lv[0];
+    if (!L0.need((size_t)bw * bh * 3)) return;
     BloomBox litBox;
-    for (size_t i = 0; i < lit.size(); i++) litBox.add(lit[i]);
+    for (size_t i = 0; i < g.pieces.size(); i++)
+    {
+        const BloomPiece& P = *g.pieces[i];
+        const int x0 = max(P.x + P.lit.x0, X0), y0 = max(P.y + P.lit.y0, Y0), x1 = min(P.x + P.lit.x1, X1), y1 = min(P.y + P.lit.y1, Y1);
+        if (x0 >= x1 || y0 >= y1) continue;
+        litBox.add(x0 - X0, y0 - Y0);
+        litBox.add(x1 - 1 - X0, y1 - 1 - Y0);
+    }
     if (litBox.empty()) return;
+    vsfm::ParallelRows(litBox.y1 - litBox.y0, litBox.x1 - litBox.x0, [&](int r0, int r1)
+    {
+        for (int y = litBox.y0 + r0; y < litBox.y0 + r1; y++)
+        {
+            float* const row = &L0[(size_t)y * bw * 3];
+            memset(row + litBox.x0 * 3, 0, (size_t)(litBox.x1 - litBox.x0) * 3 * sizeof(float));
+            for (size_t i = 0; i < g.pieces.size(); i++)
+            {
+                const BloomPiece& P = *g.pieces[i];
+                const int r = y + Y0 - P.y, a = max(P.lit.x0, X0 - P.x), b = min(P.lit.x1, X1 - P.x);
+                if (r < P.lit.y0 || r >= P.lit.y1 || a >= b) continue;
+                const float* const s = &P.light[((size_t)r * P.w + a) * 3];
+                float* const d = row + (P.x + a - X0) * 3;
+                const int n = (b - a) * 3;
+                if (P.K == K) for (int q = 0; q < n; q++) d[q] += s[q];
+                else for (int q = 0; q < n; q++) d[q] += s[q] * (P.K / K);
+            }
+        }
+    });
 
     std::vector<float> kw(2 * kr + 1);
     {
@@ -1431,9 +1587,9 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     const bool avx2 = vsfm::HasAVX2();
     auto screenRow = [&](int y, const float* a, int xa, int xb, BloomBox& bb)
     {
-        DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)(Y0 + y) * Info->pitch) + X0;
+        DWORD* dst = (DWORD*)((char*)g.bits + (ptrdiff_t)(Y0 + y) * g.pitch) + X0;
         std::vector<DWORD> was;
-        if (Info->share && xb > xa) was.assign(dst + xa, dst + xb);
+        if (g.share && xb > xa) was.assign(dst + xa, dst + xb);
         int x = xa;
         if (avx2)
         {
@@ -1448,10 +1604,10 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             DWORD o = dst[x] & 0xff000000;
             for (int ch = 0; ch < 3; ch++)
             {
-                const float g = HK * bloomTone(tone, K * p[ch]);
+                const float v = HK * bloomTone(tone, K * p[ch]);
                 const int dv = (dst[x] >> (8 * ch)) & 0xff;
                 // ordered dither, not rounding: the HDR pass multiplies the glow, and its steps with it
-                const int nv = dv + (int)(g * (255 - dv) + s_bayer4[(Y0 + y) & 3][(X0 + x) & 3]);
+                const int nv = dv + (int)(v * (255 - dv) + s_bayer4[(Y0 + y) & 3][(X0 + x) & 3]);
                 o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
             }
             dst[x] = o;
@@ -2855,6 +3011,7 @@ private:
 CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
                     const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc, MOD_BLEND mode, int fade, float light)
 {
+    DrawGlows();
     if (light == 0 && (mode == BLEND_ADD || mode == BLEND_SCREEN)) return CRect(0, 0, 0, 0); // adds nothing
     int box[4];
     vsfm::made::LayerArea(use, scene, word, box);

@@ -2168,6 +2168,9 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 
     // Check if there's actually anything to render
     if(w <= 0 || h <= 0) return(bbox);
+#ifdef _VSMOD
+    if(mod_blendMode != BLEND_BLOOM || mod_grad.maskOn == 2) DrawGlows(); // those that wait go below this, or are its matte
+#endif
 
     bbox.SetRect(x, y, x + w, y + h);
     bbox &= CRect(0, 0, spd.w, spd.h);

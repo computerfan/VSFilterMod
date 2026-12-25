@@ -274,6 +274,21 @@ public:
 // \blend(glass): refracts the video behind the line by the slope of its coverage
 void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit);
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out);
+// While one of these lives, the glows drawn on its thread wait, so that several can be worked out as one. DrawGlows draws
+// those that wait: before anything else is drawn or a picture is read, and at the end of the frame. DropGlows forgets
+// them. What a glow touches is not known until then: SetGlowBox names the box that takes it in, for the glows to come
+class GlowsWait
+{
+    void* was;
+    GlowsWait(const GlowsWait&);
+    GlowsWait& operator=(const GlowsWait&);
+public:
+    GlowsWait();
+    ~GlowsWait();
+};
+void SetGlowBox(CRect* got);
+void DrawGlows();
+void DropGlows();
 void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim,
               const COverlayLit* Lit, float HK, RECT& out);
 // \group: a group's lines are drawn into a buffer of its own, where blend modes recolour only what the group

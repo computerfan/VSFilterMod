@@ -1115,6 +1115,14 @@ What each value does. The last line is the word itself, above its glow in every 
 
 The first row: a `radius` of 1 and of 6 with three levels each, then a weak and a strong `strength`. The second row: one level, a glow that stays at the letters, and seven, which reach across the cell; then a `falloff` of 0.4 and of 2, which keeps the light near the letters or sends it far out.
 
+**A light for each letter.** The lights of several lines are drawn together, as one, when nothing else is drawn between them. This happens by itself, and the glow is as bright as that of the lights drawn one by one. So letters that move apart can each carry their own light, and it costs little more than one light for the whole line. For this:
+
+- put the glows on a layer of their own, below the letters, so that they follow one another
+- give them the same `radius`, of at least 1, and the same `levels` and `falloff`; colour, fade, strength and place are free
+- clip all of them alike, or not at all.
+
+> *Changed in r5.3.1-vmod.1.* Before, every line's glow was worked out by itself, at about a millisecond for each line and frame at 1920 × 1080. Each was also rounded by itself to the 256 levels of the picture, so that many glows over each other left a fine grain.
+
 ### Light rays: `\rays`
 
 `\rays(length[,strength[,edge[,x,y]]])`, text

@@ -9,6 +9,7 @@ A version has the number of the community release it goes with, and `vmod` after
 Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps any more. Everything else looks as before.
 
 - `\blur`, `\xblur`, `\yblur` and `\be`: [soft edges without steps](docs/tags.md#soft-edges-without-steps). A wide glow no longer shows bands, and wide blurs take less time.
+- `\bloom`: the glows of lines that follow one another are [drawn as one](docs/tags.md#glow-bloom). A light for each letter now costs little more than one for the whole line.
 - `\$noise` and `\mask`: with [`screen` 2](docs/tags.md#a-pattern-on-the-letters-screen-2) the pattern is printed on the letters. It scales and turns with them, on `\3d` cards too.
 - The script's own tags: `lx`, `ly`, `lw` and `lh`, [a place on the letters](docs/made-tags.md#a-place-on-the-letters).
 - madVR: a script that is slow to draw [no longer holds up the video](docs/install.md#mpc-be-and-other-directshow-players). The video keeps its full rate, and the subtitles move in fewer steps, still in time.

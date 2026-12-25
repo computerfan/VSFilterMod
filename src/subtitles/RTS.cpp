@@ -4284,6 +4284,7 @@ static vsfm::made::Move MoveOf(CSubtitle* s, int delay, double start)
 // a copy of the frame for video() to read
 static void CopyFrame(const SubPicDesc& spd, std::vector<DWORD>& to, vsfm::made::Scene& scene)
 {
+    DrawGlows();
     NotePictureRead(true);
     if(!spd.bits || spd.bpp != 32 || spd.w <= 0 || spd.h <= 0) return;
     to.resize((size_t)spd.w * spd.h);
@@ -7371,6 +7372,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             if(rg.done || rg.last >= upto)
                 continue;
             rg.done = true;
+            DrawGlows();
             CRect rc = rg.rc & CRect(0, 0, spd.w, spd.h);
             if(rg.hide || rc.IsRectEmpty())
                 continue;
@@ -7397,6 +7399,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     const ptrdiff_t nsubs = subs.GetCount();
 #ifdef _VSMOD
     std::vector<DWORD> madeVideo; // the frame as it was before a line whose tags read it
+    GlowsWait glowsWait;
 #endif
     // \cast needs the words painted before any is drawn, so the first walk is made for it on one core too
     // \occl reads the same cards, with or without lights
@@ -7416,6 +7419,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         if(m_blank && !noting && PictureRead())
         {
             for(size_t k = 0; ii == nsubs && k < notes.size(); k++) notes[k].w->m_fNoted = false; // not painted after all
+            DropGlows();
             break;
         }
 #endif
@@ -7914,6 +7918,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             lspdp = &gspd;
             lboxp = &groups[subGroup[i]].rc;
         }
+        SetGlowBox(lboxp);
         // the script's own tags: those on a fill or on the outline that read the video, and the layers that do or have
         // a blend mode
         if(s->m_fMadeVideo) NotePictureRead(true);
@@ -8105,6 +8110,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 
 #ifdef _VSMOD
     flushGroups(subs.GetCount());
+    DrawGlows();
     clearGroups();
     SetBlendIsolated(false);
 #endif
