@@ -56,5 +56,8 @@ namespace vsfm
     // a packed piece once it is opened, and all the packed pieces of a script together (PackedLines.h), bytes of
     // text: as lines they take about three times as much. A few megabytes can ask for any amount
     const unsigned long long kMostPiece = 64ULL << 20;
+    // and it opens to at most so many times the bytes of its data, and some more: the lines of effect scripts come to 7 to
+    // 21 times, and what is past this is one line repeated
+    const unsigned long long kMostTight = 256, kTightRoom = 4096;
     const unsigned long long kMostUnpacked = sizeof(void*) == 8 ? 1ULL << 30 : 192ULL << 20;
 }

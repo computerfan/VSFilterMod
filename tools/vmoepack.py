@@ -20,6 +20,7 @@ OURS, THEIRS = b'[]./', b'(){}'
 TO_OURS, TO_THEIRS = bytes.maketrans(THEIRS, OURS), bytes.maketrans(OURS, THEIRS)
 MOST_PIECE = 64 << 20  # what a reader opens at most, bytes
 MOST_PLACE = 2147483647
+MOST_TIGHT, TIGHT_ROOM = 256, 4096  # and to at most so many times the bytes of its data, and some more
 PLACE = re.compile(rb'[ \t]*readorder:[ \t]*(\d{1,10})[ \t\r]*\n?', re.I)
 
 
@@ -143,7 +144,9 @@ def carrier(piece, rest, name, squeeze, form):
     data = b''.join(parts)
     if len(data) > MOST_PIECE: sys.exit('a single line of this script is larger than a piece may be')
     first = next(l for l in (Line(r, form) for g in piece for r in rest[g.at:g.to]) if l.kind == 'line')
-    letters = base64.b85encode(squeeze(data)).translate(TO_OURS)
+    small = squeeze(data)
+    if len(data) > MOST_TIGHT * len(small) + TIGHT_ROOM: name, small = 'zlib', zlib.compress(data, 0)  # as it is
+    letters = base64.b85encode(small).translate(TO_OURS)
     end = b'\r\n' if rest[piece[0].at].endswith(b'\r\n') else b'\n'
     return b'Dialogue: %s,%s,%s,%s,packed,%s,,%s%s,%d,%s)}%s' % (
         first.fields[0].strip(), stamp(min(g.start for g in piece)), stamp(max(g.end for g in piece)), first.fields[3].strip(),

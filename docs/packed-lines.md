@@ -98,7 +98,10 @@ A script comes from strangers, and a few kilobytes of packed data can ask for an
 | What | At most | Past it |
 |---|---|---|
 | one packed line | 64 MiB of script | that line is left out |
+| one packed line | 256 times the bytes of its data, and 4096 bytes more | that line is left out |
 | all the packed lines of a script | 1 GiB of script, 192 MiB in the 32-bit filter | the lines past it are left out |
+
+The lines of an effect pack to about a tenth, and those of the concert script, with `xz`, to a twentieth. Only a piece that says the same thing over and over comes near 256 times; `tools/vmoepack.py` leaves such a piece as it is inside its packed line.
 
 A packed line that is damaged, or made with a method the filter does not know, is left out as well. The lines around it are drawn as ever. In a player, the filter's tray icon tells you once what was left out.
 

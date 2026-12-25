@@ -13,7 +13,7 @@ namespace vsfm
     namespace pack
     {
         // why a packed line was not opened
-        enum Result { kOpened, kNotKnown, kDamaged, kTooBig, kNoRoom, kNoMemory, kResults };
+        enum Result { kOpened, kNotKnown, kDamaged, kTooBig, kNoRoom, kNoMemory, kTooTight, kResults };
 
         // whether a line's text is a packed line: it begins with the tag
         bool Is(const wchar_t* text, size_t len);

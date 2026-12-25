@@ -168,6 +168,7 @@ namespace vsfm
             {
                 std::string z;
                 if(!Bytes(data, p, z)) return kDamaged;
+                if(size > kMostTight * z.size() + kTightRoom) return kTooTight;
                 piece.resize((size_t)size);
                 const Result r = open(z, piece);
                 if(r != kOpened)

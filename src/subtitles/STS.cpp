@@ -2697,6 +2697,7 @@ void CSimpleTextSubtitle::AddPacked(const CStringW& str, int start, int readorde
     else
         s = why == vsfm::pack::kTooBig ? _T("Packed lines are left out: one of them opens to more than 64 MiB. ")
           : why == vsfm::pack::kNoRoom ? _T("Packed lines are left out: together they open to more than this filter takes. ")
+          : why == vsfm::pack::kTooTight ? _T("Packed lines are left out: one of them opens to more than 256 times its size. ")
           : why == vsfm::pack::kNoMemory ? _T("Packed lines are left out: there is not enough memory for them. ")
           : _T("Packed lines are left out: their data is damaged. ");
     m_packNotice += s;

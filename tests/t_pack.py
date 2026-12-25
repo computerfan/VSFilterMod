@@ -115,6 +115,13 @@ for name, mark in (('no number', b'ReadOrder:\n'), ('a word', b'ReadOrder: first
 say(same(draw(script([gathered(range(30)), gathered(range(30, 60), text=b'ReadOrder: 2147483646\n' + piece(E[30:]))])), draw(''.join(map(plain, E[:30])))), 'places that run past 2147483647: the piece is left out')
 say(same(draw(script([gathered(range(59)), gathered([59], text=b'ReadOrder: 2147483647\n' + piece(E[59:]))])), want), 'the place 2147483647 itself is taken')
 
+# a piece that says one thing over and over: up to 256 times its data and 4096 bytes more
+def tight(n): return piece(E) + b';' + b'-' * n + b'\n'
+for m, sq in (('zlib', lambda b: zlib.compress(b, 9)), ('xz', xz)):
+    a = max(n for n in range(0, 1 << 20, 4096) if len(tight(n)) <= 256 * len(sq(tight(n))) + 4096)
+    say(same(draw(packed(E, method=m, squeeze=sq).replace(tag(piece(E), m, sq), tag(tight(a), m, sq))), want), '%s: a piece %d times its data is opened' % (m, len(tight(a)) // len(sq(tight(a)))))
+    big = tight(4 << 20); say(same(draw('Dialogue: 0,0:00:00.00,0:00:11.00,Default,packed,0,0,0,,%s\n' % tag(big, m, sq)), draw('')), '%s: one %d times its data is left out' % (m, len(big) // len(sq(big))))
+
 # what cannot be opened is left out, and the lines around it stay
 A, B = E[:30], E[30:]; base = draw(''.join(map(plain, A))); good = tag(piece(B)); z = zlib.compress(piece(B), 9)
 def beside(t): return draw(''.join(map(plain, A[:15])) + 'Dialogue: 0,%s,0:00:11.00,Default,packed,0,0,0,,' % stamp(min(e[1] for e in B)) + t + '\n' + ''.join(map(plain, A[15:])))
@@ -142,9 +149,12 @@ say(same(beside('{\\~vmoe~pack(zstd,0,%s)}' % letters(raw_zstd(b''))), base) and
 say(same(beside('  ' + good.replace('(zlib,', '( zlib ,').replace(',' + letters(z), ', ' + letters(z) + ' ')), beside(good)), 'spaces around the values')
 say(same(beside(good + 'anything {\\1c&H0000FF&} behind'), beside(good)), 'what stands behind the tag means nothing')
 
-# at most 1 GiB of all a script's packed lines: fifteen that open to 64 MiB of nothing leave room for one more, sixteen do not
-nothing = 'Dialogue: 0,0:00:00.00,0:00:01.00,Default,packed,0,0,0,,' + tag(bytes(64 << 20)) + '\n'
-nothing3 = nothing * 13 + ''.join('Dialogue: 0,0:00:00.00,0:00:01.00,Default,packed,0,0,0,,{\\~vmoe~pack(%s,%d,%s)}\n' % (m, 64 << 20, letters(b)) for m, b in (('zstd', run_zstd(0, 64 << 20)), ('xz', lzma.compress(bytes(64 << 20), check=lzma.CHECK_CRC32, preset=0))))
+# at most 1 GiB of all a script's packed lines: fifteen that open to 64 MiB of nothing leave room for one more, sixteen do
+# not. (Each begins with bytes that do not pack, so that its data is not too small for what it opens to.)
+NOISE = random.Random(5).randbytes(3 << 17).replace(b'\n', b'x'); HOLLOW = NOISE + bytes((64 << 20) - len(NOISE))
+def hollow_zstd(): r = raw_zstd(NOISE)[9:]; k = [i for i in range(0, len(NOISE), 1 << 17)]; at = (len(k) - 1) * (3 + (1 << 17)); return struct.pack('<IBI', 0xFD2FB528, 0xA0, 64 << 20) + r[:at] + bytes([r[at] & 0xFE]) + r[at + 1:] + run_zstd(0, (64 << 20) - len(NOISE))[9:]
+nothing = 'Dialogue: 0,0:00:00.00,0:00:01.00,Default,packed,0,0,0,,' + tag(HOLLOW) + '\n'
+nothing3 = nothing * 13 + ''.join('Dialogue: 0,0:00:00.00,0:00:01.00,Default,packed,0,0,0,,{\\~vmoe~pack(%s,%d,%s)}\n' % (m, 64 << 20, letters(b)) for m, b in (('zstd', hollow_zstd()), ('xz', lzma.compress(HOLLOW, check=lzma.CHECK_CRC32, preset=0))))
 say(same(draw(nothing3 + ''.join(map(plain, A)) + packed(B)), want), 'fifteen packed lines of 64 MiB, of the three methods, then one more: drawn')
 say(same(draw(nothing3 + nothing + ''.join(map(plain, A)) + packed(B)), base), 'sixteen, then one more: that one is left out')
 say(same(draw(''.join(map(plain, A)) + 'Dialogue: 0,0:00:00.00,0:00:11.00,Default,packed,0,0,0,,{\\~vmoe~pack(zstd,%d,%s)}\n' % ((64 << 20) + 1, letters(run_zstd(0, (64 << 20) + 1)))), base), 'zstd: a piece one byte past 64 MiB is left out')
