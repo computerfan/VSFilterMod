@@ -1136,10 +1136,18 @@ BYTE* CVobSubFile::GetPacket(int idx, int& packetsize, int& datasize, int iLang)
 
             if(size != sizeleft)
             {
-                while(m_sub.Read(buff, sizeof(buff)))
+                // (found within some sectors, where languages take turns: not searched for through a whole file)
+                bool fFound = false;
+                for(int k = 0; k < 4096 && !fFound && m_sub.Read(buff, sizeof(buff)) == sizeof(buff); k++)
                 {
                     if(/*!(buff[0x15] & 0x80) &&*/ buff[buff[0x16] + 0x17] == (iLang | 0x20))
-                        break;
+                        fFound = true;
+                }
+                if(!fFound)
+                {
+                    i += size;
+                    sizeleft -= size;
+                    break;
                 }
             }
         }
@@ -2364,21 +2372,22 @@ void CVobSubStream::Open(CString name, BYTE* pData, int len)
         }
         else if(key == _T("custom colors"))
         {
+            // "ON, tridx: 1000, colors: 000000, 111111, 222222, 333333"
             m_fCustomPal = Explode(value, sl, ',', 3) == _T("ON");
             if(sl.GetCount() == 3)
             {
                 sl.RemoveHead();
                 CAtlList<CString> tridx, colors;
                 Explode(sl.RemoveHead(), tridx, ':', 2);
-                if(tridx.RemoveHead() == _T("tridx"))
+                if(tridx.GetCount() == 2 && tridx.RemoveHead() == _T("tridx"))
                 {
-                    TCHAR tr[4];
+                    TCHAR tr[4] = {0};
                     _stscanf(tridx.RemoveHead(), _T("%c%c%c%c"), &tr[0], &tr[1], &tr[2], &tr[3]);
                     for(ptrdiff_t i = 0; i < 4; i++)
                         m_tridx |= ((tr[i] == '1') ? 1 : 0) << i;
                 }
                 Explode(sl.RemoveHead(), colors, ':', 2);
-                if(colors.RemoveHead() == _T("colors"))
+                if(colors.GetCount() == 2 && colors.RemoveHead() == _T("colors"))
                 {
                     Explode(colors.RemoveHead(), colors, ',', 4);
                     for(ptrdiff_t i = 0; i < 4 && colors.GetCount(); i++)

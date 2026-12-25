@@ -79,7 +79,7 @@ HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
     }
     else if(m_mt.majortype == MEDIATYPE_Subtitle)
     {
-        SUBTITLEINFO*	psi		= (SUBTITLEINFO*)m_mt.pbFormat;
+        SUBTITLEINFO*	psi		= m_mt.cbFormat >= sizeof(SUBTITLEINFO) ? (SUBTITLEINFO*)m_mt.pbFormat : NULL;
         DWORD			dwOffset	= 0;
         CString			name;
         LCID			lcid = 0;
@@ -91,7 +91,8 @@ HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
             name = ISO6392ToLanguage(psi->IsoLang);
             lcid = ISO6392ToLcid(psi->IsoLang);
             if(name.IsEmpty()) name = _T("Unknown");
-            if(wcslen(psi->TrackName) > 0) name += _T(" (") + CString(psi->TrackName) + _T(")");
+            const CString track(psi->TrackName, (int)wcsnlen(psi->TrackName, _countof(psi->TrackName)));
+            if(!track.IsEmpty()) name += _T(" (") + track + _T(")");
         }
 
         if(m_mt.subtype == MEDIASUBTYPE_UTF8
@@ -125,7 +126,7 @@ HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
         {
             if(!(m_pSubStream = DNew CVobSubStream(m_pSubLock))) return E_FAIL;
             CVobSubStream* pVSS = (CVobSubStream*)(ISubStream*)m_pSubStream;
-            pVSS->Open(name, m_mt.pbFormat + dwOffset, m_mt.cbFormat - dwOffset);
+            if(m_mt.cbFormat > dwOffset) pVSS->Open(name, m_mt.pbFormat + dwOffset, m_mt.cbFormat - dwOffset);
         }
         else if(m_mt.subtype == MEDIASUBTYPE_HDMVSUB)
         {
