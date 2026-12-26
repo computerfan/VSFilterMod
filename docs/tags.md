@@ -10,7 +10,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 
 | Tag | What it does | Since | Changed |
 |---|---|---|---|
-| `\fsc` | [Font scale](#font-scale) | r1 |  |
+| `\fsc` `\fscx` `\fscy` | [Font scale](#font-scale) | r1 | r5.3.1-vmod.1 |
 | `\fsvp` `\fshp` | [Moves letters up, or left](#leading) | r1, r5.2.7b | r5.3.1-vmod |
 | `\frs` | [Turns each letter on its baseline](#baseline-obliquity) | r1 |  |
 | `\vert` | [Vertical text with the font's own letters](#vertical-text-vert), at its full size | r5.3.1-vmod.1 |  |
@@ -139,6 +139,8 @@ Keys for `[Script Info]`, new in r5.3.1-vmod:
 `\fsc<scale>`
 
 Similar to aggregate \fscx<scale>\fscy<scale>. Animatable by \t.
+
+*Changed in r5.3.1-vmod.1:* `\fscx` and `\fscy` keep what is behind the point. `\fscx101.5` gave a scale of 101 before, where `\fsc101.5` gave 101.5. Letters with such values get up to one percent larger, and a `\t` that ends on one arrives there without a small jump. To keep the old size, leave the fraction out: `\fscx101`.
 
 *Example*
 
