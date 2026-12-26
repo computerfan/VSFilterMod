@@ -166,4 +166,25 @@ namespace vsfm
         if(!kept) free(b - kBigHead);
         for(char* d : drop) free(d - kBigHead);
     }
+
+    // gives a block back at the end of a scope, also when that is left because something else got no memory
+    struct BigHeld
+    {
+        void* const p;
+        ~BigHeld() { BigFree(p); }
+    };
+
+    // gives every idle block back to the system, which has refused memory. False: there is none (or another thread is
+    // busy with them; this one may be on its way through BigFree)
+    inline bool BigGiveBack()
+    {
+        BigBlockPool& P = BigBlocks();
+        if(!TryAcquireSRWLockExclusive(&P.lock)) return false;
+        std::vector<char*> drop;
+        drop.swap(P.blocks);
+        P.idle = 0;
+        ReleaseSRWLockExclusive(&P.lock);
+        for(char* b : drop) free(b - kBigHead);
+        return !drop.empty();
+    }
 }

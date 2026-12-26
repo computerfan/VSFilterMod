@@ -162,6 +162,7 @@
     <ClCompile Include="GFN.cpp" />
     <ClCompile Include="HdmvSub.cpp" />
     <ClCompile Include="OverlayMix.cpp" />
+    <ClCompile Include="Refused.cpp" />
     <ClCompile Include="Vertical.cpp" />
     <ClCompile Include="MadeCode.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -218,6 +219,7 @@
     <ClInclude Include="GFN.h" />
     <ClInclude Include="HdmvSub.h" />
     <ClInclude Include="OverlayMix.h" />
+    <ClInclude Include="Refused.h" />
     <ClInclude Include="Vertical.h" />
     <ClInclude Include="VerticalTable.h" />
     <ClInclude Include="KeyedHash.h" />

@@ -31,6 +31,7 @@
 #include "NoiseClient.h"
 #include "Limits.h"
 #include "LibassRenderer.h"
+#include "Refused.h"
 #include <vector>
 #include <algorithm>
 #include <string>
@@ -509,8 +510,10 @@ static HDC TextDC()
     struct DC
     {
         HDC h;
-        DC() : h(CreateCompatibleDC(NULL))
+        DC() : h(NULL) { Make(); }
+        void Make()
         {
+            if(!(h = CreateCompatibleDC(NULL))) return;
 #ifdef _VSMOD // patch m007. symbol rotating
             SetGraphicsMode(h, GM_ADVANCED); // patch for lfOrientation
 #endif
@@ -521,7 +524,33 @@ static HDC TextDC()
         ~DC() { if(h) DeleteDC(h); }
     };
     static thread_local DC dc;
+    if(!dc.h) dc.Make(); // (there was no memory for it)
     return dc.h;
+}
+
+// GDI has not measured the font in TextDC(), or a text in it. That tells of memory, unless the text is longer than it
+// takes, or the letters are too large for it (Arial from about 120000 units, \fs1900): then it never does
+static void NoteUnmeasured(size_t letters = 1)
+{
+    if(letters > 8192) return;
+    const HDC dc = TextDC();
+    const HFONT font = (HFONT)GetCurrentObject(dc, OBJ_FONT);
+    LOGFONT lf;
+    TEXTMETRIC tm;
+    if(font && GetObject(font, sizeof(lf), &lf))
+    {
+        lf.lfHeight = 1000;
+        lf.lfWidth = 0;
+        if(const HFONT modest = CreateFontIndirect(&lf))
+        {
+            SelectObject(dc, modest);
+            const bool measured = !!GetTextMetrics(dc, &tm);
+            SelectObject(dc, font);
+            DeleteObject(modest);
+            if(measured && !GetTextMetrics(dc, &tm)) return;
+        }
+    }
+    vsfm::NoteRefused();
 }
 
 static long revcolor(long c)
@@ -631,11 +660,13 @@ CMyFont::CMyFont(STSStyle& style)
     {
         _tcscpy(lf.lfFaceName, _T("Arial"));
         f.h = ::CreateFontIndirect(&lf);
+        vsfm::NoteRefused();
     }
 
     HFONT hOldFont = SelectFont(TextDC(), f.h);
     TEXTMETRIC tm;
-    GetTextMetrics(TextDC(), &tm);
+    memset(&tm, 0, sizeof(tm));
+    if(!GetTextMetrics(TextDC(), &tm)) NoteUnmeasured();
     f.ascent = m_ascent = ((tm.tmAscent + 4) >> 3);
     f.descent = m_descent = ((tm.tmDescent + 4) >> 3);
     SelectFont(TextDC(), hOldFont);
@@ -669,6 +700,18 @@ CMyFont::~CMyFont()
         if(--g->users == 0 && g->retired) delete g;
         LeaveCriticalSection(&cache.cs);
     }
+}
+
+static void ForgetFonts()
+{
+    FontCache& cache = GetFontCache();
+    EnterCriticalSection(&cache.cs);
+    struct Leave { CRITICAL_SECTION& cs; ~Leave() { LeaveCriticalSection(&cs); } } leaveAtEnd = { cache.cs };
+    FontGen* const next = new FontGen();
+    cache.gen->retired = true;
+    if(cache.gen->users == 0) delete cache.gen;
+    cache.gen = next;
+    cache.fonts.clear();
 }
 
 // the widths and outlines GDI gives text, by font, spacing and text: animated lines make their words afresh every
@@ -778,6 +821,14 @@ namespace
             c.bytes += n * (sizeof(BYTE) + sizeof(POINT));
         }
     }
+}
+
+static void ForgetTexts()
+{
+    TextCache& c = GetTextCache();
+    vsfm::Held held(c.lock);
+    c.map.clear();
+    c.bytes = 0;
 }
 
 // a word's first paint in a frame, noted while the frame is walked (see CRenderedTextSubtitle::Render)
@@ -2003,6 +2054,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
             CSize extent;
             if(!GetTextExtentPoint32W(TextDC(), s, 1, &extent))
             {
+                NoteUnmeasured();
                 SelectFont(TextDC(), hOldFont);
                 ASSERT(0);
                 return;
@@ -2020,6 +2072,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
         CSize extent;
         if(!GetTextExtentPoint32W(TextDC(), m_str, wcslen(str), &extent))
         {
+            NoteUnmeasured(wcslen(str));
             SelectFont(TextDC(), hOldFont);
             ASSERT(0);
             return;
@@ -2190,6 +2243,7 @@ bool CText::CreatePath()
             CSize extent;
             if(!GetTextExtentPoint32W(TextDC(), s, 1, &extent))
             {
+                NoteUnmeasured();
                 SelectFont(TextDC(), hOldFont);
                 ASSERT(0);
                 return(false);
@@ -2208,6 +2262,7 @@ bool CText::CreatePath()
         CSize extent;
         if(!GetTextExtentPoint32W(TextDC(), m_str, m_str.GetLength(), &extent))
         {
+            NoteUnmeasured(m_str.GetLength());
             SelectFont(TextDC(), hOldFont);
             ASSERT(0);
             return(false);
@@ -7378,29 +7433,51 @@ static int lscomp(const void* ls1, const void* ls2)
     return(ret);
 }
 
-// a frame that runs out of memory keeps what is drawn of it by then
+// A frame that runs out of memory keeps what is drawn of it by then. vsfm::Refused() tells whoever needs it whole.
 STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
 {
     m_read = false;
-    if(m_libass)
-    {
-        vsfm::Held held(m_renderLock);
-        try { return m_libass->Render(*this, spd, rt, fps, m_hdrPass != 0, bbox); }
-        catch(...) { bbox = CRect(0, 0, spd.w, spd.h); return S_OK; }
-    }
+    const long was = vsfm::Refused();
+    HRESULT hr = S_OK;
+    bool cut = false; // left before its end
     try
     {
-        return RenderFrame(spd, rt, fps, bbox);
+        if(m_libass)
+        {
+            vsfm::Held held(m_renderLock);
+            hr = m_libass->Render(*this, spd, rt, fps, m_hdrPass != 0, bbox);
+        }
+        else hr = RenderFrame(spd, rt, fps, bbox);
     }
     catch(...) // (the program's own exceptions, new's among them; not a fault of the processor)
     {
-        // what it left half done goes: the next frame begins afresh
+        vsfm::NoteThrown();
+        cut = true;
+        hr = S_OK;
+        bbox = CRect(0, 0, spd.w, spd.h);
+    }
+    if(!cut && vsfm::Refused() == was) return hr;
+
+    // what it left half done goes, and what is kept from frame to frame and may lack something: a letter without its
+    // outline, say. The next frame begins afresh
+    try
+    {
+        ForgetTexts();
+#ifdef _VSMOD
+        vsfm::made::Forget();
+        vert::Forget();
+#endif
+        ForgetFonts();
+    }
+    catch(...) {} // (no memory for a new list of fonts)
+    {
         s_paintNotes = NULL;
         Rasterizer::s_noting = false;
 #ifdef _VSMOD
         SetBlendIsolated(false);
 #endif
         vsfm::Held held(m_renderLock);
+        if(m_libass) m_libass->Forget();
         POSITION pos = m_subtitleCache.GetStartPosition();
         while(pos)
         {
@@ -7413,9 +7490,8 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 #ifdef _VSMOD
         m_groupBufs.clear();
 #endif
-        bbox = CRect(0, 0, spd.w, spd.h);
-        return S_OK;
     }
+    return hr;
 }
 
 HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)

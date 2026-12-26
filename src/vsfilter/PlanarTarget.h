@@ -33,8 +33,9 @@ struct PlanarTarget
         const int uv = (w+sx)>>sx;
         const int band = min(128,area.Height());
         const size_t pixels = (size_t)w*band + 2*(size_t)uv*((band+sy)>>sy);
-        std::unique_ptr<BYTE[]> storage(new(std::nothrow) BYTE[pixels*2]);
-        if(!storage) return false;
+        // Let the host's frame retry handle allocation failures. A false
+        // return is reserved for an unsupported format or failed AlphaBlt.
+        std::unique_ptr<BYTE[]> storage(new BYTE[pixels*2]);
         hi.w = hi.pitch = w;
         hi.pitchUV = uv;
         hi.bits = storage.get();

@@ -193,16 +193,24 @@ namespace
         return f;
     }
 
-    // the face of the font in s_dc; the last ones used are kept
+    // the last faces used
+    struct Kept
+    {
+        SRWLOCK lock;
+        std::vector<std::shared_ptr<Face>> faces;
+        Kept() { InitializeSRWLock(&lock); }
+    };
+
+    Kept& KeptFaces()
+    {
+        static Kept kept;
+        return kept;
+    }
+
+    // the face of the font in s_dc
     std::shared_ptr<Face> GetFace()
     {
-        static struct Kept
-        {
-            SRWLOCK lock;
-            std::vector<std::shared_ptr<Face>> faces;
-            Kept() { InitializeSRWLock(&lock); }
-        } kept;
-
+        Kept& kept = KeptFaces();
         LOGFONT lf;
         BYTE head[54];
         memset(&lf, 0, sizeof(lf));
@@ -315,6 +323,13 @@ namespace
         InDC(HDC dc) { s_dc = dc; }
         ~InDC() { s_dc = NULL; }
     };
+}
+
+void Forget()
+{
+    Kept& kept = KeptFaces();
+    vsfm::Held held(kept.lock);
+    kept.faces.clear();
 }
 
 bool Place(HDC dc, int mode, const wchar_t* s, size_t n, double spacing, std::vector<Part>& parts, double& width)

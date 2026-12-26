@@ -28,6 +28,7 @@
 #include "BigBlocks.h"
 #include "WidenMemo.h"
 #include "Limits.h"
+#include "Refused.h"
 #include "Rasterizer.h"
 #include "Blur.h"
 #include "OverlayMix.h"
@@ -444,6 +445,7 @@ bool Rasterizer::EndPath(HDC hdc)
 
         if(nPoints < 0)
         {
+            vsfm::NoteRefused();
             _TrashPath();
             return false;
         }
@@ -466,6 +468,7 @@ bool Rasterizer::EndPath(HDC hdc)
             return true;
     }
 
+    vsfm::NoteRefused();
     ::AbortPath(hdc);
 
     return false;
@@ -495,7 +498,10 @@ bool Rasterizer::PartialEndPath(HDC hdc, long dx, long dy)
             return true;
 
         if(nPoints < 0)
+        {
+            vsfm::NoteRefused();
             return false;
+        }
 
         pNewTypes = (BYTE*)realloc(mpPathTypes, (mPathPoints + nPoints) * sizeof(BYTE));
         pNewPoints = (POINT*)realloc(mpPathPoints, (mPathPoints + nPoints) * sizeof(POINT));
@@ -529,6 +535,7 @@ bool Rasterizer::PartialEndPath(HDC hdc, long dx, long dy)
         delete[] pPoints;
     }
 
+    vsfm::NoteRefused();
     ::AbortPath(hdc);
 
     return false;
@@ -1522,6 +1529,7 @@ void Rasterizer::MotionBlur()
     // (and eight bytes more: AVX2 reads a row eight bytes at a time)
     byte* const src = (byte*)vsfm::BigAlloc((size_t)w * h + 8);
     if(!src) return;
+    const vsfm::BigHeld held = { src };
     const bool avx2 = vsfm::HasAVX2();
     // with AVX2 a step at a time: how far down or up it goes at the least and the most (at a corner, as above)
     std::vector<double> dyLo(K, 1e30), dyHi(K, -1e30);
@@ -1571,6 +1579,7 @@ void Rasterizer::MotionBlur()
                 b.d1 = d1;
                 b.acc = (float*)vsfm::BigAlloc(sizeof(float) * (d1 - d0) * b.cwp);
                 if(!b.acc) return;
+                const vsfm::BigHeld heldAcc = { b.acc };
                 std::fill(b.acc, b.acc + (size_t)(d1 - d0) * b.cwp, 0.0f);
                 for(int j = 0; j < K; j++)
                 {
@@ -1587,7 +1596,6 @@ void Rasterizer::MotionBlur()
                     }
                 }
                 MotionWrite_AVX2(b, mpOverlayBuffer, mpFine[plane], w, plane, max(0, b.xb0), min(w, b.xb0 + b.cwp));
-                vsfm::BigFree(b.acc);
             }, max(32, 2 * R));
             continue;
         }
@@ -1601,6 +1609,7 @@ void Rasterizer::MotionBlur()
             const int c0 = max(0, lo - RX), c1 = min(w, hi + RX), cw = c1 - c0;
             float* const acc = (float*)vsfm::BigAlloc(sizeof(float) * (d1 - d0) * cw);
             if(!acc) return;
+            const vsfm::BigHeld heldAcc = { acc };
             std::fill(acc, acc + (size_t)(d1 - d0) * cw, 0.0f);
             for(int sy = s0; sy < s1; sy++)
             {
@@ -1649,10 +1658,8 @@ void Rasterizer::MotionBlur()
                 }
                 if(mpFine[plane]) FineRow(a, mpFine[plane] + (size_t)y * w + c0, cw);
             }
-            vsfm::BigFree(acc);
         }, max(16, 2 * R));
     }
-    vsfm::BigFree(src);
 }
 
 // LensBlur's buffers, kept by each thread between calls (a big one, of more than 16 MB, is let go after)

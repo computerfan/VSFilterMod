@@ -20,6 +20,9 @@ namespace vsfm
 {
 namespace made
 {
+    // lets go of the simulations that are kept from frame to frame: the next frame makes them again
+    void Forget();
+
     // the limits (16.8)
     const int kMostSteps = 4000;          // of a pixel in a pass
     const int kMostNodes = 200000;        // names, numbers and steps of a pass with every turn of sum() written out
