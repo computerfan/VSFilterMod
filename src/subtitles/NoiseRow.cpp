@@ -1,10 +1,10 @@
-// AVX is enabled for this translation unit only. The caller checks both
-// the hardware and the OS. Do not add any startup code to this file.
-#include "stdafx.h"
-#include "STS.h"
-#ifdef _VSMOD
-#include "NoiseShared.h"
+// Rows of noise and of gradients with AVX2 (from qwe7989199's fork, 622b6611).
+//
+// AVX is switched on for this file alone, and nobody calls it without having asked the processor and Windows. It holds
+// plain arithmetic: see NoiseShared.h for why no header of the filter may be included.
 #include <immintrin.h>
+#include <string.h>
+#include "NoiseShared.h"
 
 namespace noise_row
 {
@@ -26,12 +26,12 @@ struct Cell
     int key;
     struct Edge
     {
-        BYTE a, b;
+        unsigned char a, b;
         void set(int h, int dx, int dy, int dz)
         {
             h &= 15;
-            a = (BYTE)((h < 8 ? dx : dy) + (h & 1));
-            b = (BYTE)((h < 4 ? dy : h == 12 || h == 14 ? dx : dz) + ((h >> 1) & 1));
+            a = (unsigned char)((h < 8 ? dx : dy) + (h & 1));
+            b = (unsigned char)((h < 4 ? dy : h == 12 || h == 14 ? dx : dz) + ((h >> 1) & 1));
         }
         __forceinline V dot(const V* d) const { return add(d[a], d[b]); }
     } edge[8];
@@ -96,26 +96,20 @@ static V field(Cell* cells, V x, V y, double z, int count)
 }
 }
 
-// AVX2 is checked once, before dispatching rows. As in noiseField, use doubles
-// all the way to stopColor and work in the original (possibly clipped) space.
-__declspec(noinline) void MOD_GRADIENT::noiseRow(int tx, int ty, int i, int count, const BYTE* coverage, DWORD* out)
+void vsfm::NoiseLevels(const NoiseSpan& n, int count, const unsigned char* coverage, double* t)
 {
     using namespace noise_row;
-    const MOD_NOISE& n = noise[i];
     const double stretch = fabs(n.stretch) > 0.01 ? n.stretch / 100.0 : 0.0001;
     const double z = n.z + n.seed * 3.271;
     const V sc = all(n.scale);
     Cell cells[4 + 6] = {}; // two octaves for each warp, one to six for the fill
-    double u, v;
-    basecoords(tx + xoffset, ty, n.screen, u, v);
-    int r = 0;
-    for(; r + 4 <= count; r += 4)
+    for(int r = 0; r + 4 <= count; r += 4)
     {
-        const BYTE* a = coverage + 2*r;
+        const unsigned char* a = coverage + 2*r;
         if(!(a[0] | a[2] | a[4] | a[6])) continue;
-        const V dx = add(all(u + r), _mm256_setr_pd(0, 1, 2, 3));
-        const V px = sub(_mm256_div_pd(add(mul(dx, all(n.cosa)), all(v*n.sina)), all(stretch)), all(n.offset));
-        const V py = sub(all(v*n.cosa), mul(dx, all(n.sina)));
+        const V dx = add(all(n.u + r), _mm256_setr_pd(0, 1, 2, 3));
+        const V px = sub(_mm256_div_pd(add(mul(dx, all(n.cosa)), all(n.v*n.sina)), all(stretch)), all(n.offset));
+        const V py = sub(all(n.v*n.cosa), mul(dx, all(n.sina)));
         V x = add(_mm256_div_pd(px, sc), all(n.seed * 17.137));
         V y = add(_mm256_div_pd(py, sc), all(n.seed * 7.913));
         if(n.warp != 0)
@@ -126,46 +120,33 @@ __declspec(noinline) void MOD_GRADIENT::noiseRow(int tx, int ty, int i, int coun
             y = add(y, mul(all(n.warp), qy));
         }
         const V f = field(cells+4, x, y, z, n.octaves);
-        const V pos = _mm256_andnot_pd(_mm256_castsi256_pd(_mm256_set1_epi64x(1ULL << 63)), f);
-        const V t = n.type == 1 ? sub(all(1), mul(pos, all(2.4))) : add(mul(f, all(0.9)), all(0.5));
-        double values[4];
-        _mm256_storeu_pd(values, add(mul(sub(t, all(0.5)), all(n.contrast)), all(0.5)));
-        for(int j = 0; j < 4; j++)
-        {
-            const DWORD c = stopColor(n, values[j]);
-            const DWORD al = div_255_fast(div_255_fast((c >> 24) * (0xff - (alphas[i] & 0xff))) * (0xff - fadalpha));
-            out[r+j] = al << 24 | (c & 0x00ffffff);
-        }
+        const V pos = _mm256_andnot_pd(all(-0.), f);
+        const V level = n.type == 1 ? sub(all(1), mul(pos, all(2.4))) : add(mul(f, all(0.9)), all(0.5));
+        _mm256_storeu_pd(t + r, add(mul(sub(level, all(0.5)), all(n.contrast)), all(0.5)));
     }
-    for(; r < count; r++)
-        if(coverage[2*r]) out[r] = getmixcolor(tx + r, ty, i);
 }
 
-
-// Use the same truncation as getmixcolor. The scalar file permits MSVC
-// to reassociate products. When a result approaches an integer, delegate
-// that pixel to it. All weights are in [0,1] and all channels in [0,255].
-__declspec(noinline) void MOD_GRADIENT::gradientRow(int tx, int ty, int i, int count, const BYTE* coverage, DWORD* out)
+// Truncates as MOD_GRADIENT::getmixcolor does. The scalar file permits MSVC to reassociate products, so a result that
+// comes close to an integer is left to it. All weights are in [0,1] and all channels in [0,255].
+void vsfm::GradientColours(const GradientSpan& g, int count, const unsigned char* coverage, unsigned* out, unsigned char* redo)
 {
     using namespace noise_row;
     struct Channel { V a,b,c,d; int shift; } channels[4];
-    const V y = all((double)ty/height), iy = sub(all(1),y);
+    const V y = all(g.y), iy = sub(all(1),y);
     int used = 0;
     for(int j=0; j<4; ++j)
     {
-        const auto corner = [&](int k) { return j==3 ? alpha[i][k] : ((color[i][k] >> (8*j)) & 255); };
-        const DWORD a=corner(0), b=corner(1), c=corner(2), d=corner(3);
-        if(a|b|c|d) channels[used++] = {all(a),all(b),all(c),all(d),j};
+        const unsigned* c = g.corner[j];
+        if(c[0]|c[1]|c[2]|c[3]) channels[used++] = {all(c[0]),all(c[1]),all(c[2]),all(c[3]),j};
     }
     const __m128i low = _mm_set1_epi32(255);
-    const __m128i fade = _mm_set1_epi32(255-fadalpha);
-    const int begin = tx+xoffset;
-    int r = 0;
-    for(; r+4<=count; r+=4)
+    const __m128i fade = _mm_set1_epi32(255-g.fade);
+    for(int r=0; r+4<=count; r+=4)
     {
-        const BYTE* s = coverage+2*r;
+        redo[r/4] = 0;
+        const unsigned char* s = coverage+2*r;
         if(!(s[0]|s[2]|s[4]|s[6])) continue;
-        const V x = _mm256_div_pd(add(all(begin+r),_mm256_setr_pd(0,1,2,3)),all(width)), ix = sub(all(1),x);
+        const V x = _mm256_div_pd(add(all(g.begin+r),_mm256_setr_pd(0,1,2,3)),all(g.width)), ix = sub(all(1),x);
         const V tl=mul(ix,y), tr=mul(x,y), bl=mul(ix,iy), br=mul(x,iy);
         __m128i value[4] = {};
         V boundary = _mm256_setzero_pd();
@@ -183,12 +164,6 @@ __declspec(noinline) void MOD_GRADIENT::gradientRow(int tx, int ty, int i, int c
                                        _mm_slli_epi32(value[1],8));
         const __m128i rb = _mm_or_si128(value[0],_mm_slli_epi32(value[2],16));
         _mm_storeu_si128((__m128i*)(out+r),_mm_or_si128(ag,rb));
-        const int fix = _mm256_movemask_pd(boundary);
-        if(fix)
-            for(int j=0; j<4; ++j)
-                if((fix & (1<<j)) && s[2*j]) out[r+j] = getmixcolor(tx+r+j,ty,i);
+        redo[r/4] = (unsigned char)_mm256_movemask_pd(boundary);
     }
-    for(; r<count; ++r)
-        if(coverage[2*r]) out[r] = getmixcolor(tx+r,ty,i);
 }
-#endif

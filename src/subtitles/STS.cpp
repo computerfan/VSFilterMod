@@ -4511,6 +4511,20 @@ bool MOD_NOISE::operator == (MOD_NOISE& n)
 // ---- sampling shared by \Nimg and \Nnoise
 #include "NoiseShared.h"
 
+// colour stops, evenly spaced over 0..1 (clamped); 0xAARRGGBB with AA = opacity
+static DWORD stopColor(const MOD_NOISE& n, double t)
+{
+    if(n.nstops <= 1) return n.nstops ? n.stops[0] : 0xFFFFFFFF;
+    if(t < 0) t = 0; else if(t > 1) t = 1;
+    const double k = t * (n.nstops - 1);
+    int k0 = (int)k; if(k0 > n.nstops - 2) k0 = n.nstops - 2;
+    const DWORD w = (DWORD)((k - k0) * 256), iw = 256 - w;
+    const DWORD a = n.stops[k0], b = n.stops[k0 + 1];
+    const DWORD rb = (((a & 0x00FF00FF) * iw + (b & 0x00FF00FF) * w) >> 8) & 0x00FF00FF;
+    const DWORD ag = ((((a >> 8) & 0x00FF00FF) * iw + ((b >> 8) & 0x00FF00FF) * w) >> 8) & 0x00FF00FF;
+    return rb | ag << 8;
+}
+
 static double fbm3(double x, double y, double z, int octaves)
 {
     double sum = 0, amp = 1, norm = 0;
@@ -4675,6 +4689,60 @@ static DWORD PlainFill(COLORREF colour, DWORD alpha, int fade)
     DWORD a = alpha & 0xff;
     if(fade > 0) a += MulDiv(fade, 0xff - a, 0xff);
     return (DWORD)revcolor(colour & 0xffffff) | (0xff - (a < 0xff ? a : 0xff)) << 24;
+}
+
+// a span of one noise colour, as getmixcolor would give its pixels (HasAVX2 has to be asked before). What has no
+// coverage is not written
+void MOD_GRADIENT::noiseRow(int tx, int ty, int i, int count, const BYTE* coverage, DWORD* out)
+{
+    const MOD_NOISE& n = noise[i];
+    vsfm::NoiseSpan span = { 0, 0, n.cosa, n.sina, n.stretch, n.offset, n.scale, (double)n.seed, n.z, n.warp, n.contrast, n.octaves, n.type };
+    basecoords(tx + xoffset, ty, n.screen, span.u, span.v);
+    double t[256];
+    int r = 0;
+    while(count - r >= 4)
+    {
+        const int part = min(count - r, 256) & ~3;
+        const double u = span.u;
+        span.u = u + r;
+        vsfm::NoiseLevels(span, part, coverage + 2 * r, t);
+        span.u = u;
+        for(int j = 0; j < part; j++)
+        {
+            const BYTE* a = coverage + 2 * (r + (j & ~3));
+            if(!(a[0] | a[2] | a[4] | a[6])) { j |= 3; continue; }
+            const DWORD c = stopColor(n, t[j]);
+            out[r + j] = div_255_fast(div_255_fast((c >> 24) * (0xff - (alphas[i] & 0xff))) * (0xff - fadalpha)) << 24 | (c & 0x00ffffff);
+        }
+        r += part;
+    }
+    for(; r < count; r++)
+        if(coverage[2 * r]) out[r] = getmixcolor(tx + r, ty, i);
+}
+
+// the same for a gradient that packedGradient allows
+void MOD_GRADIENT::gradientRow(int tx, int ty, int i, int count, const BYTE* coverage, DWORD* out)
+{
+    vsfm::GradientSpan span = { (double)ty / height, 0, width };
+    span.fade = fadalpha;
+    for(int k = 0; k < 4; k++)
+    {
+        for(int j = 0; j < 3; j++) span.corner[j][k] = (color[i][k] >> (8 * j)) & 255;
+        span.corner[3][k] = alpha[i][k];
+    }
+    BYTE redo[64];
+    int r = 0;
+    while(count - r >= 4)
+    {
+        const int part = min(count - r, 256) & ~3;
+        span.begin = tx + xoffset + r;
+        vsfm::GradientColours(span, part, coverage + 2 * r, (unsigned*)out + r, redo);
+        for(int j = 0; j < part; j++)
+            if((redo[j / 4] >> (j & 3) & 1) && coverage[2 * (r + j)]) out[r + j] = getmixcolor(tx + r + j, ty, i);
+        r += part;
+    }
+    for(; r < count; r++)
+        if(coverage[2 * r]) out[r] = getmixcolor(tx + r, ty, i);
 }
 
 DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T

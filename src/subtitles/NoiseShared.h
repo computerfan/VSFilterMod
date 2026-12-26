@@ -1,5 +1,32 @@
 #pragma once
 
+// The noise for one pixel (STS.cpp) and for rows of them (NoiseRow.cpp). No other header of the filter belongs in here:
+// NoiseRow.cpp is compiled for AVX, and the linker keeps one copy of an inline function for the whole program. A copy
+// that comes from there would stop the filter on a computer without AVX.
+#include <math.h>
+
+namespace vsfm {
+// a row of a noise field, from the place u, v of its first pixel
+struct NoiseSpan
+{
+    double u, v, cosa, sina, stretch, offset, scale, seed, z, warp, contrast;
+    int octaves, type;
+};
+// both take whole groups of four pixels and pass over a group without coverage (two bytes a pixel). AVX2 has to be there
+// t: the levels, before the colour stops
+void NoiseLevels(const NoiseSpan& n, int count, const unsigned char* coverage, double* t);
+
+struct GradientSpan
+{
+    double y;           // 0 at the bottom, 1 at the top
+    int begin, width;   // of the first pixel in the gradient, and the gradient's own
+    unsigned corner[4][4]; // blue, green, red, transparency
+    int fade;
+};
+// a set bit k in redo[j]: pixel 4j + k lies so close to a whole number that the formula for one pixel has to round it
+void GradientColours(const GradientSpan& g, int count, const unsigned char* coverage, unsigned* out, unsigned char* redo);
+}
+
 // The scalar and packed implementations use the same lattice and quantization.
 // Ken Perlin's reference permutation, twice: the noise is a fixed function of its inputs (no runtime randomness)
 static const unsigned char s_perm[512] = {
@@ -43,18 +70,4 @@ static double pnoise3(double x, double y, double z)
                        nlerp(ngrad(s_perm[AB], x, y - 1, z), ngrad(s_perm[BB], x - 1, y - 1, z), u), v),
                  nlerp(nlerp(ngrad(s_perm[AA + 1], x, y, z - 1), ngrad(s_perm[BA + 1], x - 1, y, z - 1), u),
                        nlerp(ngrad(s_perm[AB + 1], x, y - 1, z - 1), ngrad(s_perm[BB + 1], x - 1, y - 1, z - 1), u), v), w);
-}
-
-// colour stops, evenly spaced over 0..1 (clamped); 0xAARRGGBB with AA = opacity
-static DWORD stopColor(const MOD_NOISE& n, double t)
-{
-    if(n.nstops <= 1) return n.nstops ? n.stops[0] : 0xFFFFFFFF;
-    if(t < 0) t = 0; else if(t > 1) t = 1;
-    const double k = t * (n.nstops - 1);
-    int k0 = (int)k; if(k0 > n.nstops - 2) k0 = n.nstops - 2;
-    const DWORD w = (DWORD)((k - k0) * 256), iw = 256 - w;
-    const DWORD a = n.stops[k0], b = n.stops[k0 + 1];
-    const DWORD rb = (((a & 0x00FF00FF) * iw + (b & 0x00FF00FF) * w) >> 8) & 0x00FF00FF;
-    const DWORD ag = ((((a >> 8) & 0x00FF00FF) * iw + ((b >> 8) & 0x00FF00FF) * w) >> 8) & 0x00FF00FF;
-    return rb | ag << 8;
 }
