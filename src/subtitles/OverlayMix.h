@@ -47,6 +47,32 @@ public:
 };
 
 #ifdef _VSMOD
+class COverlayMixer;
+// \mbord: each difference between successive coverage masks is one ring. Mix
+// their colours once, so neither a fade nor a translucent ring builds up opacity.
+class COverlayBorders : public COverlayGetter
+{
+    std::unique_ptr<COverlayGetter> in;
+    const BYTE* src;
+    const BYTE* edge[MOD_BORDERS::Max];
+    DWORD color[MOD_BORDERS::Max];
+    int n, width, height, pitch;
+    bool body;
+    size_t offset(int x, int y) const;
+
+public:
+    COverlayBorders(COverlayGetter* inner, const RasterizerNfo& info, bool withBody);
+    bool DrawSolid(COverlayMixer& mixer);
+    DWORD getcolor1(int x, int y);
+    DWORD getcolor2(int x, int y) { return getcolor1(x, y); }
+    void fine1(int x, int y, float c[4]);
+    void fine2(int x, int y, float c[4]) { fine1(x, y, c); }
+    bool costly() { return true; }
+    bool late() { return in->late(); }
+    void over(int x, int y, bool second, float add[4], float takes[3]);
+    DWORD under(int x, int y) { return in->under(x, y); }
+};
+
 // Gradient Color
 class COverlayGradient : public COverlayGetter
 {
@@ -285,13 +311,31 @@ public:
 class COverlayAlpha : public COverlayGetter
 {
 private:
-    MOD_MOVEVC mod_vc;
+    RasterizerNfo& info;
+    bool underBody, matte;
 
 public:
-    COverlayAlpha(MOD_MOVEVC m) { mod_vc = m; }
+    COverlayAlpha(RasterizerNfo& i, bool under, bool mask) : info(i), underBody(under), matte(mask) {}
 
-    DWORD getcolor1(int x, int y) { return mod_vc.GetAlphaValue(x, y); }
-    DWORD getcolor2(int x, int y) { return mod_vc.GetAlphaValue(x, y); }
+    DWORD getcolor1(int x, int y)
+    {
+        DWORD a = info.mod_vc.GetAlphaValue(x, y);
+        if(matte && a)
+        {
+            double t[3];
+            info.mod_grad.matte(x, y, t);
+            a = (DWORD)(a * t[0] + 0.5);
+        }
+        if(!underBody || !a || a == kCovered) return a;
+
+        // The opaque fill normally covers the middle of the border. With a mask m it
+        // covers m*f instead of f. Leave m*(1-f) of the border after the fill is drawn,
+        // keeping the antialiasing at the joint and no border colour inside the letters.
+        const DWORD f = info.src[2 * ((size_t)(info.h - 1 - y) * info.overlayp + x)];
+        const DWORD den = kCovered * kCovered - a * f;
+        return (a * (kCovered - f) * kCovered + den / 2) / den;
+    }
+    DWORD getcolor2(int x, int y) { return getcolor1(x, y); }
 };
 #else
 // Clip mask

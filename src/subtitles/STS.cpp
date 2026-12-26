@@ -4464,6 +4464,8 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && bloomR == mg.bloomR && bloomK == mg.bloomK && bloomFall == mg.bloomFall && bloomLv == mg.bloomLv
             && raysL == mg.raysL && raysK == mg.raysK && raysEdge == mg.raysEdge && raysX == mg.raysX && raysY == mg.raysY
             && raysPt == mg.raysPt && dither == mg.dither
+            && (borders == mg.borders || (borders && mg.borders && *borders == *mg.borders))
+            && (!borders || borderAlpha == mg.borderAlpha)
             && (made == mg.made || (made && mg.made && made->from == mg.made->from && made->uses == mg.made->uses))
             && maskOn == mg.maskOn && (!maskOn || (mask == mg.mask && maskLo == mg.maskLo && maskHi == mg.maskHi
                     && maskGamma == mg.maskGamma && maskChan == mg.maskChan && matteName == mg.matteName
@@ -4665,6 +4667,8 @@ bool MOD_GRADIENT::madeHoles() const
 void MOD_GRADIENT::clear()
 {
     made.reset();
+    borders.reset();
+    borderAlpha = 0;
     memset(&color, 0, sizeof(color));
     memset(&colors, 0, sizeof(colors));
     memset(&alpha, 0, sizeof(alpha));

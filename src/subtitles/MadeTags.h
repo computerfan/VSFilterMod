@@ -139,6 +139,7 @@ namespace made
     struct Ast;
     class Module;
 
+    class NativeLayer;
     // a tag that the script declares
     class Tag
     {
@@ -153,6 +154,7 @@ namespace made
         std::vector<Pass> passes;
         int samples;         // the places in each pixel where the last formulas are asked: 1, 4, 8 or 16
         bool logic;
+        const NativeLayer* native = nullptr; // optional built-in, never supplied by the script
 
         // the formulas of pass i, or of the last one (i = passes.size()); NULL where the tag has a mistake
         const Program* Code(size_t i) const;
@@ -172,9 +174,9 @@ namespace made
         // whether one of its passes goes on from step to step: a sim or points
         bool Sims() const;
         // whether its formulas ask for the place on the letters (lx, ly, lw, lh)
-        bool OnLetters() const { return Error().empty() && letters; }
+        bool OnLetters() const { return !native && Error().empty() && letters; }
         // whether they ask for the place in the word (bx, by, and so lx and ly too): what they paint goes along with it
-        bool OnWord() const { return Error().empty() && pinned; }
+        bool OnWord() const { return native || (Error().empty() && pinned); }
         const std::shared_ptr<const Module>& Points() const { return points; }
         // its code as a number: the same for the same code, and kept apart from other code by a key that changes from
         // process to process
@@ -192,6 +194,7 @@ namespace made
 
     private:
         friend class Library;
+        friend class NativeLayer;
         Tag() : on(None), fill(0), blend("normal"), samples(1), logic(false), declared(false), own(false), lock(NULL), done(false), letters(false), pinned(false), places(false), shown(0), id() {}
         void Read();
         void Declare(const std::string& s);
@@ -312,6 +315,10 @@ namespace made
         // there, and the size of their box; false: not known
         bool letters;
         double face[9], faceSize[2];
+        // Optional screen-space glyph boxes after actual line breaking.
+        struct LineBox { double bounds[4]; };
+        const LineBox* lines;
+        size_t nlines;
     };
 
     // on fill: changes w * h colours (0xAARRGGBB, not multiplied) from (x, y) of the frame on, by one tag. Those that the
@@ -333,6 +340,28 @@ namespace made
         virtual void Run(int x, int y, int n, const float* const colour[4]) = 0;
     protected:
         ~Rows() {}
+    };
+
+    // Built-in layers use the same line coverage, clip, named mask, timing,
+    // group blend and HDR pass as made tags. Only the source of the rows differs.
+    class NativeLayer
+    {
+    public:
+        Tag tag;
+        NativeLayer(const char* name, Tag::On order)
+        {
+            tag.name = name;
+            tag.on = order;
+            tag.native = this;
+            tag.done = true;
+        }
+        NativeLayer(const NativeLayer&) = delete;
+        NativeLayer& operator=(const NativeLayer&) = delete;
+        virtual void Area(const Use&, const Scene&, const Word&, int box[4]) const = 0;
+        virtual bool BoxesOnly() const { return false; }
+        virtual bool Paint(const Use&, const Scene&, const Word&, int x, int y, int w, int h, Rows&) const = 0;
+    protected:
+        ~NativeLayer() {}
     };
     // the layer's pixels from (x, y) of the frame on. False: nothing was drawn, as the tag's code has failed
     bool PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, Rows& to);

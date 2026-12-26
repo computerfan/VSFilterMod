@@ -21,6 +21,12 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\xblur` `\yblur` | [Blurs in one direction](#directional-blur) | r5.2.7b | r5.3.1-vmod |
 | `\blur` `\be` | [Soft edges without steps](#soft-edges-without-steps) | VSFilter | r5.3.1-vmod.1 |
 | `\dither` | [Fine noise in place of the last steps](#fine-noise-instead-of-steps-dither), for glows, gradients and fades | r5.3.1-vmod.1 |  |
+| `\mbord` `\mbsoft` | [Extra borders and soft transitions](lettering.md#borders) | r5.3.1-vmod.1 |  |
+| `\clipblur` | [Feathers a clip or inverse clip](lettering.md#soft-clips) | r5.3.1-vmod.1 |  |
+| `\plate` `\tail` | [Rounded backgrounds and speech bubbles](lettering.md#plates-and-pointers) | r5.3.1-vmod.1 |  |
+| `\sticker` `\extrude` | [Cutouts and solid sides](lettering.md#stickers-and-extrusion) | r5.3.1-vmod.1 |  |
+| `\shine` | [A highlight that travels across the text](lettering.md#shine) | r5.3.1-vmod.1 |  |
+| `\marker` | [A highlighter stroke behind the text](lettering.md#marker) | r5.3.1-vmod.1 |  |
 
 **[Movement](#movement)**
 
@@ -29,6 +35,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\mover` | [Moves on an arc or a spiral](#polar-move) | r1 | r5 |
 | `\moves3` `\moves4` | [Moves on a curve](#spline-move) | r1 |  |
 | `\jitter` | [Shakes](#shaking) | r1 | r5.3.1-vmod |
+| `\stagger` | [Moves or reveals letters one after another](lettering.md#staggered-letters) | r5.3.1-vmod.1 |  |
 | `\movevc` | [Moves the clip](#moveable-vector-clip) | r1 | r5.3.1-vmod |
 | `\org` with 4 or 6 values | [Moves the origin](#moving-origin) | r1 | r5.3.1-vmod |
 | `\pos(x,y,z)` | [Position with depth](#position-with-depth) | r5.3.1-vmod |  |
