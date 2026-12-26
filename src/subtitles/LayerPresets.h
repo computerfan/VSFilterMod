@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MadeTags.h"
+#include "TagTable.h"
 #include "Limits.h"
 #include "Parallel.h"
 #include <algorithm>
@@ -171,39 +172,19 @@ public:
 // The tag owns immutable metadata. Its use on a particular line holds the values.
 namespace vsfm {
 namespace made {
-// Keep full and short spellings together and compare the entire token.
-inline const Preset* FindPreset(const CStringW& token)
+// The preset a tag is, nullptr: it is none
+inline const Preset* FindPreset(tags::TagId id)
 {
-    const wchar_t* name = token;
-    if(*name == '~' && !wcsncmp(name, L"~vmoe~", 6)) name += 6;
-    if(!wcscmp(name, L"marker"))
+    switch(id)
     {
-        static const MarkerPreset marker;
-        return &marker;
+    case tags::Tag_marker: { static const MarkerPreset marker; return &marker; }
+    case tags::Tag_plate:
+    case tags::Tag_tail: { static const PlatePreset plate; return &plate; }
+    case tags::Tag_extrude: { static const ExtrudePreset extrude; return &extrude; }
+    case tags::Tag_sticker: { static const StickerPreset sticker; return &sticker; }
+    case tags::Tag_shine: { static const ShinePreset shine; return &shine; }
+    default: return nullptr;
     }
-    if(!wcscmp(name, L"plate") || !wcscmp(name, L"tail"))
-    {
-        static const PlatePreset plate;
-        return &plate;
-    }
-    if(!wcscmp(name, L"extrude"))
-    {
-        static const ExtrudePreset extrude;
-        return &extrude;
-    }
-    if(!wcscmp(name, L"sticker"))
-    {
-        static const StickerPreset sticker;
-        return &sticker;
-    }
-    if(!wcscmp(name, L"shine"))
-    {
-        static const ShinePreset shine;
-        return &shine;
-    }
-
-    // Unknown names belong to the normal tag parser.
-    return nullptr;
 }
 }
 }

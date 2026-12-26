@@ -504,7 +504,7 @@ class CMadVROsd : public IOsdRenderCallback
             m_hdrTag.gen = gen;
             m_hdrTag.has = false;
             for(size_t i = 0; i < rts->GetCount() && !m_hdrTag.has; i++)
-                m_hdrTag.has = HasVmoeTag(rts->GetAt(i).str, L"hdr");
+                m_hdrTag.has = HasVmoeTag(rts->GetAt(i).str, vsfm::tags::Tag_hdr);
         }
         RECT bbox = {0, 0, 0, 0};
         p->Render(spd, rt, fps, bbox);

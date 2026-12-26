@@ -75,7 +75,7 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 |---|---|
 | `tests` | tests of the formulas, run with Python |
 | `src/vsfilter` | the ways in: DirectShow, AviSynth, VapourSynth, VirtualDub, CSRI (Aegisub), and the filter beside madVR |
-| `src/subtitles` | reading scripts and drawing them. `RTS.cpp` reads the tags, `STS.cpp` the files |
+| `src/subtitles` | reading scripts and drawing them. `TagTable.h` lists the tags, `RTS.cpp` reads and draws them, `STS.cpp` the files |
 | `src/subpic` | pictures and colour conversion |
 | `src/basevideofilter` | the DirectShow filter's video side |
 | `src/libass` | libass and the libraries it needs |

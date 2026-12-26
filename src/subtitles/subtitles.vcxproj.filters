@@ -226,6 +226,9 @@
     <ClInclude Include="PackedLines.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="TagTable.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="MadeTags.h">
       <Filter>Header Files</Filter>
     </ClInclude>

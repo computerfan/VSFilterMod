@@ -35,6 +35,7 @@
 #include "Refused.h"
 #ifdef _VSMOD
 #include "LayerPresets.h"
+#include "TagTable.h"
 #endif
 #include <vector>
 #include <algorithm>
@@ -426,14 +427,14 @@ static MOD_BLEND BlendByName(const CStringW& p, MOD_BLEND def)
 }
 
 // whether a line's text has the tag, in short or in full (\~vmoe~tag), or another that begins as it does
-bool HasVmoeTag(const CStringW& s, LPCWSTR tag)
+bool HasVmoeTag(const CStringW& s, vsfm::tags::TagId tag)
 {
-    const size_t n = wcslen(tag);
+    const vsfm::tags::TagRow& row = vsfm::tags::Table()[tag];
     for(LPCWSTR p = s; p = wcschr(p, L'\\'); )
     {
         p++;
         if(!wcsncmp(p, L"~vmoe~", 6)) p += 6;
-        if(!wcsncmp(p, tag, n)) return true;
+        if(row.Begins(p)) return true;
     }
     return false;
 }
@@ -3796,48 +3797,24 @@ static inline bool StartsWith(LPCWSTR s, LPCWSTR p)
 // depends on the text alone, so it is kept, looked up by the text itself: a line edited (as in Aegisub, which opens
 // the script again) is another text and is split afresh. What the tags do (their values, \t) is worked out
 // each time as before. (The idea is from the parse caching in bLightZP's fork of xy-VSFilter.)
+using namespace vsfm::tags;
+
 namespace
 {
 struct SSATagSplit
 {
-    CStringW name;                // as written, up to its bracket
-    CStringA nameA;               // ... in single bytes, when it is all ASCII
-    bool ascii;
-    CStringW cmd;                 // the tag it is read as
+    TagId id = Tag_none;
     std::vector<CStringW> params; // the bracket's parameters, then what was cut off the name
-    size_t nBracket;              // how many came from the bracket
-    bool made;                    // a tag of the script's own, \~name~tag(...); cmd is name~tag
-    bool full;                    // written in full, \~vmoe~tag(...): a parameter left empty is there and not given
-    bool tilde;                   // \t: a tag written \~name~tag(...) is among its tags, which may be its curve
+    bool made = false;            // a tag of the script's own, \~name~tag(...)
+    bool full = false;            // written in full, \~vmoe~tag(...): a parameter left empty is there and not given
+    bool tilde = false;           // \t: a tag written \~name~tag(...) is among its tags, which may be its curve
+    CStringA own;                 // made: its name in single bytes, "~name~tag"; empty where it has other letters than ASCII
     CStringA curve;               // \~vmoe~curve(formula): the formula; empty where it cannot be one
     const vsfm::made::Preset* preset = nullptr;
-    bool tail = false;
 };
 
 const wchar_t kFullForm[] = L"~vmoe~";
 const int kFullFormLen = _countof(kFullForm) - 1;
-
-// the tags that have a full form: this filter's own, and \pos and \org for what it adds to them
-bool HasFullForm(const CStringW& name)
-{
-    if(name == L"stagger") return true;
-    static const wchar_t* const names[] =
-    {
-        L"3d", L"3dsbas", L"accept", L"blend", L"bloom", L"camera", L"cast", L"cpos", L"croll", L"ctarget", L"curve", L"distort", L"dither", L"dof",
-        L"fov", L"frs", L"fsc", L"fshp", L"fsvp", L"glass", L"group", L"hdr", L"jitter", L"lcone", L"lens",
-        L"lfall", L"light", L"lint", L"lit", L"lpos", L"lshadow", L"ltarget", L"ltype", L"mask", L"mat", L"mbord", L"mbsoft",
-        L"mover", L"moves3", L"moves4", L"movevc", L"occl", L"org", L"ortho", L"pos", L"rays", L"rnd", L"rnds", L"rndx",
-        L"rndy", L"rndz", L"shutter", L"vert", L"xblur", L"yblur", L"z",
-    };
-    if(name == L"clipblur") return true;
-    LPCWSTR s = name;
-    if(s[0] >= L'1' && s[0] <= L'4' && (!wcscmp(s + 1, L"vc") || !wcscmp(s + 1, L"va") || !wcscmp(s + 1, L"img")
-                                        || !wcscmp(s + 1, L"noise")))
-        return true;
-    for(int k = 0; k < _countof(names); k++)
-        if(!wcscmp(s, names[k])) return true;
-    return false;
-}
 
 struct SSATagBlock
 {
@@ -3950,17 +3927,23 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
         cmd.Trim();
         if(cmd.IsEmpty()) continue;
 
-        // Presets have a fixed positional list and require brackets. Consume a
-        // whole name before the rules for short legacy prefixes such as \p.
-        if(const auto* preset = vsfm::made::FindPreset(cmd))
+        // \~vmoe~tag(...), the full form of this filter's tags: other renderers pass over it, where they may read the
+        // short names as other tags (\rays as \r). Its name is compared whole, and it always has its brackets
+        const bool vmoe = StartsWith(cmd, kFullForm), brackets = src[j] == '(';
+        if(vmoe) cmd = cmd.Mid(kFullFormLen).Trim();
+        TagId id = Named(cmd);
+        const unsigned flags = Table()[id].flags;
+
+        // Presets have a fixed positional list and require brackets
+        if(const auto* preset = vsfm::made::FindPreset(id))
         {
-            if(src[j] != '(') continue;
+            if(!brackets) continue;
             const int first = ++j;
             while(src[j] && src[j] != ')' && src[j] != '\\') j++;
             if(src[j] != ')') continue;
-            SSATagSplit t = {};
+            SSATagSplit t;
+            t.id = id;
             t.preset = preset;
-            t.cmd = t.name = cmd;
             if(j != first)
             {
                 for(int at = first; at <= j; )
@@ -3972,10 +3955,9 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
                     at = next + 1;
                 }
             }
-            if(cmd == L"tail" || cmd == L"~vmoe~tail")
+            if(id == Tag_tail)
             {
                 // A shorthand that only updates the pointer on an existing plate.
-                t.tail = true;
                 if(t.params.empty())
                 {
                     t.params.resize(3);
@@ -3988,18 +3970,15 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
                 }
                 t.params.insert(t.params.begin(), 9, CStringW());
             }
-            t.nBracket = t.params.size();
             if(t.params.size() <= preset->tag.params.size()) out.push_back(t);
             continue;
         }
 
-        // \~vmoe~tag(...), the full form of this filter's tags: other renderers pass over it, where they may read the
-        // short names as other tags (\rays as \r). Its name is compared whole, and it always has its brackets
-        if(cmd == L"stagger") cmd = L"~vmoe~stagger"; // preserve optional empty arguments
-        const bool full = StartsWith(cmd, kFullForm), brackets = src[j] == '(';
-        // a tag of the script's own looks the same, with another name before the second tilde
+        const bool full = vmoe || id == Tag_stagger; // (whose short form keeps the values left empty as well)
+        // a tag of the script's own looks the same as the full form, with another name before the second tilde
         const bool made = !full && brackets && cmd[0] == L'~' && cmd.Find(L'~', 1) > 1;
-        if(!brackets && (cmd == L"mbord" || cmd == L"mbsoft")) continue;
+        const bool pairs = (flags & Pairs) != 0;
+        if(pairs && !brackets) continue;
 
         CAtlArray<CStringW> params;
 
@@ -4013,16 +3992,12 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
                 if(src[j] == ')') br--;
                 if(br == 0) break;
             }
-            if((cmd == L"clipblur" || (full && cmd.Mid(kFullFormLen).Trim() == L"clipblur")) &&
-                (src[j] != ')' || wmemchr(src + p0, ',', j - p0))) continue;
+            if((flags & Closed) && src[j] != ')') continue;
+            if((flags & Single) && wmemchr(src + p0, ',', j - p0)) continue;
             CStringW param(src + p0, j - p0);
-            if(cmd == L"~vmoe~stagger" && src[j] != ')') continue;
             param.Trim();
 
             // Keep missing widths/colours: only an empty list resets the extra borders.
-            const bool pairs = cmd == L"mbord" || cmd == L"mbsoft" ||
-                (full && (cmd.Mid(kFullFormLen).Trim() == L"mbord" || cmd.Mid(kFullFormLen).Trim() == L"mbsoft"));
-            if(pairs && src[j] != ')') continue;
             // split at commas until a backslash comes first: from there on it is one parameter (the tags of \t)
             const LPCWSTR e = (LPCWSTR)param + param.GetLength(), b = wmemchr((LPCWSTR)param, '\\', param.GetLength());
             for(LPCWSTR q = param; q < e; )
@@ -4040,207 +4015,33 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
         }
 
         SSATagSplit t;
-        t.name = cmd;
-        t.nBracket = params.GetCount();
         t.full = full;
         t.made = made;
-        if(made) cmd = cmd.Mid(1);
+        if(made)
+        {
+            bool ascii = true;
+            for(int k = 0; k < cmd.GetLength() && ascii; k++) ascii = cmd[k] < 0x80;
+            if(ascii) t.own = CStringA(cmd);
+        }
         else if(full)
         {
-            cmd = cmd.Mid(kFullFormLen).Trim();
-            if(!brackets || !HasFullForm(cmd)) continue;
+            if(!brackets || !(flags & Full)) continue;
         }
-        else if(StartsWith(cmd, L"1c") || StartsWith(cmd, L"2c") || StartsWith(cmd, L"3c") || StartsWith(cmd, L"4c"))
-            params.Add(cmd.Mid(2).Trim(L"&H")), cmd = cmd.Left(2);
-        else if(StartsWith(cmd, L"1a") || StartsWith(cmd, L"2a") || StartsWith(cmd, L"3a") || StartsWith(cmd, L"4a"))
-            params.Add(cmd.Mid(2).Trim(L"&H")), cmd = cmd.Left(2);
-#ifdef _VSMOD // patch m010. png background
-        else if(StartsWith(cmd, L"1img") || StartsWith(cmd, L"2img") || StartsWith(cmd, L"3img") || StartsWith(cmd, L"4img"))
-            ;//params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(StartsWith(cmd, L"1noise") || StartsWith(cmd, L"2noise") || StartsWith(cmd, L"3noise") || StartsWith(cmd, L"4noise"))
-            ;
-        else if(StartsWith(cmd, L"glass") || StartsWith(cmd, L"bloom") || StartsWith(cmd, L"mask") || StartsWith(cmd, L"group")
-                || StartsWith(cmd, L"rays"))
-            ;
-        // tags of builds before r5.3.1-vmod, samples now (docs/samples): passed over, and not read as \s and \i
-        else if(StartsWith(cmd, L"smoke") || StartsWith(cmd, L"liquid") || StartsWith(cmd, L"ink"))
-            continue;
-        else if(StartsWith(cmd, L"hdr"))
-        {
-            if(cmd.GetLength() > 3) params.Add(cmd.Mid(3));
-            cmd = cmd.Left(3);
-        }
-#endif
-#ifdef _VSMOD // 3D camera
-        else if(StartsWith(cmd, L"3dsbas"))
-            params.Add(cmd.Mid(6)), cmd = cmd.Left(6);
-        else if(StartsWith(cmd, L"camera") || StartsWith(cmd, L"cpos") || StartsWith(cmd, L"ctarget") || StartsWith(cmd, L"lens")
-                || StartsWith(cmd, L"dof") || StartsWith(cmd, L"3d"))
-            ;
-        else if(StartsWith(cmd, L"light") || StartsWith(cmd, L"lpos") || StartsWith(cmd, L"ltarget") || StartsWith(cmd, L"ltype")
-                || StartsWith(cmd, L"lfall") || StartsWith(cmd, L"lcone") || StartsWith(cmd, L"lshadow") || StartsWith(cmd, L"mat")
-                || StartsWith(cmd, L"occl"))
-            ;
-        else if(StartsWith(cmd, L"cast"))
-            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(StartsWith(cmd, L"accept"))
-            params.Add(cmd.Mid(6)), cmd = cmd.Left(6);
-        else if(StartsWith(cmd, L"lint"))
-            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(StartsWith(cmd, L"lit"))
-            params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-        else if(StartsWith(cmd, L"shutter"))
-        {
-            if(cmd.GetLength() > 7) params.Add(cmd.Mid(7));
-            cmd = cmd.Left(7);
-        }
-        else if(StartsWith(cmd, L"croll"))
-            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-        else if(StartsWith(cmd, L"fov"))
-            params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-#endif
-#ifdef _VSMOD // patch m004. gradient colors
-        else if(StartsWith(cmd, L"1vc") || StartsWith(cmd, L"2vc") || StartsWith(cmd, L"3vc") || StartsWith(cmd, L"4vc"))
-            ;//params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-        else if(StartsWith(cmd, L"1va") || StartsWith(cmd, L"2va") || StartsWith(cmd, L"3va") || StartsWith(cmd, L"4va"))
-            ;//params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-#endif
-        else if(StartsWith(cmd, L"alpha"))
-            params.Add(cmd.Mid(5).Trim(L"&H")), cmd = cmd.Left(5);
-        else if(StartsWith(cmd, L"an"))
-            params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(StartsWith(cmd, L"a"))
-            params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(StartsWith(cmd, L"blur"))
-            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(StartsWith(cmd, L"bord"))
-            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(StartsWith(cmd, L"be"))
-            params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-#ifdef _VSMOD
-        else if (StartsWith(cmd, L"blend")) // vpatch v003. blending mode
-            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-#endif
-        else if(StartsWith(cmd, L"b"))
-            params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(StartsWith(cmd, L"clip"))
-            ;
-        else if(StartsWith(cmd, L"c"))
-            params.Add(cmd.Mid(1).Trim(L"&H")), cmd = cmd.Left(1);
-#ifdef _VSMOD // patch m008. distort
-        else if(StartsWith(cmd, L"distort"))
-            ;
-        else if(StartsWith(cmd, L"dither"))
-            params.Add(cmd.Mid(6)), cmd = cmd.Left(6);
-#endif
-        else if(StartsWith(cmd, L"fade"))
-            ;
-        else if(StartsWith(cmd, L"fe"))
-            params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(StartsWith(cmd, L"fn"))
-            params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(StartsWith(cmd, L"frx") || StartsWith(cmd, L"fry") || StartsWith(cmd, L"frz"))
-            params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-#ifdef _VSMOD // patch m007. symbol rotating
-        else if(StartsWith(cmd, L"frs"))
-            params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-#endif
-        else if(StartsWith(cmd, L"fax") || StartsWith(cmd, L"fay"))
-            params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-        else if(StartsWith(cmd, L"fr"))
-            params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(StartsWith(cmd, L"fscx") || StartsWith(cmd, L"fscy"))
-            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(StartsWith(cmd, L"fsc"))
-            params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-        else if(StartsWith(cmd, L"fsp"))
-            params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-#ifdef _VSMOD// patch m001. Vertical fontspacing
-        else if(StartsWith(cmd, L"fsvp"))
-            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if (StartsWith(cmd, L"fshp"))// vpatch v002. Horizontal fontspacing
-            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-#endif
-        else if(StartsWith(cmd, L"fs"))
-            params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(StartsWith(cmd, L"iclip"))
-            ;
-        else if(StartsWith(cmd, L"i"))
-            params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-#ifdef _VSMOD // patch m011. jitter
-        else if(StartsWith(cmd, L"jitter"))
-            ;
-#endif
-        else if(StartsWith(cmd, L"kt") || StartsWith(cmd, L"kf") || StartsWith(cmd, L"ko"))
-            params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
-        else if(StartsWith(cmd, L"k") || StartsWith(cmd, L"K"))
-            params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-#ifdef _VSMOD // patch m005. add some move types
-        else if(StartsWith(cmd, L"mover"))	// radial move
-            ;
-        else if(StartsWith(cmd, L"moves3"))	// square spline
-            ;
-        else if(StartsWith(cmd, L"moves4"))	// cubic spline
-            ;
-#endif
-#ifdef _VSMOD // patch m006. moveable vector clip
-        else if(StartsWith(cmd, L"movevc"))
-            ;
-#endif
-        else if(StartsWith(cmd, L"move"))
-            ;
-        else if(StartsWith(cmd, L"org"))
-            ;
-        else if(StartsWith(cmd, L"pbo"))
-            params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-        else if(StartsWith(cmd, L"pos"))
-            ;
-        else if(StartsWith(cmd, L"p"))
-            params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(StartsWith(cmd, L"q"))
-            params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-#ifdef _VSMOD // patch m003. random text points
-        else if(StartsWith(cmd, L"rndx") || StartsWith(cmd, L"rndy") || StartsWith(cmd, L"rndz") || StartsWith(cmd, L"rnds"))
-            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(StartsWith(cmd, L"rnd"))
-            params.Add(cmd.Mid(3)), cmd = cmd.Left(3);
-#endif
-        else if(StartsWith(cmd, L"r"))
-            params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(StartsWith(cmd, L"shad"))
-            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(StartsWith(cmd, L"s"))
-            params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(StartsWith(cmd, L"t"))
-            ;
-        else if(StartsWith(cmd, L"u"))
-            params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(StartsWith(cmd, L"xbord"))
-            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-        else if(StartsWith(cmd, L"xshad"))
-            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-        else if(StartsWith(cmd, L"ybord"))
-            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-        else if(StartsWith(cmd, L"yshad"))
-            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-        else if (StartsWith(cmd, L"xblur"))
-            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-        else if (StartsWith(cmd, L"yblur"))
-            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-#ifdef _VSMOD // patch m002. Z-coord
-        else if(StartsWith(cmd, L"vert"))
-            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
-        else if(StartsWith(cmd, L"z"))
-            params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-        else if(StartsWith(cmd, L"ortho")) // vpatch v001. ortho
-            params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
-#endif
         else
-            ;
+        {
+            const TagRow& row = Beginning(cmd);
+            if(row.value == Gone) continue;
+            const CStringW behind = cmd.Mid(row.length);
+            // what is in brackets alone has nothing between its name and them
+            id = row.value == Brackets && !behind.IsEmpty() ? Tag_none : row.id;
+            if(row.value == Behind) params.Add(behind);
+            else if(row.value == Hex) params.Add(CStringW(behind).Trim(L"&H"));
+            else if(row.value == Given && !behind.IsEmpty()) params.Add(behind);
+        }
 
-        t.cmd = cmd;
-        t.tilde = cmd == L"t" && params.GetCount() > 0 && params[params.GetCount() - 1].Find(L"\\~") >= 0;
-        if(full && cmd == L"curve")
+        t.id = id;
+        t.tilde = id == Tag_t && params.GetCount() > 0 && params[params.GetCount() - 1].Find(L"\\~") >= 0;
+        if(id == Tag_curve)
         {
             // the formula a \t goes by, which exists in this form alone. Its commas parted it
             CStringA f;
@@ -4258,15 +4059,6 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
             if(plain) t.curve = f;
         }
         for(size_t k = 0; k < params.GetCount(); k++) t.params.push_back(params[k]);
-        t.ascii = true;
-        for(int k = 0; k < t.name.GetLength() && t.ascii; k++) t.ascii = t.name[k] < 0x80;
-        if(t.ascii)
-        {
-            const int n = t.name.GetLength();
-            char* d = t.nameA.GetBuffer(n);
-            for(int k = 0; k < n; k++) d[k] = (char)t.name[k];
-            t.nameA.ReleaseBuffer(n);
-        }
         out.push_back(t);
     }
 }
@@ -4318,7 +4110,7 @@ std::shared_ptr<const SSATagBlock> GetSSATagBlock(const CStringW& str)
     for(size_t k = 0; k < b->tags.size(); k++)
     {
         const SSATagSplit& t = b->tags[k];
-        bytes += sizeof(SSATagSplit) + StrBytes(t.name.GetLength()) + StrBytes(t.cmd.GetLength()) + 32 + t.nameA.GetLength();
+        bytes += sizeof(SSATagSplit) + 32 + t.own.GetLength();
         for(size_t m = 0; m < t.params.size(); m++) bytes += sizeof(CStringW) + StrBytes(t.params[m].GetLength());
         bytes += t.curve.GetLength();
     }
@@ -4550,8 +4342,8 @@ static bool CurveOf(const SSATagSplit& t, const std::shared_ptr<vsfm::made::Libr
         memset(values, 0, sizeof(float) * kMostParams * 4);
         return true;
     }
-    if(!t.made || !made || t.nameA.IsEmpty()) return false;
-    const std::shared_ptr<const Tag> tag = made->Share((LPCSTR)t.nameA + 1); // after its first tilde
+    if(!t.made || !made || t.own.IsEmpty()) return false;
+    const std::shared_ptr<const Tag> tag = made->Share((LPCSTR)t.own + 1); // after its first tilde
     if(!tag || !tag->Error().empty() || tag->on != Tag::Curve) return false;
     Use u;
     Defaults(*tag, u);
@@ -4572,13 +4364,6 @@ static bool CurveOf(const SSATagSplit& t, const std::shared_ptr<vsfm::made::Libr
     curve = tag;
     memcpy(values, u.value, sizeof(float) * kMostParams * 4);
     return true;
-}
-
-// the tags that go from one place or value to another by themselves, which a curve right behind them bends
-static bool GoesByItself(const CStringW& cmd)
-{
-    return cmd == L"move" || cmd == L"mover" || cmd == L"moves3" || cmd == L"moves4" || cmd == L"org" || cmd == L"movevc"
-           || cmd == L"fad" || cmd == L"fade";
 }
 
 #ifdef _VSMOD
@@ -4611,13 +4396,13 @@ void CRenderedTextSubtitle::SetColourLight(STSStyle& style, const STSStyle& org,
 #ifdef _VSMOD
 // A transform may change these values after its field was declared. None
 // affects glyph geometry. Keep all corner data, including gradient alpha.
-static unsigned PaintField(const CStringW& s)
+static unsigned PaintField(TagId id)
 {
-    if(s == L"bloom") return 1u<<8;
-    if(s == L"rays") return 1u<<9;
-    if(s.IsEmpty() || s[0] < '1' || s[0] > '4') return 0;
-    if(s.GetLength() == 3 && s[1] == 'v' && (s[2] == 'a' || s[2] == 'c')) return 16u << (s[0]-'1');
-    return s.GetLength() == 6 && s.Mid(1) == L"noise" ? 1u << (s[0]-'1') : 0;
+    if(id == Tag_bloom) return 1u<<8;
+    if(id == Tag_rays) return 1u<<9;
+    if(id >= Tag_1vc && id <= Tag_4vc) return 16u << (id - Tag_1vc);
+    if(id >= Tag_1va && id <= Tag_4va) return 16u << (id - Tag_1va);
+    return id >= Tag_1noise && id <= Tag_4noise ? 1u << (id - Tag_1noise) : 0;
 }
 
 // Be conservative: one override block, one finished word and no per-frame
@@ -4625,18 +4410,14 @@ static unsigned PaintField(const CStringW& s)
 // transform, so only allow those before the first transform.
 static bool Repaintable(const SSATagBlock& block)
 {
-    auto paint = [](const CStringW& s)
-    {
-        return s == L"c" || s == L"alpha" ||
-            (s.GetLength() == 2 && s[0] >= '1' && s[0] <= '4' && (s[1] == 'c' || s[1] == 'a'));
-    };
+    auto has = [](TagId id, unsigned flag) { return (Table()[id].flags & flag) != 0; };
     unsigned fields = 0;
     bool vectorClip = false;
     bool animated = false;
     for(const SSATagSplit& tag : block.tags)
     {
-        const CStringW& s = tag.cmd;
-        if(!animated && !tag.made && (s == L"clip" || s == L"iclip"))
+        const TagId id = tag.id;
+        if(!animated && (id == Tag_clip || id == Tag_iclip))
         {
             if(tag.params.size() != 4) vectorClip = true;
             continue;
@@ -4645,29 +4426,24 @@ static bool Repaintable(const SSATagBlock& block)
         // in both spellings. The original parameters are replayed below.
         // A tilde on a transform can be just a long name. The inner
         // allowlist below still rules out curves and user-defined effects.
-        if(tag.made || (tag.full && !PaintField(s))) return false;
-        if(s == L"t")
+        if(tag.made || (tag.full && !PaintField(id))) return false;
+        if(id == Tag_t)
         {
             if(tag.params.empty() || tag.params.size() > 4) return false;
             const auto inner = GetSSATagBlock(tag.params.back());
             if(inner->tags.empty()) return false;
             for(const SSATagSplit& t : inner->tags)
             {
-                if(!vectorClip && !t.made &&
-                   (t.cmd == L"clip" || t.cmd == L"iclip") && t.params.size() == 4) continue;
-                if(t.made || t.tilde || (t.full && !PaintField(t.cmd))) return false;
-                if((fields & PaintField(t.cmd)) && !t.params.empty()) continue;
-                if(!paint(t.cmd) || t.params.size() != 1 ||
+                if(!vectorClip && (t.id == Tag_clip || t.id == Tag_iclip) && t.params.size() == 4) continue;
+                if(t.made || t.tilde || (t.full && !PaintField(t.id))) return false;
+                if((fields & PaintField(t.id)) && !t.params.empty()) continue;
+                if(!has(t.id, Paint) || t.params.size() != 1 ||
                    t.params[0].IsEmpty() || t.params[0].Find(L'@') >= 0) return false;
             }
             animated = true;
         }
-        else if(!animated && PaintField(s) && !tag.params.empty()) fields |= PaintField(s);
-        else if(!animated && paint(s)) continue;
-        else if(s != L"pos" && s != L"move" && s != L"p" && s != L"an" && s != L"fs" &&
-                s != L"fn" && s != L"b" && s != L"i" && s != L"fsp" && s != L"bord" &&
-                s != L"shad" && s != L"blur" && s != L"be" && s != L"fad" && s != L"fade")
-            return false;
+        else if(!animated && PaintField(id) && !tag.params.empty()) fields |= PaintField(id);
+        else if(!has(id, animated ? Still : Still | Paint)) return false;
     }
     return animated || fields != 0;
 }
@@ -4704,9 +4480,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
                 continue;
             }
-            if(k >= kMostUses || ((fAnimate || tag.tail) && k == list->uses.size())) continue;
+            if(k >= kMostUses || ((fAnimate || tag.id == Tag_tail) && k == list->uses.size())) continue;
             Use u;
-            if(fAnimate || tag.tail) u = list->uses[k];
+            if(fAnimate || tag.id == Tag_tail) u = list->uses[k];
             else Defaults(spec, u);
             bool ok = true;
             for(size_t i = 0; ok && i < tag.params.size(); i++)
@@ -4738,14 +4514,14 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             continue;
         }
 #ifdef _VSMOD
-        // a curve right behind a move or a fade is the way that tag goes. The tag before this one has just made its
+        // a curve right behind a move or a fade (Way) is the way that tag goes. The tag before this one has just made its
         // effect; one that did not count, because the line had one already, made none and takes its curve with it
         if(!fAnimate)
         {
             Effect* fresh = NULL;
             for(int k = 0; k < EF_NUMBEROFEFFECTS; k++)
                 if(sub->m_effects[k] != was[k]) fresh = was[k] = sub->m_effects[k];
-            if(fresh && tagi > 0 && (tag.made || !tag.curve.IsEmpty()) && GoesByItself(block->tags[tagi - 1].cmd))
+            if(fresh && tagi > 0 && (tag.made || !tag.curve.IsEmpty()) && (Table()[block->tags[tagi - 1].id].flags & Way))
             {
                 std::shared_ptr<const vsfm::made::Tag> curve;
                 float values[vsfm::made::kMostParams * 4];
@@ -4757,22 +4533,24 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             }
         }
 #endif
-        const CStringW& cmd = tag.cmd;
         const SSATagParams params(tag.params, tag.params.size(), tag.full);
-
-        // TODO: call ParseStyleModifier(cmd, params, ..) and move the rest there
 
         CStringW p = params.GetCount() > 0 ? params[0] : L"";
 
         if(tag.made)
         {
-            ParseMadeTag(sub, tag.nameA, tag.params, style, fAnimate);
+            ParseMadeTag(sub, tag.own, tag.params, style, fAnimate);
             continue;
         }
 
-        if(cmd == L"1c" || cmd == L"2c" || cmd == L"3c" || cmd == L"4c")
+        // a tag of the table without a case here is an error
+#pragma warning(push)
+#pragma warning(error: 4062)
+        switch(tag.id)
         {
-            int i = cmd[0] - '1';
+        case Tag_1c: case Tag_2c: case Tag_3c: case Tag_4c:
+        {
+            const int i = tag.id - Tag_1c;
 
             DWORD c = wcstol(p, NULL, 16);
 #ifdef _VSMOD
@@ -4809,11 +4587,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
             }
 #endif
+            break;
         }
-        else if(cmd == L"1a" || cmd == L"2a" || cmd == L"3a" || cmd == L"4a")
+        case Tag_1a: case Tag_2a: case Tag_3a: case Tag_4a:
         {
             DWORD al = wcstol(p, NULL, 16) & 0xff;
-            int i = cmd[0] - '1';
+            const int i = tag.id - Tag_1a;
 
             style.alpha[i] = !p.IsEmpty()
                              ? (BYTE)CalcChannel(al, style.alpha[i], fAnimate)
@@ -4840,11 +4619,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
             }
 #endif
+            break;
         }
 #ifdef _VSMOD // patch m010. png background
-        else if(cmd == L"1img" || cmd == L"2img" || cmd == L"3img" || cmd == L"4img")
+        case Tag_1img: case Tag_2img: case Tag_3img: case Tag_4img:
         {
-            int i = cmd[0] - '1';
+            const int i = tag.id - Tag_1img;
 
             if(params.GetCount() >= 1)// file[,xoffset,yoffset[,angle]]
             {
@@ -4869,8 +4649,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                                     CalcAnimation(nsy, im.yscale, fAnimate));
                 }
             }
+            break;
         }
-        else if(cmd == L"hdr")
+        case Tag_hdr:
         {
             // the light of all four colours, in cd/m2; animatable. The
             // corners of a gradient that named a light of their own go with it.
@@ -4892,8 +4673,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     for(int j = 0; j < 4; j++) style.mod_grad.vhdr[i][j] = org.mod_grad.vhdr[i][j];
                 }
             }
+            break;
         }
-        else if(cmd == L"mbsoft")
+        case Tag_mbsoft:
         {
             // The settings may precede the rings. Discarded at layout time
             // if no ordinary border stack ever follows.
@@ -4916,8 +4698,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 b.softness[i] = max(0.,min(64.,r));
             }
             if(valid) style.mod_grad.borders = std::make_shared<MOD_BORDERS>(b);
+            break;
         }
-        else if(cmd == L"mbord")
+        case Tag_mbord:
         {
             MOD_BORDERS b = {};
             if(!ReadBorders(params, b)) continue;
@@ -4944,8 +4727,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 r.light = r.light > 0 ? (float)CalcAnimation(r.light, had > 0 ? had : style.mod_grad.hdr[2], true) : had;
             }
             style.mod_grad.borders = std::make_shared<MOD_BORDERS>(b);
+            break;
         }
-        else if(cmd == L"glass")
+        case Tag_glass:
         {
             // strength[,highlight[,bevel[,body %[,angle]]]]; animatable. With values the tag makes the text glass
             // itself, as \blend(glass) does; alone it ends that and sets the values back
@@ -4976,8 +4760,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 style.mod_grad.glassBody = org.mod_grad.glassBody;
                 style.mod_grad.glassAngle = org.mod_grad.glassAngle;
             }
+            break;
         }
-        else if(cmd == L"bloom")
+        case Tag_bloom:
         {
             // radius[,strength[,levels[,falloff]]]; radius, strength and falloff animate. With values the tag makes
             // the text a glow itself, as \blend(bloom) does; alone it ends that and sets the values back
@@ -5003,14 +4788,16 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 g.bloomLv = org.mod_grad.bloomLv;
                 g.bloomFall = org.mod_grad.bloomFall;
             }
+            break;
         }
-        else if(cmd == L"dither")
+        case Tag_dither:
         {
             // \dither1 (or \dither): colours, soft edges and opacity are rounded by an even pattern; \dither0: to the
             // nearest level, as by default
             if(!fAnimate) style.mod_grad.dither = p.IsEmpty() || wcstol(p, NULL, 10) != 0;
+            break;
         }
-        else if(cmd == L"rays")
+        case Tag_rays:
         {
             // \rays(length[,strength[,edge[,x,y]]]): light rays from the rim of the glyphs, away from each light behind
             // a lit \3d card in its colour, or from the point x,y (script pixels) in the line's colour, else from the
@@ -5041,8 +4828,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 g.raysK = 0;
                 g.raysPt = 0;
             }
+            break;
         }
-        else if(cmd == L"mask")
+        case Tag_mask:
         {
             MOD_GRADIENT& g = style.mod_grad;
             if(params.GetCount() >= 1 && IsGroupName(params[0]))
@@ -5123,18 +4911,20 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             }
             else if(!fAnimate)
                 g.maskOn = 0;
+            break;
         }
-        else if(cmd == L"group")
-            ; // read by Render before the line is drawn (FindGroupTag)
-        else if(cmd == L"3d")
+        case Tag_group:
+            break; // read by Render before the line is drawn (FindGroupTag)
+        case Tag_3d:
         {
             // a card in the 3D scene, seen through the camera named (none: the unnamed one); made again for every
             // frame, as the camera can move
             sub->m_f3d = true;
             sub->m_camHash = CamHash(p);
             sub->m_fAnimated = true;
+            break;
         }
-        else if(cmd == L"3dsbas")
+        case Tag_3dsbas:
         {
             // \3dsbas1: the lengths of a card's dressing are lengths in the scene (CardSizes). On a \camera line it
             // counts for every card the camera draws, and a card's own \3dsbas0 or \3dsbas1 comes first
@@ -5143,18 +4933,20 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 sub->m_size3d = wcstol(p, NULL, 10) != 0;
                 sub->m_cam.sizes = sub->m_size3d != 0;
             }
+            break;
         }
-        else if(cmd == L"camera")
+        case Tag_camera:
         {
             sub->m_fCamera = true;
             sub->m_camHash = CamHash(p);
+            break;
         }
-        else if(cmd == L"cpos" || cmd == L"ctarget")
+        case Tag_cpos: case Tag_ctarget:
         {
             if(params.Enough(3))
             {
                 Cam3DParams& c = sub->m_cam;
-                const bool isPos = cmd == L"cpos";
+                const bool isPos = tag.id == Tag_cpos;
                 bool& has = isPos ? c.hasPos : c.hasTgt;
                 float* v = isPos ? c.pos : c.tgt;
                 if(!has)
@@ -5165,16 +4957,19 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 for(int k = 0; k < 3; k++)
                     if(params.Given(k)) v[k] = (float)CalcAnimation(TagNumber(params[k]), v[k], fAnimate);
             }
+            break;
         }
-        else if(cmd == L"croll")
+        case Tag_croll:
         {
             if(!p.IsEmpty()) sub->m_cam.roll = (float)CalcAnimation(TagNumber(p), sub->m_cam.roll, fAnimate);
+            break;
         }
-        else if(cmd == L"fov")
+        case Tag_fov:
         {
             if(!p.IsEmpty()) sub->m_cam.fov = (float)CalcAnimation(TagNumber(p), sub->m_cam.fov, fAnimate);
+            break;
         }
-        else if(cmd == L"shutter")
+        case Tag_shutter:
         {
             // \shutter(angle[,phase]): motion blur of the \3d cards this camera sees, as After Effects' shutter: open
             // for angle/360 of a frame from phase/360 of a frame on (phase by default -angle/2, about the frame's
@@ -5186,8 +4981,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 c.phase = (float)CalcAnimation(TagNumber(params[1]), c.phase, fAnimate);
                 c.hasPhase = true;
             }
+            break;
         }
-        else if(cmd == L"lens")
+        case Tag_lens:
         {
             // \lens(type[,k1[,k2]]): 0 perspective, 1 fisheye, 2 equisolid fisheye, 3 stereographic, 4 parallel; k1 and
             // k2 bend straight lines, outward below 0 (barrel) and inward above (pincushion)
@@ -5195,8 +4991,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             if(params.Given(0) && !fAnimate) c.lens = max(0, min(4, (int)wcstol(params[0], NULL, 10)));
             if(params.Given(1)) c.k1 = (float)CalcAnimation(TagNumber(params[1]), c.k1, fAnimate);
             if(params.Given(2)) c.k2 = (float)CalcAnimation(TagNumber(params[2]), c.k2, fAnimate);
+            break;
         }
-        else if(cmd == L"dof")
+        case Tag_dof:
         {
             // \dof(focus,aperture[,blades[,angle[,gain]]]): the distance in focus (0: the target's), the blur in pixels
             // of what is far away, the iris (0 round, else its blades) and its turn, and a gain on what is blurred
@@ -5206,26 +5003,29 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             if(params.Given(2) && !fAnimate) c.blades = max(0, min(16, (int)wcstol(params[2], NULL, 10)));
             if(params.Given(3)) c.bladeAngle = (float)CalcAnimation(TagNumber(params[3]), c.bladeAngle, fAnimate);
             if(params.Given(4)) c.gain = (float)CalcAnimation(TagNumber(params[4]), c.gain, fAnimate);
+            break;
         }
-        else if(cmd == L"light")
+        case Tag_light:
         {
             // a light of the 3D scene, lighting the \3d cards seen through the camera of its name; it draws nothing,
             // and its \1c is its colour
             sub->m_fLight = true;
             sub->m_camHash = CamHash(p);
+            break;
         }
-        else if(cmd == L"ltype")
+        case Tag_ltype:
         {
             // \ltype(type): point (0), spot (1), parallel (2) or ambient (3), by name or number
             if(!p.IsEmpty() && !fAnimate) sub->m_light.type = LightTypeByName(p);
+            break;
         }
-        else if(cmd == L"lpos" || cmd == L"ltarget")
+        case Tag_lpos: case Tag_ltarget:
         {
             // \lpos(x,y,z): where the light is; \ltarget(x,y,z): where a spot or parallel light shines
             if(params.Enough(3))
             {
                 Light3DParams& c = sub->m_light;
-                const bool isPos = cmd == L"lpos";
+                const bool isPos = tag.id == Tag_lpos;
                 bool& has = isPos ? c.hasPos : c.hasTgt;
                 float* v = isPos ? c.pos : c.tgt;
                 if(!has)
@@ -5236,13 +5036,15 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 for(int k = 0; k < 3; k++)
                     if(params.Given(k)) v[k] = (float)CalcAnimation(TagNumber(params[k]), v[k], fAnimate);
             }
+            break;
         }
-        else if(cmd == L"lint")
+        case Tag_lint:
         {
             // \lint<percent>: the light's intensity; below 0 it takes light away
             if(!p.IsEmpty()) sub->m_light.intensity = (float)CalcAnimation(TagNumber(p), sub->m_light.intensity, fAnimate);
+            break;
         }
-        else if(cmd == L"lfall")
+        case Tag_lfall:
         {
             // \lfall(type[,radius[,distance[,ray radius[,ray distance]]]]): none (0); smooth (1), full up to radius
             // and none beyond radius + distance; inverse square (2), full up to radius and by the square of the
@@ -5253,16 +5055,18 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             if(params.Given(2)) c.distance = (float)CalcAnimation(TagNumber(params[2]), c.distance, fAnimate);
             if(params.Given(3)) c.rayRadius = (float)CalcAnimation(TagNumber(params[3]), c.rayRadius, fAnimate);
             if(params.Given(4)) c.rayDistance = (float)CalcAnimation(TagNumber(params[4]), c.rayDistance, fAnimate);
+            break;
         }
-        else if(cmd == L"lcone")
+        case Tag_lcone:
         {
             // \lcone(angle[,feather]): a spot light's cone, in degrees across, and how much of it fades to its edge, in
             // percent
             Light3DParams& c = sub->m_light;
             if(params.Given(0)) c.cone = (float)CalcAnimation(TagNumber(params[0]), c.cone, fAnimate);
             if(params.Given(1)) c.feather = (float)CalcAnimation(TagNumber(params[1]), c.feather, fAnimate);
+            break;
         }
-        else if(cmd == L"mat")
+        case Tag_mat:
         {
             // \mat(ambient,diffuse,specular,shininess,metal[,transmission]): how a \3d card takes light, in percent, as
             // After Effects' material options (100,50,50,5,100,0); any leading part
@@ -5270,16 +5074,18 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             float* v[6] = {&m.ambient, &m.diffuse, &m.specular, &m.shininess, &m.metal, &m.transmission};
             for(size_t k = 0, n = min((size_t)6, params.GetCount()); k < n; k++)
                 if(params.Given(k)) *v[k] = (float)CalcAnimation(TagNumber(params[k]) / 100, *v[k], fAnimate);
+            break;
         }
-        else if(cmd == L"lshadow")
+        case Tag_lshadow:
         {
             // \lshadow(darkness[,diffusion]): the light casts shadows of \cast cards, darkness in percent (0: none), and
             // is this many pixels across, softening them
             Light3DParams& c = sub->m_light;
             if(params.Given(0)) c.shadowDark = (float)CalcAnimation(TagNumber(params[0]), c.shadowDark, fAnimate);
             if(params.Given(1)) c.shadowDiff = (float)CalcAnimation(TagNumber(params[1]), c.shadowDiff, fAnimate);
+            break;
         }
-        else if(cmd == L"occl")
+        case Tag_occl:
         {
             // \occl(x,y,z[,radius[,strength]]): a light's glare, hidden by what lies between the light and the camera:
             // the line is drawn only as far as the \cast cards nearer the camera than z (along its view) leave the
@@ -5292,28 +5098,32 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 sub->m_fOccl = true;
             }
             else if(!fAnimate) sub->m_fOccl = false;
+            break;
         }
-        else if(cmd == L"cast")
+        case Tag_cast:
         {
             // \cast1: the card casts shadows from lights that cast them; \cast2: only its shadows are seen; \cast0: none
             if(!fAnimate) sub->m_mat.cast = p.IsEmpty() ? 1 : max(0, min(2, (int)wcstol(p, NULL, 10)));
+            break;
         }
-        else if(cmd == L"accept")
+        case Tag_accept:
         {
             // \accept0: the card takes no shadows; \accept1 (or \accept): it does, as by default
             if(!fAnimate) sub->m_mat.catches = p.IsEmpty() || wcstol(p, NULL, 10) != 0;
+            break;
         }
-        else if(cmd == L"lit")
+        case Tag_lit:
         {
             // \lit0: the card takes no light and is drawn as it is; \lit1 (or \lit): it takes light, as by default
             if(!fAnimate) sub->m_mat.accepts = p.IsEmpty() || wcstol(p, NULL, 10) != 0;
+            break;
         }
-        else if(cmd == L"1noise" || cmd == L"2noise" || cmd == L"3noise" || cmd == L"4noise")
+        case Tag_1noise: case Tag_2noise: case Tag_3noise: case Tag_4noise:
         {
             // numbers: scale,speed,octaves,seed,warp,contrast,screen,type,angle,stretch,offset (any leading part)
             // colours: &HAABBGGRR& stops anywhere in the list, two to eight, evenly spaced
             // \t animates scale, warp, contrast, angle, stretch, offset, and the colours when their count stays the same
-            int i = cmd[0] - '1';
+            const int i = tag.id - Tag_1noise;
             if(params.GetCount() >= 1)
             {
                 MOD_NOISE& n = style.mod_grad.noise[i];
@@ -5381,12 +5191,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 // need to reconstruct the glyphs is decided independently.
                 sub->m_fAnimated = true;
             }
+            break;
         }
 #endif
 #ifdef _VSMOD // patch m004. gradient colors
-        else if(cmd == L"1vc" || cmd == L"2vc" || cmd == L"3vc" || cmd == L"4vc")
+        case Tag_1vc: case Tag_2vc: case Tag_3vc: case Tag_4vc:
         {
-            int i = cmd[0] - '1';
+            const int i = tag.id - Tag_1vc;
 
             if(params.Enough(4))
             {
@@ -5418,10 +5229,11 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 if (i == 0 || i == 1)
                     style.mod_grad.mode[0] = style.mod_grad.mode[1] = 1;
             }
+            break;
         }
-        else if(cmd == L"1va" || cmd == L"2va" || cmd == L"3va" || cmd == L"4va")
+        case Tag_1va: case Tag_2va: case Tag_3va: case Tag_4va:
         {
-            int i = cmd[0] - '1';
+            const int i = tag.id - Tag_1va;
 
             if(params.Enough(4))
             {
@@ -5447,9 +5259,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     style.mod_grad.bodyIsGradAlpha = true;
                 }
             }
+            break;
         }
 #endif
-        else if(cmd == L"alpha")
+        case Tag_alpha:
         {
 #ifdef _VSMOD
             style.mod_grad.borderAlpha = p.IsEmpty() ? org.mod_grad.borderAlpha
@@ -5489,20 +5302,23 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 sub->m_layerAlpha = p.IsEmpty() ? 0 :
                     (BYTE)CalcChannel(wcstol(p, NULL, 16) & 255, sub->m_layerAlpha, fAnimate);
 #endif
+            break;
         }
-        else if(cmd == L"an")
+        case Tag_an:
         {
             int n = wcstol(p, NULL, 10);
             if(sub->m_scrAlignment < 0)
                 sub->m_scrAlignment = (n > 0 && n < 10) ? n : org.scrAlignment;
+            break;
         }
-        else if(cmd == L"a")
+        case Tag_a:
         {
             int n = wcstol(p, NULL, 10);
             if(sub->m_scrAlignment < 0)
                 sub->m_scrAlignment = (n > 0 && n < 12) ? ((((n - 1) & 3) + 1) + ((n & 4) ? 6 : 0) + ((n & 8) ? 3 : 0)) : org.scrAlignment;
+            break;
         }
-        else if(cmd == L"blur")
+        case Tag_blur:
         {
             double dst = TagNumber(p);
             double nx = CalcAnimation(dst, style.fGaussianBlurX, fAnimate);
@@ -5513,8 +5329,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             style.fGaussianBlurY = !p.IsEmpty()
                                     ? (ny < 0 ? 0 : ny)
                                       : org.fGaussianBlurY;
+            break;
         }
-        else if(cmd == L"bord")
+        case Tag_bord:
         {
             double dst = TagNumber(p);
             double nx = CalcAnimation(dst, style.outlineWidthX, fAnimate);
@@ -5525,32 +5342,36 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             style.outlineWidthY = !p.IsEmpty()
                                   ? (ny < 0 ? 0 : ny)
                                       : org.outlineWidthY;
+            break;
         }
-        else if(cmd == L"be")
+        case Tag_be:
         {
             int n = (int)(CalcAnimation(wcstol(p, NULL, 10), style.fBlur, fAnimate) + 0.5);
             style.fBlur = !p.IsEmpty()
                           ? n
                           : org.fBlur;
+            break;
         }
-        else if(cmd == L"b")
+        case Tag_b:
         {
             int n = wcstol(p, NULL, 10);
             style.fontWeight = !p.IsEmpty()
                                ? (n == 0 ? FW_NORMAL : n == 1 ? FW_BOLD : n >= 100 ? n : org.fontWeight)
                                    : org.fontWeight;
+            break;
         }
-        else if(cmd == L"clipblur")
+        case Tag_clipblur:
         {
             if(params.GetCount() != 1 || p.IsEmpty()) continue;
             wchar_t* end;
             const double x = wcstod(p, &end);
             if(*end || !vsfm::IsNumber((float)x) || x < 0) continue;
             sub->m_clipBlur = max(0.0, CalcAnimation(vsfm::Bounded(x), sub->m_clipBlur, fAnimate));
+            break;
         }
-        else if(cmd == L"clip" || cmd == L"iclip")
+        case Tag_clip: case Tag_iclip:
         {
-            bool invert = (cmd == L"iclip");
+            bool invert = tag.id == Tag_iclip;
 
             if(params.GetCount() == 1 && !sub->m_pClipper)
             {
@@ -5590,8 +5411,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     (int)CalcAnimation(sub->m_scalex * r.right + o.x, sub->m_clip.right, fAnimate),
                     (int)CalcAnimation(sub->m_scaley * r.bottom + o.y, sub->m_clip.bottom, fAnimate));
             }
+            break;
         }
-        else if(cmd == L"c")
+        case Tag_c:
         {
             DWORD c = wcstol(p, NULL, 16);
 #ifdef _VSMOD
@@ -5628,9 +5450,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
             }
 #endif
+            break;
         }
 #ifdef _VSMOD // patch m008. distort
-        else if(cmd == L"distort")
+        case Tag_distort:
         {
             if(params.Enough(6))
             {
@@ -5641,9 +5464,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
                 style.mod_distort.enabled = true;
             }
+            break;
         }
 #endif
-        else if(cmd == L"fade" || cmd == L"fad")
+        case Tag_fade: case Tag_fad:
         {
             if(params.GetCount() == 7 && !sub->m_effects[EF_FADE])// {\fade(a1=param[0], a2=param[1], a3=param[2], t1=t[0], t2=t[1], t3=t[2], t4=t[3])
             {
@@ -5670,75 +5494,86 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     sub->m_effects[EF_FADE] = e;
                 }
             }
+            break;
         }
-        else if(cmd == L"fax")
+        case Tag_fax:
         {
             style.fontShiftX = !p.IsEmpty()
                                ? CalcAnimation(TagNumber(p), style.fontShiftX, fAnimate)
                                : org.fontShiftX;
+            break;
         }
-        else if(cmd == L"fay")
+        case Tag_fay:
         {
             style.fontShiftY = !p.IsEmpty()
                                ? CalcAnimation(TagNumber(p), style.fontShiftY, fAnimate)
                                : org.fontShiftY;
+            break;
         }
-        else if(cmd == L"fe")
+        case Tag_fe:
         {
             int n = FontCharSet(wcstol(p, NULL, 10));
             style.charSet = !p.IsEmpty()
                             ? n
                             : org.charSet;
+            break;
         }
-        else if(cmd == L"fn")
+        case Tag_fn:
         {
             style.fontName = (!p.IsEmpty() && p != '0')
                              ? CString(p).Trim()
                              : org.fontName;
+            break;
         }
 #ifdef _VSMOD // patch m007. symbol rotating
-        else if(cmd == L"frs")
+        case Tag_frs:
         {
             double dst = TagNumber(p) * 10;
 
             style.mod_fontOrient = !p.IsEmpty()
                                    ? CalcAnimation(dst, style.mod_fontOrient, fAnimate)
                                    : org.mod_fontOrient;
+            break;
         }
 #endif
-        else if(cmd == L"frx")
+        case Tag_frx:
         {
             style.fontAngleX = !p.IsEmpty()
                                ? CalcAnimation(TagNumber(p), style.fontAngleX, fAnimate)
                                : org.fontAngleX;
+            break;
         }
-        else if(cmd == L"fry")
+        case Tag_fry:
         {
             style.fontAngleY = !p.IsEmpty()
                                ? CalcAnimation(TagNumber(p), style.fontAngleY, fAnimate)
                                : org.fontAngleY;
+            break;
         }
-        else if(cmd == L"frz" || cmd == L"fr")
+        case Tag_frz: case Tag_fr:
         {
             style.fontAngleZ = !p.IsEmpty()
                                ? CalcAnimation(TagNumber(p), style.fontAngleZ, fAnimate)
                                : org.fontAngleZ;
+            break;
         }
-        else if(cmd == L"fscx")
+        case Tag_fscx:
         {
             double n = CalcAnimation(TagNumber(p), style.fontScaleX, fAnimate);
             style.fontScaleX = !p.IsEmpty()
                                ? ((n < 0) ? 0 : n)
                                    : org.fontScaleX;
+            break;
         }
-        else if(cmd == L"fscy")
+        case Tag_fscy:
         {
             double n = CalcAnimation(TagNumber(p), style.fontScaleY, fAnimate);
             style.fontScaleY = !p.IsEmpty()
                                ? ((n < 0) ? 0 : n)
                                    : org.fontScaleY;
+            break;
         }
-        else if(cmd == L"fsc")
+        case Tag_fsc:
         {
 #ifdef _VSMOD // patch f004. \fsc(%f) is working
             double dst = TagNumber(p);
@@ -5754,29 +5589,33 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             style.fontScaleX = org.fontScaleX;
             style.fontScaleY = org.fontScaleY;
 #endif
+            break;
         }
-        else if(cmd == L"fsp")
+        case Tag_fsp:
         {
             style.fontSpacing = !p.IsEmpty()
                                 ? CalcAnimation(TagNumber(p), style.fontSpacing, fAnimate)
                                 : org.fontSpacing;
+            break;
         }
 #ifdef _VSMOD // patch m001. Vertical fontspacing
-        else if(cmd == L"fsvp")
+        case Tag_fsvp:
         {
             double dst = TagNumber(p) * 8;
             double nx = CalcAnimation(dst, style.mod_verticalSpace, fAnimate);
             style.mod_verticalSpace = !p.IsEmpty() ? nx : org.mod_verticalSpace;
+            break;
         }
         // vpatch v002. Horizontal fontspacing
-        else if (cmd == L"fshp")
+        case Tag_fshp:
         {
             double dst = TagNumber(p) * 8;
             double nx = CalcAnimation(dst, style.mod_horizontalSpace, fAnimate);
             style.mod_horizontalSpace = !p.IsEmpty() ? nx : org.mod_horizontalSpace;
+            break;
         }
 #endif
-        else if(cmd == L"fs")
+        case Tag_fs:
         {
             if(!p.IsEmpty())
             {
@@ -5795,16 +5634,18 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 style.fontSize = org.fontSize;
             }
+            break;
         }
-        else if(cmd == L"i")
+        case Tag_i:
         {
             int n = wcstol(p, NULL, 10);
             style.fItalic = !p.IsEmpty()
                             ? (n == 0 ? false : n == 1 ? true : org.fItalic)
                                 : org.fItalic;
+            break;
         }
 #ifdef _VSMOD // patch m011. jitter
-        else if(cmd == L"jitter") // {\jitter(left,right,up,down,period,[seed])}
+        case Tag_jitter: // {\jitter(left,right,up,down,period,[seed])}
         {
             if(params.Enough(4))
             {
@@ -5823,41 +5664,46 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     style.mod_jitter.seed = wcstol(params[5], NULL, 10);
                 sub->m_camJitter = style.mod_jitter; // for a \camera line
             }
+            break;
         }
 #endif
-        else if(cmd == L"kt")
+        case Tag_kt:
         {
             m_kstart = !p.IsEmpty()
                        ? wcstol(p, NULL, 10) * 10
                        : 0;
             m_kend = m_kstart;
+            break;
         }
-        else if(cmd == L"kf" || cmd == L"K")
+        case Tag_kf: case Tag_K:
         {
             m_ktype = 1;
             m_kstart = m_kend;
             m_kend += !p.IsEmpty()
                       ? wcstol(p, NULL, 10) * 10
                       : 1000;
+            break;
         }
-        else if(cmd == L"ko")
+        case Tag_ko:
         {
             m_ktype = 2;
             m_kstart = m_kend;
             m_kend += !p.IsEmpty()
                       ? wcstol(p, NULL, 10) * 10
                       : 1000;
+            break;
         }
-        else if(cmd == L"k")
+        case Tag_k:
         {
             m_ktype = 0;
             m_kstart = m_kend;
             m_kend += !p.IsEmpty()
                       ? wcstol(p, NULL, 10) * 10
                       : 1000;
+            break;
         }
 #ifdef _VSMOD // patch m005. add some move types
-        else if(cmd == L"mover") // {\mover(x1,x2,x2,y2,alp1,alp2,r1,r2,t1,t2)}
+        case Tag_mover: // {\mover(x1,x2,x2,y2,alp1,alp2,r1,r2,t1,t2)}
         {
             int t[2];
             if(params.Movement(8, t, m_delay) && !sub->m_effects[EF_MOVE])
@@ -5879,8 +5725,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     sub->m_effects[EF_MOVE] = e;
                 }
             }
+            break;
         }
-        else if(cmd == L"moves3") // {\moves3(x1,x2,x2,y2,x3,y3[,t1,t2])}
+        case Tag_moves3: // {\moves3(x1,x2,x2,y2,x3,y3[,t1,t2])}
         {
             int t[2];
             if(params.Movement(6, t, m_delay) && !sub->m_effects[EF_MOVE])
@@ -5899,8 +5746,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     sub->m_effects[EF_MOVE] = e;
                 }
             }
+            break;
         }
-        else if(cmd == L"moves4") // {\moves4(x1,x2,x2,y2,x3,y3,x4,y4[,t1,t2])}
+        case Tag_moves4: // {\moves4(x1,x2,x2,y2,x3,y3,x4,y4[,t1,t2])}
         {
             int t[2];
             if(params.Movement(8, t, m_delay) && !sub->m_effects[EF_MOVE])
@@ -5921,10 +5769,11 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     sub->m_effects[EF_MOVE] = e;
                 }
             }
+            break;
         }
 #endif
 #ifdef _VSMOD // patch m006. moveable vector clip
-        else if(cmd == L"movevc")
+        case Tag_movevc:
         {
             int t[2];
             const size_t n = params.GetCount() <= 2 ? 2 : 4;
@@ -5945,9 +5794,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     sub->m_effects[EF_VECTCLP] = e;
                 }
             }
+            break;
         }
 #endif
-        else if(cmd == L"move") // {\move(x1=param[0], y1=param[1], x2=param[2], y2=param[3][, t1=t[0], t2=t[1]])}
+        case Tag_move: // {\move(x1=param[0], y1=param[1], x2=param[2], y2=param[3][, t1=t[0], t2=t[1]])}
         {
             if((params.GetCount() == 4 || params.GetCount() == 6) && !sub->m_effects[EF_MOVE])
             {
@@ -5976,8 +5826,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     sub->m_effects[EF_MOVE] = e;
                 }
             }
+            break;
         }
-        else if(cmd == L"org") // {\org(x=param[0], y=param[1])}
+        case Tag_org: // {\org(x=param[0], y=param[1])}
         {
 #ifdef _VSMOD // patch f003. moving \org for some karaoke effects. part 1
             int t[2];
@@ -6011,12 +5862,14 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
             }
 #endif
+            break;
         }
-        else if(cmd == L"pbo")
+        case Tag_pbo:
         {
             m_polygonBaselineOffset = wcstol(p, NULL, 10);
+            break;
         }
-        else if(cmd == L"pos")
+        case Tag_pos:
         {
             if(params.GetCount() == 2 && params.Given(0) && !sub->m_effects[EF_MOVE])
             {
@@ -6050,61 +5903,70 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
             }
 #endif
+            break;
         }
-        else if(cmd == L"p")
+        case Tag_p:
         {
             int n = wcstol(p, NULL, 10);
             m_nPolygon = (n <= 0 ? 0 : n);
+            break;
         }
-        else if(cmd == L"q")
+        case Tag_q:
         {
             int n = wcstol(p, NULL, 10);
             sub->m_wrapStyle = !p.IsEmpty() && (0 <= n && n <= 3)
                                ? n
                                : m_defaultWrapStyle;
+            break;
         }
 #ifdef _VSMOD // patch m003. random text points
-        else if(cmd == L"rnds")
+        case Tag_rnds:
         {
             double dst = wcstol(p, NULL, 16);
             double nx = CalcAnimation(dst, style.mod_rand.Seed, fAnimate);
             style.mod_rand.Seed = !p.IsEmpty() ? nx : org.mod_rand.Seed;
+            break;
         }
-        else if(cmd == L"rndx")
+        case Tag_rndx:
         {
             double dst = TagNumber(p) * 64;
             double nx = CalcAnimation(dst, style.mod_rand.X, fAnimate);
             style.mod_rand.X = !p.IsEmpty() ? nx : org.mod_rand.X;
+            break;
         }
-        else if(cmd == L"rndy")
+        case Tag_rndy:
         {
             double dst = TagNumber(p) * 64;
             double nx = CalcAnimation(dst, style.mod_rand.Y, fAnimate);
             style.mod_rand.Y = !p.IsEmpty() ? nx : org.mod_rand.Y;
+            break;
         }
-        else if(cmd == L"rndz")
+        case Tag_rndz:
         {
             double dst = TagNumber(p) * 64;
             double nx = CalcAnimation(dst, style.mod_rand.Z, fAnimate);
             style.mod_rand.Z = !p.IsEmpty() ? nx : org.mod_rand.Z;
+            break;
         }
-        else if(cmd == L"rnd")
+        case Tag_rnd:
         {
             double dst = TagNumber(p) * 64;
             style.mod_rand.X = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.X, fAnimate) : org.mod_rand.X;
             style.mod_rand.Y = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.Y, fAnimate) : org.mod_rand.Y;
             style.mod_rand.Z = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.Z, fAnimate) : org.mod_rand.Z;
+            break;
         }
 #endif
-        else if(cmd == L"r")
+        case Tag_r:
         {
             STSStyle* val;
             style = (!p.IsEmpty() && m_styles.Lookup(CString(p), val) && val) ? *val : org;
 #ifdef _VSMOD
             if(sub->m_words.IsEmpty()) sub->m_layerAlpha = 0;
 #endif
+            break;
         }
-        else if(cmd == L"shad")
+        case Tag_shad:
         {
             double dst = TagNumber(p);
             double nx = CalcAnimation(dst, style.shadowDepthX, fAnimate);
@@ -6115,15 +5977,17 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             style.shadowDepthY = !p.IsEmpty()
                                  ? (ny < 0 ? 0 : ny)
                                      : org.shadowDepthY;
+            break;
         }
-        else if(cmd == L"s")
+        case Tag_s:
         {
             int n = wcstol(p, NULL, 10);
             style.fStrikeOut = !p.IsEmpty()
                                ? (n == 0 ? false : n == 1 ? true : org.fStrikeOut)
                                    : org.fStrikeOut;
+            break;
         }
-        else if(cmd == L"t") // \t([<t1>,<t2>,][<accel>,]<style modifiers>)
+        case Tag_t: // \t([<t1>,<t2>,][<accel>,]<style modifiers>)
         {
             p.Empty();
 
@@ -6166,7 +6030,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     r.clip = sub->m_clip;
                     r.invert = sub->m_clipInverse;
                     for(const SSATagSplit& field : block->tags)
-                        if(PaintField(field.cmd))
+                        if(PaintField(field.id))
                         {
                             r.paint.reset(new MOD_GRADIENT(style.mod_grad));
                             break;
@@ -6174,7 +6038,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
                 const auto inner = GetSSATagBlock(p);
                 for(const SSATagSplit& t : inner->tags)
-                    if(t.cmd == L"clip" || t.cmd == L"iclip") r.updateClip = true;
+                    if(t.id == Tag_clip || t.id == Tag_iclip) r.updateClip = true;
                 r.steps.push_back({m_animStart, m_animEnd, m_animAccel, p});
             }
 #endif
@@ -6184,64 +6048,72 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             m_animCurve.reset();
 
             sub->m_fAnimated = true;
+            break;
         }
-        else if(cmd == L"u")
+        case Tag_u:
         {
             int n = wcstol(p, NULL, 10);
             style.fUnderline = !p.IsEmpty()
                                ? (n == 0 ? false : n == 1 ? true : org.fUnderline)
                                    : org.fUnderline;
+            break;
         }
-        else if(cmd == L"xbord")
+        case Tag_xbord:
         {
             double dst = TagNumber(p);
             double nx = CalcAnimation(dst, style.outlineWidthX, fAnimate);
             style.outlineWidthX = !p.IsEmpty()
                                   ? (nx < 0 ? 0 : nx)
                                       : org.outlineWidthX;
+            break;
         }
-        else if(cmd == L"xshad")
+        case Tag_xshad:
         {
             double dst = TagNumber(p);
             double nx = CalcAnimation(dst, style.shadowDepthX, fAnimate);
             style.shadowDepthX = !p.IsEmpty()
                                  ? nx
                                  : org.shadowDepthX;
+            break;
         }
-        else if(cmd == L"ybord")
+        case Tag_ybord:
         {
             double dst = TagNumber(p);
             double ny = CalcAnimation(dst, style.outlineWidthY, fAnimate);
             style.outlineWidthY = !p.IsEmpty()
                                   ? (ny < 0 ? 0 : ny)
                                       : org.outlineWidthY;
+            break;
         }
-        else if(cmd == L"yshad")
+        case Tag_yshad:
         {
             double dst = TagNumber(p);
             double ny = CalcAnimation(dst, style.shadowDepthY, fAnimate);
             style.shadowDepthY = !p.IsEmpty()
                                  ? ny
                                  : org.shadowDepthY;
+            break;
         }
-        else if (cmd == L"xblur")
+        case Tag_xblur:
         {
         double dst = TagNumber(p);
         double nx = CalcAnimation(dst, style.fGaussianBlurX, fAnimate);
         style.fGaussianBlurX = !p.IsEmpty()
             ? (nx < 0 ? 0 : nx)
             : org.fGaussianBlurX;
+            break;
         }
-        else if (cmd == L"yblur")
+        case Tag_yblur:
         {
         double dst = TagNumber(p);
         double nx = CalcAnimation(dst, style.fGaussianBlurY, fAnimate);
         style.fGaussianBlurY = !p.IsEmpty()
             ? (nx < 0 ? 0 : nx)
             : org.fGaussianBlurY;
+            break;
         }
 #ifdef _VSMOD // patch m002. Z-coord
-        else if(cmd == L"stagger")
+        case Tag_stagger:
         {
             if(fAnimate) continue;
             if(tag.params.empty()) sub->m_stagger.reset();
@@ -6254,35 +6126,47 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     sub->m_stagger->Set(step);
                 }
             }
+            break;
         }
-        else if(cmd == L"vert")
+        case Tag_vert:
         {
             // \vert1 (or \vert): the font's own vertical letters; \vert2: and Latin letters upright; \vert0: Windows' @
             const int n = p.IsEmpty() ? 1 : wcstol(p, NULL, 10);
             if(!fAnimate && n >= 0 && n <= 2) style.mod_vert = n;
+            break;
         }
-        else if(cmd == L"z")
+        case Tag_z:
         {
             double dst = TagNumber(p) * 80;
             double nx = CalcAnimation(dst, style.mod_z, fAnimate);
             style.mod_z = !p.IsEmpty() ? nx : org.mod_z;
+            break;
         }
-        else if (cmd == L"ortho")// vpatch v001. Orthogonal projection
+        case Tag_ortho:// vpatch v001. Orthogonal projection
         {
             int n = wcstol(p, NULL, 10);
             style.mod_ortho = !p.IsEmpty()
                 ? (n == 0 ? false : n == 1 ? true : org.mod_ortho)
                 : org.mod_ortho;
             if(!fAnimate) sub->m_cam.ortho = style.mod_ortho; // for a \camera line
+            break;
         }
-        else if (cmd == L"blend") // vpatch v003. blending mode
+        case Tag_blend: // vpatch v003. blending mode
         {
             MOD_BLEND mode = BlendByName(p, org.mod_blendMode);
             style.mod_blendMode = !p.IsEmpty()
                 ? mode
                 : org.mod_blendMode;
+            break;
         }
 #endif
+        case Tag_curve: // read behind a move and in a \t (CurveOf)
+        case Tag_plate: case Tag_tail: case Tag_sticker: case Tag_extrude: case Tag_shine: case Tag_marker: // presets, above
+        case Tag_smoke: case Tag_liquid: case Tag_ink: // left out by the split
+        case Tag_none:
+            break;
+        }
+#pragma warning(pop)
     }
 
 //	return(nUnrecognizedTags < nTags);
@@ -7305,33 +7189,26 @@ STDMETHODIMP_(bool) CRenderedTextSubtitle::IsAnimated(POSITION pos)
     return(true);
 }
 
-enum SceneTag
-{
-    HasCamera = 1, HasLight = 2, HasCard = 4, HasGroup = 8, HasOcclusion = 16, HasCast = 32
-};
-
 // As in HasVmoeTag, these are hints. Leave parsing to the existing handlers.
 // Keep them with the entry through the depth sort and the hidden group pass.
 static unsigned SceneTags(const CStringW& str)
 {
-    unsigned tags = 0;
+    static const std::vector<const TagRow*> scene = []
+    {
+        std::vector<const TagRow*> v;
+        for(const TagRow& r : Table())
+            if(r.flags & SceneFlags) v.push_back(&r);
+        return v;
+    }();
+    unsigned found = 0;
     for(LPCWSTR p = str; (p = wcschr(p, L'\\')) != NULL; )
     {
         ++p;
         if(*p == '~' && !wcsncmp(p, L"~vmoe~", 6)) p += 6;
-        switch(*p)
-        {
-        case 'c':
-            if(!wcsncmp(p, L"camera", 6)) tags |= HasCamera;
-            if(!wcsncmp(p, L"cast", 4)) tags |= HasCast;
-            break;
-        case 'l': if(!wcsncmp(p, L"light", 5)) tags |= HasLight; break;
-        case '3': if(p[1] == 'd') tags |= HasCard; break;
-        case 'g': if(!wcsncmp(p, L"group(", 6)) tags |= HasGroup; break;
-        case 'o': if(!wcsncmp(p, L"occl", 4)) tags |= HasOcclusion; break;
-        }
+        for(const TagRow* r : scene)
+            if(r->Begins(p)) found |= r->flags & SceneFlags;
     }
-    return tags;
+    return found;
 }
 
 struct LSub
@@ -7536,7 +7413,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             for(size_t q = 0; q < st2->subs.GetCount(); q++)
             {
                 const int entry = st2->subs[q];
-                if(!HasVmoeTag(GetAt(entry).str, L"camera"))
+                if(!HasVmoeTag(GetAt(entry).str, vsfm::tags::Tag_camera))
                     continue;
                 CSubtitle* old = NULL;
                 const bool had = !!m_subtitleCache.Lookup(entry, old);

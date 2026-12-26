@@ -226,6 +226,7 @@
     <ClInclude Include="ShinePreset.h" />
     <ClInclude Include="Stagger.h" />
     <ClInclude Include="StickerPreset.h" />
+    <ClInclude Include="TagTable.h" />
     <ClInclude Include="Refused.h" />
     <ClInclude Include="Vertical.h" />
     <ClInclude Include="VerticalTable.h" />

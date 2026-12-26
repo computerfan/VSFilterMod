@@ -26,6 +26,7 @@
 #include "STS.h"
 #include "Rasterizer.h"
 #include "Vertical.h"
+#include "TagTable.h"
 #include "..\SubPic\ISubPic.h"
 
 // a font for a style, borrowed from a cache of the fonts made so far (it is never deleted through this object)
@@ -407,7 +408,7 @@ public:
 
 #ifdef _VSMOD
 // whether a line's text has the tag, in short or in full (\~vmoe~tag)
-bool HasVmoeTag(const CStringW& s, LPCWSTR tag);
+bool HasVmoeTag(const CStringW& s, vsfm::tags::TagId tag);
 #endif
 
 class CScreenLayoutAllocator
