@@ -27,7 +27,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | Tag | What it does | Since | Changed |
 |---|---|---|---|
 | `\mover` | [Moves on an arc or a spiral](#polar-move) | r1 | r5 |
-| `\moves3` `\moves4` | [Moves on a curve](#spline-move) | r1 |  |
+| `\moves3` `\moves4` | [Moves on a curve](#spline-move) | r1 | r5.3.1-vmod.1 |
 | `\jitter` | [Shakes](#shaking) | r1 | r5.3.1-vmod |
 | `\movevc` | [Moves the clip](#moveable-vector-clip) | r1 | r5.3.1-vmod |
 | `\clip` `\iclip` with a drawing | [Cut at the pixels they name](#where-a-vector-clip-cuts) | VSFilter | r5.3.1-vmod.1 |
@@ -468,7 +468,7 @@ Twice round while the radius grows from 5 to 60, a spiral; half a circle, from 1
 
 ### Spline-move
 
-> Since r1.
+> Since r1. *Changed in r5.3.1-vmod.1:* a path whose first two points are the same is followed.
 
 `\moves3(x1,x2,x2,y2,x3,y3[,t1,t2])`
 
@@ -483,6 +483,8 @@ It moves subtitle by spline curve trajectory. Functions with three or four base 
 ![A word that moves along an arch](img/moves.webp)
 
 From the first point to the third. The second pulls the path towards it and is not passed through.
+
+When the second point is the same as the first, as in `\moves3(60,170,60,170,410,170)`, the line starts slowly and gets faster and faster. Earlier builds let it stand until the time was up and then put it at the last point.
 
 ### Shaking
 

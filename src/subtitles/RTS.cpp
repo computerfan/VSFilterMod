@@ -8134,7 +8134,6 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                     }
 
                     if(m_time <= t1) p = p1;
-                    else if(p1 == p2) p = p1;  // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
                     else if(t1 < m_time && m_time < t2)
                     {
                         double t = (double)(m_time - t1) / (t2 - t1);
@@ -8167,7 +8166,6 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                     }
 
                     if(m_time <= t1) p = p1;
-                    else if(p1 == p2) p = p1;  // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
                     else if(t1 < m_time && m_time < t2)
                     {
                         double t = (double)(m_time - t1) / (t2 - t1);
