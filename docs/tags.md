@@ -41,7 +41,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | Tag | What it does | Since | Changed |
 |---|---|---|---|
 | `\$vc` `\$va` | [Gradient between four corners](#gradients) | r1 | r5, r5.2.7b, r5.3.1-vmod |
-| `\$img` | [Image as fill](#images-instead-of-color-fills) | r1 | r5, r5.3.1-vmod |
+| `\$img` | [Image as fill](#images-instead-of-color-fills) | r1 | r5, r5.3.1-vmod, r5.3.1-vmod.1 |
 | `\$noise` | [Moving pattern as fill](#moving-pattern-noise) | r5.3.1-vmod | r5.3.1-vmod.1 |
 
 **[Blending](#blending)**
@@ -832,7 +832,7 @@ A gradient of one colour comes out a level or two darker than the plain colour, 
 
 ### Images instead of color fills
 
-> Since r1. *Changed in r5:* absolute paths and file names in any language. *Changed in r5.3.1-vmod:* [turns and scales](#turning-and-scaling-an-image), counts in script pixels, looks beside the script first, and opens no files on a network (`\\server\...`). *Changed in r5.3.1-vmod.1:* the image stays in place on a word that moves up or down.
+> Since r1. *Changed in r5:* absolute paths and file names in any language. *Changed in r5.3.1-vmod:* [turns and scales](#turning-and-scaling-an-image), counts in script pixels, looks beside the script first, and opens no files on a network (`\\server\...`). *Changed in r5.3.1-vmod.1:* the image stays in place on a word that moves up or down, and has [the opacity of its fill](#the-opacity-of-an-image).
 
 `\$img(path_to_png_file[,xoffset,yoffset])`
 
@@ -844,6 +844,23 @@ Replaces color fill with repeated image pattern. Parameters are slashed (/) path
  
 ![](https://mirrors.vmoe.info/vsfiltermod/doc/img/12.png)
 and`{\3vc(&HFF00FF&,&HFFFF00&,&H00FFFF&,&HFFFFFF&)\1img(Z:/subs/as.png,0,0)\pos(300,250)\bord10\p1}m -150 0 b -150 -80 -80 -150 0 -150 80 -150 150 -80 150 -1 150 80 80 150 4 150 -80 150 -150 80 -150 0{\p0}`
+
+#### The opacity of an image
+
+> *Changed in r5.3.1-vmod.1.*
+
+An image is as see-through as the fill whose place it takes: `\1a` and `\alpha` count for `\1img`, and so does the opacity that the style gives that colour. It does not matter where in the line they stand. The image's own transparency is multiplied by it.
+
+Earlier builds let only an `\1a` or `\alpha` *behind* the image count:
+
+| In the script | Before | From r5.3.1-vmod.1 |
+|---|---|---|
+| `\1img(...)\1a&H80&` | half see-through | half see-through |
+| `\1a&H80&\1img(...)` | opaque | half see-through |
+| `\1img(...)` in a style with the primary colour `&H80FFFFFF` | opaque | half see-through |
+| `\4img(...)` in a style with the shadow colour `&H80000000` | opaque | half see-through |
+
+To keep an image opaque in such a line, write the opacity behind it: `\1img(...)\1a&H00&`.
 
 ### Turning and scaling an image
 
@@ -1753,7 +1770,17 @@ A small `radius` is a point of light: the glare goes out as soon as a stroke of 
 
 ## Old scripts
 
-What r5.3.1-vmod draws differently than r5.2.7b, and how to keep the old look.
+What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
+
+| Tag | Before | In r5.3.1-vmod.1 | To keep the old look |
+|---|---|---|---|
+| `\fscx`, `\fscy` with a fraction | the fraction was cut off | it counts ([more](#font-scale)) | leave the fraction out |
+| `\clip`, `\iclip` with a drawing | one pixel of the video too high | where the drawing is ([more](#where-a-vector-clip-cuts)) | move the drawing up by one pixel |
+| `\kf` on letters with a border or a blur | too fast, and through early | at one speed over the letters ([more](#the-edge-of-a-sung-syllable-kf)) | – |
+| `\moves3`, `\moves4` whose first two points are the same | stood still, then jumped | follows the path ([more](#spline-move)) | `\pos` |
+| `\$a` or `\alpha` before `\$img`, and a see-through colour in the style | did not count for the image | counts ([more](#the-opacity-of-an-image)) | `\$a&H00&` behind the image |
+
+What r5.3.1-vmod draws differently than r5.2.7b, and how to keep the old look:
 
 | Tag | Before | In r5.3.1-vmod | To keep the old look |
 |---|---|---|---|

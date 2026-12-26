@@ -33,4 +33,27 @@ for name, tag, way in ((r'\moves3', r'\moves3(40,100,40,100,440,100,0,2000)', la
     print('%s %s from two equal points: at most %.2f pixels from its way' % ('ok ' if ok else 'BAD', name, off))
     same(name + ' and the same with an even curve behind it', r'{\an5' + tag + '}Way', r'{\an5' + tag + r'\~vmoe~curve(out = p)}Way', times)
 same('all points equal', r'{\an5\moves3(200,100,200,100,200,100,0,2000)}Way', r'{\an5\pos(200,100)}Way', times)
+
+# an image has the opacity of the fill it is on, wherever in the line that is set
+png = os.path.join(tempfile.gettempdir(), 'vsfm_t_two_ways_%d.png' % os.getpid()).replace('\\', '/')
+def chunk(kind, data): return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+rows = b''.join(b'\0' + b''.join(bytes((40 + 9 * x, 200 - 7 * y, 90 + 5 * (x ^ y), 255 - 4 * x)) for x in range(24)) for y in range(20))
+with open(png, 'wb') as f: f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 24, 20, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+try:
+    I = r'{\an5\pos(320,135)\fs150\bord6\shad8%s}Image'; T3 = (1.2, 2, 3, 4.5)
+    word = I
+    for i in '1234':
+        I = word.replace('%s', r'\k300\k100%s') if i == '2' else word # (the second colour is that of what is not sung yet)
+        img = r'\%simg(%s,3,5)' % (i, png)
+        for al in ('40', '80', 'E0'):
+            a = same(r'\%sa&H%s& before and after \%simg' % (i, al, i), I % (r'\%sa&H%s&' % (i, al) + img), I % (img + r'\%sa&H%s&' % (i, al)))
+            if not (a != draw(I % img)).any(): bad += 1; print('BAD the opacity changes nothing')
+    I = word; img = r'\1img(%s)' % png
+    same(r'\alpha before and after', I % (r'\alpha&H60&' + img), I % (img + r'\alpha&H60&'))
+    same(r'in a fade', I % (r'\fad(2000,1000)\1a&H40&' + img), I % (img + r'\1a&H40&\fad(2000,1000)'), T3)
+    same(r'in a \t', I % (r'\1a&H40&' + img + r'\t(0,3000,\1a&HC0&)'), I % (img + r'\1a&H40&\t(0,3000,\1a&HC0&)'), T3)
+    same(r'\1a without a value: the style\'s', I % (r'\1a&H40&' + img + r'\1a'), I % img)
+    same('the opacity of the style', I % img, I % (img + r'\1a&H70&'), style=lambda s: s.replace('Bare,Arial,84,&H00FFFFFF', 'Bare,Arial,84,&H70FFFFFF'))
+    same(r'opaque letters in a see-through style', I % (r'\1a&H00&' + img), I % img, style=lambda s: s.replace('Bare,Arial,84,&H00FFFFFF', 'Bare,Arial,84,&H70FFFFFF'))
+finally: os.remove(png)
 print('BAD: %d' % bad if bad else 'all ok')

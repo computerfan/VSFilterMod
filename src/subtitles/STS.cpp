@@ -4236,9 +4236,6 @@ MOD_PNGIMAGE::MOD_PNGIMAGE()
     vidx = vidy = 1;
 
     pointer = NULL;
-
-    // rasterizer
-    alpha = 0xFF;
 }
 
 // read embedded graphics: as far as the data goes, and no further (a picture that says it is longer is not loaded)
@@ -4809,7 +4806,9 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
         }
         DWORD ch[4];
         sampleWrap(im, u + im.xoffset, v + im.yoffset, ch);
-        BYTE al = div_255_fast(div_255_fast(ch[3] * im.alpha) * (0xff - fadalpha));
+        // (by the opacity of the fill the picture is on, wherever in the line it was set. From Masaiki's fork of
+        // VSFilterMod, d7e24cb6)
+        BYTE al = div_255_fast(div_255_fast(ch[3] * (0xff - (alphas[i] & 0xff))) * (0xff - fadalpha));
         return al << 24 | ch[0] << 16 | ch[1] << 8 | ch[2];
     }
     // procedural fill

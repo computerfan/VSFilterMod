@@ -147,7 +147,6 @@ public:
 
     int		bpp;
 
-    BYTE	alpha;
     png_byte color_type;
     png_byte bit_depth;
 

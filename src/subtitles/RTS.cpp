@@ -4940,7 +4940,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                              : org.alpha[i];
 #ifdef _VSMOD // patch m004. gradient colors
             style.mod_grad.alphas[i] = style.alpha[i];
-            style.mod_grad.b_images[i].alpha = 255 - style.alpha[i];
             if(!fAnimate)
             {
                 //style.mod_grad.mode[i] = 0;
@@ -5538,7 +5537,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                         style.mod_grad.alpha[i][j] = !p.IsEmpty()
                                                      ? al
                                                      : org.mod_grad.alpha[i][j];
-                        style.mod_grad.b_images[i].alpha = 255 - al;
                     }
                 }
                 else if(style.mod_grad.mode[i] != 0)
@@ -5548,7 +5546,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                         style.mod_grad.alpha[i][j] = !p.IsEmpty()
                                                      ? (((int)CalcChannel(al, style.mod_grad.alpha[i][j], fAnimate)))
                                                      : org.alpha[i];
-                        style.mod_grad.b_images[i].alpha = 255 - style.alpha[i];
                     }
                 }
 #endif

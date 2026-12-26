@@ -6,7 +6,7 @@ A version has the number of the community release it goes with, and `vmod` after
 
 ## r5.3.1-vmod.1 (not released yet)
 
-Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps any more. The patterns of `\$noise` on letters lie up to a pixel or two beside where they were. Lines with `\mask(name)` and a layer of the script's own lose the hidden part of that layer. On `\3d` cards that are out of focus or smeared by the camera, patterns on the letters are blurred with them. Everything else looks as before.
+Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps any more. The patterns of `\$noise` on letters lie up to a pixel or two beside where they were. Lines with `\mask(name)` and a layer of the script's own lose the hidden part of that layer. On `\3d` cards that are out of focus or smeared by the camera, patterns on the letters are blurred with them. Clips made of a drawing lie one pixel lower, `\fscx` and `\fscy` count their fractions, `\kf` moves evenly over blurred letters, and an image is as see-through as its fill. Everything else looks as before. [Old scripts](docs/tags.md#old-scripts) says how to keep the old look.
 
 - `\blur`, `\xblur`, `\yblur` and `\be`: [soft edges without steps](docs/tags.md#soft-edges-without-steps). A wide glow no longer shows bands, and wide blurs take less time.
 - `\dither1`: new, [fine noise in place of the last steps](docs/tags.md#fine-noise-instead-of-steps-dither) of a soft edge, a gradient or a fade. Only for lines that have it.
@@ -22,6 +22,7 @@ Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps
 - `\fscx`, `\fscy`: [a fraction counts](docs/tags.md#font-scale), as it always did in `\fsc`: `\fscx101.5` is 101.5 and no longer 101. The fix comes from Masaiki.
 - `\clip`, `\iclip` with a drawing, and `\movevc`: the clip [cuts at the pixels it names](docs/tags.md#where-a-vector-clip-cuts). It lay one pixel too high. The fix comes from Masaiki.
 - `\moves3`, `\moves4`: a path [whose first two points are the same](docs/tags.md#spline-move) is followed. The line stood still and jumped to the end. The fix comes from Masaiki.
+- `\$img`: an opacity set [before the image or in the style](docs/tags.md#the-opacity-of-an-image) counts too, not only one behind it. The fix comes from Masaiki.
 - madVR: a script that is slow to draw [no longer holds up the video](docs/install.md#mpc-be-and-other-directshow-players). The video keeps its full rate, and the subtitles move in fewer steps, still in time. [What a script's own tags make of the video](docs/made-tags.md#the-video-in-a-tag) is then laid over the frame on the screen.
 - Drawing takes less time and gives the same picture. This holds for wide borders on large letters, words of which only the colours change, `\$noise` and gradients, glass, light on cards, `\bloom` and `\rays`, for simulations, layers and `video()` in the script's own tags, and for 8, 10 and 16-bit YUV clips in AviSynth and VapourSynth. Most of it is the work of qwe7989199 ([pull request 7](https://github.com/computerfan/VSFilterMod/pull/7)).
 - Rendering with AviSynth or VapourSynth: when [the memory runs out](docs/install.md#when-the-memory-runs-out), the filter draws the frame again, and in the end stops with an error. It left text out and said nothing.
