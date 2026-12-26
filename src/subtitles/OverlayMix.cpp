@@ -534,7 +534,7 @@ void COverlayMade::over(int x, int y, bool, float add[4], float takes[3])
     }
 }
 
-COverlayBorders::COverlayBorders(COverlayGetter* inner, const RasterizerNfo& info, bool withBody)
+COverlayBorders::COverlayBorders(COverlayGetter* inner, const RasterizerNfo& info, bool withBody, const float* light)
     : in(inner), src(info.src), width(info.w), height(info.h), pitch(info.overlayp), body(withBody)
 {
     const MOD_GRADIENT& g = info.mod_grad;
@@ -544,7 +544,12 @@ COverlayBorders::COverlayBorders(COverlayGetter* inner, const RasterizerNfo& inf
     for(int i = 0; i < n; i++)
     {
         edge[i] = src + (2 + (i & ~1)) * pixels + (i & 1);
-        const DWORD c = g.borders->rings[i].color;
+        DWORD c = g.borders->rings[i].color;
+        if(light)
+        {
+            const DWORD q = (DWORD)(light[i] * 256 + 0.5f);
+            c = (c & 0xff000000) | (((c & 0xff00ff) * q >> 8) & 0xff00ff) | (((c & 0xff00) * q >> 8) & 0xff00);
+        }
         color[i] = (c & 0xffffff) | (Of255(opacity * (c >> 24)) << 24);
     }
 }

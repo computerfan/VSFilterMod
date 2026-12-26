@@ -220,7 +220,7 @@ struct MOD_MADE
 struct MOD_BORDERS
 {
     enum { Max = 4 };
-    struct Ring { double width; DWORD color; } rings[Max];
+    struct Ring { double width; DWORD color; float light; } rings[Max]; // light: as MOD_GRADIENT::hdr, 0: the border's
     double softness[Max]; // Gaussian radius at each internal colour boundary
     int count;
     double scaleX, scaleY; // script units to eighths of a pixel, before the camera
@@ -237,7 +237,8 @@ struct MOD_BORDERS
         if(count != b.count || scaleX != b.scaleX || scaleY != b.scaleY) return false;
         for(int i = 0; i < Max; ++i) if(softness[i] != b.softness[i]) return false;
         for(int i = 0; i < count; i++)
-            if(rings[i].width != b.rings[i].width || rings[i].color != b.rings[i].color) return false;
+            if(rings[i].width != b.rings[i].width || rings[i].color != b.rings[i].color || rings[i].light != b.rings[i].light)
+                return false;
         return true;
     }
 };

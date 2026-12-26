@@ -2030,7 +2030,8 @@ std::vector<std::string> Library::Errors() const
 
 bool Use::operator==(const Use& u) const
 {
-    return tag == u.tag && !memcmp(value, u.value, tag ? tag->params.size() * 4 * sizeof(float) : 0) && changes == u.changes;
+    return tag == u.tag && !memcmp(value, u.value, tag ? tag->params.size() * 4 * sizeof(float) : 0)
+           && !memcmp(light, u.light, sizeof(light)) && changes == u.changes;
 }
 void Defaults(const Tag& tag, Use& u)
 {

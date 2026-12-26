@@ -4,7 +4,7 @@
 
 ![Five examples of animated lettering from the sample script](img/lettering.webp)
 
-Lengths use script coordinates and times are in milliseconds from the start of the dialogue event. Colours use ASS order, `&HBBGGRR&` or `&HAABBGGRR&`. An alpha of `00` is opaque and `FF` is transparent. The examples below use short names. Use [the full spelling](tags.md#the-full-form-vmoetag) in scripts for several renderers, as in `\~vmoe~shine(120,720)`. This keeps a player with no support for the tag from mistaking its first letters for another override.
+Lengths use script coordinates and times are in milliseconds from the start of the dialogue event. Colours use ASS order, `&HBBGGRR&` or `&HAABBGGRR&`. An alpha of `00` is opaque and `FF` is transparent. On HDR video a colour can also say [how bright it is](hdr.md#on-a-colour-), as `&HBBGGRR&@800`. A ring of `\mbord` that names no light has that of the border (`\3c`), a colour of the other tags that of the letters (`\1c`). The examples below use short names. Use [the full spelling](tags.md#the-full-form-vmoetag) in scripts for several renderers, as in `\~vmoe~shine(120,720)`. This keeps a player with no support for the tag from mistaking its first letters for another override.
 
 ## Borders
 

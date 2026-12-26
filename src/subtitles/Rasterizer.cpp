@@ -2795,6 +2795,8 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     const bool hdrPass = s_hdrPass > 1 || s_hdrPass < 0;
     float hdrTop = 0, hdrRel[2] = { 1, 1 }, hdrCorner[2][4];
     bool hdrCorners[2] = { false, false };
+    float hdrRing[MOD_BORDERS::Max];
+    const int nRings = typ == 2 && fBorder && mod_grad.borders && !mInnerOutlines.empty() ? mod_grad.borders->count : 0;
     const int hdrColour[2] = { typ == 0 ? 0 : typ, typ == 0 ? 1 : typ }; // of getcolor1 and getcolor2
     if (hdrPass && typ >= 0 && typ < 4)
     {
@@ -2810,6 +2812,13 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             }
             if (!hdrCorners[k]) hdrTop = max(hdrTop, hdrRel[k]);
         }
+        for (int i = 0; i < nRings; i++)
+        {
+            const float g = mod_grad.borders->rings[i].light;
+            hdrRing[i] = HdrFactor(g > 0 ? g : mod_grad.hdr[2]);
+            hdrTop = max(hdrTop, hdrRing[i]);
+        }
+        for (int i = 0; i < nRings; i++) hdrRing[i] = hdrTop <= 0 ? 1 : hdrRing[i] / hdrTop;
         for (int k = 0; k < 2; k++)
         {
             hdrRel[k] = hdrCorners[k] || hdrTop <= 0 ? 1 : hdrRel[k] / hdrTop;
@@ -2888,11 +2897,11 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             bare = new COverlayMade(Color, card, s_madeScene->Over(dark), word, typ, madeFade, true);
         Color = made;
     }
-    if(typ == 2 && fBorder && mod_grad.borders && !mInnerOutlines.empty())
+    if(nRings)
     {
         joint = true;
-        Color = new COverlayBorders(Color, card, fBody);
-        if(bare) bare = new COverlayBorders(bare, card, fBody);
+        Color = new COverlayBorders(Color, card, fBody, hdrPass ? hdrRing : NULL);
+        if(bare) bare = new COverlayBorders(bare, card, fBody, hdrPass ? hdrRing : NULL);
     }
     FindMatte(rnfo.mod_grad);
     const bool underBody = typ == 2 && fBorder && fBody && mod_blendMode == BLEND_NORMAL

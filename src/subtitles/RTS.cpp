@@ -4363,6 +4363,22 @@ public:
 };
 
 #ifdef _VSMOD
+// takes "@n" off the end of a colour in a list of values: its light, as TagLight has it, or 0 where it names none. False:
+// what stands there is no number
+static bool TakeLight(CStringW& colour, float& light)
+{
+    light = 0;
+    const int at = LightAt(colour);
+    if(at < 0) return true;
+    const wchar_t* const from = (LPCWSTR)colour + at + 1;
+    wchar_t* end;
+    const double n = wcstod(from, &end);
+    if(end == from || *end || !vsfm::IsNumber((float)n) || n < 0) return false;
+    light = (float)TagLight(from);
+    colour.Truncate(at);
+    return true;
+}
+
 // Reject the whole list on a missing pair, so a typo cannot shift colours by a ring.
 static bool ReadBorders(const SSATagParams& p, MOD_BORDERS& b)
 {
@@ -4375,6 +4391,7 @@ static bool ReadBorders(const SSATagParams& p, MOD_BORDERS& b)
         const double width = wcstod(w, &end);
         if(end == w || *end || !vsfm::IsNumber((float)width) || width < 0 || width > vsfm::kMostBorder) return false;
         CStringW s = p[2 * i + 1];
+        if(!TakeLight(s, b.rings[i].light)) return false;
         if(s.Left(2).CompareNoCase(L"&H") == 0) s = s.Mid(2);
         if(s.Right(1) == L"&") s.Truncate(s.GetLength() - 1);
         const int n = s.GetLength();
@@ -5153,9 +5170,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             for(size_t i = 0; ok && i < tag.params.size(); i++)
             {
                 if(tag.params[i].IsEmpty()) continue;
-                float v[4];
-                if(!(ok = tag.preset->Read(i, tag.params[i], v))) break;
+                float v[4], light = 0;
                 const Param& rule = spec.params[i];
+                CStringW text = tag.params[i];
+                if(!(ok = (!rule.colour || TakeLight(text, light)) && tag.preset->Read(i, text, v))) break;
+                // (a colour that has named no light has had the letters')
+                if(light > 0)
+                    u.light[i] = (float)CalcAnimation(light, u.light[i] > 0 ? u.light[i] : style.mod_grad.hdr[0], fAnimate);
                 float* target = &u.value[i * 4];
                 if(fAnimate && rule.fixed)
                 {
@@ -5446,6 +5467,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 for(int sh = 0; sh < 32; sh += 8)
                     c |= ((DWORD)CalcChannel((r.color >> sh) & 255, (old->rings[k].color >> sh) & 255, true) & 255) << sh;
                 r.color = c;
+                const float had = old->rings[k].light;
+                r.light = r.light > 0 ? (float)CalcAnimation(r.light, had > 0 ? had : style.mod_grad.hdr[2], true) : had;
             }
             style.mod_grad.borders = std::make_shared<MOD_BORDERS>(b);
         }
@@ -7500,8 +7523,28 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
             const bool smallLayer = 4LL * r.Width() * r.Height() <= (long long)frame.w * frame.h;
             ReadFrame(frame, video, scene, spd.bits != frame.bits || smallLayer);
         }
-        drawn |= DrawMadeLayer(spd, u, scene, word, clips, nclips, pAlphaMask, mod_vc, BlendByName(CStringW(u.tag->blend.c_str()), BLEND_NORMAL),
-                               layerAlpha, light, matte.maskOn == 2 ? &matte : NULL, places[places.size() / 2].w, places[places.size() / 2].at);
+        // the HDR passes: a built-in layer's colours may each name a light, and go against the brightest of them
+        Use own;
+        const Use* use = &u;
+        float lit = light;
+        if(u.tag->native && light >= 0)
+        {
+            float part[kMostParams];
+            const std::vector<Param>& params = u.tag->params;
+            lit = 0;
+            for(size_t i = 0; i < params.size(); i++)
+            {
+                if(!params[i].colour) continue;
+                part[i] = u.light[i] > 0 ? Rasterizer::HdrFactor(u.light[i]) : light;
+                lit = max(lit, part[i]);
+            }
+            own = u;
+            for(size_t i = 0; i < params.size() && lit > 0; i++)
+                for(int c = 0; c < 3 && params[i].colour; c++) own.value[4 * i + c] *= part[i] / lit;
+            use = &own;
+        }
+        drawn |= DrawMadeLayer(spd, *use, scene, word, clips, nclips, pAlphaMask, mod_vc, BlendByName(CStringW(u.tag->blend.c_str()), BLEND_NORMAL),
+                               layerAlpha, lit, matte.maskOn == 2 ? &matte : NULL, places[places.size() / 2].w, places[places.size() / 2].at);
     }
     return drawn;
 }

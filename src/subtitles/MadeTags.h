@@ -264,6 +264,7 @@ namespace made
     {
         const Tag* tag;
         float value[kMostParams * 4];
+        float light[kMostParams] = {}; // of a built-in layer's colours: the light one names, times SDR white; 0: none
         std::vector<Change> changes; // of a tag with sims
         bool operator==(const Use& u) const;
     };

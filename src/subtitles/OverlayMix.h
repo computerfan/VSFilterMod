@@ -63,7 +63,8 @@ class COverlayBorders : public COverlayGetter
     size_t offset(int x, int y) const;
 
 public:
-    COverlayBorders(COverlayGetter* inner, const RasterizerNfo& info, bool withBody);
+    // light: the share of each ring's light in the HDR passes, or NULL
+    COverlayBorders(COverlayGetter* inner, const RasterizerNfo& info, bool withBody, const float* light = NULL);
     bool DrawSolid(COverlayMixer& mixer);
     DWORD getcolor1(int x, int y);
     DWORD getcolor2(int x, int y) { return getcolor1(x, y); }
