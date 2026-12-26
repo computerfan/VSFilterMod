@@ -273,16 +273,30 @@ namespace made
     // brings a parameter into its range
     void Bound(const Param& p, float* v);
 
-    // a line's \move, eighths of a pixel
+    // The way a tag takes a line (\pos, \move, \mover, \moves3, \moves4), the point it turns about (\org) or its vector
+    // clip (\movevc). At says where that has it at a time; nothing else works it out
     struct Move
     {
-        bool moving;
-        int x1, y1, x2, y2, t1, t2;
-        std::shared_ptr<const Tag> curve; // the curve behind the \move: the way it goes (none: evenly)
+        enum Kind { Straight, Round, Spline3, Spline4 }; // Effect::param[0] of the line's move
+
+        bool moving;                      // false: there is no way, and At says 0, 0
+        int x1, y1, x2, y2, t1, t2;       // whole numbers, as many in a pixel of the frame as the tag counts; ms
+        std::shared_ptr<const Tag> curve; // the curve behind the tag: how it goes (none: evenly)
         std::vector<float> curveValue;    // ... its values
         double start, dur;                // the line's start in the script's time and its length, ms, for the curve
-        double ux, uy;                    // eighths of a frame's pixel in a script pixel, across and down
-        void At(double t, int& x, int& y) const;
+        double ux, uy;                    // of those whole numbers, how many in a script pixel, across and down
+        Kind kind;
+        int x3, y3, x4, y4;               // of a spline its other points; Round: the angles and the radii at both ends
+        // On the even way 13.999 is cut to 13, also where both ends are 14. What is the same at both ends and so left as it
+        // is: Nothing (\org), a place if both its coordinates are (\move), or each coordinate by itself (\movevc)
+        enum Hold { Nothing, Place, Coordinate } held;
+        double depth;                     // the card's depth as \z counts it, for a curve that lays its way (0: none)
+
+        // deeper: how much deeper such a curve has the card then; it stays as it was where there is none
+        void At(double t, int& x, int& y, double* deeper = NULL) const;
+
+    private:
+        void Along(double f, double& x, double& y) const; // the place when f of the way is done, not cut to whole numbers
     };
     // where and when a word is drawn
     struct Scene

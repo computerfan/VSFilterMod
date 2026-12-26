@@ -40,7 +40,9 @@ y, x = np.mgrid[0:H, 0:W]; BG = np.stack([(x * 7 + y * 3) % 256 // 3 + 40, (x * 
 def script(lines):
     out = HEAD
     for i, l in enumerate(lines):
-        style, text = l if isinstance(l, tuple) else ('Default', l); out += 'Dialogue: %d,0:00:00.00,0:00:04.00,%s,,0,0,0,,%s\n' % (i, style, text)
+        style, text = l if isinstance(l, tuple) else ('Default', l)
+        layer = 0 if '\\3d' in text or '\\camera' in text else i  # (cards are put in order by their depth within one layer)
+        out += 'Dialogue: %d,0:00:00.00,0:00:04.00,%s,,0,0,0,,%s\n' % (layer, style, text)
     return out.encode('utf-8-sig')
 def draw(lines, times):
     s = D.open(script(lines), None, W, H); out = []
@@ -295,6 +297,15 @@ cmp('the order of two cards goes by the curve\'s depth', lambda tt: ['{\\3d\\an5
     ['{\\3d\\an5\\pos(480,270,300)%s\\fs120}MMMM' % RED, '{\\3d\\an5\\move(500,280,500,280)\\~vmoe~curve(z = 600 * p)%s\\fs120}MMMM' % BLUE], times=(0.5, 1.5, 2.5, 3.5), few=150)
 cmp('... and by its place under a lens that bends', lambda tt: ['{\\camera\\lens(1)\\fov100}', '{\\3d\\an5\\pos(480,270,0)%s\\fs120}MMMM' % RED, '{\\3d\\an5\\pos(%.3f,280,0)%s\\fs120}MMMM' % (lerp(100, 900, (tt / 4) ** 3), BLUE)],
     ['{\\camera\\lens(1)\\fov100}', '{\\3d\\an5\\pos(480,270,0)%s\\fs120}MMMM' % RED, '{\\3d\\an5\\move(100,280,900,280)\\~vmoe~curve(p^3)%s\\fs120}MMMM' % BLUE], times=(0.5, 1.5, 2.5, 3.2, 3.8), few=150)
+# whatever moves a card, where it is now says which one is in front
+SIDE = '{\\camera\\cpos(-900,270,-700)\\ctarget(480,270,0)}'; PASS = lambda p: (lerp(200, 760, p), 270)
+for name, way, at in (('\\move', '\\move(200,270,760,270)', PASS), ('\\moves3', '\\moves3(200,270,480,270,760,270)', PASS),
+                      ('\\moves4', '\\moves4(200,270,386.6667,270,573.3333,270,760,270)', PASS), ('\\mover, straight', '\\mover(200,270,760,270,0,0,0,0)', PASS),
+                      ('\\mover, round', '\\mover(480,270,480,270,0,360,280,60)', lambda p: (480 + lerp(280, 60, p) * math.cos(p * 2 * math.pi), 270 - lerp(280, 60, p) * math.sin(p * 2 * math.pi)))):
+    for tag, how in (('', lambda p: p), ('\\~vmoe~curve(p^2)', lambda p: p * p)):
+        cmp('%s%s takes a card past another, seen from the side' % (name, ' with a curve' if tag else ''),
+            lambda tt: [SIDE, '{\\3d\\an5\\pos(480,270)%s\\fs120}MMMM' % RED, '{\\3d\\an5\\pos(%.3f,%.3f)%s\\fs120}MMMM' % (at(how(tt / 4)) + (BLUE,))],
+            [SIDE, '{\\3d\\an5\\pos(480,270)%s\\fs120}MMMM' % RED, '{\\3d\\an5%s%s%s\\fs120}MMMM' % (way, tag, BLUE)], times=(0.4, 1.2, 2.4, 3.2, 3.8), few=150)
 # a sim follows the place
 L1 = ['{\\an5\\move(200,200,760,340)\\~my~drift()}drift']; L2 = ['{\\an5\\move(200,200,760,340)\\~vmoe~curve(x = x; y = y)\\~my~drift()}drift']
 TS = [k / 10 for k in range(1, 30, 2)]

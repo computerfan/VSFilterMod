@@ -21,7 +21,6 @@
 
 #pragma once
 
-#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include "STS.h"
@@ -484,9 +483,8 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     // the curve among a \t's tags (the last of them), and how far it has brought the values
     void ReadCurve(const CStringW& tags);
     bool Bent(const Effect* e, int t1, int t2, int part, double& out);
-    bool Curved(CSubtitle* s, const Effect* e, int t1, int t2, int unit, bool deep, const std::function<void(double, double*)>& way,
-                CPoint& p);
-    bool CurvedMove(CSubtitle* s, CPoint& p);
+    // where a tag that goes from one place to another has the line, its \org or its clip at the frame's time
+    CPoint PlaceOf(CSubtitle* s, int effect);
 
     CSubtitle* GetSubtitle(int entry);
 

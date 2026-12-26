@@ -2050,49 +2050,103 @@ void Bound(const Param& p, float* v)
     if(p.colour) v[3] = 1;
 }
 
-// ---- simulations
-void Move::At(double t, int& x, int& y) const
+// ---- moves
+// Where a curve has brought a place, in whole numbers as the even way has them: cut off, but for the little by which a
+// curve, whose p is a single-precision number, falls short of a whole one
+static int Whole(double v) { return vsfm::ToInt(v + (v < 0 ? -0.004 : 0.004)); }
+
+// \mover keeps its angles in degrees times 10000. (At 300 degrees a line stands within 0.0002 of a whole eighth of a
+// pixel: which one it gets hangs on this pi and on the steps being taken in double precision)
+static double Radians(int angle) { return angle * (double)3.141592654f / 1800000; }
+
+void Move::Along(double f, double& x, double& y) const
+{
+    const double g = 1 - f;
+    switch(kind)
+    {
+    case Round: // the middle goes straight, and the line round it
+    {
+        const double angle = g * Radians(x3) + f * Radians(y3), radius = g * x4 + f * y4;
+        // (the two are cut to whole numbers each, as the even way cuts them)
+        x = Whole(g * x1 + f * x2) + Whole(cos(angle) * radius);
+        y = Whole(g * y1 + f * y2) - Whole(sin(angle) * radius);
+        break;
+    }
+    case Spline3:
+        x = g * g * x1 + 2 * f * g * x2 + f * f * x3;
+        y = g * g * y1 + 2 * f * g * y2 + f * f * y3;
+        break;
+    case Spline4:
+        x = g * g * g * x1 + 3 * f * g * g * x2 + 3 * f * f * g * x3 + f * f * f * x4;
+        y = g * g * g * y1 + 3 * f * g * g * y2 + 3 * f * f * g * y3 + f * f * f * y4;
+        break;
+    default:
+        x = g * x1 + f * x2;
+        y = g * y1 + f * y2;
+    }
+}
+
+void Move::At(double t, int& x, int& y, double* deeper) const
 {
     x = y = 0;
     if(!moving) return;
-    if(curve && (curve->Places() || !(x1 == x2 && y1 == y2)))
+    const bool same = kind == Straight && x1 == x2 && y1 == y2;
+    const double f = t <= t1 ? 0 : t < t2 ? (t - t1) / (double)(t2 - t1) : 1;
+    double fx, fy;
+    if(curve && (curve->Places() || !same))
     {
-        // as CRenderedTextSubtitle::Curved puts the line there
-        const double p = t <= t1 ? 0 : t < t2 ? (t - t1) / (double)(t2 - t1) : 1;
         const float* const values = curveValue.empty() ? NULL : &curveValue[0];
-        double fx, fy;
         if(curve->Places())
         {
-            // (a sim knows no depth)
-            const double sx = ux > 0 ? ux : 8, sy = uy > 0 ? uy : 8, ex = (1 - p) * x1 + p * x2, ey = (1 - p) * y1 + p * y2;
-            double place[3] = { ex / sx, ey / sy, 0 };
-            const double ends[4] = { x1 / sx, y1 / sy, x2 / sx, y2 / sy };
-            curve->Placed(values, p, t2 - t1, t, start + t, dur, place, ends);
-            fx = place[0] * sx, fy = place[1] * sy;
+            // the curve lays the way itself: x and y, and for a card z
+            const double sx = ux > 0 ? ux : 8, sy = uy > 0 ? uy : 8;
+            double ax, ay, bx, by;
+            Along(f, fx, fy);
+            Along(0, ax, ay);
+            Along(1, bx, by);
+            double place[3] = { fx / sx, fy / sy, depth };
+            const double ends[4] = { ax / sx, ay / sy, bx / sx, by / sy };
+            curve->Placed(values, f, t2 - t1, t, start + t, dur, place, ends);
+            fx = place[0] * sx;
+            fy = place[1] * sy;
+            if(deeper) *deeper = place[2] - depth;
         }
-        else
-        {
-            double f = curve->Eased(values, p, t2 - t1, t, start + t, dur);
-            unsigned long long bits;
-            memcpy(&bits, &f, sizeof(bits));
-            if((bits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL) f = 0; // not a number: the first place
-            fx = (1 - f) * x1 + f * x2, fy = (1 - f) * y1 + f * y2;
-        }
-        // (whole eighths as the even way has them, but for the little the curve's single precision falls short)
-        x = (int)std::max(-1e9, std::min(1e9, fx + (fx < 0 ? -0.004 : 0.004)));
-        y = (int)std::max(-1e9, std::min(1e9, fy + (fy < 0 ? -0.004 : 0.004)));
+        else // it goes along the tag's own way, as far as the curve says (not a number: 0)
+            Along(vsfm::Bounded(curve->Eased(values, f, t2 - t1, t, start + t, dur)), fx, fy);
+        x = Whole(fx);
+        y = Whole(fy);
         return;
     }
-    if(t <= t1 || (x1 == x2 && y1 == y2)) x = x1, y = y1;
-    else if(t < t2)
+    if(t > t1 && t < t2 && !(same && (held != Nothing || curve)))
     {
-        const double f = (t - t1) / (double)(t2 - t1);
-        x = (int)((1 - f) * x1 + f * x2);
-        y = (int)((1 - f) * y1 + f * y2);
+        if(kind == Round)
+        {
+            const double angle = (1 - f) * Radians(x3) + f * Radians(y3), radius = (1 - f) * x4 + f * y4;
+            x = (int)((1 - f) * x1 + f * x2) + (int)(cos(angle) * radius);
+            y = (int)((1 - f) * y1 + f * y2) - (int)(sin(angle) * radius);
+            return;
+        }
+        Along(f, fx, fy);
+        x = held == Coordinate && x1 == x2 ? x1 : (int)fx;
+        y = held == Coordinate && y1 == y2 ? y1 : (int)fy;
+        return;
     }
+    // at one of its ends
+    const bool first = t <= t1;
+    if(kind == Round)
+    {
+        const double angle = Radians(first ? x3 : y3);
+        const int radius = first ? x4 : y4;
+        x = (int)((first ? x1 : x2) + cos(angle) * radius);
+        y = (int)((first ? y1 : y2) - sin(angle) * radius);
+    }
+    else if(first) x = x1, y = y1;
+    else if(kind == Spline3) x = x3, y = y3;
+    else if(kind == Spline4) x = x4, y = y4;
     else x = x2, y = y2;
 }
 
+// ---- simulations
 // the tag's values at t ms of the line, as \t brings them there; most: the first so many changes, all at their ends,
 // but the last of them, where it goes by a curve, part of its way
 // one \t's change on the values v. along: as far as p, on the change's own way (part of the line's time aside); else

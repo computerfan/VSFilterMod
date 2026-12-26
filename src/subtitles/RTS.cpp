@@ -4342,29 +4342,44 @@ std::shared_ptr<const SSATagBlock> GetSSATagBlock(const CStringW& str)
 }
 }
 
-// the line's \move, for the sims of its tags
-static vsfm::made::Move MoveOf(CSubtitle* s, int delay, double start)
+// The way of a tag that goes from one place to another: effect is EF_MOVE (the line), EF_ORG or EF_VECTCLP
+static vsfm::made::Move WayOf(const CSubtitle* s, int effect, int delay, double start)
 {
-    vsfm::made::Move m = { false, 0, 0, 0, 0, 0, 0 };
+    using vsfm::made::Move;
+    Move m = { false, 0, 0, 0, 0, 0, 0 };
+    const int unit = effect == EF_VECTCLP ? 1 : 8; // a clip goes in whole pixels, the others in eighths
     m.start = start;
     m.dur = delay;
-    m.ux = 8 * s->m_scalex;
-    m.uy = 8 * s->m_scaley;
-    const Effect* const e = s->m_effects[EF_MOVE];
-    if(!e || e->param[0] != 0) return m;
+    m.ux = unit * s->m_scalex;
+    m.uy = unit * s->m_scaley;
+    const Effect* const e = s->m_effects[effect];
+    if(!e) return m;
+    m.moving = true;
     m.t1 = min(e->t[0], e->t[1]);
     m.t2 = max(e->t[0], e->t[1]);
-    if(m.t1 <= 0 && m.t2 <= 0) m.t1 = 0, m.t2 = delay;
-    m.moving = true;
-    m.x1 = e->param[1];
-    m.y1 = e->param[2];
-    m.x2 = e->param[3];
-    m.y2 = e->param[4];
+    if(m.t1 <= 0 && m.t2 <= 0) m.t1 = 0, m.t2 = delay; // no times given: all the line long
+    const int* const p = effect == EF_MOVE ? e->param + 1 : e->param;
+    m.x1 = p[0], m.y1 = p[1], m.x2 = p[2], m.y2 = p[3];
+    if(effect == EF_MOVE) m.kind = (Move::Kind)e->param[0];
+    if(m.kind != Move::Straight) m.x3 = p[4], m.y3 = p[5];
+    if(m.kind == Move::Round || m.kind == Move::Spline4) m.x4 = p[6], m.y4 = p[7];
     if(e->curve)
     {
         m.curve = e->curve;
         m.curveValue.assign(e->curveValue, e->curveValue + e->curve->params.size() * 4);
     }
+    // \org and \movevc stay at their first place where both times are the same; a \move goes to its last
+    else if(effect != EF_MOVE && m.t1 == m.t2) m.x2 = m.x1, m.y2 = m.y1;
+    // (\movevc: from Masaiki's fork of VSFilterMod, 14ec2a76)
+    m.held = effect == EF_MOVE ? Move::Place : effect == EF_VECTCLP ? Move::Coordinate : Move::Nothing;
+    return m;
+}
+
+// the line's \move, for the sims of its tags, which do not follow the other moves
+static vsfm::made::Move MoveOf(const CSubtitle* s, int delay, double start)
+{
+    vsfm::made::Move m = WayOf(s, EF_MOVE, delay, start);
+    if(m.kind != vsfm::made::Move::Straight) m.moving = false;
     return m;
 }
 
@@ -6453,16 +6468,12 @@ double CRenderedTextSubtitle::CalcChannel(double dst, double src, bool fAnimate,
     return v < 0 ? 0 : v > top ? top : v;
 }
 
-// where a curve has brought a place, in whole eighths of a pixel as the even way has them: cut off, but for the
-// little by which a curve, whose p is a single-precision number, falls short of a whole one
-static int Whole(double v) { return vsfm::ToInt(v + (v < 0 ? -0.004 : 0.004)); }
-
-// a move or a fade with a curve behind it: how far the curve has brought it at the line's time, between t1 and t2
-// (part: of a fade, 1 and 2; a move is still at its first place at t1, a fade's part is over when it has no length)
+// a fade with a curve behind it: how far the curve has brought it at the line's time, between t1 and t2 (part: 1 and
+// 2; it is over when it has no length)
 bool CRenderedTextSubtitle::Bent(const Effect* e, int t1, int t2, int part, double& out)
 {
     if(!e->curve) return false;
-    const double p = (part ? m_time < t1 : m_time <= t1) ? 0 : m_time < t2 ? 1.0 * (m_time - t1) / (t2 - t1) : 1;
+    const double p = m_time < t1 ? 0 : m_time < t2 ? 1.0 * (m_time - t1) / (t2 - t1) : 1;
     out = vsfm::Bounded(e->curve->Eased(e->curveValue, p, t2 - t1, m_time, m_absTime, m_delay, part)); // (not a number: 0)
     return true;
 }
@@ -6474,74 +6485,15 @@ static double CardDepth(const CSubtitle* s)
     return s->GetHead()->GetHead()->m_style.mod_z / 80 - s->m_deepened;
 }
 
-// a tag that goes from one place to another, with a curve behind it: where the curve has brought the place at the
-// line's time. way(f, to): the tag's own way, where it has the place when f of it is done, not yet cut to whole
-// numbers; unit: of that place, how many in a pixel of the frame. A curve that sets out goes along that way, as far as it says. One that sets a place lays
-// the way itself: x and y, and where deep (a card's own move) z, by which the card then goes deeper (m_deeper)
-bool CRenderedTextSubtitle::Curved(CSubtitle* s, const Effect* e, int t1, int t2, int unit, bool deep,
-                                   const std::function<void(double, double*)>& way, CPoint& p)
+// A curve behind a card's own move may lay how deep it goes as well: by so much the card then goes deeper (m_deeper)
+CPoint CRenderedTextSubtitle::PlaceOf(CSubtitle* s, int effect)
 {
-    if(!e->curve) return false;
-    const double f = m_time <= t1 ? 0 : m_time < t2 ? 1.0 * (m_time - t1) / (t2 - t1) : 1;
-    double at[2], a[2], b[2];
-    if(!e->curve->Places())
-    {
-        way(vsfm::Bounded(e->curve->Eased(e->curveValue, f, t2 - t1, m_time, m_absTime, m_delay)), at); // (not a number: 0)
-        p.x = Whole(at[0]);
-        p.y = Whole(at[1]);
-        return true;
-    }
-    deep = deep && s->m_f3d;
-    const double ux = unit * s->m_scalex, uy = unit * s->m_scaley, depth = deep ? CardDepth(s) : 0;
-    way(f, at);
-    way(0, a);
-    way(1, b);
-    double place[3] = { at[0] / ux, at[1] / uy, depth };
-    const double ends[4] = { a[0] / ux, a[1] / uy, b[0] / ux, b[1] / uy };
-    e->curve->Placed(e->curveValue, f, t2 - t1, m_time, m_absTime, m_delay, place, ends);
-    p.x = Whole(place[0] * ux);
-    p.y = Whole(place[1] * uy);
-    if(deep) s->m_deeper = place[2] - depth;
-    return true;
-}
-
-// a line's move with a curve behind it: where the line is at the frame's time, eighths of a frame's pixel. False: the
-// move has no curve and goes its even way, as RenderFrame works it out
-bool CRenderedTextSubtitle::CurvedMove(CSubtitle* s, CPoint& p)
-{
-    const Effect* const e = s->m_effects[EF_MOVE];
-    if(!e || !e->curve) return false;
-    int t1 = min(e->t[0], e->t[1]), t2 = max(e->t[0], e->t[1]);
-    if(t1 <= 0 && t2 <= 0) t1 = 0, t2 = m_delay;
-    const CPoint p1(e->param[1], e->param[2]), p2(e->param[3], e->param[4]), p3(e->param[5], e->param[6]), p4(e->param[7], e->param[8]);
-    std::function<void(double, double*)> way;
-    if(e->param[0] == 1) // \mover: the middle goes straight, and the line round it
-    {
-        const double alp1 = e->param[5] * PI / 1800000, alp2 = e->param[6] * PI / 1800000;
-        way = [=](double f, double* to)
-        {
-            const double alp = (1 - f) * alp1 + f * alp2, rad = (1 - f) * p4.x + f * p4.y;
-            // (the two are cut to whole eighths each, as the even way cuts them)
-            to[0] = Whole((1 - f) * p1.x + f * p2.x) + Whole(cos(alp) * rad);
-            to[1] = Whole((1 - f) * p1.y + f * p2.y) - Whole(sin(alp) * rad);
-        };
-    }
-    else if(e->param[0] == 2) // \moves3
-        way = [=](double t, double* to)
-        {
-            to[0] = (1 - t) * (1 - t) * p1.x + 2 * t * (1 - t) * p2.x + t * t * p3.x;
-            to[1] = (1 - t) * (1 - t) * p1.y + 2 * t * (1 - t) * p2.y + t * t * p3.y;
-        };
-    else if(e->param[0] == 3) // \moves4
-        way = [=](double t, double* to)
-        {
-            const double u = 1 - t;
-            to[0] = u * u * u * p1.x + 3 * t * u * u * p2.x + 3 * t * t * u * p3.x + t * t * t * p4.x;
-            to[1] = u * u * u * p1.y + 3 * t * u * u * p2.y + 3 * t * t * u * p3.y + t * t * t * p4.y;
-        };
-    else
-        way = [=](double f, double* to) { to[0] = (1 - f) * p1.x + f * p2.x, to[1] = (1 - f) * p1.y + f * p2.y; };
-    return Curved(s, e, t1, t2, 8, true, way, p);
+    vsfm::made::Move way = WayOf(s, effect, m_delay, (double)m_absTime - m_time);
+    const bool card = effect == EF_MOVE && s->m_f3d;
+    if(card) way.depth = CardDepth(s);
+    int x, y;
+    way.At(m_time, x, y, card ? &s->m_deeper : NULL);
+    return CPoint(x, y);
 }
 
 void CRenderedTextSubtitle::ReadCurve(const CStringW& tags)
@@ -7648,7 +7600,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         return (int)Scene().cams.size() - 1;
     };
     // the \3d lines of a layer are drawn from the farthest to the nearest, in the places among the layer's lines that
-    // they hold; how far is told by where the line is placed (\pos, \move) and its depth
+    // they hold; how far is told by where the line is placed (\pos, or as far as its move has it) and its depth
     for(ptrdiff_t a = 0, n = subs.GetCount(); (tags & HasCard) && a < n; )
     {
         ptrdiff_t b = a;
@@ -7669,21 +7621,12 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                 continue;
             const Cam3D& cam = Scene().cams[camFor(s)];
             double x = cam.cx, y = cam.cy; // video pixels
-            if(const Effect* e = s->m_effects[EF_MOVE])
+            if(s->m_effects[EF_MOVE])
             {
-                double f = 0;
-                if(e->param[0] == 0)
-                {
-                    int t1 = min(e->t[0], e->t[1]), t2 = max(e->t[0], e->t[1]);
-                    if(t1 <= 0 && t2 <= 0) t1 = 0, t2 = m_delay;
-                    f = m_time <= t1 ? 0 : m_time >= t2 || t2 <= t1 ? 1 : 1.0 * (m_time - t1) / (t2 - t1);
-                }
-                x = ((1 - f) * e->param[1] + f * e->param[3]) / 8;
-                y = ((1 - f) * e->param[2] + f * e->param[4]) / 8;
+                const CPoint at = PlaceOf(s, EF_MOVE);
+                x = at.x / 8.0;
+                y = at.y / 8.0;
             }
-            // a curve behind the move: the card is where the curve has it, and as deep
-            CPoint curved;
-            if(CurvedMove(s, curved)) x = curved.x / 8.0, y = curved.y / 8.0;
             const double z = (CardDepth(s) + s->m_deeper) * (s->m_scalex + s->m_scaley) / 2;
             double xc, yc, zc;
             cam.view(x, y, z, xc, yc, zc);
@@ -7967,151 +7910,9 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 
             switch(k)
             {
-            case EF_MOVE: // {\move(x1=param[0], y1=param[1], x2=param[2], y2=param[3], t1=t[0], t2=t[1])}
+            case EF_MOVE: // \pos, \move, \mover, \moves3, \moves4
             {
-                CPoint p;
-#ifdef _VSMOD // patch m005. add some move types
-                if(CurvedMove(s, p)) {} // a curve behind the move says where the line is
-                else if(s->m_effects[k]->param[0] == 0)
-                {
-                    CPoint p1(s->m_effects[k]->param[1], s->m_effects[k]->param[2]);
-                    CPoint p2(s->m_effects[k]->param[3], s->m_effects[k]->param[4]);
-#else
-                CPoint p1(s->m_effects[k]->param[0], s->m_effects[k]->param[1]);
-                CPoint p2(s->m_effects[k]->param[2], s->m_effects[k]->param[3]);
-#endif
-                    int t1 = s->m_effects[k]->t[0];
-                    int t2 = s->m_effects[k]->t[1];
-
-                    if(t2 < t1)
-                    {
-                        int t = t1;
-                        t1 = t2;
-                        t2 = t;
-                    }
-
-                    if(t1 <= 0 && t2 <= 0)
-                    {
-                        t1 = 0;
-                        t2 = m_delay;
-                    }
-
-                    if(m_time <= t1) p = p1;
-                    else if(p1 == p2) p = p1;
-                    else if(t1 < m_time && m_time < t2)
-                    {
-                        double t = 1.0 * (m_time - t1) / (t2 - t1);
-                        p.x = (int)((1 - t) * p1.x + t * p2.x);
-                        p.y = (int)((1 - t) * p1.y + t * p2.y);
-                    }
-                    else p = p2;
-#ifdef _VSMOD // patch m005. add some move types
-                }
-                else if(s->m_effects[k]->param[0] == 1) // radial move
-                {
-                    CPoint p1(s->m_effects[k]->param[1], s->m_effects[k]->param[2]); // p0
-                    CPoint p2(s->m_effects[k]->param[3], s->m_effects[k]->param[4]); // p1
-                    CPoint r0(s->m_effects[k]->param[7], s->m_effects[k]->param[8]);
-                    double alp1 = s->m_effects[k]->param[5] * PI / 1800000; // alp1
-                    double alp2 = s->m_effects[k]->param[6] * PI / 1800000; // alp2
-                    int t1 = s->m_effects[k]->t[0];
-                    int t2 = s->m_effects[k]->t[1];
-
-                    CPoint pr1(p1.x + cos(alp1) * r0.x, p1.y - sin(alp1) * r0.x);
-                    CPoint pr2(p2.x + cos(alp2) * r0.y, p2.y - sin(alp2) * r0.y);
-
-                    if(t2 < t1)
-                    {
-                        int t = t1;
-                        t1 = t2;
-                        t2 = t;
-                    }
-
-                    if(t1 <= 0 && t2 <= 0)
-                    {
-                        t1 = 0;
-                        t2 = m_delay;
-                    }
-
-                    if(m_time <= t1) p = pr1;
-                    //else if (p1 == p2) p = pr1; // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
-                    else if((t1 < m_time) && (m_time < t2))
-                    {
-                        double t = (double)(m_time - t1) / (t2 - t1);
-                        double alp = ((1 - t) * alp1 + t * alp2);
-                        double rt = ((1 - t) * r0.x + t * r0.y);
-
-                        p.x = (int)((1 - t) * p1.x + t * p2.x); // origin point
-                        p.y = (int)((1 - t) * p1.y + t * p2.y);
-                        p.x += (int)(cos(alp) * rt);
-                        p.y -= (int)(sin(alp) * rt);
-                    }
-                    else p = pr2;
-                }
-                else if(s->m_effects[k]->param[0] == 2) // square spline
-                {
-                    CPoint p1(s->m_effects[k]->param[1], s->m_effects[k]->param[2]);
-                    CPoint p2(s->m_effects[k]->param[3], s->m_effects[k]->param[4]);
-                    CPoint p3(s->m_effects[k]->param[5], s->m_effects[k]->param[6]);
-
-                    int t1 = s->m_effects[k]->t[0];
-                    int t2 = s->m_effects[k]->t[1];
-
-                    if(t2 < t1)
-                    {
-                        int t = t1;
-                        t1 = t2;
-                        t2 = t;
-                    }
-
-                    if(t1 <= 0 && t2 <= 0)
-                    {
-                        t1 = 0;
-                        t2 = m_delay;
-                    }
-
-                    if(m_time <= t1) p = p1;
-                    else if(t1 < m_time && m_time < t2)
-                    {
-                        double t = (double)(m_time - t1) / (t2 - t1);
-                        p.x = (int)((1 - t) * (1 - t) * p1.x + 2 * t * (1 - t) * p2.x + t * t * p3.x);
-                        p.y = (int)((1 - t) * (1 - t) * p1.y + 2 * t * (1 - t) * p2.y + t * t * p3.y);
-                    }
-                    else p = p3;
-                }
-                else if(s->m_effects[k]->param[0] == 3) // cubic spline
-                {
-                    CPoint p1(s->m_effects[k]->param[1], s->m_effects[k]->param[2]);
-                    CPoint p2(s->m_effects[k]->param[3], s->m_effects[k]->param[4]);
-                    CPoint p3(s->m_effects[k]->param[5], s->m_effects[k]->param[6]);
-                    CPoint p4(s->m_effects[k]->param[7], s->m_effects[k]->param[8]);
-
-                    int t1 = s->m_effects[k]->t[0];
-                    int t2 = s->m_effects[k]->t[1];
-
-                    if(t2 < t1)
-                    {
-                        int t = t1;
-                        t1 = t2;
-                        t2 = t;
-                    }
-
-                    if(t1 <= 0 && t2 <= 0)
-                    {
-                        t1 = 0;
-                        t2 = m_delay;
-                    }
-
-                    if(m_time <= t1) p = p1;
-                    else if(t1 < m_time && m_time < t2)
-                    {
-                        double t = (double)(m_time - t1) / (t2 - t1);
-                        p.x = (int)((1 - t) * (1 - t) * (1 - t) * p1.x + 3 * t * (1 - t) * (1 - t) * p2.x + 3 * t * t * (1 - t) * p3.x + t * t * t * p4.x);
-                        p.y = (int)((1 - t) * (1 - t) * (1 - t) * p1.y + 3 * t * (1 - t) * (1 - t) * p2.y + 3 * t * t * (1 - t) * p3.y + t * t * t * p4.y);
-                    }
-                    else p = p4;
-                }
-#endif
+                const CPoint p = PlaceOf(s, EF_MOVE);
                 r = CRect(
                         CPoint((s->m_scrAlignment % 3) == 1 ? p.x : (s->m_scrAlignment % 3) == 0 ? p.x - spaceNeeded.cx : p.x - (spaceNeeded.cx + 1) / 2,
                                s->m_scrAlignment <= 3 ? p.y - spaceNeeded.cy : s->m_scrAlignment <= 6 ? p.y - (spaceNeeded.cy + 1) / 2 : p.y),
@@ -8122,41 +7923,9 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                 fPosOverride = true;
             }
             break;
-            case EF_ORG: // {\org(x=param[0], y=param[1])}
+            case EF_ORG:
             {
-#ifdef _VSMOD // patch f003. moving \org for some karaoke effects
-                CPoint orgA(s->m_effects[k]->param[0], s->m_effects[k]->param[1]);
-                CPoint orgB(s->m_effects[k]->param[2], s->m_effects[k]->param[3]);
-                int to1 = s->m_effects[k]->t[0];
-                int to2 = s->m_effects[k]->t[1];
-
-                if(to2 < to1)
-                {
-                    int to = to1;
-                    to1 = to2;
-                    to2 = to;
-                }
-
-                if(to1 <= 0 && to2 <= 0)
-                {
-                    to1 = 0;
-                    to2 = m_delay;
-                }
-
-                if(Curved(s, s->m_effects[k], to1, to2, 8, false, [&](double f, double* to)
-                   { to[0] = (1 - f) * orgA.x + f * orgB.x, to[1] = (1 - f) * orgA.y + f * orgB.y; }, org2)) {}
-                else if(m_time <= to1) org2 = orgA;
-                else if(to1 == to2) org2 = orgA;  // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
-                else if(to1 < m_time && m_time < to2)
-                {
-                    double t = 1.0 * (m_time - to1) / (to2 - to1);
-                    org2.x = (int)((1 - t) * orgA.x + t * orgB.x);
-                    org2.y = (int)((1 - t) * orgA.y + t * orgB.y);
-                }
-                else org2 = orgB;
-#else
-                org2 = CPoint(s->m_effects[k]->param[0], s->m_effects[k]->param[1]);
-#endif
+                org2 = PlaceOf(s, EF_ORG);
                 fOrgOverride = true;
             }
             break;
@@ -8240,36 +8009,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 #ifdef _VSMOD // patch m006. moveable vector clip
             case EF_VECTCLP:
             {
-                CPoint vcpos1(s->m_effects[k]->param[0], s->m_effects[k]->param[1]);
-                CPoint vcpos2(s->m_effects[k]->param[2], s->m_effects[k]->param[3]);
-                int to1 = s->m_effects[k]->t[0];
-                int to2 = s->m_effects[k]->t[1];
-
-                if(to2 < to1)
-                {
-                    int to = to1;
-                    to1 = to2;
-                    to2 = to;
-                }
-
-                if(to1 <= 0 && to2 <= 0)
-                {
-                    to1 = 0;
-                    to2 = m_delay;
-                }
-
-                if(Curved(s, s->m_effects[k], to1, to2, 1, false, [&](double f, double* to)
-                   { to[0] = (1 - f) * vcpos1.x + f * vcpos2.x, to[1] = (1 - f) * vcpos1.y + f * vcpos2.y; }, mod_vc.pos)) {}
-                else if(m_time <= to1) mod_vc.pos = vcpos1;
-                else if(to1 == to2) mod_vc.pos = vcpos1;  // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
-                else if(to1 < m_time && m_time < to2)
-                {
-                    double t = 1.0 * (m_time - to1) / (to2 - to1);
-                    // (a coordinate that does not change is not worked out: 13.999 would be cut to 13. Masaiki's fork of VSFilterMod, 14ec2a76)
-                    auto at = [t](int a, int b) { return a == b ? a : (int)((1 - t) * a + t * b); };
-                    mod_vc.pos = CPoint(at(vcpos1.x, vcpos2.x), at(vcpos1.y, vcpos2.y));
-                }
-                else mod_vc.pos = vcpos2;
+                mod_vc.pos = PlaceOf(s, EF_VECTCLP);
                 mod_vc.enable = true;
                 mod_vc.isInverse = s->m_pClipper ? s->m_pClipper->m_inverse : false;
             }

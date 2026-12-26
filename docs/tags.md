@@ -1423,7 +1423,7 @@ A line with `\3d` is a flat card in space. A `\camera` line looks at it, `\light
 
 `\3d[(name)]`, line, fixed
 
-The card stands at `\pos(x,y,z)`, or at `\pos` with `\z`, and turns with `\frx`, `\fry` and `\frz` about `\org`. Cards in one layer are drawn from the farthest to the nearest. A higher layer is drawn over a lower one, however deep its cards stand.
+The card stands at `\pos(x,y,z)`, or at `\pos` with `\z`, and turns with `\frx`, `\fry` and `\frz` about `\org`. Cards in one layer are drawn from the farthest to the nearest, in every frame by where they are then. A higher layer is drawn over a lower one, however deep its cards stand. *Changed in r5.3.1-vmod.1:* this also holds for cards that [`\mover`](#polar-move), [`\moves3` and `\moves4`](#spline-move) carry. Seen from the side, such a card could stay in front of one it had passed behind, because its first place counted.
 
 `\camera[(name)]`, line, fixed
 
@@ -1826,6 +1826,7 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | `\clip`, `\iclip` with a drawing | one pixel of the video too high | where the drawing is ([more](#where-a-vector-clip-cuts)) | move the drawing up by one pixel |
 | `\kf` on letters with a border or a blur | too fast, and through early | at one speed over the letters ([more](#the-edge-of-a-sung-syllable-kf)) | – |
 | `\moves3`, `\moves4` whose first two points are the same | stood still, then jumped | follows the path ([more](#spline-move)) | `\pos` |
+| `\mover`, `\moves3`, `\moves4` on cards that pass one another | the first place said which card is in front | the place of the moment says it ([more](#cards-and-the-camera-3d-camera)) | give the cards layers |
 | borders, blurs, `\frx`, `\fry` in a script with `LayoutResX` and `LayoutResY` | the two keys were passed over | drawn as on a video of that size ([more](#the-size-a-script-was-made-for-layoutresx-layoutresy)) | take the two keys out |
 | `\$a` or `\alpha` before `\$img`, and a see-through colour in the style | did not count for the image | counts ([more](#the-opacity-of-an-image)) | `\$a&H00&` behind the image |
 
