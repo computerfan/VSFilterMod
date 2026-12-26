@@ -33,6 +33,7 @@
 #include "vfr.h"
 
 #include <memory>
+#include "PlanarTarget.h"
 
 std::unique_ptr<wchar_t[]> Utf8ToWideChar(const char* s_ansi)
 {
@@ -169,16 +170,17 @@ public:
         m_fn = fn;
     }
 
-    bool Render(SubPicDesc& dst, REFERENCE_TIME rt, float fps)
+    bool Picture(int type, int width, int height, REFERENCE_TIME rt,
+                 CComPtr<ISubPic>& pSubPic, CRect& r)
     {
         if(!m_pSubPicProvider)
             return(false);
 
-        CSize size(dst.w, dst.h);
+        CSize size(width, height);
 
         if(!m_pSubPicQueue)
         {
-            CComPtr<ISubPicAllocator> pAllocator = new CMemSubPicAllocator(dst.type, size, m_script_selected_yuv, m_script_selected_range);
+            CComPtr<ISubPicAllocator> pAllocator = new CMemSubPicAllocator(type, size, m_script_selected_yuv, m_script_selected_range);
 
             HRESULT hr;
             if(!(m_pSubPicQueue = new CSubPicQueueNoThread(pAllocator, &hr)) || FAILED(hr))
@@ -194,12 +196,16 @@ public:
             m_SubPicProviderId = (DWORD_PTR)(ISubPicProvider*)m_pSubPicProvider;
         }
 
-        CComPtr<ISubPic> pSubPic;
         if(!m_pSubPicQueue->LookupSubPic(rt, pSubPic))
-            return(false);
+            return false;
+        return SUCCEEDED(pSubPic->GetDirtyRect(r));
+    }
 
+    bool Render(SubPicDesc& dst, REFERENCE_TIME rt, float fps)
+    {
+        CComPtr<ISubPic> pSubPic;
         CRect r;
-        pSubPic->GetDirtyRect(r);
+        if(!Picture(dst.type,dst.w,dst.h,rt,pSubPic,r)) return false;
 
         if(dst.type == MSP_RGB32 || dst.type == MSP_RGB24 || dst.type == MSP_RGB16 || dst.type == MSP_RGB15)
             dst.h = -dst.h;
@@ -826,273 +832,6 @@ namespace AviSynthPlus
 
 static bool s_fSwapUV = false;
 
-class AVSFFrameBuf
-{
-protected:
-    AVSFFrameBuf()
-        : subpic{}
-        , subpic2{}
-    {
-    }
-
-public:
-    virtual ~AVSFFrameBuf() {}
-    virtual void WriteTo(PVideoFrame& frame) = 0;
-    SubPicDesc subpic;
-    SubPicDesc subpic2;
-
-private:
-    AVSFFrameBuf(const AVSFFrameBuf*) = delete;
-    AVSFFrameBuf* operator = (const AVSFFrameBuf*) = delete;
-};
-
-template<int BITDEPTH>
-class AVSFYUVBuf : public AVSFFrameBuf
-{
-    uint8_t* Buffer;
-
-    uint8_t* BufDatas[3];
-    uint8_t* BufDatas2[3];
-    int BufStrides[3];
-
-    template<int BC>
-    static inline void SplitBits(int sampleCount, const uint16_t* src, uint8_t* dst1, uint8_t* dst2)
-    {
-        auto srcEnd = src + sampleCount;
-        auto sse2End = src + sampleCount - 8;
-        if (uintptr_t(src) & 0xf)
-            sse2End = src;
-
-        __m128i lomask = _mm_set1_epi16(0xffi16);
-        while (src <= sse2End)
-        {
-            __m128i buf = _mm_load_si128((const __m128i*)src);
-            __m128i hi, lo;
-
-            if (BC == 16)
-            {
-                hi = _mm_srli_epi16(buf, 8);
-                hi = _mm_packus_epi16(hi, hi);
-                lo = _mm_and_si128(buf, lomask);
-                lo = _mm_packus_epi16(lo, lo);
-            }
-            else if (BC == 10)
-            {
-                hi = _mm_srli_epi16(buf, 2);
-                hi = _mm_packus_epi16(hi, hi);
-                lo = _mm_slli_epi16(buf, 6);
-                lo = _mm_and_si128(lo, lomask);
-                lo = _mm_packus_epi16(lo, lo);
-            }
-            _mm_storel_epi64((__m128i*)dst1, hi);
-            _mm_storel_epi64((__m128i*)dst2, lo);
-            dst1 += 8;
-            dst2 += 8;
-            src += 8;
-        }
-
-        while (src < srcEnd)
-        {
-            if (BITDEPTH == 10)
-            {
-                *dst1 = ((*src) >> 2) & 0xff;
-                *dst2 = ((*src) << 6) & 0xff;
-            }
-            else if (BITDEPTH == 16)
-            {
-                *dst1 = ((*src) >> 8) & 0xff;
-                *dst2 = (*src) & 0xff;
-            }
-
-            dst1 += 1;
-            dst2 += 1;
-            src += 1;
-        }
-    }
-
-    template<int BC>
-    static inline void MergeBits(int sampleCount, uint16_t* dst, const uint8_t* src1, const uint8_t* src2)
-    {
-        auto srcEnd = dst + sampleCount;
-        auto sse2End = dst + sampleCount - 8;
-        if (uintptr_t(dst) & 0xf)
-            sse2End = dst;
-
-        while (dst < sse2End)
-        {
-            __m128i hbuf = _mm_loadl_epi64((const __m128i*) src1);
-            __m128i lbuf = _mm_loadl_epi64((const __m128i*) src2);
-            hbuf = _mm_unpacklo_epi8(hbuf, _mm_setzero_si128());
-            hbuf = _mm_slli_epi16(hbuf, 8);
-            lbuf = _mm_unpacklo_epi8(lbuf, _mm_setzero_si128());
-            hbuf = _mm_adds_epi16(hbuf, lbuf);
-            if (BC == 10)
-                hbuf = _mm_srli_epi16(hbuf, 6);
-
-            _mm_store_si128((__m128i*)dst, hbuf);
-            src1 += 8;
-            src2 += 8;
-            dst += 8;
-        }
-
-        while (dst < srcEnd)
-        {
-            *dst = (*src1 << 8) | *src2;
-            if (BC == 10)
-                *dst >>= 6;
-            src1 += 1;
-            src2 += 1;
-            dst += 1;
-        }
-    }
-
-public:
-    ~AVSFYUVBuf()
-    {
-        if (Buffer)
-            free(Buffer);
-    }
-
-    AVSFYUVBuf(PVideoFrame& frame, const VideoInfo& vi)
-    {
-        int totalSize = 0;
-        const int planes[3] = { PLANAR_Y, PLANAR_U, PLANAR_V };
-
-        for (int i = 0; i < 3; ++i)
-        {
-            BufStrides[i] = frame->GetPitch(planes[i]);
-            totalSize += BufStrides[i] * frame->GetHeight(planes[i]);
-        }
-
-        Buffer = (uint8_t*)malloc(totalSize);
-        if (!Buffer)
-            throw ::std::bad_alloc();
-
-        if (BITDEPTH <= 8)
-        {
-            uint8_t* currPtr = Buffer;
-            for (int i = 0; i < 3; ++i)
-            {
-                BufDatas[i] = currPtr;
-                currPtr += static_cast<size_t>(BufStrides[i]) * frame->GetHeight(planes[i]);
-
-                const uint8_t* p = frame->GetReadPtr(planes[i]);
-                memcpy(BufDatas[i], p, static_cast<size_t>(frame->GetPitch(planes[i]) * frame->GetHeight(planes[i])));
-            }
-        }
-        else
-        {
-            for (int i = 0; i < 3; ++i)
-                BufStrides[i] /= 2;
-
-            uint8_t* currPtr = Buffer;
-
-            for (int i = 0; i < 3; ++i)
-            {
-                BufDatas[i] = currPtr;
-                currPtr += static_cast<size_t>(BufStrides[i] * frame->GetHeight(planes[i]));
-            }
-
-            for (int i = 0; i < 3; ++i)
-            {
-                BufDatas2[i] = currPtr;
-                currPtr += static_cast<size_t>(BufStrides[i] * frame->GetHeight(planes[i]));
-            }
-
-            for (int i = 0; i < 3; ++i)
-            {
-                const uint8_t* p = frame->GetReadPtr(planes[i]);
-                int srcStride = frame->GetPitch(planes[i]);
-                int wEnd = frame->GetRowSize(planes[i]) / 2;
-                int hEnd = frame->GetHeight(planes[i]);
-
-                for (int h = 0; h < hEnd; ++h)
-                {
-                    const uint16_t* pSample = reinterpret_cast<const uint16_t*>(p + h * srcStride);
-                    uint8_t* pDstSample = BufDatas[i] + h * BufStrides[i];
-                    uint8_t* pDstSample2 = BufDatas2[i] + h * BufStrides[i];
-                    SplitBits<BITDEPTH>(wEnd, pSample, pDstSample, pDstSample2);
-                }
-            }
-        }
-
-        subpic.w = vi.width;
-        subpic.h = vi.height;
-        subpic.pitch = BufStrides[0];
-        subpic.pitchUV = BufStrides[1];
-        subpic.bits = BufDatas[0];
-        subpic.bitsU = BufDatas[1];
-        subpic.bitsV = BufDatas[2];
-        subpic.bpp = 8;
-
-        if (BITDEPTH > 8)
-        {
-            subpic2.w = vi.width;
-            subpic2.h = vi.height;
-            subpic2.pitch = BufStrides[0];
-            subpic2.pitchUV = BufStrides[1];
-            subpic2.bits = BufDatas2[0];
-            subpic2.bitsU = BufDatas2[1];
-            subpic2.bitsV = BufDatas2[2];
-            subpic2.bpp = 8;
-        }
-
-        // planar YUV of 4:2:0, 4:2:2 and 4:4:4 (the two last from Asd-g, 32b0d59e); a clip of grey has no chroma to
-        // draw on, and other layouts are left as they are
-        subpic.type = vi.Is444() ? MSP_YV24 : vi.Is422() ? MSP_YV16 : !vi.Is420() ? -1 :
-            (BITDEPTH <= 8 && vi.pixel_type == VideoInfo::CS_IYUV) != s_fSwapUV ? MSP_IYUV : MSP_YV12;
-
-        if (BITDEPTH > 8)
-            subpic2.type = subpic.type;
-    }
-
-    void WriteTo(PVideoFrame& frame) override
-    {
-        const int planes[3] = { PLANAR_Y, PLANAR_U, PLANAR_V };
-
-        if (BITDEPTH <= 8)
-        {
-            for (int i = 0; i < 3; ++i)
-            {
-                int dstStride = frame->GetPitch(planes[i]);
-                uint8_t* pDst = frame->GetWritePtr(planes[i]);
-                int srcStride = BufStrides[i];
-                const uint8_t* pSrc = BufDatas[i];
-                int wEnd = frame->GetRowSize(planes[i]);
-                int hEnd = frame->GetHeight(planes[i]);
-                for (int h = 0; h < hEnd; ++h)
-                {
-                    uint8_t* pDstRow = pDst + h * dstStride;
-                    const uint8_t* pSrcRow = pSrc + h * srcStride;
-                    memcpy(pDstRow, pSrcRow, wEnd);
-                }
-            }
-        }
-        else
-        {
-            for (int i = 0; i < 3; ++i)
-            {
-                int dstStride = frame->GetPitch(planes[i]);
-                uint8_t* pDst = frame->GetWritePtr(planes[i]);
-                int srcStride = BufStrides[i];
-                const uint8_t* pSrc = BufDatas[i];
-                const uint8_t* pSrc2 = BufDatas2[i];
-                int wEnd = frame->GetRowSize(planes[i]) / 2;
-                int hEnd = frame->GetHeight(planes[i]);
-                for (int h = 0; h < hEnd; ++h)
-                {
-                    uint16_t* pDstSample = reinterpret_cast<uint16_t*>(pDst + h * dstStride);
-                    const uint8_t* pSrcSample = pSrc + h * srcStride;
-                    const uint8_t* pSrcSample2 = pSrc2 + h * srcStride;
-
-                    MergeBits<BITDEPTH>(wEnd, pDstSample, pSrcSample, pSrcSample2);
-                }
-            }
-        }
-    }
-};
-
-
 class CAvisynthFilter : public GenericVideoFilter, virtual public CFilter
 {
     bool accurate;
@@ -1165,10 +904,9 @@ private:
             SetVideoMatrix(matrix, range, vi.width, vi.height);
         }
 
-        env->MakeWritable(&frame);
-
         if (vi.IsRGB() || vi.IsYUY2())
         {
+            env->MakeWritable(&frame);
             SubPicDesc dst;
             dst.w = vi.width;
             dst.h = vi.height;
@@ -1197,15 +935,14 @@ private:
         }
         else
         {
-            ::std::unique_ptr<AVSFFrameBuf> frameBuf;
-
-            switch (vi.BitsPerComponent())
-            {
-                case 8: frameBuf = ::std::make_unique<AVSFYUVBuf<8>>(frame, vi); break;
-                case 10: frameBuf = ::std::make_unique<AVSFYUVBuf<10>>(frame, vi); break;
-                case 16: frameBuf = ::std::make_unique<AVSFYUVBuf<16>>(frame, vi); break;
-                default: env->ThrowError("This is not supported format."); break;
-            }            
+            const int bits = vi.BitsPerComponent();
+            if(bits!=8 && bits!=10 && bits!=16) env->ThrowError("Unsupported YUV depth");
+            if(!vi.Is420() && !vi.Is422() && !vi.Is444()) return frame;
+            ::vsfm::PlanarTarget target;
+            target.width = vi.width;
+            target.height = vi.height;
+            target.type = vi.Is444() ? MSP_YV24 : vi.Is422() ? MSP_YV16 :
+                (bits==8 && vi.pixel_type==VideoInfo::CS_IYUV) != s_fSwapUV ? MSP_IYUV : MSP_YV12;
 
             float fps = m_fps > 0 ? m_fps : (float)vi.fps_numerator / vi.fps_denominator;
 
@@ -1216,13 +953,20 @@ private:
             else
                 timestamp = (REFERENCE_TIME)(10000000 * vfr->TimeStampFromFrameNumber(n));
 
-            Render(frameBuf->subpic, timestamp, fps);
-
-            if (accurate && frameBuf->subpic2.bits)
-               Render(frameBuf->subpic2, timestamp, fps);
-
-            frameBuf->WriteTo(frame);
-        }       
+            CComPtr<ISubPic> sub;
+            CRect r;
+            if(!Picture(target.type,vi.width,vi.height,timestamp,sub,r)) return frame;
+            r &= CRect(0,0,vi.width,vi.height);
+            if(r.IsRectEmpty()) return frame;
+            env->MakeWritable(&frame);
+            const int planes[] = {PLANAR_Y,PLANAR_U,PLANAR_V};
+            for(int p=0; p<3; ++p)
+            {
+                target.data[p] = frame->GetWritePtr(planes[p]);
+                target.pitch[p] = frame->GetPitch(planes[p]);
+            }
+            if(!target.Draw(sub,r,bits,accurate)) env->ThrowError("Subtitle YUV blend failed");
+        }
 
         return(frame);
     }
@@ -1452,251 +1196,6 @@ namespace VapourSynth {
 		VSFFrameBuf* operator = (const VSFFrameBuf*) = delete;
 	};
 
-	template<int BITDEPTH>
-	class VSFYUVBuf : public VSFFrameBuf
-	{
-		uint8_t* Buffer;
-
-		uint8_t* BufDatas[3];
-		uint8_t* BufDatas2[3]; 
-		int BufStrides[3];
-		int ssW, ssH; // how many times the chroma planes are halved across and down
-
-		const VSAPI* api;
-		const VSFilterData* d;
-
-		template<int BC>
-		static inline void SplitBits(int sampleCount, const uint16_t* src, uint8_t* dst1, uint8_t* dst2)
-		{
-			auto srcEnd = src + sampleCount;
-			auto sse2End = src + sampleCount - 8;
-			if (uintptr_t(src) & 0xf)
-				sse2End = src;
-
-			__m128i lomask = _mm_set1_epi16(0xffi16);
-			while (src <= sse2End)
-			{
-				__m128i buf = _mm_load_si128((const __m128i*)src);
-				__m128i hi, lo;
-
-				if (BC == 16)
-				{
-					hi = _mm_srli_epi16(buf, 8);
-					hi = _mm_packus_epi16(hi, hi);
-					lo = _mm_and_si128(buf, lomask);
-					lo = _mm_packus_epi16(lo, lo);
-				}
-				else if (BC == 10)
-				{
-					hi = _mm_srli_epi16(buf, 2);
-					hi = _mm_packus_epi16(hi, hi);
-					lo = _mm_slli_epi16(buf, 6);
-					lo = _mm_and_si128(lo, lomask);
-					lo = _mm_packus_epi16(lo, lo);
-				}
-				_mm_storel_epi64((__m128i*)dst1, hi);
-				_mm_storel_epi64((__m128i*)dst2, lo);
-				dst1 += 8;
-				dst2 += 8;
-				src += 8;
-			}
-
-			while (src < srcEnd)
-			{
-				if (BITDEPTH == 10)
-				{
-					*dst1 = ((*src) >> 2) & 0xff;
-					*dst2 = ((*src) << 6) & 0xff;
-				}
-				else if (BITDEPTH == 16)
-				{
-					*dst1 = ((*src) >> 8) & 0xff;
-					*dst2 = (*src) & 0xff;
-				}
-
-				dst1 += 1;
-				dst2 += 1;
-				src += 1;
-			}
-		}
-
-		template<int BC>
-		static inline void MergeBits(int sampleCount, uint16_t* dst, const uint8_t* src1, const uint8_t* src2)
-		{
-			auto srcEnd = dst + sampleCount;
-			auto sse2End = dst + sampleCount - 8;
-			if (uintptr_t(dst) & 0xf)
-				sse2End = dst;
-
-			while (dst < sse2End)
-			{
-				__m128i hbuf = _mm_loadl_epi64((const __m128i*) src1);
-				__m128i lbuf = _mm_loadl_epi64((const __m128i*) src2);
-				hbuf = _mm_unpacklo_epi8(hbuf, _mm_setzero_si128());
-				hbuf = _mm_slli_epi16(hbuf, 8);
-				lbuf = _mm_unpacklo_epi8(lbuf, _mm_setzero_si128());
-				hbuf = _mm_adds_epi16(hbuf, lbuf);
-				if (BC == 10)
-					hbuf = _mm_srli_epi16(hbuf, 6);
-
-				_mm_store_si128((__m128i*)dst, hbuf);
-				src1 += 8;
-				src2 += 8;
-				dst += 8;
-			}
-
-			while (dst < srcEnd)
-			{
-				*dst = (*src1 << 8) | *src2;
-				if (BC == 10)
-					*dst >>= 6;
-				src1 += 1;
-				src2 += 1;
-				dst += 1;
-			}
-		}
-
-	public:
-		~VSFYUVBuf()
-		{
-			if (Buffer)
-				free(Buffer);
-		}
-
-		VSFYUVBuf(const VSAPI* api, VSCore *core, const VSFilterData* d, const VSFrameRef* frame)
-			: api(api), d(d)
-		{
-			// the chroma planes are as large as the format says: 4:2:0, 4:2:2 or 4:4:4
-			ssW = d->vi->format->subSamplingW;
-			ssH = d->vi->format->subSamplingH;
-			const int hUV = d->vi->height >> ssH;
-
-			int totalSize = 0;
-			for (int i = 0; i < 3; ++i)
-			{
-				BufStrides[i] = api->getStride(frame, i);
-				totalSize += BufStrides[i] * (i == 0 ? d->vi->height : hUV);
-			}
-			Buffer = (uint8_t*)malloc(totalSize);
-			if (!Buffer)
-				throw ::std::bad_alloc();
-
-			if (BITDEPTH <= 8)
-			{
-				BufDatas[0] = Buffer;
-				BufDatas[1] = BufDatas[0] + BufStrides[0] * d->vi->height;
-				BufDatas[2] = BufDatas[1] + BufStrides[1] * hUV;
-
-				for (int i = 0; i < 3; ++i)
-				{
-					const uint8_t* p = api->getReadPtr(frame, i);
-					memcpy(BufDatas[i], p, api->getStride(frame, i) * (i == 0 ? d->vi->height : hUV));
-				}
-			}
-			else
-			{
-				for (int i = 0; i < 3; ++i)
-					BufStrides[i] /= 2;
-
-				BufDatas[0] = Buffer;
-				BufDatas[1] = BufDatas[0] + BufStrides[0] * d->vi->height;
-				BufDatas[2] = BufDatas[1] + BufStrides[1] * hUV;
-				BufDatas2[0] = BufDatas[2] + BufStrides[2] * hUV;
-				BufDatas2[1] = BufDatas2[0] + BufStrides[0] * d->vi->height;
-				BufDatas2[2] = BufDatas2[1] + BufStrides[1] * hUV;
-
-				for (int i = 0; i < 3; ++i)
-				{
-					const uint8_t* p = api->getReadPtr(frame, i);
-					int srcStride = api->getStride(frame, i);
-
-					int wEnd = i == 0 ? d->vi->width : d->vi->width >> ssW;
-					int hEnd = i == 0 ? d->vi->height : d->vi->height >> ssH;
-					uint8_t* pDst = BufDatas[i];
-					uint8_t* pDst2 = BufDatas2[i];
-
-					for (int h = 0; h < hEnd; ++h)
-					{
-						const uint16_t* pSample = reinterpret_cast<const uint16_t*>(p + h * srcStride);
-						uint8_t* pDstSample = BufDatas[i] + h * BufStrides[i];
-						uint8_t* pDstSample2 = BufDatas2[i] + h * BufStrides[i];
-						SplitBits<BITDEPTH>(wEnd, pSample, pDstSample, pDstSample2);
-					}
-				}
-			}
-
-			subpic.w = d->vi->width;
-			subpic.h = d->vi->height;
-			subpic.pitch = BufStrides[0];
-			subpic.pitchUV = BufStrides[1];
-			subpic.bits = BufDatas[0];
-			subpic.bitsU = BufDatas[1];
-			subpic.bitsV = BufDatas[2];
-			subpic.bpp = 8;
-
-            // (4:2:2 and 4:4:4 from Asd-g, 32b0d59e; the filter takes no other layout)
-            const int mspType = ssW == 0 && ssH == 0 ? MSP_YV24 : ssW == 1 && ssH == 0 ? MSP_YV16 : MSP_YV12;
-
-            subpic.type = mspType;
-
-            if (BITDEPTH > 8)
-            {
-                subpic2.w = d->vi->width;
-                subpic2.h = d->vi->height;
-                subpic2.pitch = BufStrides[0];
-                subpic2.pitchUV = BufStrides[1];
-                subpic2.bits = BufDatas2[0];
-                subpic2.bitsU = BufDatas2[1];
-                subpic2.bitsV = BufDatas2[2];
-                subpic2.bpp = 8;
-                subpic2.type = mspType;
-            }
-		}
-
-		void WriteTo(VSFrameRef* frame) override
-		{
-			if (BITDEPTH <= 8)
-			{
-				for (int i = 0; i < 3; ++i)
-				{
-					int dstStride = api->getStride(frame, i);
-					uint8_t* pDst = api->getWritePtr(frame, i);
-					int srcStride = BufStrides[i];
-					const uint8_t* pSrc = BufDatas[i];
-					int wEnd = i == 0 ? d->vi->width : d->vi->width >> ssW;
-					int hEnd = i == 0 ? d->vi->height : d->vi->height >> ssH;
-					for (int h = 0; h < hEnd; ++h)
-					{
-						uint8_t* pDstRow = pDst + h * dstStride;
-						const uint8_t* pSrcRow = pSrc + h * srcStride;
-						memcpy(pDstRow, pSrcRow, wEnd);
-					}
-				}
-			}
-			else
-			{
-				for (int i = 0; i < 3; ++i)
-				{
-					int dstStride = api->getStride(frame, i);
-					uint8_t* pDst = api->getWritePtr(frame, i);
-					int srcStride = BufStrides[i];
-					const uint8_t* pSrc = BufDatas[i];
-					const uint8_t* pSrc2 = BufDatas2[i];
-					int wEnd = i == 0 ? d->vi->width : d->vi->width >> ssW;
-					int hEnd = i == 0 ? d->vi->height : d->vi->height >> ssH;
-					for (int h = 0; h < hEnd; ++h)
-					{
-						uint16_t* pDstSample = reinterpret_cast<uint16_t*>(pDst + h * dstStride);
-						const uint8_t* pSrcSample = pSrc + h * srcStride;
-						const uint8_t* pSrcSample2 = pSrc2 + h * srcStride;
-
-						MergeBits<BITDEPTH>(wEnd, pDstSample, pSrcSample, pSrcSample2);
-					}
-				}
-			}
-		}
-	};
-
 	class VSFRGBBuf : public VSFFrameBuf
 	{
         std::unique_ptr<uint8_t[]> buffer;
@@ -1772,8 +1271,10 @@ namespace VapourSynth {
 		}
 	};
 
-    // a copy of the frame with the subtitles on it
-    static VSFrameRef * vsfilterDraw(int n, const VSFilterData * d, const VSFrameRef * src, VSCore *core, const VSAPI *vsapi);
+    // Keep src alive until a whole frame has been drawn. When there is nothing
+    // to blend, take another reference to the source instead of copying pixels.
+    static const VSFrameRef *vsfilterDraw(int n, const VSFilterData *d, const VSFrameRef *src,
+                                         VSCore *core, const VSAPI *vsapi, bool& blendFailed);
 
     static const VSFrameRef *VS_CC vsfilterGetFrame(int n, int activationReason, void **instanceData, void **frameData, VSFrameContext *frameCtx, VSCore *core, const VSAPI *vsapi) {
         const VSFilterData * d = static_cast<const VSFilterData *>(*instanceData);
@@ -1794,10 +1295,16 @@ namespace VapourSynth {
                 d->textsub->SetVideoMatrix(matrix, range, d->vi->width, d->vi->height);
             }
 
-            VSFrameRef * dst = nullptr;
+            const VSFrameRef *dst = nullptr;
             for (Whole whole;;)
             {
-                dst = vsfilterDraw(n, d, src, core, vsapi);
+                bool blendFailed = false;
+                dst = vsfilterDraw(n, d, src, core, vsapi, blendFailed);
+                if (blendFailed && whole.Is())
+                {
+                    vsapi->setFilterError("Subtitle YUV blend failed", frameCtx);
+                    break;
+                }
                 if (dst && whole.Is()) break;
                 if (dst) vsapi->freeFrame(dst);
                 dst = nullptr;
@@ -1816,60 +1323,58 @@ namespace VapourSynth {
         return nullptr;
     }
 
-    static VSFrameRef * vsfilterDraw(int n, const VSFilterData * d, const VSFrameRef * src, VSCore *core, const VSAPI *vsapi) {
-        VSFrameRef * dst = vsapi->copyFrame(src, core);
+    static const VSFrameRef *vsfilterDraw(int n, const VSFilterData *d, const VSFrameRef *src,
+                                         VSCore *core, const VSAPI *vsapi, bool& blendFailed)
+    {
+        VSFrameRef *dst = nullptr;
         try
         {
-			std::unique_ptr<VSFFrameBuf> frameBuf;
-
-			if (d->vi->format->colorFamily == cmRGB)
-			{
-				frameBuf.reset(new VSFRGBBuf(vsapi, core, d, src));
-			}
-			else if (d->vi->format->colorFamily == cmYUV)
-			{
-				if (d->vi->format->bitsPerSample == 8)
-					frameBuf.reset(new VSFYUVBuf<8>(vsapi, core, d, src));
-				else if (d->vi->format->bitsPerSample == 10)
-					frameBuf.reset(new VSFYUVBuf<10>(vsapi, core, d, src));
-				else if (d->vi->format->bitsPerSample == 16)
-					frameBuf.reset(new VSFYUVBuf<16>(vsapi, core, d, src));
-			}
-
-			if (frameBuf)
-			{
-				REFERENCE_TIME timestamp;
-				if (!d->vfr)
-					timestamp = static_cast<REFERENCE_TIME>(10000000i64 * n / d->fps);
-				else
-					timestamp = static_cast<REFERENCE_TIME>(10000000 * d->vfr->TimeStampFromFrameNumber(n));
-
-                if (d->textsub && d->blendVideo)
+            const REFERENCE_TIME timestamp = !d->vfr ?
+                static_cast<REFERENCE_TIME>(10000000i64 * n / d->fps) :
+                static_cast<REFERENCE_TIME>(10000000 * d->vfr->TimeStampFromFrameNumber(n));
+            CFilter* filter = d->textsub ? static_cast<CFilter*>(d->textsub) : static_cast<CFilter*>(d->vobsub);
+            if(d->vi->format->colorFamily==cmYUV)
+            {
+                ::vsfm::PlanarTarget target;
+                target.width = d->vi->width;
+                target.height = d->vi->height;
+                target.type = !d->vi->format->subSamplingW ? MSP_YV24 :
+                              d->vi->format->subSamplingH ? MSP_YV12 : MSP_YV16;
+                CComPtr<ISubPic> sub;
+                CRect r;
+                if(!filter->Picture(target.type,target.width,target.height,timestamp,sub,r)) return vsapi->cloneFrameRef(src);
+                r &= CRect(0,0,target.width,target.height);
+                if(r.IsRectEmpty()) return vsapi->cloneFrameRef(src);
+                dst = vsapi->copyFrame(src, core);
+                if (!dst) return nullptr;
+                for (int p = 0; p < 3; ++p)
                 {
-                    d->textsub->RenderDirect(frameBuf->subpic, timestamp, d->fps);
+                    target.data[p] = vsapi->getWritePtr(dst, p);
+                    if (!target.data[p]) throw ::std::bad_alloc();
+                    target.pitch[p] = vsapi->getStride(dst, p);
                 }
-                else if (d->textsub)
+                if (!target.Draw(sub, r, d->vi->format->bitsPerSample, d->accurate16bit))
                 {
-                    d->textsub->Render(frameBuf->subpic, timestamp, d->fps);
-                    if (d->accurate16bit && frameBuf->subpic2.bits)
-                        d->textsub->Render(frameBuf->subpic2, timestamp, d->fps);
+                    vsapi->freeFrame(dst);
+                    blendFailed = true;
+                    return nullptr;
                 }
-                else
-                {
-                    d->vobsub->Render(frameBuf->subpic, timestamp, d->fps);
-                    if (d->accurate16bit && frameBuf->subpic2.bits)
-                        d->vobsub->Render(frameBuf->subpic2, timestamp, d->fps);
-                }
+                return dst;
+            }
 
-				frameBuf->WriteTo(dst);
-			}
+            dst = vsapi->copyFrame(src, core);
+            if (!dst) return nullptr;
+            VSFRGBBuf frameBuf(vsapi, core, d, src);
+            if (d->textsub && d->blendVideo) filter->RenderDirect(frameBuf.subpic, timestamp, d->fps);
+            else filter->Render(frameBuf.subpic, timestamp, d->fps);
+            frameBuf.WriteTo(dst);
+            return dst;
         }
         catch (const ::std::bad_alloc&)
         {
-            vsapi->freeFrame(dst);
+            if (dst) vsapi->freeFrame(dst);
             return nullptr;
         }
-        return dst;
     }
 
     static void VS_CC vsfilterFree(void *instanceData, VSCore *core, const VSAPI *vsapi) {

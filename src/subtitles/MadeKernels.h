@@ -439,20 +439,41 @@ template<class V> bool ReadAlong(const Picture& p, const float* a, const float* 
     if(fu < near_) fu = 0;
     if(fv < near_) fv = 0;
     const int r0 = r < p.loY ? p.loY : r > p.hiY ? p.hiY : r, r1 = r + 1 < p.loY ? p.loY : r + 1 > p.hiY ? p.hiY : r + 1;
-    // whole vectors are read: up to the last one's end, and one place beyond it
-    const bool inside = c >= p.loX && c + (n + V::N - 1) / V::N * V::N <= p.hiX;
+    // Whole vectors, plus the right neighbour only if it contributes.
+    const int count = (n + V::N - 1) / V::N * V::N;
+    const bool inside = c >= p.loX && c + count - (fu == 0 ? 1 : 0) <= p.hiX;
     const F wu = V::set(fu), wv = V::set(fv);
     for(int q = 0; q < 4; q++)
     {
         if(!out[q]) continue;
         const float* const f = p.plane[q] ? p.plane[q] : p.plane[0];
-        const float* s = f + r0 * p.pitch + c;
-        const float* t = f + r1 * p.pitch + c;
+        const float* s = f + r0 * p.pitch;
+        const float* t = f + r1 * p.pitch;
+        // At a grid edge most of an aligned read is still contiguous.
+        // Copy that run once, and clamp only the two tails.
+        if(!inside && fu == 0 && fv == 0)
+        {
+            int k = 0;
+            for(; k < count && c+k < p.loX; k++) out[q][k] = s[p.loX];
+            const int end = c+count-1 <= p.hiX ? count : p.hiX-c+1;
+            if(k < end)
+            {
+                memcpy(out[q]+k, s+(c+k), (end-k)*sizeof(float));
+                k = end;
+            }
+            for(; k < count; k++) out[q][k] = s[p.hiX];
+            continue;
+        }
         float held[2][kRun + 8];
-        if(!inside)
+        if(inside)
+        {
+            s += c;
+            t += c;
+        }
+        else
         {
             // as far as whole vectors read, so that no lane is left unset
-            for(int k = 0, m = (n + V::N - 1) / V::N * V::N; k <= m; k++)
+            for(int k = 0; k <= count; k++)
             {
                 const int x = c + k < p.loX ? p.loX : c + k > p.hiX ? p.hiX : c + k;
                 held[0][k] = f[r0 * p.pitch + x];

@@ -590,8 +590,61 @@ public:
     // whether a value is a plain number of at least v
     bool AtLeast(int n, float v) const { return m_n[n].op == oNum && m_n[n].num >= v; }
 
+    // Recognise the five reads and their exact order in the common Jacobi
+    // update. Match the compiled expression, never a tag name or source text.
+    // A centre sample may gate the result with step(constant, sample).
+    void FindJacobi(const Value& out, Program& p) const
+    {
+        auto given = [&](int id, int name) { return m_n[id].op == oGiven && m_n[id].aux == name; };
+        auto centre = [&](int id) -> int
+        {
+            const Node& r = m_n[id];
+            return r.op == oRead && r.aux >= 4*pPasses && given(r.a, gX) && given(r.b, gY) ? r.aux : -1;
+        };
+        int q = out.v[0], gate = -1;
+        float threshold = 0;
+        if(m_n[q].op == oMul)
+        {
+            const Node& test = m_n[m_n[q].b];
+            if(test.op != oLe || m_n[test.a].op != oNum || (gate = centre(test.b)) < 0) return;
+            threshold = m_n[test.a].num;
+            q = m_n[q].a;
+        }
+        if(m_n[q].op != oDiv || !Is(m_n[q].b, 4)) return;
+        // Each read is bounded at both ends, so the compiler inserts a
+        // saturation after every sum and difference. Preserve those steps.
+        q = m_n[q].a;
+        if(m_n[q].op != oLimit) return;
+        const Node& sub = m_n[m_n[q].a];
+        if(sub.op != oSub) return;
+        const int rhs = centre(sub.b);
+        if(rhs < 0) return;
+        int taps[4];
+        q = sub.a;
+        for(int i = 3; i > 0; i--)
+        {
+            if(m_n[q].op != oLimit) return;
+            q = m_n[q].a;
+            if(m_n[q].op != oAdd) return;
+            taps[i] = m_n[q].b;
+            q = m_n[q].a;
+        }
+        taps[0] = q;
+        const int field = m_n[q].aux;
+        if(field < 4*pPasses || (field & 3) != 0) return;
+        for(int i = 0; i < 4; i++)
+        {
+            const Node& r = m_n[taps[i]];
+            if(r.op != oRead || r.aux != field || !given(i<2 ? r.b : r.a, i<2 ? gY : gX)) return;
+            const Node& off = m_n[i<2 ? r.a : r.b];
+            if(off.op != (i%2 ? oAdd : oSub) || !given(off.a, i<2 ? gX : gY) || !given(off.b, gPx)) return;
+        }
+        p.jacobi = {field/4-pPasses, rhs, gate, threshold};
+    }
+
     void Emit(const Value& out, Program& p)
     {
+        FindJacobi(out, p);
         // what the result needs
         std::vector<int> last(m_n.size(), -1);
         std::vector<char> live(m_n.size(), 0);
@@ -1334,8 +1387,23 @@ void Program::Run(float* m, const Picture* pics, float x, float dx, float y, flo
     K().end();
     for(int c = 0; c < 4; c++)
     {
+        float* const d = out[c];
+        if(!d) continue; // intermediate passes ask only for channels that are read
         const float* const s = m + (size_t)outCell[c] * 8;
-        for(int k = 0; k < n; k++) out[c][k] = Held(outRun[c] ? s[k] : s[0], kMostNumber);
+        if(!outRun[c])
+        {
+            std::fill(d, d+n, Held(s[0], kMostNumber));
+            continue;
+        }
+        const __m128 lo = _mm_set1_ps(-kMostNumber), hi = _mm_set1_ps(kMostNumber);
+        int k = 0;
+        for(; k + 4 <= n; k += 4)
+        {
+            const __m128 q = _mm_load_ps(s + k);
+            const __m128 z = _mm_and_ps(q, _mm_cmpord_ps(q, q));
+            _mm_storeu_ps(d + k, _mm_min_ps(hi, _mm_max_ps(lo, z)));
+        }
+        for(; k < n; k++) d[k] = Held(s[k], kMostNumber);
     }
 }
 
@@ -2137,6 +2205,19 @@ struct Lock
 struct Glyphs { int part, w, h; double x0, y0; std::vector<float> body, edge; };
 static void Cover(Glyphs& g, const Scene& s, const Piece* pieces, int npieces);
 
+// Short effects can fit more than one checkpoint per second. Space them
+// over the whole event using the actual state size and the old 64 MiB cap.
+// A points module may grow after step zero; both paths still thin the marks
+// when the measured total reaches the cap.
+static const size_t kMostMarks = (size_t)64 << 20;
+static int MarkStride(float duration, int every, size_t bytes, int least)
+{
+    if(!bytes || !(duration > 0) || every <= 0) return 60;
+    const int steps = (int)std::min((double)kMostTimes, ceil((double)duration / every) + 1);
+    const int capacity = std::max(1, std::min(256, (int)(kMostMarks / bytes)) - 1);
+    return std::min(60, std::max(least, (steps + capacity - 1) / capacity));
+}
+
 // the sims of a tag on a word, kept from frame to frame. Their cells lie on a grid from the frame's corner. A state is
 // known by its step alone, so a frame has the same picture however it was come to
 class SimRun
@@ -2172,6 +2253,7 @@ private:
     static int Count(int mask) { return (mask & 1) + (mask >> 1 & 1) + (mask >> 2 & 1) + (mask >> 3 & 1); }
     static size_t At(const One& o, int mask, int c) { return o.size * Count(mask & ((1 << c) - 1)); }
     Picture Pic(const One& o, const float* from, int mask) const;
+    bool Jacobi(size_t i, const Program& p, int repeat);
     void Step(const Use& u, const Scene& s, const Word& word);
     void Save(Floats1& to, int One::* mask) const;
     const Floats1* Seen(int k) const
@@ -2235,6 +2317,9 @@ SimRun::SimRun(const Use& u, const Scene& s, const Word& word, const Piece* piec
         glyphs.back().part = o.part;
         Cover(glyphs.back(), s, pieces, npieces);
     }
+    size_t carried = 0;
+    for(const One& o : sims) carried += o.size * Count(o.carried) * sizeof(float);
+    between = MarkStride(s.dur, every, carried, 6);
     Floats1 none;
     Save(none, &One::shown);
     seen.push_back(std::make_pair(0, none));
@@ -2351,6 +2436,84 @@ void SimRun::Save(Floats1& to, int One::* mask) const
             }
 }
 
+// A pressure solve on matching simulation grids. Each strip owns its
+// destination and recomputes a shrinking halo, so the iterations do not
+// need a thread-pool round trip and a global barrier after every pass.
+bool SimRun::Jacobi(size_t i, const Program& p, int repeat)
+{
+    const auto& j = p.jacobi;
+    One& o = sims[i];
+    if(j.field != (int)i || o.kept != 1 || !o.self || repeat < 3 || repeat > 64) return false;
+    // ReadAlong snaps exact grid centres to an integer. Limit the maximum
+    // coordinate and difference so even the reciprocal of 3, 5, ... does.
+    if(o.w > 4096 || o.h > 4096 || o.c0 < 0 || o.r0 < 0 ||
+       (o.c0 + (double)o.w + 1)*o.part > 4194304 || (o.r0 + (double)o.h + 1)*o.part > 4194304)
+        return false;
+    auto plane = [&](int aux) -> const float*
+    {
+        const int idx = aux / 4 - pPasses, c = aux & 3;
+        if(idx < 0 || idx == (int)i || idx >= (int)sims.size()) return NULL;
+        const One& q = sims[idx];
+        if(q.w != o.w || q.h != o.h || q.c0 != o.c0 || q.r0 != o.r0 ||
+           q.part != o.part || !(q.kept & (1<<c))) return NULL;
+        return q.now.data() + At(q, q.kept, c) + q.pitch + 1;
+    };
+    const float* const rhs = plane(j.rhs);
+    const float* const gate = j.gate < 0 ? NULL : plane(j.gate);
+    if(!rhs || (j.gate >= 0 && !gate)) return false;
+
+    const int pitch = (int)o.pitch, w = o.w, h = o.h;
+    const float* const src = o.now.data() + pitch + 1;
+    float* const dst = o.next.data() + pitch + 1;
+    ParallelRows(h, w*repeat, [&](int a, int b)
+    {
+        Floats rules;
+        // Include a zero frame around each strip. Input and output are
+        // always distinct, even after an even number of iterations.
+        const int first = std::max(0, a-repeat+1), last = std::min(h, b+repeat-1);
+        const int cells = (last-first+2)*pitch;
+        Floats1 memory((size_t)cells*2, 0);
+        float* const buf = memory.data() + pitch + 1;
+        const __m128 quarter = _mm_set1_ps(.25f), threshold = _mm_set1_ps(j.threshold);
+        const __m128 lo = _mm_set1_ps(-kMostNumber), hi = _mm_set1_ps(kMostNumber);
+        auto limit = [&](const __m128& f) { return _mm_max_ps(_mm_min_ps(f, hi), lo); };
+        for(int turn = 0; turn < repeat; turn++)
+        {
+            const int pad = repeat - 1 - turn;
+            for(int r = std::max(0, a-pad), end = std::min(h, b+pad); r < end; r++)
+            {
+                const float* f = turn == 0 ? src+r*pitch : buf+((turn-1)&1)*cells+(r-first)*pitch;
+                float* d = pad == 0 ? dst+r*pitch : buf+(turn&1)*cells+(r-first)*pitch;
+                const float* g = rhs+r*pitch;
+                int k = 0;
+                for(; k+4 <= w; k+=4)
+                {
+                    // Keep the same rounding points as the formula interpreter.
+                    __m128 q = limit(_mm_add_ps(_mm_loadu_ps(f+k-1), _mm_loadu_ps(f+k+1)));
+                    q = limit(_mm_add_ps(q, _mm_loadu_ps(f+k-pitch)));
+                    q = limit(_mm_add_ps(q, _mm_loadu_ps(f+k+pitch)));
+                    q = _mm_mul_ps(limit(_mm_sub_ps(q, _mm_loadu_ps(g+k))), quarter);
+                    if(gate)
+                        q = _mm_mul_ps(q, _mm_and_ps(_mm_cmple_ps(threshold,
+                            _mm_loadu_ps(gate+r*pitch+k)), _mm_set1_ps(1)));
+                    _mm_storeu_ps(d+k, q);
+                }
+                for(; k < w; k++)
+                {
+                    float q = Held(f[k-1] + f[k+1], kMostNumber);
+                    q = Held(q + f[k-pitch], kMostNumber);
+                    q = Held(q + f[k+pitch], kMostNumber);
+                    q = Held(q - g[k], kMostNumber) * .25f;
+                    if(gate) q *= gate[r*pitch+k] >= j.threshold ? 1.f : 0.f;
+                    d[k] = Held(q, kMostNumber);
+                }
+            }
+        }
+    }, std::max(24, repeat*2), 150000);
+    o.now.swap(o.next);
+    return true;
+}
+
 void SimRun::Step(const Use& u, const Scene& s, const Word& word)
 {
     const Tag& t = *u.tag;
@@ -2382,6 +2545,11 @@ void SimRun::Step(const Use& u, const Scene& s, const Word& word)
         One& o = sims[i];
         if(!o.w || !o.kept) continue;
         const Program& p = *t.Code(i);
+        if(p.jacobi.field == (int)i && Jacobi(i, p, t.passes[i].repeat))
+        {
+            pics[pPasses + i] = Pic(o, o.now.data(), o.kept);
+            continue;
+        }
         given[gPx] = (float)o.part;
         for(int k = 0; k < 2; k++)
         {
@@ -2409,13 +2577,12 @@ void SimRun::Step(const Use& u, const Scene& s, const Word& word)
                 Floats rules;
                 Memory m(p.Cells() * 8);
                 memcpy(m.get(), whole.get(), p.Cells() * 8 * sizeof(float));
-                __declspec(align(32)) float idle[kRun];
                 for(int r = a; r < b; r++)
                     for(int k = 0; k < o.w; k += kRun)
                     {
                         float* out[4];
                         for(int c = 0; c < 4; c++)
-                            out[c] = o.kept >> c & 1 ? to + At(o, o.kept, c) + o.pitch * (r + 1) + 1 + k : idle;
+                            out[c] = o.kept >> c & 1 ? to + At(o, o.kept, c) + o.pitch * (r + 1) + 1 + k : NULL;
                         p.Run(m.get(), &pics[0], (float)((o.c0 + k + 0.5) * o.part), (float)o.part,
                               (float)((o.r0 + r + 0.5) * o.part), boxX, boxY, std::min(kRun, o.w - k), NULL, out);
                     }
@@ -2431,7 +2598,6 @@ void SimRun::Step(const Use& u, const Scene& s, const Word& word)
 void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics)
 {
     const int kLast = 8; // how many of the last steps are at hand
-    const size_t kMostMarks = (size_t)64 << 20;
     const double at = std::max(0.0, std::min((double)s.t / every, (double)kMostTimes));
     const int k = std::min((int)at + 1, kMostTimes);
     const float share = (float)(at - (k - 1));
@@ -2439,12 +2605,16 @@ void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* sho
     {
         Floats rules;
         if(broken) marks.clear();
-        if(broken || step > k - 1 || (step == k - 1 && !Seen(k - 1)))
-        {
-            // back to a mark from which both are made, or to the start
-            int best = -1;
+        // A previous seek may have left a checkpoint ahead of the live
+        // state. Only carried channels are saved; both shown steps must run.
+        const bool rewind = broken || step > k - 1 || (step == k - 1 && !Seen(k - 1));
+        int best = -1;
+        if(rewind || (!marks.empty() && step + 2 <= k - 2))
             for(size_t i = 0; i < marks.size(); i++)
                 if(marks[i].first <= k - 2 && (best < 0 || marks[i].first > marks[best].first)) best = (int)i;
+        if(rewind || (best >= 0 && marks[best].first > step + 1))
+        {
+            // back to a mark from which both are made, or to the start
             size_t n = 0;
             step = best < 0 ? 0 : marks[best].first;
             for(size_t i = 0; i < sims.size(); i++)
@@ -2659,7 +2829,6 @@ void PointRun::Begin(const Use& u, const Scene& s, const Word& word)
 bool PointRun::Show(const Use& u, const Scene& s, const Word& word, std::vector<float>& points)
 {
     const int kLast = 8; // how many of the last steps are at hand
-    const size_t kMostMarks = (size_t)64 << 20;
     const double at = std::max(0.0, std::min((double)s.t / every, (double)kMostTimes));
     const int k = std::min((int)at + 1, kMostTimes);
     const float share = (float)(at - (k - 1));
@@ -2668,12 +2837,16 @@ bool PointRun::Show(const Use& u, const Scene& s, const Word& word, std::vector<
     {
         if(broken || step < 0) Begin(u, s, word);
         broken = true; // should memory run out on the way
-        if(step > k - 1)
+        // Point states include the displayed points. A mark at k-1 is
+        // enough, on a forward jump as well as on a rewind.
+        size_t best = 0;
+        if(!marks.empty() && (step > k - 1 || marks.back().first > step + 1))
         {
-            // back to a mark from which both are made: the first is step 0
-            size_t best = 0;
             for(size_t i = 1; i < marks.size(); i++)
                 if(marks[i].first <= k - 1 && marks[i].first > marks[best].first) best = i;
+        }
+        if(!marks.empty() && (step > k - 1 || marks[best].first > step + 1))
+        {
             step = marks[best].first;
             mover->Load(marks[best].second);
             seen.clear();
@@ -2689,12 +2862,20 @@ bool PointRun::Show(const Use& u, const Scene& s, const Word& word, std::vector<
                 break;
             }
             step++;
-            if(seen.size() >= (size_t)kLast) seen.erase(seen.begin());
-            seen.push_back(std::make_pair(step, Floats1()));
-            mover->Points(seen.back().second);
+            if(step > k - kLast)
+            {
+                if(seen.size() >= (size_t)kLast)
+                {
+                    std::rotate(seen.begin(), seen.begin() + 1, seen.end());
+                    seen.back().first = step;
+                }
+                else seen.push_back(std::make_pair(step, Floats1()));
+                mover->Points(seen.back().second);
+            }
             if(step % between || (!marks.empty() && marks.back().first >= step)) continue;
             marks.push_back(std::make_pair(step, Mover::State()));
             mover->Save(marks.back().second);
+            if(step == 0) between = MarkStride(s.dur, every, marks.back().second.Bytes(), 10);
             size_t all = 0;
             for(size_t i = 0; i < marks.size(); i++) all += marks[i].second.Bytes();
             if(all <= kMostMarks || marks.size() < 3) continue;
@@ -2723,7 +2904,7 @@ bool PointRun::Show(const Use& u, const Scene& s, const Word& word, std::vector<
         broken = false;
         bytes = mover->Bytes() + (glyphs.body.size() + glyphs.edge.size()) * sizeof(float);
         for(size_t i = 0; i < marks.size(); i++) bytes += marks[i].second.Bytes();
-        for(size_t i = 0; i < seen.size(); i++) bytes += seen[i].second.size() * sizeof(float);
+        for(size_t i = 0; i < seen.size(); i++) bytes += seen[i].second.capacity() * sizeof(float);
     }
     if(k >= failed) return false;
     const Floats1& a = *Seen(k - 1);
@@ -3089,7 +3270,6 @@ void Made::Make(int i, const Use& u, const Scene& s, const int area[4], int marg
         Floats rules;
         Memory m(p->Cells() * 8);
         memcpy(m.get(), from, p->Cells() * 8 * sizeof(float));
-        __declspec(align(32)) float idle[kRun];
         for(int a = a0; a < a1; a++)
         {
             for(int c = 0; c < 4; c++)
@@ -3104,7 +3284,7 @@ void Made::Make(int i, const Use& u, const Scene& s, const int area[4], int marg
             for(int k = 0; k < w; k += kRun)
             {
                 float* out[4];
-                for(int c = 0; c < 4; c++) out[c] = to[c] ? to[c] + pitch * a + 1 + k : idle;
+                for(int c = 0; c < 4; c++) out[c] = to[c] ? to[c] + pitch * a + 1 + k : NULL;
                 p->Run(m.get(), &pics[0], (float)((area[0] + (c0 + k + 0.5) * part) / s.sx), (float)(part / s.sx), y, boxX, boxY,
                        std::min(kRun, w - k), NULL, out);
             }

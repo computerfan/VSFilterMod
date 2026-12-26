@@ -7,8 +7,17 @@
 // returns when all are done. Each f(i) must only write what no other i writes.
 namespace vsfm
 {
+    // Only the render with too little memory runs its work on the caller.
+    // A new frame on the same thread can use the pool again.
+    inline bool& SerialFrame()
+    {
+        static thread_local bool serial = false;
+        return serial;
+    }
+
     inline int CpuCount()
     {
+        if (SerialFrame()) return 1;
         static const int n = [] { SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors; }();
         return n;
     }

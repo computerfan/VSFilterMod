@@ -28,6 +28,8 @@
 #include <algorithm>
 #include "Parallel.h"
 #include "BigBlocks.h"
+#include "WidenMemo.h"
+#include <type_traits>
 #include "Limits.h"
 #include "Refused.h"
 #include "Rasterizer.h"
@@ -813,7 +815,7 @@ bool Rasterizer::ScanConvert()
     // Dump the edge and scan buffers, since we no longer need them.
 
     // (kept by the thread: the bigger of what it holds and these)
-    const size_t keepMax = (size_t)16 << 20;
+    const size_t keepMax = vsfm::kScanBufferKeep;
     if(mEdgeHeapSize * sizeof(Edge) <= keepMax && mEdgeHeapSize > kept.edgeCap)
     {
         free(kept.edges);
@@ -976,7 +978,8 @@ void Rasterizer::_OverlapRegion(tSpanBuffer& dst, tSpanBuffer& src, int dx, int 
 typedef std::pair<unsigned __int64, unsigned __int64> WidenSpan;
 
 // puts c among a row's spans, which are kept in order and apart
-static void WidenAdd(std::vector<WidenSpan>& u, const WidenSpan& c)
+template<bool Grow = true>
+static bool WidenAdd(std::vector<WidenSpan>& u, const WidenSpan& c)
 {
     // the first span that ends where c starts or after it
     size_t lo = 0, hi = u.size();
@@ -988,12 +991,13 @@ static void WidenAdd(std::vector<WidenSpan>& u, const WidenSpan& c)
     }
     if(lo == u.size() || u[lo].first > c.second)
     {
+        if(!Grow && u.size() == u.capacity()) return false;
         u.insert(u.begin() + lo, c);
-        return;
+        return true;
     }
     WidenSpan& s = u[lo];
     if(c.first < s.first) s.first = c.first;
-    if(c.second <= s.second) return;
+    if(c.second <= s.second) return true;
     s.second = c.second;
     size_t e = lo + 1;
     while(e < u.size() && u[e].first <= s.second)
@@ -1002,6 +1006,7 @@ static void WidenAdd(std::vector<WidenSpan>& u, const WidenSpan& c)
         e++;
     }
     u.erase(u.begin() + lo + 1, u.begin() + e);
+    return true;
 }
 
 // (false: too much work, and nothing done)
@@ -1060,6 +1065,66 @@ static bool WidenRows(std::vector<WidenSpan>& dst, const std::vector<WidenSpan>&
     long long work = 0;
     for(size_t i = 0; i < n; i++) work += 1 + (long long)k.reachDown[i] + k.reachUp[i];
     if(work > vsfm::kMostWidening) return false;
+    // Large animated outlines spend most of the frame inserting spans.
+    // Partition by destination row, so no two threads ever merge into the
+    // same vector. Each band also reads the radius-sized halo of input rows.
+    // The original work guard and reach tests above still apply. Keep the
+    // streaming ring below for small glyphs and unbounded scratch sizes.
+    const int count = nr + 2*ry;
+    if(work >= 65536 && work <= 8000000 && n <= 262144 && ry <= 512 &&
+       count >= 256 && count <= 16384 && vsfm::CpuCount() > 1)
+    {
+        if(k.rows.size() < (size_t)count) k.rows.resize(count);
+        // Capture the caller's storage, never a helper's thread_local k.
+        auto* rows = k.rows.data();
+        const size_t* at = k.at.data();
+        const int* up = k.reachUp.data();
+        const int* down = k.reachDown.data();
+        const int bands = min(count / 64, min(48, (int)(work / 16384)));
+        // Allocate on the calling thread. Under a tight job memory limit a
+        // worker may lack even the space needed to handle an allocation
+        // failure. Retry only the bands which outgrow their rows.
+        const size_t room = min((size_t)64, 8 + 2*n/nr);
+        for(int y=0; y<count; ++y) rows[y].reserve(room);
+        bool retry[48] = {};
+        auto fill = [&](int b, auto grow) {
+            constexpr bool canGrow = decltype(grow)::value;
+            const int lo = count*b/bands, hi = count*(b+1)/bands;
+            for(int y=lo; y<hi; y++) rows[y].clear();
+            const int last = min(nr, hi);
+            for(int r=max(0, lo-2*ry); r<last; r++)
+            {
+                const int y = r + ry;
+                const bool centre = y >= lo && y < hi;
+                const int d0 = max(1, lo-y), u0 = max(1, y-hi+1);
+                for(size_t i=at[r]; i<at[r+1]; i++)
+                {
+                    const WidenSpan& s = src[i];
+                    if(centre && !WidenAdd<canGrow>(rows[y], WidenSpan(s.first-w[0], s.second+w[0]))) return false;
+                    const int dn = min(down[i], hi-y-1), un = min(up[i], y-lo);
+                    for(int d=d0; d<=dn; d++)
+                    {
+                        const unsigned __int64 o = (unsigned __int64)d << 32;
+                        if(!WidenAdd<canGrow>(rows[y+d], WidenSpan(s.first+o-w[d], s.second+o+w[d]))) return false;
+                    }
+                    for(int d=u0; d<=un; d++)
+                    {
+                        const unsigned __int64 o = (unsigned __int64)d << 32;
+                        if(!WidenAdd<canGrow>(rows[y-d], WidenSpan(s.first-o-w[d], s.second-o+w[d]))) return false;
+                    }
+                }
+            }
+            return true;
+        };
+        vsfm::ParallelFor(bands, [&](int b) { retry[b] = !fill(b, std::false_type()); });
+        for(int b=0; b<bands; ++b)
+            if(retry[b]) fill(b, std::true_type());
+        size_t extra = 0;
+        for(int y=0; y<count; y++) extra += rows[y].size();
+        dst.reserve(dst.size()+extra);
+        for(int y=0; y<count; y++) dst.insert(dst.end(), rows[y].begin(), rows[y].end());
+        return true;
+    }
     // row r (from r0) of the widened outline, r from -ry, is made in k.rows[(r + ry) % P]
     const int P = 2 * ry + 1;
     if(k.rows.size() < (size_t)P) k.rows.resize(P);
@@ -1116,6 +1181,10 @@ bool Rasterizer::CreateWidenedRegion(int rx, int ry)
 
     if(ry > 0)
     {
+        static thread_local vsfm::WidenMemo<tSpanBuffer> memo;
+        bool admit = false;
+        if(memo.Find(mOutline,rx,ry,mWideOutline,admit)) return true;
+
         // the pen's half width d rows from its middle, as the merges one row at a time had it
         static thread_local std::vector<int> w;
         w.resize(ry + 1);
@@ -1134,6 +1203,7 @@ bool Rasterizer::CreateWidenedRegion(int rx, int ry)
             mWidth = mHeight = 0;
             return true;
         }
+        if(admit) memo.Keep(mOutline,rx,ry,mWideOutline);
     }
     else if(ry == 0 && rx > 0)
     {

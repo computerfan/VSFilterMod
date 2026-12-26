@@ -1,6 +1,7 @@
 
 #include "stdafx.h"
 #include "OverlayMix.h"
+#include "StillNoise.h"
 #include "Blur.h"
 #include <math.h>
 #include <vector>
@@ -8,6 +9,7 @@
 #include "Parallel.h"
 #include "BigBlocks.h"
 #include "SeparableFilter.h"
+#include "NoiseClient.h"
 #include "Limits.h"
 #include <climits>
 
@@ -620,10 +622,150 @@ DWORD COverlayMixer::SafeSubstract(DWORD a, DWORD b)
 #endif
 }
 
+#ifdef _VSMOD
+// A non-zero constant channel lands on a truncation boundary everywhere.
+// Let the scalar implementation own that case as well as extrapolation.
+bool MOD_GRADIENT::packedGradient(int i, int w, int h) const
+{
+    if(mode[i] != 1 || width < w || height < h || xoffset < 0 || xoffset > width-w) return false;
+    const DWORD* c = color[i];
+    const DWORD changes = (c[0]^c[1]) | (c[0]^c[2]) | (c[0]^c[3]);
+    for(int k=0; k<24; k+=8)
+        if(((c[0]>>k)&255) && !((changes>>k)&255)) return false;
+    const BYTE* a = alpha[i];
+    return !a[0] || a[0]!=a[1] || a[0]!=a[2] || a[0]!=a[3];
+}
+
+// The row kernel and optional device both produce ARGB colours. Reproduce
+// PixMix's rounded opacity and asymmetric 256 weights in packed integers.
+// Call only for normal unshared fills after checking AVX2. Leave the tail
+// to the caller, so no vector ever reads the following pixel.
+static __forceinline __m128i NoiseFactor8(__m128i a, int factor)
+{
+    // div_255_fast, not the rounded coverage product below.
+    const __m128i t = _mm_add_epi16(_mm_mullo_epi16(a,_mm_set1_epi16((short)factor)),_mm_set1_epi16(1));
+    return _mm_srli_epi16(_mm_add_epi16(t,_mm_srli_epi16(t,8)),8);
+}
+
+template<bool Faded = false>
+static __declspec(noinline) int MixNoisePixels(DWORD* dst, const byte* s, const DWORD* colors, int count,
+                                             int opacityFactor = 255, int fadeFactor = 255)
+{
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i rgb = _mm256_set1_epi32(0xffffff);
+    const __m256i whole = _mm256_set1_epi16(256), one = _mm256_set1_epi16(1);
+    const __m128i low = _mm_set1_epi16(255), half = _mm_set1_epi16(128);
+    int x = 0;
+    for(; x+8<=count; x+=8)
+    {
+        const __m128i a = _mm_and_si128(_mm_loadu_si128((const __m128i*)(s+2*x)), low);
+        if(_mm_testz_si128(a,a)) continue;
+        const __m256i c = _mm256_loadu_si256((const __m256i*)(colors+x));
+        const __m256i channels = _mm256_and_si256(c, rgb);
+        const __m256i opacity = _mm256_srli_epi32(c, 24);
+        __m128i op = _mm_packus_epi32(_mm256_castsi256_si128(opacity), _mm256_extracti128_si256(opacity,1));
+        if(Faded) op = NoiseFactor8(NoiseFactor8(op,opacityFactor),fadeFactor);
+        if(_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_and_si128(a,op),low)) == 65535)
+        {
+            _mm256_storeu_si256((__m256i*)(dst+x),channels);
+            continue;
+        }
+        const __m128i t = _mm_add_epi16(_mm_mullo_epi16(a,op),half);
+        const __m128i v = _mm_srli_epi16(_mm_add_epi16(t,_mm_srli_epi16(t,8)),8);
+        const __m256i k = _mm256_cvtepu16_epi32(v);
+        const __m256i pair = _mm256_or_si256(k,_mm256_slli_epi32(k,16));
+        const __m256i lo = _mm256_unpacklo_epi32(pair,pair), hi = _mm256_unpackhi_epi32(pair,pair);
+        const __m256i d = _mm256_loadu_si256((const __m256i*)(dst+x));
+        const __m256i p = _mm256_add_epi16(
+            _mm256_mullo_epi16(_mm256_unpacklo_epi8(d,zero), _mm256_sub_epi16(whole,lo)),
+            _mm256_mullo_epi16(_mm256_unpacklo_epi8(channels,zero), _mm256_add_epi16(lo,one)));
+        const __m256i q = _mm256_add_epi16(
+            _mm256_mullo_epi16(_mm256_unpackhi_epi8(d,zero), _mm256_sub_epi16(whole,hi)),
+            _mm256_mullo_epi16(_mm256_unpackhi_epi8(channels,zero), _mm256_add_epi16(hi,one)));
+        _mm256_storeu_si256((__m256i*)(dst+x), _mm256_packus_epi16(_mm256_srli_epi16(p,8),_mm256_srli_epi16(q,8)));
+    }
+    _mm256_zeroupper();
+    return x;
+}
+
+bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot)
+{
+    RasterizerNfo* const info = mix.Info;
+    const int w = info->w, h = info->h;
+    const MOD_NOISE& n = g.noise[slot];
+    constexpr int limit = sizeof(void*) == 8 ? 4096*2304 : 2048*1152;
+    if(n.speed != 0 || n.screen == 2 || n.type == 2 || !(n.scale >= 40) ||
+       n.octaves < 1 || n.octaves > 6 || n.nstops < 2 || n.nstops > 8 ||
+       info->mod_blendMode != BLEND_NORMAL || shares(info) || (double)w*h > limit || w*h < 65536 ||
+       !vsfm::HasAVX2() || !TryAcquireSRWLockExclusive(&lock)) return false;
+    struct Release { SRWLOCK* m; ~Release() { ReleaseSRWLockExclusive(m); } } guard = {&lock};
+
+    Signature key = {n,w,h,g.scrLeft,g.scrBottom,g.xoffset,g.clipDiff,
+                     n.screen == 1 ? 0 : g.midX, n.screen == 1 ? 0 : g.midY};
+    const ptrdiff_t step = (ptrdiff_t)2*info->overlayp;
+    const byte* const base = info->s;
+    if(!sheet || !cached.Same(key))
+    {
+        // An animated offset or palette never pays for a frame allocation.
+        if(!pending.Same(key)) { pending = key; return false; }
+        int live = 0;
+        for(int y=0; y<16; ++y)
+        {
+            const byte* s = base + step*((2*y+1)*h/32);
+            for(int x=0; x<16; ++x) live += s[2*((2*x+1)*w/32)] != 0;
+        }
+        if(live < 192) return false;
+        if(!sheet || cached.w*cached.h != w*h)
+        {
+            sheet.reset();
+            sheet.reset(new(std::nothrow) DWORD[(size_t)w*h]);
+            if(!sheet) return false;
+        }
+        // Fill every cell, including holes. A different glyph or a new mask
+        // may expose any of those pixels the next time this field is used.
+        cached.w = 0;
+        MOD_GRADIENT field = g;
+        field.alphas[slot] = 0;
+        field.fadalpha = 0;
+        vsfm::ParallelRows(h,w,[&](int begin,int end) {
+            BYTE full[2*256];
+            memset(full,255,sizeof(full));
+            for(int y=begin; y<end; ++y)
+                for(int x=0; x<w; x+=256)
+                    field.noiseRow(x,h-1-y,slot,min(256,w-x),full,sheet.get()+(size_t)y*w+x);
+        },4,2048);
+        cached = key;
+    }
+
+    const int opacity = 255-(g.alphas[slot]&255), fade = 255-g.fadalpha;
+    const bool faded = opacity != 255 || fade != 255;
+    const bool iso = s_isolated;
+    vsfm::ParallelRows(h,w,[&](int begin,int end) {
+        s_isolated = iso;
+        for(int y=begin; y<end; ++y)
+        {
+            const DWORD* row = sheet.get()+(size_t)y*w;
+            const byte* s = base+step*y;
+            DWORD* dst = (DWORD*)((char*)info->dst+(ptrdiff_t)info->pitch*y);
+            const int done = faded ? MixNoisePixels<true>(dst,s,row,w,opacity,fade) : MixNoisePixels(dst,s,row,w);
+            for(int x=done; x<w; ++x)
+                if(s[2*x])
+                {
+                    const DWORD a = div_255_fast(div_255_fast((row[x]>>24)*opacity)*fade);
+                    mix.PixMix(dst+x,(row[x]&0xffffff)|(a<<24),s[2*x],BLEND_NORMAL);
+                }
+        }
+    },4,2048);
+    return true;
+}
+#endif
+
 // One row of one colour, not blended in any other way than by its opacity, eight pixels at a time: every pixel as PixMix
 // makes it. s: the row's coverage (two bytes a pixel), of the body, or of the border without the body. True when the row
 // is done; without AVX2 it is left to PixMix
-static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, bool body)
+template<bool Masked = false>
+static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, bool body,
+                     const DWORD* matte = nullptr, const int* table = nullptr, int shift = 0)
 {
     if (!vsfm::HasAVX2()) return false;
     const __m256i low = _mm256_set1_epi16(0x00ff), half = _mm256_set1_epi16(128), one = _mm256_set1_epi16(1), whole = _mm256_set1_epi16(256);
@@ -646,7 +788,16 @@ static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, boo
         const __m128i k = body ? in : _mm_subs_epu16(_mm_srli_epi16(v, 8), in);
         if (_mm_movemask_epi8(_mm_cmpeq_epi16(k, _mm_setzero_si128())) == 0xffff) continue;
         // the opacity of each pixel, in all four of its channels
-        const __m128i t = _mm_add_epi16(_mm_mullo_epi16(k, _mm256_castsi256_si128(opacity)), _mm256_castsi256_si128(half));
+        __m128i alpha = _mm256_castsi256_si128(opacity);
+        if(Masked)
+        {
+            const __m256i raw = n >= 8 ? _mm256_loadu_si256((const __m256i*)(matte+x)) :
+                                            _mm256_maskload_epi32((const int*)(matte+x), mask);
+            const __m256i index = _mm256_and_si256(_mm256_srl_epi32(raw, _mm_cvtsi32_si128(shift)), _mm256_set1_epi32(255));
+            const __m256i op = _mm256_i32gather_epi32(table, index, 4);
+            alpha = _mm_packus_epi32(_mm256_castsi256_si128(op), _mm256_extracti128_si256(op,1));
+        }
+        const __m128i t = _mm_add_epi16(_mm_mullo_epi16(k, alpha), _mm256_castsi256_si128(half));
         const __m128i a8 = _mm_srli_epi16(_mm_add_epi16(t, _mm_srli_epi16(t, 8)), 8);
         const __m256i a32 = _mm256_cvtepu16_epi32(a8);
         const __m256i a16 = _mm256_or_si256(a32, _mm256_slli_epi32(a32, 16));
@@ -775,6 +926,50 @@ static void LateDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGett
 }
 #endif
 
+#ifdef _VSMOD
+// A single-channel group matte has only 256 possible inputs. Use the
+// original double precision levels and truncation when making the tables.
+// The per-pixel formula for plain colours then only needs byte lookups.
+bool COverlayMasked::DrawPlainMask(RasterizerNfo* info, bool body)
+{
+    const MOD_GRADIENT& g = mod_grad;
+    const int w = info->w, h = info->h;
+    if(!in->plain() || !g.matteBits || g.maskOn != 2 || g.matteChan == 1 || unsigned(g.matteChan) > 4 ||
+       w < 32 || (size_t)w*h < 4096 || info->mod_blendMode != BLEND_NORMAL || shares(info) ||
+       !vsfm::HasAVX2()) return false;
+    const __int64 x0 = (__int64)g.scrLeft + g.xoffset;
+    const __int64 y0 = (__int64)g.scrBottom - g.clipDiff - (h-1);
+    if(x0 < 0 || y0 < 0 || x0+w > g.matteW || y0+h > g.matteH) return false;
+    const uintptr_t dst = (uintptr_t)info->dst, src = (uintptr_t)g.matteBits;
+    if(dst >= src && dst-src < (size_t)g.matteW*g.matteH*sizeof(DWORD)) return false;
+    const DWORD c1 = in->getcolor1(0,0), c2 = in->getcolor2(0,0);
+    const int split = info->sw[1] == 0xffffffff ? w : min((int)info->sw[3]+1-info->xo, w);
+    if(split < 0) return false; // the general mixer owns left-clipped karaoke
+    int table[2][256];
+    for(int k=0; k<256; k++)
+    {
+        const double t = (g.matteChan ? k : 255-k) / 255.0;
+        const DWORD a = (DWORD)(g.maskLevel(t)*256);
+        table[0][k] = ((c1 >> 24)*a) >> 8;
+        table[1][k] = ((c2 >> 24)*a) >> 8;
+    }
+    const int shift = g.matteChan ? 8*(4-g.matteChan) : 24;
+    const byte* base = body ? info->s : info->src;
+    const DWORD* screen = g.matteBits + (size_t)y0*g.matteW + (size_t)x0;
+    vsfm::ParallelRows(h, w, [&](int begin, int end) {
+        for(int r=begin; r<end; r++)
+        {
+            DWORD* out = (DWORD*)((char*)info->dst + (ptrdiff_t)info->pitch*r);
+            const byte* coverage = base + (ptrdiff_t)2*info->overlayp*r;
+            const DWORD* matte = screen + (size_t)g.matteW*r;
+            if(split) PlainRow<true>(out, coverage, 0, split, c1, body, matte, table[0], shift);
+            if(split < w) PlainRow<true>(out, coverage, split, w, c2, body, matte, table[1], shift);
+        }
+    }, 12, 65536);
+    return true;
+}
+#endif
+
 // Draw
 void COverlayMixer::Draw(bool Body)
 {
@@ -784,6 +979,9 @@ void COverlayMixer::Draw(bool Body)
         LateDraw(Info, Color, NULL, Body);
         return;
     }
+    if (!Info->dither && Info->mod_grad.maskOn == 2)
+        if (COverlayMasked* masked = dynamic_cast<COverlayMasked*>(Color))
+            if (masked->DrawPlainMask(Info, Body)) return;
     if (Info->dither)
     {
         DitherDraw(Info, Color, NULL, Body);
@@ -797,6 +995,40 @@ void COverlayMixer::Draw(bool Body)
     const byte* base = Body ? Info->s : Info->src;
     const bool iso = s_isolated;
     const bool plain = Info->mod_blendMode == BLEND_NORMAL && Color->plain();
+#ifdef _VSMOD
+    int slot = 0;
+    MOD_GRADIENT* g = Body && gran >= W && W >= 96 ? Color->gradient(slot) : NULL;
+    if(g && g->mode[slot] == 3)
+        if(vsfm::StillNoise* memo = vsfm::CurrentStillNoise())
+            if(memo->Draw(*this,*g,slot)) return;
+    // Nearby pixels share very few lattice cells at small scales. Leave those
+    // fills, perspective coordinates and wrapped colours on the scalar path.
+    const bool corners = g && g->packedGradient(slot,W,H) && vsfm::HasAVX2();
+    const bool span = g && g->mode[slot] == 3 && g->noise[slot].screen != 2 &&
+        g->noise[slot].scale >= 40 && g->noise[slot].type != 2 &&
+        g->noise[slot].octaves >= 1 && g->noise[slot].octaves <= 6 && vsfm::HasAVX2();
+#if defined(_M_X64)
+    vsfm::gpu::Fill device;
+    const DWORD* gpu = span ? device.Get(*g, slot, W, H, base, (ptrdiff_t)2 * Info->overlayp) : nullptr;
+    if (gpu)
+    {
+        vsfm::ParallelRows(H, W, [&](int r0, int r1) {
+            s_isolated = iso;
+            for (int r=r0; r<r1; r++)
+            {
+                const DWORD* row = gpu + (size_t)r * W;
+                const byte* s = base + (ptrdiff_t)2 * Info->overlayp * r;
+                DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
+                const int done = Info->mod_blendMode == BLEND_NORMAL && !shares(Info)
+                    ? MixNoisePixels(dst, s, row, W) : 0;
+                for (int x=done; x<W; x++)
+                    if (s[2*x]) PixMix(&dst[x], row[x], s[2*x], Info->mod_blendMode);
+            }
+        }, 4, 2048);
+        return;
+    }
+#endif
+#endif
     auto rows = [&](int r0, int r1)
     {
         s_isolated = iso;
@@ -808,6 +1040,25 @@ void COverlayMixer::Draw(bool Body)
             if (plain && PlainRow(dst, s, 0, max(0, min(gran, W)), Color->getcolor1(0, h), Body)
                 && PlainRow(dst, s, max(0, min(gran, W)), W, Color->getcolor2(0, h), Body))
                 continue;
+#ifdef _VSMOD
+            if (span || corners)
+            {
+                // The kernel may leave uncovered outputs untouched. Initialize
+                // once since the packed mixer reads those lanes with weight 0.
+                DWORD pixels[256] = {};
+                const bool packed = Info->mod_blendMode == BLEND_NORMAL && !shares(Info);
+                for (int x = 0; x < W; x += 256)
+                {
+                    const int n = min(W - x, 256);
+                    if (corners) g->gradientRow(x, h, slot, n, s + 2*x, pixels);
+                    else g->noiseRow(x, h, slot, n, s + 2*x, pixels);
+                    const int done = packed ? MixNoisePixels(dst+x, s+2*x, pixels, n) : 0;
+                    for (int j = done; j < n; j++)
+                        if (s[2*(x+j)]) PixMix(&dst[x+j], pixels[j], s[2*(x+j)], Info->mod_blendMode);
+                }
+                continue;
+            }
+#endif
             for (int wt = 0; wt < W; ++wt)
             {
                 const BYTE a = Body ? s[wt * 2] : (s[wt * 2 + 1] > s[wt * 2] ? s[wt * 2 + 1] - s[wt * 2] : 0);
@@ -903,6 +1154,45 @@ template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
             }
         }
     };
+#ifdef _VSMOD
+    // A plain colour can still need an expensive vector clip or a matte.
+    // Resolve its coverage once into a short row and reuse PlainRow's exact
+    // alpha rounding. No clipped row or mask is retained between draws.
+    if (Color->plain() && Info->mod_blendMode == BLEND_NORMAL && !shares(Info) &&
+        W >= 32 && (size_t)W*H >= 16384 && vsfm::HasAVX2())
+    {
+        const DWORD a = Color->getcolor1(0,0), b = Color->getcolor2(0,0);
+        const byte* base = Body ? Info->s : Info->src;
+        vsfm::ParallelRows(H, W, [&](int lo, int hi) {
+            unsigned short cover[256];
+            for(int r=lo; r<hi; r++)
+            {
+                const int h = H-1-r;
+                const byte* row = base + (ptrdiff_t)2 * Info->overlayp * r;
+                DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
+                for(int x=0; x<W; x+=256)
+                {
+                    const int count = min(256, W-x);
+                    const int split = max(0, min(gran-x, count));
+                    unsigned active = 0;
+                    for(int j=0; j<count; j++)
+                    {
+                        const byte* p = row + 2*(x+j);
+                        const DWORD k = Body ? *p : (p[1] > *p ? p[1]-*p : 0);
+                        const DWORD m = !k ? 0 : j < split ? Alpha->getcolor1(x+j,h) : Alpha->getcolor2(x+j,h);
+                        cover[j] = (unsigned short)Of255(k*m);
+                        active |= cover[j];
+                    }
+                    if(!active) continue;
+                    const byte* s = (const byte*)cover;
+                    if(split) PlainRow(dst+x, s, 0, split, a, true);
+                    if(split<count) PlainRow(dst+x, s, split, count, b, true);
+                }
+            }
+        }, 8, 16384);
+        return;
+    }
+#endif
     if (Color->costly())
         vsfm::ParallelRows(H, W, rows, 4, 2048);
     else
@@ -1065,6 +1355,64 @@ template void COverlayLuaMixer<COverlayMixerSSE2>::Draw(bool Body);
 #endif
 
 #ifdef _VSMOD
+// Three separable box passes for the glass bevel. Reuse the two slope
+// planes before writing slopes. Keep a double accumulator and round to
+// float after each pass, exactly as in the scalar version.
+static void GlassBox(float* line, float* scratch, float* next, int n, int step, int radius)
+{
+    float* plane[] = {line, scratch, next, line};
+    for(int q=0; q<3; q++)
+    {
+        const float* t = plane[q];
+        float* out = plane[q+1];
+        double sum = 0;
+        for(int i=0; i<=radius && i<n; i++) sum += t[(size_t)i*step];
+        for(int i=0; i<n; i++)
+        {
+            out[(size_t)i*step] = (float)(sum / (2*radius+1));
+            if(i+radius+1<n) sum += t[(size_t)(i+radius+1)*step];
+            if(i>=radius) sum -= t[(size_t)(i-radius)*step];
+        }
+    }
+}
+
+static __declspec(noinline) void GlassColumns(float* line, float* scratch, float* next, int n, int step, int radius)
+{
+    const __m256d divisor = _mm256_set1_pd(2*radius+1);
+    float* plane[] = {line, scratch, next, line};
+    for(int q=0; q<3; q++)
+    {
+        const float* t = plane[q];
+        float* out = plane[q+1];
+        __m256d a = _mm256_setzero_pd(), b = _mm256_setzero_pd();
+        for(int i=0; i<=radius && i<n; i++)
+        {
+            const float* p = t + (size_t)i*step;
+            a = _mm256_add_pd(a, _mm256_cvtps_pd(_mm_loadu_ps(p)));
+            b = _mm256_add_pd(b, _mm256_cvtps_pd(_mm_loadu_ps(p+4)));
+        }
+        for(int i=0; i<n; i++)
+        {
+            float* v = out + (size_t)i*step;
+            _mm_storeu_ps(v, _mm256_cvtpd_ps(_mm256_div_pd(a,divisor)));
+            _mm_storeu_ps(v+4, _mm256_cvtpd_ps(_mm256_div_pd(b,divisor)));
+            if(i+radius+1<n)
+            {
+                const float* p = t + (size_t)(i+radius+1)*step;
+                a = _mm256_add_pd(a, _mm256_cvtps_pd(_mm_loadu_ps(p)));
+                b = _mm256_add_pd(b, _mm256_cvtps_pd(_mm_loadu_ps(p+4)));
+            }
+            if(i>=radius)
+            {
+                const float* p = t + (size_t)(i-radius)*step;
+                a = _mm256_sub_pd(a, _mm256_cvtps_pd(_mm_loadu_ps(p)));
+                b = _mm256_sub_pd(b, _mm256_cvtps_pd(_mm_loadu_ps(p+4)));
+            }
+        }
+    }
+    _mm256_zeroupper();
+}
+
 // \blend(glass): the line's coverage is a height map. Its slope moves the point the video is read from (refraction),
 // the fill colour tints what is seen, and slopes facing the top left catch a highlight. The video is read from a copy
 // of the area around the line, so the line never reads its own output.
@@ -1094,14 +1442,31 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     const int y0 = max(0, Info->fy - M), y1 = min(Info->fh, Info->fy + h + M);
     const int bw = x1 - x0, bh = y1 - y0;
     if (bw <= 0 || bh <= 0) return;
-    std::vector<DWORD> buf((size_t)bw * bh);
+    // Each plane is fully overwritten. The shared pool also bounds the
+    // idle storage when an animated card repeatedly changes its extents.
+    using Buffer = std::unique_ptr<void, decltype(&vsfm::BigFree)>;
+    auto acquire = [](size_t bytes) {
+        Buffer p(vsfm::BigAlloc(bytes), &vsfm::BigFree);
+        if(!p) throw std::bad_alloc();
+        return p;
+    };
+    const size_t count = (size_t)w*h;
+    Buffer image = acquire((size_t)bw*bh*sizeof(DWORD));
+    Buffer coverage = acquire(count);
+    Buffer slopeX = acquire(count*sizeof(float)), slopeY = acquire(count*sizeof(float));
+    Buffer height(nullptr, &vsfm::BigFree);
+    if(BV > 0) height = acquire(count*sizeof(float));
+    DWORD* const buf = static_cast<DWORD*>(image.get());
+    byte* const cvp = static_cast<byte*>(coverage.get());
+    float* const hm = static_cast<float*>(height.get());
+    float* const slx = static_cast<float*>(slopeX.get());
+    float* const sly = static_cast<float*>(slopeY.get());
     for (int y = 0; y < bh; y++)
         memcpy(&buf[(size_t)y * bw], (const char*)Info->fbits + (ptrdiff_t)(y0 + y) * Info->pitch + (ptrdiff_t)x0 * 4, (size_t)bw * 4);
 
     const byte* base = Body ? Info->s : Info->src;
     const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
     // every pixel's coverage, 0..255, worked out once: it is read many times below
-    std::vector<byte> cvp((size_t)w * h);
     vsfm::ParallelRows(h, Alpha ? w * 2 : w, [&](int r0, int r1)
     {
         for (int r = r0; r < r1; r++)
@@ -1125,7 +1490,6 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     // the bevel: the coverage blurred by three box passes each way (about a Gaussian of half the bevel's width, zero
     // outside the box); its slope is scaled so that a straight edge's steepest is that of a hard edge (64 over two
     // pixels), and it takes the place of the coverage's own
-    std::vector<float> hm;
     float hk = 0;
     if (BV > 0)
     {
@@ -1133,39 +1497,23 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         const int rb = max(1, (int)(sqrt(sg * sg + 0.25) - 0.5 + 0.5));
         const double se = sqrt((double)rb * (rb + 1));
         hk = (float)(2.5066282746 * se / 2 * 64);
-        hm.resize((size_t)w * h);
-        for (int r = 0; r < h; r++)
-            for (int c = 0; c < w; c++) hm[(size_t)r * w + c] = cov(c, r) / (float)kCovered;
-        // three running sums of width 2 rb + 1 along a line of n values step apart
-        auto pass = [rb](float* p, int n, int step, std::vector<float>& t, std::vector<float>& o)
-        {
-            t.resize(n);
-            o.resize(n);
-            for (int i = 0; i < n; i++) t[i] = p[(size_t)i * step];
-            for (int q = 0; q < 3; q++)
-            {
-                double sum = 0;
-                for (int i = 0; i <= rb && i < n; i++) sum += t[i];
-                for (int i = 0; i < n; i++)
-                {
-                    o[i] = (float)(sum / (2 * rb + 1));
-                    if (i + rb + 1 < n) sum += t[i + rb + 1];
-                    if (i - rb >= 0) sum -= t[i - rb];
-                }
-                t.swap(o);
-            }
-            for (int i = 0; i < n; i++) p[(size_t)i * step] = t[i];
-        };
         vsfm::ParallelRows(h, w * 6, [&](int r0, int r1)
         {
-            std::vector<float> t, o;
-            for (int r = r0; r < r1; r++) pass(&hm[(size_t)r * w], w, 1, t, o);
+            for(int r=r0; r<r1; r++)
+            {
+                const size_t start = (size_t)r*w;
+                for(int x=0; x<w; x++) hm[start+x] = cvp[start+x] / (float)kCovered;
+                GlassBox(hm+start, slx+start, sly+start, w, 1, rb);
+            }
         });
+        const bool packed = vsfm::HasAVX2();
         vsfm::ParallelRows(w, h * 6, [&](int c0, int c1)
         {
-            std::vector<float> t, o;
-            for (int c = c0; c < c1; c++) pass(&hm[c], h, w, t, o);
-        });
+            int x = c0;
+            if(packed)
+                for(; x+8<=c1; x+=8) GlassColumns(hm+x, slx+x, sly+x, h, w, rb);
+            for(; x<c1; x++) GlassBox(hm+x, slx+x, sly+x, h, w, rb);
+        }, 32, 16384);
     }
     auto hgt = [&](int c, int r) -> float
     {
@@ -1175,7 +1523,6 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     };
 
     // the slope at every pixel, 64 for a hard edge's: the bevel's, or that of the coverage itself
-    std::vector<float> slx((size_t)w * h), sly((size_t)w * h);
     vsfm::ParallelRows(h, w * 2, [&](int r0, int r1)
     {
         for (int r = r0; r < r1; r++)
@@ -1218,6 +1565,7 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     vsfm::ParallelRows(h, (own || BV > 0 || Color->costly()) ? w * 8 : w, [&](int r0, int r1)
     {
     COverlayLit::GlassPoint gp;
+    if(Lit && w >= 16 && w <= 16384 && r1-r0 > 1) gp.hits.resize(w+1);
     for (int r = r0; r < r1; r++)
     {
         DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)r * Info->pitch);
@@ -1409,12 +1757,31 @@ static void bloomBlur(float* img, float* tmp, int W, int H, const std::vector<fl
     const int cx0 = max(0, bx0 - kr), cx1 = min(W, bx1 + kr), cy0 = max(0, by0 - kr), cy1 = min(H, by1 + kr);
     const int n = (cx1 - cx0) * 3;
     const int ry0 = by0, ry1 = by1;
+    const bool avx2 = vsfm::HasAVX2();
     vsfm::ParallelRows(ry1 - ry0, cx1 - cx0, [&](int r0, int r1)
     {
+        // Give the horizontal pass the same ordered SIMD dot products as
+        // the vertical one. A band reuses a single zero-padded scanline,
+        // avoiding a read and a write of every destination for every tap.
+        const bool wide = avx2 && n >= 192 && bx1-bx0 >= 2*kr;
+        std::vector<float> line;
+        std::vector<const float*> starts;
+        if(wide)
+        {
+            line.resize((size_t)n + 6*kr);
+            starts.resize(2*kr + 1);
+            for (int k = 0; k <= 2*kr; ++k) starts[k] = line.data() + 3*k;
+        }
         for (int y = ry0 + r0; y < ry0 + r1; y++)
         {
             const float* row = &img[(size_t)y * W * 3];
             float* o = &tmp[((size_t)y * W + cx0) * 3];
+            if(wide)
+            {
+                memcpy(line.data() + 3*(bx0-cx0+kr), row + 3*bx0, (size_t)(bx1-bx0)*3*sizeof(float));
+                bloomSumRows(o, starts.data(), kw.data(), 2*kr+1, n, true);
+                continue;
+            }
             for (int i = 0; i < n; i++) o[i] = 0;
             for (int k = -kr; k <= kr; k++)
             {
@@ -1427,7 +1794,6 @@ static void bloomBlur(float* img, float* tmp, int W, int H, const std::vector<fl
             }
         }
     });
-    const bool avx2 = vsfm::HasAVX2();
     vsfm::ParallelRows(cy1 - cy0, cx1 - cx0, [&](int r0, int r1)
     {
         std::vector<const float*> rows(2 * kr + 1);
@@ -2194,6 +2560,46 @@ namespace
     };
     thread_local RaysScratch s_rays;
 
+    // Eight adjacent centres share a horizontal or vertical erosion.
+    // Coverage is finite and in [0,1]. A zero lane can never become lit
+    // again, so empty spans terminate without scanning a large radius.
+    static int RaysMin_AVX2(const float* src, const float* face, float* dst,
+                            int n, int stride, int radius)
+    {
+        int x = 0;
+        for(; x+8<=n; x+=8)
+        {
+            __m256 m = _mm256_loadu_ps(src+x);
+            for(int k=1; k<=radius && !_mm256_testz_si256(_mm256_castps_si256(m),_mm256_castps_si256(m)); ++k)
+            {
+                const ptrdiff_t d = (ptrdiff_t)k*stride;
+                m = _mm256_min_ps(m,_mm256_loadu_ps(src+x-d));
+                m = _mm256_min_ps(m,_mm256_loadu_ps(src+x+d));
+            }
+            if(face) m = _mm256_max_ps(_mm256_setzero_ps(),_mm256_sub_ps(_mm256_loadu_ps(face+x),m));
+            _mm256_storeu_ps(dst+x,m);
+        }
+        _mm256_zeroupper();
+        return x;
+    }
+
+    static void RaysMin(const float* src, const float* face, float* dst, int n,
+                        int stride, int radius, bool avx2)
+    {
+        int x = avx2 ? RaysMin_AVX2(src,face,dst,n,stride,radius) : 0;
+        for(; x<n; ++x)
+        {
+            float m = src[x];
+            for(int k=1; k<=radius && m>0; ++k)
+            {
+                const ptrdiff_t d = (ptrdiff_t)k*stride;
+                m = min(m,src[x-d]);
+                m = min(m,src[x+d]);
+            }
+            dst[x] = face ? max(0.f,face[x]-m) : m;
+        }
+    }
+
     // the integral of (u / rho)^(K-1) A(u) du / rho over [ua, ub], with A linear on the grid's segment that starts at
     // ri: A(u) = a(i) + (a(i+1) - a(i)) (u - ri). Adds the weights of a(i) and a(i+1) to wi, wi1.
     inline void RaysPiece(double ua, double ub, double ri, double rho, double K, double& wi, double& wi1)
@@ -2453,42 +2859,43 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     if (bx1 <= bx0) return;
 
     // the rim: the coverage less its erosion by the rim's width (a square, rows then columns)
-    const int R = (int)(m.raysEdge + 0.5f);
+    const int R = vsfm::ToInt(m.raysEdge + 0.5f);
     const float* rim = cov.data();
-    if (R >= 1)
+    // If the square reaches outside the non-zero bounds, erosion is
+    // identically zero. Leave those pixels at their original coverage.
+    if (R >= 1 && R <= (bx1-bx0-1)/2 && R <= (by1-by0-1)/2)
     {
         std::vector<float>& t1 = sc.t1;
         std::vector<float>& rm = sc.rim;
         t1.resize((size_t)w * h);
         rm.resize((size_t)w * h);
-        vsfm::ParallelRows(h, w * (2 * R + 1), [&](int r0, int r1)
+        const int left = bx0+R, right = bx1-R;
+        const int work = (right-left)*min(R+1,16);
+        const bool avx2 = vsfm::HasAVX2();
+        vsfm::ParallelRows(by1-by0, work, [&](int r0, int r1)
         {
-            for (int r = r0; r < r1; r++)
-                for (int c = 0; c < w; c++)
-                {
-                    float mn = 1;
-                    for (int k = -R; k <= R && mn > 0; k++)
-                    {
-                        const int cc = c + k;
-                        mn = min(mn, (cc < 0 || cc >= w) ? 0.0f : cov[(size_t)r * w + cc]);
-                    }
-                    t1[(size_t)r * w + c] = mn;
-                }
+            for(int r=by0+r0; r<by0+r1; ++r)
+            {
+                const size_t i = (size_t)r*w+left;
+                RaysMin(cov.data()+i,nullptr,t1.data()+i,right-left,1,R,avx2);
+            }
         });
-        vsfm::ParallelRows(h, w * (2 * R + 1), [&](int r0, int r1)
+        vsfm::ParallelRows(by1-by0, work, [&](int r0, int r1)
         {
-            for (int r = r0; r < r1; r++)
-                for (int c = 0; c < w; c++)
+            for(int r=by0+r0; r<by0+r1; ++r)
+            {
+                const size_t i = (size_t)r*w;
+                const float* src = cov.data()+i;
+                float* dst = rm.data()+i;
+                if(r<by0+R || r>=by1-R)
                 {
-                    float mn = 1;
-                    for (int k = -R; k <= R && mn > 0; k++)
-                    {
-                        const int rr = r + k;
-                        mn = min(mn, (rr < 0 || rr >= h) ? 0.0f : t1[(size_t)rr * w + c]);
-                    }
-                    const size_t i = (size_t)r * w + c;
-                    rm[i] = max(0.0f, cov[i] - mn);
+                    memcpy(dst+bx0,src+bx0,(bx1-bx0)*sizeof(float));
+                    continue;
                 }
+                memcpy(dst+bx0,src+bx0,R*sizeof(float));
+                memcpy(dst+right,src+right,R*sizeof(float));
+                RaysMin(t1.data()+i+left,src+left,dst+left,right-left,w,R,avx2);
+            }
         });
         rim = rm.data();
     }
@@ -2761,12 +3168,41 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         });
         A.swap(B);
 
+        // Every full-resolution line uses the same pairs of light cells
+        // across the picture. Keep their exact float sampling positions.
+        struct Tap { int a, b; float t; };
+        std::vector<Tap> taps(f == 1 ? 0 : bw);
+        if(f>1) for(int x=0; x<bw; ++x)
+        {
+            const float gx = (x + 0.5f) / f - 0.5f;
+            const int g0 = (int)floorf(gx);
+            taps[x] = {4*max(0,min(cw-1,g0)),4*max(0,min(cw-1,g0+1)),gx-g0};
+        }
         // screened onto the video, where the glyphs do not hide them
         std::vector<BloomBox> hit((bh + 7) / 8 + 1);
         vsfm::ParallelRows(bh, bw, [&](int r0, int r1)
         {
             BloomBox& bb = hit[r0 / 8];
-            std::vector<float> row(f == 1 ? 0 : (size_t)bw * 4);
+            std::vector<float> row(f == 1 ? 0 : (size_t)bw * 12);
+            // The two live source rows are neighbours or identical. Each
+            // band owns its own pair and reuses a row up to 2*f times.
+            int cached[2] = {-1,-1};
+            auto stretch = [&](int y) -> const float*
+            {
+                const int slot = y & 1;
+                float* dst = row.data() + (size_t)(slot+1)*bw*4;
+                if(cached[slot] == y) return dst;
+                const float* in = A.data() + (size_t)y*cw*4;
+                for(int x=0; x<bw; ++x)
+                {
+                    const Tap& tap = taps[x];
+                    const __m128 a = _mm_loadu_ps(in+tap.a), b = _mm_loadu_ps(in+tap.b);
+                    const __m128 tx = _mm_set1_ps(tap.t), ux = _mm_set1_ps(1-tap.t);
+                    _mm_storeu_ps(dst+(size_t)x*4,_mm_add_ps(_mm_mul_ps(a,ux),_mm_mul_ps(b,tx)));
+                }
+                cached[slot] = y;
+                return dst;
+            };
             for (int yy = r0; yy < r1; yy++)
             {
                 const int Yfr = Y0 + yy;
@@ -2775,29 +3211,21 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                 const int oy = Yfr - Info->fy;
                 const float* covRow = oy >= 0 && oy < h ? &cov[(size_t)oy * w] : NULL;
                 // the light of the row's pixels: the shrunk box read back between its cells' centres
-                const float* ar = &A[(size_t)yy * cw * 4];
+                const float* ar = f == 1 ? A.data() + (size_t)yy*cw*4 : row.data();
                 if (f > 1)
                 {
                     const float gy = (yy + 0.5f) / f - 0.5f;
                     const int gy0 = (int)floorf(gy);
                     const float ty = gy - gy0;
-                    const int ya = max(0, min(ch - 1, gy0)), yb = max(0, min(ch - 1, gy0 + 1));
-                    const __m128 vy = _mm_set1_ps(ty), uy = _mm_set1_ps(1 - ty);
-                    for (int xx = 0; xx < bw; xx++)
+                    const float* a = stretch(max(0,min(ch-1,gy0)));
+                    const float* b = stretch(max(0,min(ch-1,gy0+1)));
+                    const __m128 vy = _mm_set1_ps(ty), uy = _mm_set1_ps(1-ty);
+                    for(int x=0; x<4*bw; x+=4)
                     {
-                        const float gx = (xx + 0.5f) / f - 0.5f;
-                        const int gx0 = (int)floorf(gx);
-                        const float tx = gx - gx0;
-                        const int xa = max(0, min(cw - 1, gx0)), xb = max(0, min(cw - 1, gx0 + 1));
-                        const __m128 q00 = _mm_loadu_ps(&A[((size_t)ya * cw + xa) * 4]);
-                        const __m128 q10 = _mm_loadu_ps(&A[((size_t)ya * cw + xb) * 4]);
-                        const __m128 q01 = _mm_loadu_ps(&A[((size_t)yb * cw + xa) * 4]);
-                        const __m128 q11 = _mm_loadu_ps(&A[((size_t)yb * cw + xb) * 4]);
-                        const __m128 vx = _mm_set1_ps(tx), ux = _mm_set1_ps(1 - tx);
-                        _mm_storeu_ps(&row[(size_t)xx * 4], _mm_add_ps(_mm_mul_ps(_mm_add_ps(_mm_mul_ps(q00, ux), _mm_mul_ps(q10, vx)), uy),
-                                                                       _mm_mul_ps(_mm_add_ps(_mm_mul_ps(q01, ux), _mm_mul_ps(q11, vx)), vy)));
+                        const __m128 u = _mm_mul_ps(_mm_loadu_ps(a+x),uy);
+                        const __m128 v = _mm_mul_ps(_mm_loadu_ps(b+x),vy);
+                        _mm_storeu_ps(row.data()+x,_mm_add_ps(u,v));
                     }
-                    ar = row.data();
                 }
                 std::vector<DWORD> was;
                 if (Info->share) was.assign(dst + X0, dst + X0 + bw);
@@ -3116,8 +3544,15 @@ void COverlayLit::at(double u, double v, double P[3], double V[3], double N[3]) 
         const double t = ((L.p0[0] - o[0]) * L.n[0] + (L.p0[1] - o[1]) * L.n[1] + (L.p0[2] - o[2]) * L.n[2]) / dn;
         for (int k = 0; k < 3; k++) P[k] = o[k] + t * dir[k];
     }
-    // towards the eye, and the normal of the side it sees
-    for (int k = 0; k < 3; k++) V[k] = L.lens == 4 ? -L.f[k] : o[k] - P[k];
+    if(V) facing(P,V,N);
+}
+
+// Towards the eye, and the normal of the side it sees. Only the centre
+// ray needs these, not the two neighbours used to compute the slope.
+void COverlayLit::facing(const double P[3], double V[3], double N[3]) const
+{
+    const Lit3D& L = lit;
+    for (int k = 0; k < 3; k++) V[k] = L.lens == 4 ? -L.f[k] : L.c[k] - P[k];
     double vl = sqrt(V[0] * V[0] + V[1] * V[1] + V[2] * V[2]);
     if (vl < 1e-9) vl = 1;
     for (int k = 0; k < 3; k++) V[k] /= vl;
@@ -3212,10 +3647,36 @@ void COverlayLit::glassPoint(int x, int y, GlassPoint& q) const
 {
     const Lit3D& L = lit;
     const double u = left + x, v = bottom - y;
-    double Px[3], Py[3], t1[3], t2[3];
-    at(u, v, q.P, q.V, q.N0);
-    at(u + 1, v, Px, t1, t2);
-    at(u, v + 1, Py, t1, t2);
+    double Px[3], Py[3];
+    if(q.hits.empty())
+    {
+        at(u, v, q.P, q.V, q.N0);
+        at(u+1, v, Px, nullptr, nullptr);
+        at(u, v+1, Py, nullptr, nullptr);
+    }
+    else
+    {
+        // The same point serves up to three neighbouring samples. A band
+        // owns its own cache. Row numbers distinguish holes and skipped
+        // pixels. y counts upwards, so the next scan line is y-1.
+        auto& here = q.hits[x];
+        auto& right = q.hits[x+1];
+        if(here.y == y)
+        {
+            memcpy(q.P, here.p, sizeof(q.P));
+            facing(q.P, q.V, q.N0);
+        }
+        else at(u, v, q.P, q.V, q.N0);
+        if(right.y != y)
+        {
+            at(u+1, v, right.p, nullptr, nullptr);
+            right.y = y;
+        }
+        memcpy(Px, right.p, sizeof(Px));
+        at(u, v+1, here.p, nullptr, nullptr);
+        here.y = y-1;
+        memcpy(Py, here.p, sizeof(Py));
+    }
     q.la = q.lb = 0;
     for (int k = 0; k < 3; k++)
     {
@@ -3239,8 +3700,8 @@ void COverlayLit::glassPoint(int x, int y, GlassPoint& q) const
         GlassPoint::Reach r;
         if (!LightReach(l, q.P, r.Ld, r.att)) continue;
         r.i = i;
-        r.back = -(q.N0[0] * r.Ld[0] + q.N0[1] * r.Ld[1] + q.N0[2] * r.Ld[2]);
-        r.thru = r.back > 0 && L.mat.transmission > 0;
+        r.back = L.mat.transmission > 0 ? -(q.N0[0] * r.Ld[0] + q.N0[1] * r.Ld[1] + q.N0[2] * r.Ld[2]) : 0;
+        r.thru = r.back > 0;
         r.shadow = casters[i].empty() ? 0 : 1; // 1: the shadow on the point is still to be looked for
         q.reach.push_back(r);
     }
@@ -3266,11 +3727,14 @@ void COverlayLit::glassLight(GlassPoint& q, double hu, double hv, double rim, Gl
     // how far the bevel leans, and which way along the card
     const double tn = N[0] * N0[0] + N[1] * N0[1] + N[2] * N0[2];
     const double tilt = sqrt(max(0.0, 1 - tn * tn));
-    double Nt[3];
-    for (int k = 0; k < 3; k++) Nt[k] = N[k] - tn * N0[k];
-    const double ntl = sqrt(Nt[0] * Nt[0] + Nt[1] * Nt[1] + Nt[2] * Nt[2]);
+    double Nt[3], ntl = 0;
+    if (L.mat.transmission > 0)
+    {
+        for (int k = 0; k < 3; k++) Nt[k] = N[k] - tn * N0[k];
+        ntl = sqrt(Nt[0] * Nt[0] + Nt[1] * Nt[1] + Nt[2] * Nt[2]);
+    }
 
-    double dif[3] = {0, 0, 0}, spe[3] = {0, 0, 0}, rf[3] = {0, 0, 0}, th[3] = {0, 0, 0};
+    double dif[3] = {0, 0, 0}, spe[3] = {0, 0, 0}, th[3] = {0, 0, 0};
     for (size_t j = 0; j < q.reach.size(); j++)
     {
         GlassPoint::Reach& r = q.reach[j];
@@ -3289,11 +3753,7 @@ void COverlayLit::glassLight(GlassPoint& q, double hu, double hv, double rim, Gl
         if (att <= 0) continue;
         if (nl > 0)
         {
-            for (int k = 0; k < 3; k++)
-            {
-                dif[k] += l.rgb[k] * nl * att;
-                rf[k] += l.rgb[k] * nl * att;
-            }
+            for (int k = 0; k < 3; k++) dif[k] += l.rgb[k] * nl * att;
             if (L.mat.specular > 0)
             {
                 double H[3] = {Ld[0] + V[0], Ld[1] + V[1], Ld[2] + V[2]};
@@ -3325,7 +3785,7 @@ void COverlayLit::glassLight(GlassPoint& q, double hu, double hv, double rim, Gl
     {
         g.body[k] = L.mat.ambient * q.amb[k] + 2 * L.mat.diffuse * dif[k];
         g.spec[k] = L.mat.specular * spe[k];
-        g.rim[k] = t2r * (q.amb[k] + rf[k]);
+        g.rim[k] = t2r * (q.amb[k] + dif[k]);
         g.through[k] = th[k];
     }
     g.metal = L.mat.metal;
@@ -3357,11 +3817,55 @@ double COverlayLit::rayLight(size_t i, int x, int y) const
     return back > 0 ? back * att : 0;
 }
 
+// The ordinary layer path, eight pixels at a time. Keep the order of the
+// float operations in Part, including conversion after the Bayer offset.
+template<int Shift>
+static inline __m256i LayerChannel8(__m256i old, __m256 src, __m256 alpha, __m256 dither)
+{
+    const __m256i channel = _mm256_and_si256(_mm256_srli_epi32(old, Shift), _mm256_set1_epi32(255));
+    const __m256 d = _mm256_cvtepi32_ps(channel);
+    const __m256 s = _mm256_mul_ps(_mm256_min_ps(_mm256_max_ps(src, _mm256_setzero_ps()), _mm256_set1_ps(1)),
+                                   _mm256_set1_ps(255));
+    const __m256 o = _mm256_add_ps(d, _mm256_mul_ps(_mm256_sub_ps(s, d), alpha));
+    return _mm256_slli_epi32(_mm256_cvttps_epi32(_mm256_add_ps(o, dither)), Shift);
+}
+
+static __declspec(noinline) int LayerPlain8(DWORD* dst, int x, int y, int i, int count,
+                                          const float* const c[4], float opacity)
+{
+    const float* b = s_bayer4[y & 3];
+    const __m128 pattern = _mm_setr_ps(b[x & 3], b[(x+1) & 3], b[(x+2) & 3], b[(x+3) & 3]);
+    const __m256 dither = _mm256_insertf128_ps(_mm256_castps128_ps256(pattern), pattern, 1);
+    const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1), fade = _mm256_set1_ps(opacity);
+    const int n = count & ~7;
+    for (int j = i; j < i+n; j += 8)
+    {
+        const __m256 a = _mm256_loadu_ps(c[3]+j);
+        const __m256 live = _mm256_cmp_ps(a, zero, _CMP_GT_OQ);
+        const int bits = _mm256_movemask_ps(live);
+        if (!bits) continue;
+        const __m256 alpha = _mm256_and_ps(live, _mm256_mul_ps(_mm256_min_ps(a, one), fade));
+        const __m256i old = _mm256_loadu_si256((const __m256i*)(dst+j));
+        // Native presets may leave RGB unspecified on transparent pixels.
+        const __m256i m = _mm256_castps_si256(live);
+        const __m256 r = bits == 255 ? _mm256_loadu_ps(c[0]+j) : _mm256_maskload_ps(c[0]+j, m);
+        const __m256 g = bits == 255 ? _mm256_loadu_ps(c[1]+j) : _mm256_maskload_ps(c[1]+j, m);
+        const __m256 u = bits == 255 ? _mm256_loadu_ps(c[2]+j) : _mm256_maskload_ps(c[2]+j, m);
+        const __m256i rgb = _mm256_or_si256(LayerChannel8<16>(old,r,alpha,dither),
+            _mm256_or_si256(LayerChannel8<8>(old,g,alpha,dither),LayerChannel8<0>(old,u,alpha,dither)));
+        const __m256i left = LayerChannel8<24>(old,zero,alpha,dither);
+        _mm256_storeu_si256((__m256i*)(dst+j), _mm256_or_si256(rgb,left));
+    }
+    _mm256_zeroupper();
+    return n;
+}
+
 // takes the layer's pixels from the engine, on several threads
 class LayerRows : public vsfm::made::Rows
 {
 public:
     SubPicDesc& spd;
+    DWORD* staged = NULL;
     const CRect* clips;
     int nclips;
     BYTE* mask;
@@ -3378,7 +3882,15 @@ public:
     LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m), bare(NULL), matte(NULL) {}
     void Run(int x, int y, int n, const float* const c[4])
     {
-        DWORD* const dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)spd.pitch * y);
+        DWORD* dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)spd.pitch * y) + x;
+        if(staged)
+        {
+            // PaintLayer visits each run exactly once. Keep even the pixels which
+            // a clip excludes, so the complete rectangle can be written back.
+            DWORD* const out = staged + (size_t)(y - at.top) * at.Width() + (x - at.left);
+            memcpy(out, dst, (size_t)n * sizeof(DWORD));
+            dst = out;
+        }
         for (int k = 0; k < nclips; k++)
             if (y >= clips[k].top && y < clips[k].bottom)
                 Part(dst, max(x, clips[k].left), min(x + n, clips[k].right), x, y, c);
@@ -3404,6 +3916,12 @@ private:
                 cover = mod_vc.GetAlphaValue(X - at.left, at.bottom - y);
                 if (!cover) continue;
             }
+            else if (x1-X >= 8 && mode == BLEND_NORMAL && !matte && !bare && !(share && film)
+                     && k == 1 && vsfm::HasAVX2())
+            {
+                X += LayerPlain8(dst, X, y, i, x1-X, c, opacity) - 1;
+                continue;
+            }
             __m128 tint = one; // what the matte leaves of the colours
             if (matte)
             {
@@ -3417,12 +3935,12 @@ private:
                 s = _mm_mul_ps(s, tint);
                 const __m128i q = _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(s, full), _mm_set1_ps(0.5f)));
                 const DWORD rgb = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
-                Mix(&dst[X], (rgb & 0xffffff) | (DWORD)(a * 255 + 0.5f) << 24, (BYTE)cover);
+                Mix(&dst[i], (rgb & 0xffffff) | (DWORD)(a * 255 + 0.5f) << 24, (BYTE)cover);
                 continue;
             }
             a *= cover * (1.0f / kCovered);
             // the channels blue, green, red and the transparency left, which goes to 0
-            const __m128 d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(dst[X]), zero), zero));
+            const __m128 d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(dst[i]), zero), zero));
             if (bare)
             {
                 const unsigned short* const b = &bare[((size_t)at.Width() * (y - at.top) + (X - at.left)) * 4];
@@ -3437,12 +3955,12 @@ private:
                 s = _mm_sub_ps(full, _mm_mul_ps(_mm_mul_ps(_mm_sub_ps(full, s), _mm_sub_ps(full, d)), _mm_set_ps(0, 1.0f / 255, 1.0f / 255, 1.0f / 255)));
             const __m128 o = _mm_add_ps(_mm_add_ps(d, _mm_mul_ps(_mm_sub_ps(s, d), _mm_set1_ps(a))), _mm_set1_ps(s_bayer4[y & 3][X & 3]));
             const __m128i q = _mm_cvttps_epi32(o);
-            const DWORD was = dst[X];
-            dst[X] = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
+            const DWORD was = dst[i];
+            dst[i] = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
             if (share && (mode != BLEND_NORMAL || film))
             {
                 const __m128i sq = _mm_cvttps_epi32(_mm_add_ps(s, _mm_set1_ps(0.5f)));
-                dst[X] = (dst[X] & 0xffffff)
+                dst[i] = (dst[i] & 0xffffff)
                     | shareAlpha(was, (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(sq, sq), zero)), (DWORD)(a * 255 + 0.5f));
             }
         }
@@ -3690,7 +4208,24 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
         }, 8, 16384);
         return r;
     }
-    vsfm::made::PaintLayer(use, scene, word, r.left, r.top, r.Width(), r.Height(), to);
+    // If video() reads the actual destination, keep it immutable until every
+    // worker has finished. Coordinates and samples still span the entire frame.
+    std::unique_ptr<DWORD, decltype(&vsfm::BigFree)> stage(nullptr, &vsfm::BigFree);
+    if(to.film && scene.video == (const unsigned int*)spd.bits)
+    {
+        const size_t count = (size_t)r.Width() * r.Height();
+        if(count > (size_t)-1 / sizeof(DWORD)) throw std::bad_alloc();
+        stage.reset((DWORD*)vsfm::BigAlloc(count * sizeof(DWORD)));
+        if(!stage) throw std::bad_alloc();
+        to.staged = stage.get();
+    }
+    if(vsfm::made::PaintLayer(use, scene, word, r.left, r.top, r.Width(), r.Height(), to) && stage)
+        vsfm::ParallelRows(r.Height(), r.Width(), [&](int y0, int y1)
+        {
+            for(int y = y0; y < y1; y++)
+                memcpy((DWORD*)((BYTE*)spd.bits + (ptrdiff_t)(y + r.top) * spd.pitch) + r.left,
+                       stage.get() + (size_t)y * r.Width(), (size_t)r.Width() * sizeof(DWORD));
+        }, 32, 131072);
     return r;
 }
 #endif

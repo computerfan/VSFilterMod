@@ -29,6 +29,8 @@ public:
     virtual void over(int x, int y, bool second, float add[4], float takes[3]) {}
     // the pixel it takes that of: the one of the picture before the line
     virtual DWORD under(int x, int y) { return 0xff000000; }
+    // Only an unwrapped gradient can supply a direct span of its first fill.
+    virtual MOD_GRADIENT* gradient(int& slot) { return nullptr; }
 #endif
 };
 
@@ -56,6 +58,7 @@ private:
 
 public:
     COverlayGradient(MOD_GRADIENT m, int typ) { mod_grad = m; type = typ; }
+    MOD_GRADIENT* gradient(int& slot) override { slot = type; return &mod_grad; }
 
     DWORD getcolor1(int x, int y) { return mod_grad.getmixcolor(x, y, type); }
     DWORD getcolor2(int x, int y) { return mod_grad.getmixcolor(x, y, 1); }
@@ -74,6 +77,7 @@ private:
 public:
     COverlayMasked(COverlayGetter* inner, MOD_GRADIENT m) { in = inner; mod_grad = m; }
     ~COverlayMasked() { delete in; }
+    bool DrawPlainMask(RasterizerNfo* info, bool body);
 
     DWORD getcolor1(int x, int y) { return mod_grad.applymask(in->getcolor1(x, y), x, y); }
     DWORD getcolor2(int x, int y) { return mod_grad.applymask(in->getcolor2(x, y), x, y); }
@@ -199,6 +203,7 @@ private:
     void light(const double base[3], int x, int y, double q[3]) const; // red, green, blue, 0 to 1 (and more, lit)
     void lightFine(float c[4], int x, int y) const;
     void at(double u, double v, double P[3], double V[3], double N[3]) const;
+    void facing(const double P[3], double V[3], double N[3]) const;
     double shadow(size_t i, const double P[3], const double Lp[3]) const;
     bool project(const double Q[3], double& u, double& v, double& zc) const;
 
@@ -227,6 +232,8 @@ public:
     struct GlassPoint
     {
         struct Reach { size_t i; double Ld[3], att, back; bool thru; int shadow; };
+        struct Hit { double p[3]; int y = -1; };
+        std::vector<Hit> hits;
         double P[3], V[3], N0[3], A[3], B[3], la, lb, amb[3];
         std::vector<Reach> reach;
     };
