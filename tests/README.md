@@ -65,6 +65,7 @@ Beside them:
 | `head.py` | the head of a test script |
 | `font.py` | makes the small fonts of `t_vert.py` and gives them to Windows for as long as the test runs |
 | `soft.py` | the blurs of a box and `\be` worked out in Python, for `t_blur.py` and `t_dither.py` |
+| `random_script.py` | makes the random scripts of `check_random.py` and `check_vapoursynth.py`, with nearly every tag the filter reads |
 
 ## Adding a test
 
@@ -80,6 +81,9 @@ Most of these need an older build as well, and all are run by hand. Keep its DLL
 |---|---|
 | `bench.py` | the time of a frame, alone or against an older build, and whether both draw the same bytes |
 | `check_glass.py`, `check_light.py`, `check_outlines.py` | random glass, lit cards and borders on two builds: every byte has to be the same |
+| `check_random.py` | random scripts, drawn forwards and back: every byte has to be the same on both builds. With one build it holds the frames after jumps against the same script opened anew |
+| `check_docs.py` | every example of the docs and every script in `docs/samples` on two builds |
+| `check_vapoursynth.py` | random scripts on YUV clips with 8, 10 and 16 bits and on RGB clips, drawn by both builds in VapourSynth |
 | `check_low_commit.py` | the scenes of `t_short.py` again and again with little memory, on one build: here a try that ends the program counts as a fault as well |
 | `plane_bits.cpp` | taking 10-bit and 16-bit rows apart and putting them together again, a program of its own |
 | `bench_avisynth.py`, `avs_frames.cpp` | frames as AviSynth+ gets them, in 4:2:0, 4:2:2 and 4:4:4 with 8, 10 and 16 bits: whether both builds give the same bytes, and with `--bench` the time of a frame |
@@ -90,9 +94,22 @@ python tests\bench.py --compare old\VSFilterMod.dll --cases noise cards bloom --
 python tests\check_glass.py old\VSFilterMod.dll "bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll"
 ```
 
+After a change that must not alter any picture, such as moving code or making it faster, run these four. Together they take about a minute:
+
+```cmd
+python tests\check_random.py old.dll new.dll
+python tests\check_random.py old.dll new.dll --lens
+python tests\check_random.py new.dll
+python tests\check_docs.py old.dll new.dll
+```
+
+The first draws 1,000 scripts of one to five lines. `--lens` looks at most of them through a camera with `\dof` or `\shutter`. Another `--seed` makes other scripts, and the same one always makes the same. A script that comes out differently is written to `bin\random`, and `--first` with its number and `--cases 1` draws it alone. Where a change is meant to alter pictures, `check_docs.py` names the examples that did.
+
+`check_vapoursynth.py` needs VapourSynth, of the same kind (64-bit) as the builds, and takes the path of its `vspipe.exe` as `--vspipe` where that is not on the PATH.
+
 `bench.py` starts a new process for each case, size and round, draws twelve frames to warm up and then times 64 (`--ass`, `--start` and `--fps` take a script of your own). The table has the middle time (P50) and the time that 95 of 100 frames keep (P95). Close other programs, and look at the rounds one by one before you put a small difference down to the code.
 
-The other two go through AviSynth+, which has to be installed; nothing is registered. `avs_frames.cpp` is a small program that `bench_avisynth.py` starts, so compile it first, in a developer command prompt of the same kind (64-bit) as the filter. `bench_pipeline.py` also takes the DLL of FFMS2, and needs an `ffmpeg` that reads AviSynth scripts and has libx264, with `ffprobe` beside it, on the PATH. It makes its own video first.
+`bench_avisynth.py` and `bench_pipeline.py` go through AviSynth+, which has to be installed; nothing is registered. `avs_frames.cpp` is a small program that `bench_avisynth.py` starts, so compile it first, in a developer command prompt of the same kind (64-bit) as the filter. `bench_pipeline.py` also takes the DLL of FFMS2, and needs an `ffmpeg` that reads AviSynth scripts and has libx264, with `ffprobe` beside it, on the PATH. It makes its own video first.
 
 ```cmd
 cl /nologo /O2 /EHsc /std:c++17 /Iinclude\avisynth tests\avs_frames.cpp /Febin\avs_frames.exe /Fobin\avs_frames.obj
