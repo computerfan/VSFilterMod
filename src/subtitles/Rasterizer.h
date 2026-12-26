@@ -107,6 +107,14 @@ public:
 #endif
 
     RasterizerNfo();
+
+    // how many of the w columns have the first colour, sw[0]: the letters sung. The others have sw[2]
+    int Sung() const
+    {
+        if(sw[1] == 0xffffffff) return w;
+        const int n = (int)sw[3] + 1 - xo;
+        return n < 0 ? 0 : n < w ? n : w;
+    }
 };
 
 #ifdef _VSMOD
@@ -292,7 +300,10 @@ public:
     void DeleteOutlines();
     // fine: soft edges are kept finer than the overlay's levels too (\dither)
     bool Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY, bool fine = false);
-    int getOverlayWidth();
+    // the column of its bitmap that \kf has come to when t (0..1) of the word is sung: it goes over the letters alone, not
+    // over the room beside them that the border, the blur, the lens and the moves take. From Masaiki's fork of VSFilterMod,
+    // b65ef900
+    int SungTo(double t) const;
     // set while a frame is only walked to note what its words are painted with (see CRenderedTextSubtitle::Render):
     // Draw draws nothing then
     static thread_local bool s_noting;
@@ -328,11 +339,7 @@ public:
     // from column x0, row y0 on (which may be outside it). False: there is no memory. SoftReach: how far that takes
     // something, pixels, at most; and in what steps x0 and y0 have to be for a wide lens to do the same as to the bitmap
     bool Softens() const { return mpSharp != NULL; }
-    int CardWidth(int& left) const // of the card without them, eighths of a pixel; left: where it begins on the bitmap, pixels
-    {
-        left = mpSharp ? mSharpX : 0;
-        return (mpSharp ? mSharpW : mOverlayWidth) * 8;
-    }
+    int CardLeft() const { return mpSharp ? mSharpX : 0; } // where the card without them begins on the bitmap, pixels
     float SoftGain() const { return mLensR >= 0.5f ? mLensGain : 1.0f; }
     bool Soften(float* const* planes, int n, int w, int h, int x0, int y0) const;
     void SoftReach(int w, int h, int x0, int y0, int& across, int& down, int& part) const;

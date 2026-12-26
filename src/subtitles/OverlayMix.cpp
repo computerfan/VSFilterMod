@@ -298,7 +298,7 @@ COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, con
     : in(inner), lent(lent), width(info.w), height(info.h)
 {
     std::unique_ptr<COverlayGetter> owner(lent ? NULL : in); // if there is no memory
-    const int gran = (info.sw[1] == 0xffffffff) ? width : min((int)info.sw[3] + 1 - info.xo, width);
+    const int gran = info.Sung();
     const std::vector<vsfm::made::Use>& uses = info.mod_grad.made->uses;
     auto mine = [&](size_t k) { return uses[k].tag->on == vsfm::made::Tag::Fill && uses[k].tag->fill == fill; };
     bool reads = false;
@@ -397,7 +397,7 @@ COverlayGetter* SoftColours(COverlayGetter* of, const RasterizerNfo& card, const
 {
     std::unique_ptr<COverlayGetter> in(of);
     // the columns of the letters sung, which are in the first colour
-    const int gran = card.sw[1] == 0xffffffff ? card.w : min((int)card.sw[3] + 1 - card.xo, card.w);
+    const int gran = card.Sung();
     if (of->plain())
     {
         const DWORD c1 = of->getcolor1(0, 0), c2 = of->getcolor2(0, 0);
@@ -828,7 +828,7 @@ static inline float Threshold8(int x, int y)
 static void DitherDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGetter* Alpha, bool Body)
 {
     const int H = I->h, W = I->w;
-    const int gran = (I->sw[1] == 0xffffffff) ? W : min((int)I->sw[3] + 1 - I->xo, W);
+    const int gran = I->Sung();
     const int own = I->s != I->src ? 1 : 0; // the plane that is the body: with the border drawn at once, the border's
     const MOD_BLEND mode = I->mod_blendMode;
     const bool iso = s_isolated && mode != BLEND_NORMAL, was = s_isolated, plain = Color->plain();
@@ -902,7 +902,7 @@ static void DitherDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGe
 static void LateDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGetter* Alpha, bool Body)
 {
     const int H = I->h, W = I->w;
-    const int gran = (I->sw[1] == 0xffffffff) ? W : min((int)I->sw[3] + 1 - I->xo, W);
+    const int gran = I->Sung();
     const int own = I->s != I->src ? 1 : 0;
     const bool iso = s_isolated;
     vsfm::ParallelRows(H, W, [&](int r0, int r1)
@@ -943,8 +943,7 @@ bool COverlayMasked::DrawPlainMask(RasterizerNfo* info, bool body)
     const uintptr_t dst = (uintptr_t)info->dst, src = (uintptr_t)g.matteBits;
     if(dst >= src && dst-src < (size_t)g.matteW*g.matteH*sizeof(DWORD)) return false;
     const DWORD c1 = in->getcolor1(0,0), c2 = in->getcolor2(0,0);
-    const int split = info->sw[1] == 0xffffffff ? w : min((int)info->sw[3]+1-info->xo, w);
-    if(split < 0) return false; // the general mixer owns left-clipped karaoke
+    const int split = info->Sung();
     int table[2][256];
     for(int k=0; k<256; k++)
     {
@@ -991,7 +990,7 @@ void COverlayMixer::Draw(bool Body)
     // a pixel with no coverage leaves dst as it is, so its colour (a noise field can be costly) is not asked for.
     // Rows are independent: with a costly colour they are drawn by several threads.
     const int H = Info->h, W = Info->w;
-    const int gran = (Info->sw[1] == 0xffffffff) ? W : min(Info->sw[3] + 1 - Info->xo, W);
+    const int gran = Info->Sung();
     const byte* base = Body ? Info->s : Info->src;
     const bool iso = s_isolated;
     const bool plain = Info->mod_blendMode == BLEND_NORMAL && Color->plain();
@@ -1112,7 +1111,7 @@ template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
 #endif
     // as COverlayMixer::Draw, with the clip mask
     const int H = Info->h, W = Info->w;
-    const int gran = (Info->sw[1] == 0xffffffff) ? W : min(Info->sw[3] + 1 - Info->xo, W);
+    const int gran = Info->Sung();
     const bool iso = s_isolated;
     auto rows = [&](int r0, int r1)
     {
@@ -1291,7 +1290,7 @@ template<class T> void COverlayLuaMixer<T>::Draw(bool Body)
         LuaAddBoolField(L, "body", Body);
         LuaAddIntegerField(L, "height", Info->h);
         LuaAddIntegerField(L, "width", Info->w);
-        LuaAddIntegerField(L, "gran", (Info->sw[1] == 0xffffffff) ? Info->w : min(Info->sw[3] + 1 - Info->xo, Info->w));
+        LuaAddIntegerField(L, "gran", Info->Sung());
 
         // Colors
         LuaAddIntegerField(L, "c1", Info->sw[0] & 0xffffff);
@@ -1444,7 +1443,7 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
         memcpy(&buf[(size_t)y * bw], (const char*)Info->fbits + (ptrdiff_t)(y0 + y) * Info->pitch + (ptrdiff_t)x0 * 4, (size_t)bw * 4);
 
     const byte* base = Body ? Info->s : Info->src;
-    const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
+    const int gran = Info->Sung();
     // every pixel's coverage, 0..255, worked out once: it is read many times below
     vsfm::ParallelRows(h, Alpha ? w * 2 : w, [&](int r0, int r1)
     {
@@ -2177,7 +2176,7 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     P.x = Info->fx; P.y = Info->fy; P.w = w; P.h = h; P.K = K;
     if (!P.light.need((size_t)w * h * 3)) return;
     const byte* base = Body ? Info->s : Info->src;
-    const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
+    const int gran = Info->Sung();
     std::vector<BloomBox> lit((h + BAND - 1) / BAND);
     vsfm::ParallelRows(h, Color->costly() ? w * 8 : w, [&](int r0, int r1)
     {
@@ -2905,7 +2904,7 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     }
 
     const float* const tone = bloomToneTable();
-    const int gran = (Info->sw[1] == 0xffffffff) ? w : min(Info->sw[3] + 1 - Info->xo, w);
+    const int gran = Info->Sung();
     const double Z = 1 + Lr;
     const double K = 1 + 4.0 / log(Z);
     std::vector<float>& A = sc.A;

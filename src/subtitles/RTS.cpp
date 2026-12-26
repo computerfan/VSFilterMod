@@ -3070,17 +3070,9 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
 
         if(t >= 1)
         {
-            sw[1] = 0xFFFFFFF;
+            sw[1] = 0xffffffff; // the first colour everywhere
         }
 
-        // move dividerpoint
-        int bluradjust = 0;
-        double fGaussianBlur = max(w->m_style.fGaussianBlurX, w->m_style.fGaussianBlurY);
-        if(fGaussianBlur > 0)
-            bluradjust += (int)(fGaussianBlur * 3 * 8 + 0.5) | 1;
-        if(w->m_style.fBlur)
-            bluradjust += 8;
-        double tx = w->m_style.fontAngleZ;
         sw[4] = sw[2];
         sw[5] = 0x00ffffff;
 
@@ -3101,14 +3093,15 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
             w->Paint(CPoint(x, y), org);
 #endif
 
+        // where the first colour ends and the second begins
+        if(w->m_ktype == 1 && time >= w->m_kstart)
+            sw[3] = w->SungTo(t);
+        else
+            sw[3] = ((int)w->m_style.outlineWidthX >> 3)
 #ifdef _VSMOD
-        // (over the card, not over what its lens and its moves add around it)
-        int cardLeft;
-        const int cardWidth = w->CardWidth(cardLeft);
-        sw[3] = ((int)(w->m_style.outlineWidthX + t * cardWidth + t * bluradjust) >> 3) + cardLeft;
-#else
-        sw[3] = (int)(w->m_style.outlineWidthX + t * w->getOverlayWidth() + t * bluradjust) >> 3;
+                    + w->CardLeft()
 #endif
+                    ;
 
 #ifdef _VSMOD // patch m004. gradient colors
         bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 0, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);

@@ -32,6 +32,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\movevc` | [Moves the clip](#moveable-vector-clip) | r1 | r5.3.1-vmod |
 | `\org` with 4 or 6 values | [Moves the origin](#moving-origin) | r1 | r5.3.1-vmod |
 | `\pos(x,y,z)` | [Position with depth](#position-with-depth) | r5.3.1-vmod |  |
+| `\kf` `\K` | [The edge between sung and unsung goes over the letters alone](#the-edge-of-a-sung-syllable-kf) | VSFilter | r5.3.1-vmod.1 |
 | `\~vmoe~curve(formula)` | [A formula for the way a `\t`, a move or a fade goes](#the-way-a-t-goes-vmoecurve): slower at its ends, too far and back, a spring, steps | r5.3.1-vmod |  |
 
 **[Fills](#fills-gradients-images-and-patterns)**
@@ -535,6 +536,26 @@ Moves the point the line turns about, as `\move` moves the line. Since r1. *Chan
 `\pos` and `\z` in one.
 
 For a move in depth, put `\z` in a `\t` beside the `\move`: `{\3d\move(100,100,500,300)\t(\z600)}` takes the card across and 600 pixels deeper at the same time.
+
+### The edge of a sung syllable: `\kf`
+
+> *Changed in r5.3.1-vmod.1.*
+
+`\kf<time>` or `\K<time>`, the time in hundredths of a second
+
+These are tags of ASS. While a syllable is sung, an edge goes over it from its start to its end. In front of the edge the letters have the colour of `\2c`, behind it that of `\1c`.
+
+The edge starts at the first pixel of the letters and reaches the last one when the time is up, at one speed. In earlier builds the way also had the room beside the letters that a border and a blur need. The edge then began before the letters, moved too fast, and was through with them early. The wider the blur, the more so. This is a box 160 pixels wide, swept in two seconds:
+
+| | after 0.5 s | after 1 s | after 1.5 s |
+|---|---|---|---|
+| from r5.3.1-vmod.1, with any border and blur | 26% sung | 51% | 76% |
+| before, with `\bord4` | 27% | 54% | 80% |
+| before, with `\blur8` | 22% | 59% | 96% |
+
+A script whose times are right needs no change. Where times were set later by eye to make up for this, take that out again.
+
+A second fault is gone with it: a syllable that a `\clip` or the left edge of the picture cut off could be drawn as sung from its first moment.
 
 ### The way a `\t` goes: `\~vmoe~curve`
 

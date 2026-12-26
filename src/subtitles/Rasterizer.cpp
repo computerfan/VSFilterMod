@@ -156,9 +156,9 @@ double Rasterizer::OcclusionAt(double u, double v, double z, double r, double k)
 }
 #endif
 
-int Rasterizer::getOverlayWidth()
+int Rasterizer::SungTo(double t) const
 {
-    return mOverlayWidth * 8;
+    return (mPathOffsetX - mOffsetX + (int)(t * max(mWidth - 1, 0))) >> 3;
 }
 
 Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0), mpOverlayBuffer(NULL)
