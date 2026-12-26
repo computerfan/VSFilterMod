@@ -38,13 +38,24 @@ CASES = [('a pattern', [r'{%s' + NOISE + '}Blur']), ('a gradient', [r'{%s\1vc(&H
  ('stripes that let the video through', [r'{%s\~my~holes()}Blur']), ('a pattern on the border', [r'{%s\bord12\1a&HFF&' + NOISE.replace('1noise', '3noise') + '}Blur']),
  ('a pattern and \\blur', [r'{%s\blur6' + NOISE + '}Blur']), ('a matte of numbers', [r'{%s\mask(0,1,1,30,0,1,3)}Blur']), ('a half sung word', [r'{%s\2c&H0000FF&\kf400}Blur']), ('a layer over', [r'{%s\1c&H000000&\~my~edge()}Blur']),
  ('a layer behind, with passes', [r'{%s\1a&HFF&\~my~halo()}Blur']), ('two words of a line', [r'{%s\~my~bars()}Bl{\fscx220} {\fscx100\1c&H40A0FF&}r']), ('stripes on the word', [r'{%s\~my~word()}Blur']), ('a layer on the letters', [r'{%s\1c&H000000&\~my~letters()}Blur']), ('the light of a spot', LIGHT + [r'{%s}Blur'])]
+# Isolate each border or layer by hiding the letter fill. A moving shine
+# crosses the centre at both the iris and shutter test times.
+LETTERING = [
+    ('extra borders', [r'{%s\1a&HFF&\bord6\3c&HFF5544&\mbord(8,FFFFFF,12,35B7FF)}Blur']),
+    ('soft border transitions', [r'{%s\1a&HFF&\bord4\3c&HFF5544&\mbord(7,FFFFFF,9,35B7FF)\mbsoft(2,4)}Blur']),
+    ('a plate', [r'{%s\1a&HFF&\plate(15,9,12,&H4CA7FF&,4,&HFFFFFF&)}Blur']),
+    ('a sticker', [r'{%s\1a&HFF&\sticker(9,15,&HBBFFFF&,3,&HEF6B56&)}Blur']),
+    ('an extrusion', [r'{%s\1a&HFF&\extrude(12,18,&HFF9900&,.34)}Blur']),
+    ('a marker', [r'{%s\1a&HFF&\marker(41,.7,23,&HFFFFFF&,5,10,0,0,0,right,block,0,0)}Blur']),
+    ('a highlight', [r'{%s\1a&HFF&\shine(400,1200,120,12,&HFFFFFF&,body,.7,2,200)}Blur']),
+]
 fill = lambda ls, x, size: [l % (P % (x, size)) if '%s' in l else l for l in ls]
 # \dof: the iris of the filter is the one that fits the plain word
 plain = ['{%s}Blur']; a = draw([r'{\camera}'], fill(plain, 480, 200))
 for aperture, tol in ((9, 6), (40, 6), (110, 8)):
     lens = r'{\camera\dof(%g,%g)}' % (FOC / 2, aperture); b = draw([lens], fill(plain, 480, 200))
     off, R = min((np.abs(iris(a, r) - b).max(), r) for r in np.arange(max(.5, aperture / 4 - 3), aperture / 4 + 3, .25)); say('\\dof, blur of %.2f pixels: a plain word' % R, off, tol)
-    for name, ls in CASES: say('\\dof, blur of %.2f pixels: %s' % (R, name), np.abs(iris(draw([r'{\camera}'], fill(ls, 480, 200)), R) - draw([lens], fill(ls, 480, 200))).max(), tol + 2)
+    for name, ls in CASES + LETTERING: say('\\dof, blur of %.2f pixels: %s' % (R, name), np.abs(iris(draw([r'{\camera}'], fill(ls, 480, 200)), R) - draw([lens], fill(ls, 480, 200))).max(), tol + 2)
 # \shutter: a camera that passes the card, 8 pixels a frame of 25 a second
 go = r'\cpos(0,270,-1337)\ctarget(0,270,0)\t(0,4800,\cpos(960,270,-1337)\ctarget(960,270,0))'; times = [2.4 + q / 1000 for q in range(-20, 21)]
 for name, ls in [('a plain word', plain)] + CASES:
@@ -53,6 +64,23 @@ for name, ls in [('a plain word', plain)] + CASES:
     ls = fill(ls, 480, 200); w = np.ones(len(times)); w[0] = w[-1] = .5; want = np.tensordot(w / w.sum(), draw([r'{\camera%s}' % go], ls, times), 1)
     # (hard edges that go along lie on whole pixels in the sharp ones: a pixel is an eighth of the way)
     say('\\shutter: ' + name, np.abs(draw([r'{\camera\shutter(360)%s}' % go], ls, 2.4) - want).max(), 32 if 'on the' in name else 12)
+# The shutter moves a finished cutout. Rebuilding it at subpixel positions
+# can change which gaps a sticker bridges. Average translations of a single
+# sharp image over the eight pixels travelled during this exposure instead.
+for name, lines in LETTERING:
+    ls = fill(lines, 480, 200)
+    mid = draw([r'{\camera%s}' % go], ls, 2.4)
+    assert mid.max() > 100, name
+    want = sum(np.roll(mid, i, axis=1) * (.5 if abs(i) == 4 else 1) for i in range(-4, 5)) / 8
+    got = draw([r'{\camera\shutter(360)%s}' % go], ls, 2.4)
+    say('\\shutter: ' + name, np.abs(got - want).max(), 6)
+    camera = [r'{\camera\dof(%g,110)}' % (FOC / 2)]
+    whole = draw(camera, ls)
+    assert whole.max() > 50, name
+    clipped = draw(camera, [l.replace('{', r'{\clip(301,200,660,333)', 1) for l in ls])
+    want = np.zeros_like(whole)
+    want[200:333, 301:660] = whole[200:333, 301:660]
+    say('\\dof, clipped: ' + name, np.abs(clipped - want).max(), 1)
 # both at once, over stripes that stand still: the lens over the mean
 ls = fill(CASES[2][1], 480, 200); both = draw([r'{\camera\dof(%g,40)\shutter(360)%s}' % (FOC / 2, go)], ls, 2.4)
 say('\\dof and \\shutter: stripes of a made tag', np.abs(iris(np.tensordot(w / w.sum(), draw([r'{\camera%s}' % go], ls, times), 1), 9.75) - both).max(), 10)
