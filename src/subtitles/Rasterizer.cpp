@@ -22,6 +22,8 @@
 #include "stdafx.h"
 #include <string.h>
 #include <math.h>
+#include <float.h>
+#include <memory>
 #include <vector>
 #include <algorithm>
 #include "Parallel.h"
@@ -70,6 +72,17 @@ const BYTE* Rasterizer::Coverage(int ax, int ay, int& w, int& h, int& x, int& y)
     x = (ax + mOffsetX + 4) >> 3;
     y = (ay + mOffsetY + 4) >> 3;
     return mpOverlayBuffer;
+}
+
+const BYTE* Rasterizer::CardCoverage(int ax, int ay, int& w, int& h, int& x, int& y) const
+{
+    const BYTE* const c = Coverage(ax, ay, w, h, x, y);
+    if(!c || !mpSharp) return c;
+    w = mSharpW;
+    h = mSharpH;
+    x += mSharpX;
+    y += mSharpY;
+    return mpSharp;
 }
 
 void Rasterizer::OutlineBox(int ax, int ay, double box[4]) const
@@ -150,6 +163,12 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
 {
     mOverlayWidth = mOverlayHeight = 0;
     mpFine[0] = mpFine[1] = NULL;
+#ifdef _VSMOD
+    mpSharp = NULL;
+    mpSharpFine[0] = mpSharpFine[1] = NULL;
+    mSharpX = mSharpY = mSharpW = mSharpH = mSharpInk = 0;
+    mKeepSharp = 0;
+#endif
     mInkHeight = 0;
     mOverlayKept = 0;
     mTooMuch = false;
@@ -197,7 +216,15 @@ void Rasterizer::_TrashOverlay()
     {
         vsfm::BigFree(mpFine[k]);
         mpFine[k] = NULL;
+#ifdef _VSMOD
+        vsfm::BigFree(mpSharpFine[k]);
+        mpSharpFine[k] = NULL;
+#endif
     }
+#ifdef _VSMOD
+    vsfm::BigFree(mpSharp);
+    mpSharp = NULL;
+#endif
     if(mOverlayKept) InterlockedExchangeAdd64(&s_overlaysKept, -mOverlayKept);
     mOverlayKept = 0;
 }
@@ -1290,13 +1317,31 @@ struct MotionBand
     bool col(int x) const { return x >= xb0 && x - xb0 < cwp; }
 };
 
+// n of a row's pixels, eight at most, as floats; false where they are all 0
+static inline bool Eight(const byte* p, int n, __m256& v)
+{
+    unsigned __int64 bytes;
+    memcpy(&bytes, p, 8);
+    if(n < 8) bytes &= (1ull << (8 * n)) - 1;
+    v = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)&bytes)));
+    return bytes != 0;
+}
+
+static inline bool Eight(const float* p, int n, __m256& v)
+{
+    v = _mm256_loadu_ps(p);
+    if(n < 8) v = _mm256_and_ps(v, _mm256_castsi256_ps(_mm256_cmpgt_epi32(_mm256_set1_epi32(n), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7))));
+    return _mm256_movemask_ps(_mm256_cmp_ps(v, _mm256_setzero_ps(), _CMP_NEQ_UQ)) != 0;
+}
+
 // What row sy of a plane's copy (covered from sx0 to sx1) puts into a band at one step, where the pixel at sx goes by
 // Ex0 + Ex1 * sx across and Ey0 + Ey1 * sx down. Eight pixels are taken at once: their moves differ by little, so
 // mostly they go to eight pixels in a row (and the row below), and each pixel's share for the pixel right of it is
 // added to that one's own share before the eight sums are read and written, once a step. When the eight do not go to
 // eight in a row they are taken one by one. (The sums are added up in another order than one pixel after another, so
 // they can differ in their last bits.)
-static void MotionRow_AVX2(const MotionBand& b, const byte* row, int sx0, int sx1, int sy,
+template<class T>
+static void MotionRow_AVX2(const MotionBand& b, const T* row, int sx0, int sx1, int sy,
                            double Ex0, double Ex1, double Ey0, double Ey1, float wk)
 {
     const __m256 iota = _mm256_setr_ps(0, 1, 2, 3, 4, 5, 6, 7);
@@ -1317,14 +1362,12 @@ static void MotionRow_AVX2(const MotionBand& b, const byte* row, int sx0, int sx
     for(int sx = sx0; sx < sx1; sx += 8)
     {
         const int n = sx1 - sx;
-        unsigned __int64 bytes;
-        memcpy(&bytes, row + sx, 8);
-        if(n < 8) bytes &= (1ull << (8 * n)) - 1;
-        if(!bytes) continue;
+        __m256 v;
+        if(!Eight(row + sx, n, v)) continue;
         const __m256 e = _mm256_add_ps(_mm256_set1_ps((float)(Ex0 + Ex1 * sx)), ex);
         const __m256 g = _mm256_add_ps(_mm256_set1_ps((float)(Ey0 + Ey1 * sx)), ey);
         const __m256 fe = _mm256_floor_ps(e), fg = _mm256_floor_ps(g);
-        const __m256 v = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)&bytes))), wkv);
+        v = _mm256_mul_ps(v, wkv);
         const __m256 fx = _mm256_sub_ps(e, fe), fy = _mm256_sub_ps(g, fg);
         // the steps as whole pixels, held within +-2^24 (and a NaN at the low end) so that they stay ints when added
         // to sx and sy: one held there lands far outside every band and is let go
@@ -1391,19 +1434,18 @@ static void MotionRow_AVX2(const MotionBand& b, const byte* row, int sx0, int sx
     flush();
 }
 
-// \shutter, with AVX2: a band's sums into its rows of a plane (columns x0..x1), rounded, 255 at most
-static void MotionWrite_AVX2(const MotionBand& b, byte* overlay, unsigned short* fine, int w, int plane, int x0, int x1)
+// \shutter: a band's sums into its rows of a plane (columns x0..x1), rounded, 255 at most; with AVX2 eight at once
+static void MotionWrite(const MotionBand& b, byte* overlay, unsigned short* fine, int w, int plane, int x0, int x1, bool avx2)
 {
-    const __m256 half = _mm256_set1_ps(0.5f);
     const __m128i keep = _mm_set1_epi16(plane ? (short)0x00ff : (short)0xff00), top = _mm_set1_epi16(255);
     for(int y = b.d0; y < b.d1; y++)
     {
         const float* a = b.row(y);
         byte* o = overlay + 2 * (size_t)y * w;
         int x = x0;
-        for(; x + 8 <= x1; x += 8)
+        for(; avx2 && x + 8 <= x1; x += 8)
         {
-            const __m256i iv = _mm256_cvttps_epi32(_mm256_add_ps(_mm256_loadu_ps(a + x), half));
+            const __m256i iv = _mm256_cvttps_epi32(_mm256_add_ps(_mm256_loadu_ps(a + x), _mm256_set1_ps(0.5f)));
             __m128i p = _mm_min_epu16(_mm_packus_epi32(_mm256_castsi256_si128(iv), _mm256_extracti128_si256(iv, 1)), top);
             if(plane) p = _mm_slli_epi16(p, 8);
             __m128i* q = (__m128i*)(o + 2 * x);
@@ -1418,18 +1460,25 @@ static void MotionWrite_AVX2(const MotionBand& b, byte* overlay, unsigned short*
     }
 }
 
-// \shutter: motion blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the
-// coverage that passes over it while the shutter is open (followed back along the move at the pixel), one sample per
-// pixel of the longest way
-void Rasterizer::MotionBlur()
+// \shutter: the steps in which what a card shows is spread along its way: how many, when each is (frames from the
+// frame's time), how far a pixel goes at most, up or down (R) and left or right (RX), and how far down or up it goes at
+// each step at the least and the most
+struct Rasterizer::MotionSteps
 {
-    const int w = mOverlayWidth, h = mOverlayHeight;
-    if(w <= 0 || h <= 0 || !mMotionOn) return;
+    int K, R, RX;
+    double taus[64], dyLo[64], dyHi[64];
+};
+
+// the steps for w x h pixels that lie on the overlay from column x0 and row y0 on; false: it hardly moves. There are as
+// many as the overlay's longest way has pixels, wherever the pixels are
+bool Rasterizer::MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const
+{
+    if(!mMotionOn || w <= 0 || h <= 0) return false;
     double way = 0;
     for(int cy = 0; cy < 2; cy++)
         for(int cx = 0; cx < 2; cx++)
         {
-            const double x = (8.0 * (cx ? w - 1 : 0) + 4 + mOffsetX) / 8, y = (8.0 * (cy ? h - 1 : 0) + 4 + mOffsetY) / 8;
+            const double x = (8.0 * (cx ? mOverlayWidth - 1 : 0) + 4 + mOffsetX) / 8, y = (8.0 * (cy ? mOverlayHeight - 1 : 0) + 4 + mOffsetY) / 8;
             double ax, ay, bx, by;
             MoveAt(mMo, mSh0, x, y, ax, ay);
             MoveAt(mMo, mSh1, x, y, bx, by);
@@ -1437,65 +1486,168 @@ void Rasterizer::MotionBlur()
                                                   : sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
             way = max(way, l);
         }
-    if(way < 0.25) return;
-    const int K = max(2, min(64, (int)ceil(way) + 1));
-    std::vector<double> taus(K);
-    for(int j = 0; j < K; j++) taus[j] = mSh0 + (mSh1 - mSh0) * (j + 0.5) / K;
-    // each covered pixel is spread along its way in K steps, a K-th of it onto the four pixels about each step: the
-    // card's box, widened by the way, is mostly empty, and only what is covered costs anything. Bands of rows go to
-    // several threads, each band taking what lands in its own rows from the rows that can reach it, in the same
-    // order as one thread would (so the sums are the same to the bit); with AVX2 a step at a time, eight pixels at
-    // once (see MotionRow_AVX2), the sums in another order.
-    // How far up or down a pixel can go: the move is affine in the pixel's place, so at most as far as at a corner
-    double reach = 0;
+    if(way < 0.25) return false;
+    const int K = s.K = max(2, min(64, (int)ceil(way) + 1));
+    for(int j = 0; j < K; j++) s.taus[j] = mSh0 + (mSh1 - mSh0) * (j + 0.5) / K;
+    // the move is affine in the pixel's place, so at most as far as at a corner (and across a pixel more: a step's
+    // four pixels)
+    double reach = 0, reachX = 0;
     for(int cy = 0; cy < 2; cy++)
         for(int cx = 0; cx < 2; cx++)
         {
-            const double X = (8.0 * (cx ? w - 1 : 0) + 4 + mOffsetX) / 8, Y = (8.0 * (cy ? h - 1 : 0) + 4 + mOffsetY) / 8;
-            const double py = mMo[0][3] + mMo[0][4] * X + mMo[0][5] * Y, ny = mMo[1][3] + mMo[1][4] * X + mMo[1][5] * Y;
-            for(int j = 0; j < K; j++) reach = max(reach, fabs(taus[j] < 0 ? -taus[j] * py : taus[j] * ny));
-        }
-    const int R = (int)min(ceil(reach) + 2, (double)h);
-    // and how far left or right, the same way (and a pixel more: a step's four pixels)
-    double reachX = 0;
-    for(int cy = 0; cy < 2; cy++)
-        for(int cx = 0; cx < 2; cx++)
-        {
-            const double X = (8.0 * (cx ? w - 1 : 0) + 4 + mOffsetX) / 8, Y = (8.0 * (cy ? h - 1 : 0) + 4 + mOffsetY) / 8;
+            const double X = (8.0 * (x0 + (cx ? w - 1 : 0)) + 4 + mOffsetX) / 8, Y = (8.0 * (y0 + (cy ? h - 1 : 0)) + 4 + mOffsetY) / 8;
             const double px = mMo[0][0] + mMo[0][1] * X + mMo[0][2] * Y, nx = mMo[1][0] + mMo[1][1] * X + mMo[1][2] * Y;
-            for(int j = 0; j < K; j++) reachX = max(reachX, fabs(taus[j] < 0 ? -taus[j] * px : taus[j] * nx));
+            const double py = mMo[0][3] + mMo[0][4] * X + mMo[0][5] * Y, ny = mMo[1][3] + mMo[1][4] * X + mMo[1][5] * Y;
+            for(int j = 0; j < K; j++)
+            {
+                reach = max(reach, fabs(s.taus[j] < 0 ? -s.taus[j] * py : s.taus[j] * ny));
+                reachX = max(reachX, fabs(s.taus[j] < 0 ? -s.taus[j] * px : s.taus[j] * nx));
+            }
         }
-    const int RX = (int)min(ceil(reachX) + 3, (double)w);
-    const float wk = 1.0f / K;
-    // Each plane is read from a copy of its covered pixels (row y from first[y] to last[y]; the rest of the copy is
-    // never read), so that every band can write its own rows as soon as it is done. A band sums what lands in its rows
-    // in a buffer of its own, over the columns the covered pixels in reach can move to; the rows and columns nothing
-    // reaches stay as they are (0: nothing there is covered).
-    // (and eight bytes more: AVX2 reads a row eight bytes at a time)
-    byte* const src = (byte*)vsfm::BigAlloc((size_t)w * h + 8);
-    if(!src) return;
-    const vsfm::BigHeld held = { src };
-    const bool avx2 = vsfm::HasAVX2();
-    // with AVX2 a step at a time: how far down or up it goes at the least and the most (at a corner, as above)
-    std::vector<double> dyLo(K, 1e30), dyHi(K, -1e30);
-    const double cx = (4.0 + mOffsetX) / 8, cy = (4.0 + mOffsetY) / 8;
+    s.R = (int)min(ceil(reach) + 2, (double)h);
+    s.RX = (int)min(ceil(reachX) + 3, (double)w);
+    const double cx = (8.0 * x0 + 4.0 + mOffsetX) / 8, cy = (8.0 * y0 + 4.0 + mOffsetY) / 8;
     for(int j = 0; j < K; j++)
     {
-        const double tau = taus[j], t = tau < 0 ? -tau : tau;
+        s.dyLo[j] = 1e30;
+        s.dyHi[j] = -1e30;
+        const double tau = s.taus[j], t = tau < 0 ? -tau : tau;
         const float* m = mMo[tau < 0 ? 0 : 1];
         for(int qy = 0; qy < 2; qy++)
             for(int qx = 0; qx < 2; qx++)
             {
                 const double dy = t * (m[3] + m[4] * ((qx ? w - 1 : 0) + cx) + m[5] * ((qy ? h - 1 : 0) + cy));
-                dyLo[j] = min(dyLo[j], dy);
-                dyHi[j] = max(dyHi[j], dy);
+                s.dyLo[j] = min(s.dyLo[j], dy);
+                s.dyHi[j] = max(s.dyHi[j], dy);
             }
     }
+    return true;
+}
+
+// \shutter: motion blur of one plane of w x h pixels: every pixel becomes the mean of what passes over it while the
+// shutter is open (followed back along the move at the pixel), one sample per pixel of the longest way. Each pixel
+// that holds something is spread along its way in K steps, a K-th of it onto the four pixels about each step: the
+// card's box, widened by the way, is mostly empty, and only what is covered costs anything. Bands of rows go to several
+// threads, each band taking what lands in its own rows from the rows that can reach it, in the same order as one thread
+// would (so the sums are the same to the bit); with AVX2 a step at a time, eight pixels at once (see MotionRow_AVX2),
+// the sums in another order.
+// The plane is read from a copy of its covered pixels, src (row y from first[y] to last[y]; the rest of the copy is
+// never read, but for eight more behind the last), so that every band can write its own rows as soon as it is done, by
+// put(band, first column, last column). A band sums what lands in its rows in a buffer of its own, over the columns the
+// covered pixels in reach can move to; the rows and columns nothing reaches stay as they are (0: nothing there is
+// covered)
+template<class T, class Put>
+void Rasterizer::SpreadPlane(const MotionSteps& s, const T* src, const std::vector<int>& first, const std::vector<int>& last,
+                             int w, int h, int left, int top, const Put& put) const
+{
+    const int K = s.K, R = s.R, RX = s.RX;
+    const float wk = 1.0f / K;
+    const bool avx2 = vsfm::HasAVX2();
+    const double cx = (8.0 * left + 4.0 + mOffsetX) / 8, cy = (8.0 * top + 4.0 + mOffsetY) / 8;
+    if(avx2)
+    {
+        vsfm::ParallelRows(h, w * K / 4 + 1, [&](int d0, int d1)
+        {
+            const int s0 = max(0, d0 - R), s1 = min(h, d1 + R);
+            int lo = w, hi = 0;
+            for(int sy = s0; sy < s1; sy++)
+                if(first[sy] < last[sy]) { lo = min(lo, first[sy]); hi = max(hi, last[sy]); }
+            if(lo >= hi) return;
+            MotionBand b;
+            b.xb0 = lo - RX - 1;
+            b.cwp = hi + RX + 9 - b.xb0;
+            b.d0 = d0;
+            b.d1 = d1;
+            b.acc = (float*)vsfm::BigAlloc(sizeof(float) * (d1 - d0) * b.cwp);
+            if(!b.acc) return;
+            const vsfm::BigHeld heldAcc = { b.acc };
+            std::fill(b.acc, b.acc + (size_t)(d1 - d0) * b.cwp, 0.0f);
+            for(int j = 0; j < K; j++)
+            {
+                const double tau = s.taus[j], t = tau < 0 ? -tau : tau;
+                const float* m = mMo[tau < 0 ? 0 : 1];
+                // the rows that can land in the band at this step: y + dy from d0 - 1 to d1
+                const int ya = max(s0, (int)floor(d0 - 1 - s.dyHi[j]) - 1), yb = min(s1, (int)ceil(d1 - s.dyLo[j]) + 1);
+                for(int sy = ya; sy < yb; sy++)
+                {
+                    if(first[sy] >= last[sy]) continue;
+                    const double Y = sy + cy;
+                    MotionRow_AVX2(b, src + (size_t)sy * w, first[sy], last[sy], sy,
+                                   t * (m[0] + m[1] * cx + m[2] * Y), t * m[1], t * (m[3] + m[4] * cx + m[5] * Y), t * m[4], wk);
+                }
+            }
+            put(b, max(0, b.xb0), min(w, b.xb0 + b.cwp));
+        }, max(32, 2 * R));
+        return;
+    }
+    vsfm::ParallelRows(h, w * K / 4 + 1, [&](int d0, int d1)
+    {
+        const int s0 = max(0, d0 - R), s1 = min(h, d1 + R);
+        int lo = w, hi = 0;
+        for(int sy = s0; sy < s1; sy++)
+            if(first[sy] < last[sy]) { lo = min(lo, first[sy]); hi = max(hi, last[sy]); }
+        if(lo >= hi) return;
+        const int c0 = max(0, lo - RX), c1 = min(w, hi + RX), cw = c1 - c0;
+        float* const acc = (float*)vsfm::BigAlloc(sizeof(float) * (d1 - d0) * cw);
+        if(!acc) return;
+        const vsfm::BigHeld heldAcc = { acc };
+        std::fill(acc, acc + (size_t)(d1 - d0) * cw, 0.0f);
+        for(int sy = s0; sy < s1; sy++)
+        {
+            const double Y = (8.0 * (top + sy) + 4 + mOffsetY) / 8;
+            const T* row = src + (size_t)sy * w;
+            for(int sx = first[sy], ex = last[sy]; sx < ex; sx++)
+            {
+                const T c = row[sx];
+                if(!c) continue;
+                const double X = (8.0 * (left + sx) + 4 + mOffsetX) / 8;
+                const double px = mMo[0][0] + mMo[0][1] * X + mMo[0][2] * Y, py = mMo[0][3] + mMo[0][4] * X + mMo[0][5] * Y;
+                const double nx = mMo[1][0] + mMo[1][1] * X + mMo[1][2] * Y, ny = mMo[1][3] + mMo[1][4] * X + mMo[1][5] * Y;
+                const float v = c * wk;
+                for(int j = 0; j < K; j++)
+                {
+                    const double tau = s.taus[j];
+                    const double ox = sx + (tau < 0 ? -tau * px : tau * nx), oy = sy + (tau < 0 ? -tau * py : tau * ny);
+                    const int x0 = (int)floor(ox), y0 = (int)floor(oy);
+                    if(x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) continue;
+                    if(y0 + 1 < d0 || y0 >= d1) continue;
+                    const float fx = (float)(ox - x0), fy = (float)(oy - y0);
+                    // x0 and x0 + 1 are within c0 .. c1 by RX
+                    if(y0 >= d0)
+                    {
+                        float* a = acc + (size_t)(y0 - d0) * cw;
+                        if(x0 >= 0) a[x0 - c0] += v * (1 - fx) * (1 - fy);
+                        if(x0 + 1 < w) a[x0 + 1 - c0] += v * fx * (1 - fy);
+                    }
+                    if(y0 + 1 < d1)
+                    {
+                        float* a = acc + (size_t)(y0 + 1 - d0) * cw;
+                        if(x0 >= 0) a[x0 - c0] += v * (1 - fx) * fy;
+                        if(x0 + 1 < w) a[x0 + 1 - c0] += v * fx * fy;
+                    }
+                }
+            }
+        }
+        const MotionBand b = { acc, cw, c0, d0, d1 };
+        put(b, c0, c1);
+    }, max(16, 2 * R));
+}
+
+// \shutter: motion blur of the overlay, its body and its border coverage alike
+void Rasterizer::MotionBlur()
+{
+    const int w = mOverlayWidth, h = mOverlayHeight;
+    MotionSteps s;
+    if(!MotionPlan(w, h, 0, 0, s)) return;
+    // (and eight bytes more: AVX2 reads a row eight bytes at a time)
+    byte* const src = (byte*)vsfm::BigAlloc((size_t)w * h + 8);
+    if(!src) return;
+    const vsfm::BigHeld held = { src };
+    const bool avx2 = vsfm::HasAVX2();
     std::vector<int> first(h), last(h);
     for(int plane = 0; plane < 2; plane++)
     {
         if(plane == 1 && mWideOutline.empty()) break;
-        byte* buf = mpOverlayBuffer + plane;
         vsfm::ParallelRows(h, w / 4 + 1, [&](int r0, int r1)
         {
             for(int y = r0; y < r1; y++)
@@ -1508,102 +1660,10 @@ void Rasterizer::MotionBlur()
                 for(int x = a; x < b; x++) o[x] = row[2 * x + plane];
             }
         });
-        if(avx2)
+        SpreadPlane(s, src, first, last, w, h, 0, 0, [&](const MotionBand& b, int x0, int x1)
         {
-            vsfm::ParallelRows(h, w * K / 4 + 1, [&](int d0, int d1)
-            {
-                const int s0 = max(0, d0 - R), s1 = min(h, d1 + R);
-                int lo = w, hi = 0;
-                for(int sy = s0; sy < s1; sy++)
-                    if(first[sy] < last[sy]) { lo = min(lo, first[sy]); hi = max(hi, last[sy]); }
-                if(lo >= hi) return;
-                MotionBand b;
-                b.xb0 = lo - RX - 1;
-                b.cwp = hi + RX + 9 - b.xb0;
-                b.d0 = d0;
-                b.d1 = d1;
-                b.acc = (float*)vsfm::BigAlloc(sizeof(float) * (d1 - d0) * b.cwp);
-                if(!b.acc) return;
-                const vsfm::BigHeld heldAcc = { b.acc };
-                std::fill(b.acc, b.acc + (size_t)(d1 - d0) * b.cwp, 0.0f);
-                for(int j = 0; j < K; j++)
-                {
-                    const double tau = taus[j], t = tau < 0 ? -tau : tau;
-                    const float* m = mMo[tau < 0 ? 0 : 1];
-                    // the rows that can land in the band at this step: y + dy from d0 - 1 to d1
-                    const int ya = max(s0, (int)floor(d0 - 1 - dyHi[j]) - 1), yb = min(s1, (int)ceil(d1 - dyLo[j]) + 1);
-                    for(int sy = ya; sy < yb; sy++)
-                    {
-                        if(first[sy] >= last[sy]) continue;
-                        const double Y = sy + cy;
-                        MotionRow_AVX2(b, src + (size_t)sy * w, first[sy], last[sy], sy,
-                                       t * (m[0] + m[1] * cx + m[2] * Y), t * m[1], t * (m[3] + m[4] * cx + m[5] * Y), t * m[4], wk);
-                    }
-                }
-                MotionWrite_AVX2(b, mpOverlayBuffer, mpFine[plane], w, plane, max(0, b.xb0), min(w, b.xb0 + b.cwp));
-            }, max(32, 2 * R));
-            continue;
-        }
-        vsfm::ParallelRows(h, w * K / 4 + 1, [&](int d0, int d1)
-        {
-            const int s0 = max(0, d0 - R), s1 = min(h, d1 + R);
-            int lo = w, hi = 0;
-            for(int sy = s0; sy < s1; sy++)
-                if(first[sy] < last[sy]) { lo = min(lo, first[sy]); hi = max(hi, last[sy]); }
-            if(lo >= hi) return;
-            const int c0 = max(0, lo - RX), c1 = min(w, hi + RX), cw = c1 - c0;
-            float* const acc = (float*)vsfm::BigAlloc(sizeof(float) * (d1 - d0) * cw);
-            if(!acc) return;
-            const vsfm::BigHeld heldAcc = { acc };
-            std::fill(acc, acc + (size_t)(d1 - d0) * cw, 0.0f);
-            for(int sy = s0; sy < s1; sy++)
-            {
-                const double Y = (8.0 * sy + 4 + mOffsetY) / 8;
-                const byte* row = src + (size_t)sy * w;
-                for(int sx = first[sy], ex = last[sy]; sx < ex; sx++)
-                {
-                    const int c = row[sx];
-                    if(!c) continue;
-                    const double X = (8.0 * sx + 4 + mOffsetX) / 8;
-                    const double px = mMo[0][0] + mMo[0][1] * X + mMo[0][2] * Y, py = mMo[0][3] + mMo[0][4] * X + mMo[0][5] * Y;
-                    const double nx = mMo[1][0] + mMo[1][1] * X + mMo[1][2] * Y, ny = mMo[1][3] + mMo[1][4] * X + mMo[1][5] * Y;
-                    const float v = c * wk;
-                    for(int j = 0; j < K; j++)
-                    {
-                        const double tau = taus[j];
-                        const double ox = sx + (tau < 0 ? -tau * px : tau * nx), oy = sy + (tau < 0 ? -tau * py : tau * ny);
-                        const int x0 = (int)floor(ox), y0 = (int)floor(oy);
-                        if(x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) continue;
-                        if(y0 + 1 < d0 || y0 >= d1) continue;
-                        const float fx = (float)(ox - x0), fy = (float)(oy - y0);
-                        // x0 and x0 + 1 are within c0 .. c1 by RX
-                        if(y0 >= d0)
-                        {
-                            float* a = acc + (size_t)(y0 - d0) * cw;
-                            if(x0 >= 0) a[x0 - c0] += v * (1 - fx) * (1 - fy);
-                            if(x0 + 1 < w) a[x0 + 1 - c0] += v * fx * (1 - fy);
-                        }
-                        if(y0 + 1 < d1)
-                        {
-                            float* a = acc + (size_t)(y0 + 1 - d0) * cw;
-                            if(x0 >= 0) a[x0 - c0] += v * (1 - fx) * fy;
-                            if(x0 + 1 < w) a[x0 + 1 - c0] += v * fx * fy;
-                        }
-                    }
-                }
-            }
-            for(int y = d0; y < d1; y++)
-            {
-                const float* a = acc + (size_t)(y - d0) * cw;
-                byte* o = buf + 2 * ((size_t)y * w + c0);
-                for(int x = 0; x < cw; x++)
-                {
-                    const int v = (int)(a[x] + 0.5f);
-                    o[2 * x] = (byte)(v > 255 ? 255 : v);
-                }
-                if(mpFine[plane]) FineRow(a, mpFine[plane] + (size_t)y * w + c0, cw);
-            }
-        }, max(16, 2 * R));
+            MotionWrite(b, mpOverlayBuffer, mpFine[plane], w, plane, x0, x1, avx2);
+        });
     }
 }
 
@@ -1624,129 +1684,82 @@ namespace
     thread_local LensKept s_lens;
 }
 
-// Lens blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the iris around it
-// (a disc, or a polygon of mLensBlades blades turned by mLensAngle), mLensR pixels in radius, times mLensGain. Each row
-// of the iris covers a span of a row of the overlay, summed from running sums, its two end pixels in part. A wide iris
-// works on the overlay shrunk to keep its radius near 10 pixels, and what comes out is stretched back.
-void Rasterizer::LensBlur()
+// The iris of a lens (a disc of R pixels, or a polygon of blades turned by an angle) row by row. A wide one works on the
+// picture shrunk by f, to keep its radius near 10 pixels, and what comes out is stretched back
+struct Iris
 {
-    const int w = mOverlayWidth, h = mOverlayHeight;
-    if(w <= 0 || h <= 0 || mLensR < 0.5f) return;
-    const int f = max(1, (int)ceil(mLensR / 10));
-    const double R = (double)mLensR / f;
-    const int lw = (w + f - 1) / f, lh = (h + f - 1) / f;
-    const int rr = (int)ceil(R);
-
-    // the iris row by row: the pixel its span starts in and how much of it is covered, and the one it ends in
+    // the pixel a row's span starts in and how much of it is covered, and the one it ends in
     struct Span { int a, b; float wa, wb; bool on; };
-    std::vector<Span> spans(2 * rr + 1);
-    const int nb = mLensBlades >= 3 ? min(mLensBlades, 16) : 0;
-    double vx[17], vy[17];
-    for(int k = 0; k <= nb; k++)
+    int f, rr;
+    double area; // of all spans; 0: nothing
+    std::vector<Span> spans;
+
+    static int Part(float R) { return max(1, (int)ceil(R / 10)); }
+
+    Iris(float lensR, int blades, float angle) : f(Part(lensR)), area(0)
     {
-        const double a = (mLensAngle - 90) * 3.14159265358979 / 180 + 2 * 3.14159265358979 * k / max(nb, 1);
-        vx[k] = R * cos(a);
-        vy[k] = R * sin(a);
-    }
-    double area = 0;
-    for(int dy = -rr; dy <= rr; dy++)
-    {
-        double l = 1, r = 0; // empty
-        if(nb)
+        const double R = (double)lensR / f;
+        rr = (int)ceil(R);
+        spans.resize(2 * rr + 1);
+        const int nb = blades >= 3 ? min(blades, 16) : 0;
+        double vx[17], vy[17];
+        for(int k = 0; k <= nb; k++)
         {
-            double mn = 1e9, mx = -1e9;
-            for(int k = 0; k < nb; k++)
+            const double a = (angle - 90) * 3.14159265358979 / 180 + 2 * 3.14159265358979 * k / max(nb, 1);
+            vx[k] = R * cos(a);
+            vy[k] = R * sin(a);
+        }
+        for(int dy = -rr; dy <= rr; dy++)
+        {
+            double l = 1, r = 0; // empty
+            if(nb)
             {
-                const double y0 = vy[k], y1 = vy[k + 1];
-                if(y0 != y1 && (dy - y0) * (dy - y1) <= 0)
+                double mn = 1e9, mx = -1e9;
+                for(int k = 0; k < nb; k++)
                 {
-                    const double x = vx[k] + (dy - y0) * (vx[k + 1] - vx[k]) / (y1 - y0);
-                    mn = min(mn, x);
-                    mx = max(mx, x);
+                    const double y0 = vy[k], y1 = vy[k + 1];
+                    if(y0 != y1 && (dy - y0) * (dy - y1) <= 0)
+                    {
+                        const double x = vx[k] + (dy - y0) * (vx[k + 1] - vx[k]) / (y1 - y0);
+                        mn = min(mn, x);
+                        mx = max(mx, x);
+                    }
                 }
+                if(mx > mn) l = mn, r = mx;
             }
-            if(mx > mn) l = mn, r = mx;
-        }
-        else if(abs(dy) < R)
-        {
-            r = sqrt(R * R - dy * dy);
-            l = -r;
-        }
-        Span& s = spans[dy + rr];
-        s.on = r > l;
-        if(!s.on) continue;
-        area += r - l;
-        // the span [a, b) about a pixel's centre, pixel j covering [j, j + 1)
-        const double a = 0.5 + l, b = 0.5 + r;
-        s.a = (int)floor(a);
-        s.b = (int)floor(b);
-        s.wa = s.a == s.b ? (float)(b - a) : (float)(s.a + 1 - a);
-        s.wb = s.a == s.b ? 0 : (float)(b - s.b);
-    }
-    if(area <= 0) return;
-    const float k = (float)(mLensGain / area);
-    const int P = rr + 2, pw = lw + 2 * P; // rows with nothing P pixels on either side
-    LensKept& kept = s_lens;
-    struct Trim { LensKept& k; ~Trim() { k.trim(); } } trimAtEnd = { kept };
-    std::vector<float>& src = kept.src;
-    std::vector<float>& pre = kept.pre;
-    std::vector<float>& out = kept.out;
-    // (and 32 floats more: the last eight pixels of a row are read whole)
-    if(src.size() < (size_t)pw * lh + 32) src.resize((size_t)pw * lh + 32);
-    if(pre.size() < (size_t)(pw + 1) * lh + 32) pre.resize((size_t)(pw + 1) * lh + 32);
-    if(out.size() < (size_t)lw * lh) out.resize((size_t)lw * lh);
-    const bool avx2 = vsfm::HasAVX2();
-    // an iris row's share of an output row: its span of a source row and the running sums of that row
-    struct Term { const float* s; const float* p; int a, b; float wa, wb; };
-    std::vector<Term> terms;
-    terms.reserve(2 * rr + 1);
-    // where each column of the overlay is taken from when the result is stretched back by f
-    std::vector<int> sx0, sx1;
-    std::vector<float> stx;
-    const float invf = 1.0f / f; // times 1 / f, as the compiler made it of the division before
-    if(f > 1)
-    {
-        sx0.resize(w); sx1.resize(w); stx.resize(w);
-        for(int x = 0; x < w; x++)
-        {
-            const float fx = max(0.0f, min((float)(lw - 1), (x + 0.5f) * invf - 0.5f));
-            sx0[x] = (int)fx;
-            sx1[x] = min(sx0[x] + 1, lw - 1);
-            stx[x] = fx - sx0[x];
+            else if(abs(dy) < R)
+            {
+                r = sqrt(R * R - dy * dy);
+                l = -r;
+            }
+            Span& s = spans[dy + rr];
+            s.on = r > l;
+            if(!s.on) continue;
+            area += r - l;
+            // the span [a, b) about a pixel's centre, pixel j covering [j, j + 1)
+            const double a = 0.5 + l, b = 0.5 + r;
+            s.a = (int)floor(a);
+            s.b = (int)floor(b);
+            s.wa = s.a == s.b ? (float)(b - a) : (float)(s.a + 1 - a);
+            s.wb = s.a == s.b ? 0 : (float)(b - s.b);
         }
     }
-    for(int plane = 0; plane < 2; plane++)
+
+    int Room() const { return rr + 2; } // pixels of nothing that a row needs on either side
+
+    // rows y0 to y1 of a picture of lw x lh pixels: each pixel becomes the sum of the iris around it, times k, `most` at
+    // most. src: the picture, Room() pixels of nothing on either side of a row; pre: the running sums of its rows, p[j]
+    // what is left of pixel j. (Behind both and behind out there are 32 floats more: the last eight pixels of a row are
+    // read whole)
+    void Rows(const float* src, const float* pre, float* out, int lw, int lh, int y0, int y1, float k, float most) const
     {
-        if(plane == 1 && mWideOutline.empty()) break;
-        byte* buf = mpOverlayBuffer + plane;
-        unsigned short* const fine = mpFine[plane];
-        std::vector<float> soft(fine ? w : 0);
-        // shrunk by f: each pixel the mean of its f x f block
-        std::fill(src.begin(), src.begin() + (size_t)pw * lh, 0.0f);
-        const float inv = 1.0f / (f * f);
-        for(int y = 0; y < h; y++)
-        {
-            const byte* row = buf + (size_t)2 * w * y;
-            float* d = &src[(size_t)(y / f) * pw + P];
-            if(fine)
-                for(int x = 0; x < w; x++) d[x / f] += fine[(size_t)w * y + x] * (inv / vsfm::kFineUnit);
-            else if(f == 1)
-                for(int x = 0; x < w; x++) d[x] = row[2 * x];
-            else
-                for(int x = 0, q = 0, c = 0; x < w; x++)
-                {
-                    d[q] += row[2 * x] * inv;
-                    if(++c == f) { c = 0; q++; }
-                }
-        }
-        for(int y = 0; y < lh; y++)
-        {
-            const float* s = &src[(size_t)y * pw];
-            float* p = &pre[(size_t)y * (pw + 1)];
-            p[0] = 0;
-            for(int x = 0; x < pw; x++) p[x + 1] = p[x] + s[x];
-        }
-        for(int y = 0; y < lh; y++)
+        const int P = Room(), pw = lw + 2 * P;
+        const bool avx2 = vsfm::HasAVX2();
+        // an iris row's share of an output row: its span of a source row and the running sums of that row
+        struct Term { const float* s; const float* p; int a, b; float wa, wb; };
+        std::vector<Term> terms;
+        terms.reserve(2 * rr + 1);
+        for(int y = y0; y < y1; y++)
         {
             terms.clear();
             for(int dy = max(-rr, -y), dyEnd = min(rr, lh - 1 - y); dy <= dyEnd; dy++)
@@ -1763,7 +1776,7 @@ void Rasterizer::LensBlur()
             float* o = &out[(size_t)y * lw];
             if(avx2)
             {
-                const __m256 vk = _mm256_set1_ps(k), cap = _mm256_set1_ps((float)kCovered);
+                const __m256 vk = _mm256_set1_ps(k), cap = _mm256_set1_ps(most);
                 const __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
                 for(int x = 0; x < lw; x += 8)
                 {
@@ -1800,10 +1813,102 @@ void Rasterizer::LensBlur()
                         else
                             ac += t.s[x + t.a] * t.wa + (t.p[x + t.b] - t.p[x + t.a + 1]) + t.s[x + t.b] * t.wb;
                     }
-                    o[x] = min((float)kCovered, ac * k);
+                    o[x] = min(most, ac * k);
                 }
             }
         }
+    }
+
+    // where each of w pixels is taken from when a row of lw is stretched back by f
+    struct Stretch
+    {
+        std::vector<int> x0, x1;
+        std::vector<float> tx;
+        Stretch(int w, int lw, int f)
+        {
+            if(f <= 1) return;
+            const float invf = 1.0f / f; // times 1 / f, as the compiler made it of the division before
+            x0.resize(w); x1.resize(w); tx.resize(w);
+            for(int x = 0; x < w; x++)
+            {
+                const float fx = max(0.0f, min((float)(lw - 1), (x + 0.5f) * invf - 0.5f));
+                x0[x] = (int)fx;
+                x1[x] = min(x0[x] + 1, lw - 1);
+                tx[x] = fx - x0[x];
+            }
+        }
+        // row y of the picture stretched back, by o(x, value)
+        template<class O> void Row(const float* out, int lw, int lh, int f, int y, int w, const O& o) const
+        {
+            const float invf = 1.0f / f;
+            const float fy = max(0.0f, min((float)(lh - 1), (y + 0.5f) * invf - 0.5f));
+            const int y0 = (int)fy, y1 = min(y0 + 1, lh - 1);
+            const float ty = fy - y0;
+            const float* o0 = &out[(size_t)y0 * lw];
+            const float* o1 = &out[(size_t)y1 * lw];
+            for(int x = 0; x < w; x++)
+            {
+                const int a = x0[x], b = x1[x];
+                const float t = tx[x];
+                o(x, (o0[a] + (o0[b] - o0[a]) * t) * (1 - ty) + (o1[a] + (o1[b] - o1[a]) * t) * ty);
+            }
+        }
+    };
+};
+
+// Lens blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the iris around it,
+// times mLensGain
+void Rasterizer::LensBlur()
+{
+    const int w = mOverlayWidth, h = mOverlayHeight;
+    if(w <= 0 || h <= 0 || mLensR < 0.5f) return;
+    const Iris iris(mLensR, mLensBlades, mLensAngle);
+    if(iris.area <= 0) return;
+    const int f = iris.f, lw = (w + f - 1) / f, lh = (h + f - 1) / f;
+    const float k = (float)(mLensGain / iris.area);
+    const int P = iris.Room(), pw = lw + 2 * P; // rows with nothing P pixels on either side
+    LensKept& kept = s_lens;
+    struct Trim { LensKept& k; ~Trim() { k.trim(); } } trimAtEnd = { kept };
+    std::vector<float>& src = kept.src;
+    std::vector<float>& pre = kept.pre;
+    std::vector<float>& out = kept.out;
+    // (and 32 floats more: the last eight pixels of a row are read whole)
+    if(src.size() < (size_t)pw * lh + 32) src.resize((size_t)pw * lh + 32);
+    if(pre.size() < (size_t)(pw + 1) * lh + 32) pre.resize((size_t)(pw + 1) * lh + 32);
+    if(out.size() < (size_t)lw * lh) out.resize((size_t)lw * lh);
+    const Iris::Stretch back(w, lw, f);
+    for(int plane = 0; plane < 2; plane++)
+    {
+        if(plane == 1 && mWideOutline.empty()) break;
+        byte* buf = mpOverlayBuffer + plane;
+        unsigned short* const fine = mpFine[plane];
+        std::vector<float> soft(fine ? w : 0);
+        // shrunk by f: each pixel the mean of its f x f block
+        std::fill(src.begin(), src.begin() + (size_t)pw * lh, 0.0f);
+        const float inv = 1.0f / (f * f);
+        for(int y = 0; y < h; y++)
+        {
+            const byte* row = buf + (size_t)2 * w * y;
+            float* d = &src[(size_t)(y / f) * pw + P];
+            if(fine)
+                for(int x = 0; x < w; x++) d[x / f] += fine[(size_t)w * y + x] * (inv / vsfm::kFineUnit);
+            else if(f == 1)
+                for(int x = 0; x < w; x++) d[x] = row[2 * x];
+            else
+                for(int x = 0, q = 0, c = 0; x < w; x++)
+                {
+                    d[q] += row[2 * x] * inv;
+                    if(++c == f) { c = 0; q++; }
+                }
+        }
+        for(int y = 0; y < lh; y++)
+        {
+            const float* s = &src[(size_t)y * pw];
+            float* p = &pre[(size_t)y * (pw + 1)];
+            p[0] = 0;
+            for(int x = 0; x < pw; x++) p[x + 1] = p[x] + s[x];
+        }
+        iris.Rows(&src[0], &pre[0], &out[0], lw, lh, 0, lh, k, (float)kCovered);
         // back onto the overlay, stretched by f
         for(int y = 0; y < h; y++)
         {
@@ -1815,22 +1920,131 @@ void Rasterizer::LensBlur()
                 if(fine) FineRow(o, fine + (size_t)w * y, w);
                 continue;
             }
-            const float fy = max(0.0f, min((float)(lh - 1), (y + 0.5f) * invf - 0.5f));
-            const int y0 = (int)fy, y1 = min(y0 + 1, lh - 1);
-            const float ty = fy - y0;
-            const float* o0 = &out[(size_t)y0 * lw];
-            const float* o1 = &out[(size_t)y1 * lw];
-            for(int x = 0; x < w; x++)
+            back.Row(&out[0], lw, lh, f, y, w, [&](int x, float v)
             {
-                const int x0 = sx0[x], x1 = sx1[x];
-                const float tx = stx[x];
-                const float v = (o0[x0] + (o0[x1] - o0[x0]) * tx) * (1 - ty) + (o1[x0] + (o1[x1] - o1[x0]) * tx) * ty;
                 row[2 * x] = (byte)(v + 0.5f);
                 if(fine) soft[x] = v;
-            }
+            });
             if(fine) FineRow(soft.data(), fine + (size_t)w * y, w);
         }
     }
+}
+
+// the same for a plane of floats, in place, without the gain and on several threads. False: there is no memory
+static bool LensPlane(const Iris& iris, float* plane, int w, int h)
+{
+    const int f = iris.f, lw = (w + f - 1) / f, lh = (h + f - 1) / f, P = iris.Room(), pw = lw + 2 * P;
+    const vsfm::BigHeld src = { vsfm::BigAlloc(((size_t)pw * lh + 32) * sizeof(float)) };
+    const vsfm::BigHeld pre = { vsfm::BigAlloc(((size_t)(pw + 1) * lh + 32) * sizeof(float)) };
+    const vsfm::BigHeld out = { vsfm::BigAlloc(((size_t)lw * lh + 32) * sizeof(float)) };
+    if(!src.p || !pre.p || !out.p) return false;
+    float* const s = (float*)src.p;
+    float* const p = (float*)pre.p;
+    float* const o = (float*)out.p;
+    vsfm::ParallelRows(lh, w * f, [&](int r0, int r1)
+    {
+        const float inv = 1.0f / (f * f);
+        for(int r = r0; r < r1; r++)
+        {
+            float* const a = s + (size_t)r * pw;
+            std::fill(a, a + pw, 0.0f);
+            for(int y = r * f; y < min(h, (r + 1) * f); y++)
+            {
+                const float* const row = plane + (size_t)w * y;
+                float* const d = a + P;
+                if(f == 1) memcpy(d, row, w * sizeof(float));
+                else
+                    for(int x = 0, q = 0, c = 0; x < w; x++)
+                    {
+                        d[q] += row[x] * inv;
+                        if(++c == f) { c = 0; q++; }
+                    }
+            }
+            float* const b = p + (size_t)r * (pw + 1);
+            b[0] = 0;
+            for(int x = 0; x < pw; x++) b[x + 1] = b[x] + a[x];
+        }
+    }, 16, 65536);
+    vsfm::ParallelRows(lh, lw * (2 * iris.rr + 1) / 8, [&](int r0, int r1)
+    {
+        iris.Rows(s, p, o, lw, lh, r0, r1, (float)(1 / iris.area), FLT_MAX);
+    }, 8, 8192);
+    const Iris::Stretch back(w, lw, f);
+    vsfm::ParallelRows(h, w, [&](int r0, int r1)
+    {
+        for(int y = r0; y < r1; y++)
+        {
+            float* const row = plane + (size_t)w * y;
+            if(f == 1) memcpy(row, o + (size_t)lw * y, w * sizeof(float));
+            else back.Row(o, lw, lh, f, y, w, [&](int x, float v) { row[x] = v; });
+        }
+    }, 16, 65536);
+    return true;
+}
+
+void Rasterizer::SoftReach(int w, int h, int x0, int y0, int& across, int& down, int& part) const
+{
+    MotionSteps s;
+    const bool moves = mKeepSharp == 2 && MotionPlan(w, h, x0, y0, s), lens = mLensR >= 0.5f;
+    part = lens ? Iris::Part(mLensR) : 1;
+    const int r = lens ? (int)ceil(mLensR) + 2 * part : 0;
+    across = r;
+    down = r;
+    if(!moves) return;
+    // (MotionPlan's reach ends at the size it is asked about)
+    double most[2] = { 0, 0 };
+    for(int k = 0; k < 4; k++)
+    {
+        const double X = (8.0 * (x0 + (k & 1 ? w - 1 : 0)) + 4 + mOffsetX) / 8, Y = (8.0 * (y0 + (k & 2 ? h - 1 : 0)) + 4 + mOffsetY) / 8;
+        for(int e = 0; e < 2; e++)
+        {
+            double dx, dy;
+            MoveAt(mMo, e ? mSh1 : mSh0, X, Y, dx, dy);
+            most[0] = max(most[0], fabs(dx));
+            most[1] = max(most[1], fabs(dy));
+        }
+    }
+    across += (int)ceil(min(most[0], 2000.0)) + 2;
+    down += (int)ceil(min(most[1], 2000.0)) + 2;
+}
+
+bool Rasterizer::Soften(float* const* planes, int n, int w, int h, int x0, int y0) const
+{
+    if(w <= 0 || h <= 0) return true;
+    MotionSteps s;
+    if(mKeepSharp == 2 && MotionPlan(w, h, x0, y0, s))
+    {
+        // (and eight more: a row is read eight at a time)
+        const vsfm::BigHeld copy = { vsfm::BigAlloc(((size_t)w * h + 8) * sizeof(float)) };
+        if(!copy.p) return false;
+        float* const src = (float*)copy.p;
+        std::vector<int> first(h), last(h);
+        for(int k = 0; k < n; k++)
+        {
+            float* const plane = planes[k];
+            vsfm::ParallelRows(h, w, [&](int r0, int r1)
+            {
+                for(int y = r0; y < r1; y++)
+                {
+                    const float* const row = plane + (size_t)w * y;
+                    int a = 0, b = w;
+                    while(a < w && row[a] == 0) a++;
+                    while(b > a && row[b - 1] == 0) b--;
+                    first[y] = a;
+                    last[y] = b;
+                    if(a < b) memcpy(src + (size_t)w * y + a, row + a, (b - a) * sizeof(float));
+                }
+            }, 16, 65536);
+            SpreadPlane(s, src, first, last, w, h, x0, y0, [&](const MotionBand& b, int c0, int c1)
+            {
+                for(int y = b.d0; y < b.d1; y++) memcpy(plane + (size_t)w * y + c0, b.row(y) + c0, (c1 - c0) * sizeof(float));
+            });
+        }
+    }
+    if(mLensR < 0.5f) return true;
+    const Iris iris(mLensR, mLensBlades, mLensAngle);
+    for(int k = 0; k < n && iris.area > 0; k++) if(!LensPlane(iris, planes[k], w, h)) return false;
+    return true;
 }
 #endif
 
@@ -1879,6 +2093,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     const bool lens = false;
     const int moveR = 0;
 #endif
+    int beyond[4] = {0, 0, 0, 0}; // the pixels that the lens and the moves add on each side: left, top, right, bottom
     if(!mWideOutline.empty() || fBlur || fGaussianBlur > 0 || lens || moveR)
     {
         int bluradjust = 0;
@@ -1887,8 +2102,10 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
         if(fBlur)
             bluradjust += 8;
 #ifdef _VSMOD
+        const int sharp = (bluradjust + 7)&~7;
         if(lens)
             bluradjust += (int)(mLensR * 8) + 8;
+        for(int k = 0; k < 4; k++) beyond[k] = (((bluradjust + 7)&~7) - sharp) / 8 + (mKeepSharp == 2 ? reach[k] : 0);
 #endif
 
         // Expand the buffer a bit when we're blurring, since that can also widen the borders a bit
@@ -2005,6 +2222,40 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     }
 
     const int blurred = !mWideOutline.empty() ? 1 : 0; // the plane that is: the border's, of a body without one its own
+#ifdef _VSMOD
+    // the card as it is without its lens (and its moves, where they take what is on it along), for what is on it (Soften)
+    std::vector<int> sharpFrom, sharpTo;
+    const auto keepSharp = [&]()
+    {
+        mSharpX = beyond[0];
+        mSharpY = beyond[1];
+        mSharpW = mOverlayWidth - beyond[0] - beyond[2];
+        mSharpH = mOverlayHeight - beyond[1] - beyond[3];
+        mSharpInk = mInkHeight - 8 * (beyond[1] + beyond[3]);
+        const bool soft = fine && (fGaussianBlur > 0 || fBlur > 0);
+        const long long more = (soft ? 4LL : 2LL) * mSharpW * mSharpH;
+        mOverlayKept += more;
+        if(InterlockedExchangeAdd64(&s_overlaysKept, more) + more <= vsfm::kMostKept)
+            mpSharp = (byte*)vsfm::BigAlloc(2 * (size_t)mSharpW * mSharpH + 32);
+        if(mpSharp && soft) mpSharpFine[blurred] = (unsigned short*)vsfm::BigAlloc(2 * (size_t)mSharpW * mSharpH);
+        sharpFrom.assign(mSharpH, 0);
+        sharpTo.assign(mSharpH, mSharpW);
+        for(int y = 0; y < mSharpH && mpSharp; y++)
+        {
+            byte* const row = mpSharp + 2 * (size_t)mSharpW * y;
+            memcpy(row, mpOverlayBuffer + 2 * ((size_t)mOverlayWidth * (y + mSharpY) + mSharpX), 2 * (size_t)mSharpW);
+            if(mKeepSharp == 2) // (what has moved is somewhere in the row)
+            {
+                sharpFrom[y] = max(0, min(mSharpW, from[blurred][y + mSharpY] - mSharpX));
+                sharpTo[y] = max(0, min(mSharpW, to[blurred][y + mSharpY] - mSharpX));
+            }
+            const unsigned short* const f = mpFine[blurred] ? mpFine[blurred] + (size_t)mOverlayWidth * (y + mSharpY) + mSharpX : NULL;
+            for(int x = 0; x < mSharpW && mpSharpFine[blurred]; x++)
+                mpSharpFine[blurred][(size_t)mSharpW * y + x] = f ? f[x] : (unsigned short)(row[2 * x + blurred] * vsfm::kFineUnit);
+        }
+    };
+    if(mKeepSharp == 2 && (lens || moveR)) keepSharp();
+#endif
     // (without the room for a finer plane the edges are as they are without \dither)
     for(int k = 0; k < 2 && fine; k++)
     {
@@ -2018,6 +2269,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     }
 #ifdef _VSMOD
     if(moveR) MotionBlur();
+    if(mKeepSharp == 1 && lens) keepSharp();
     if(lens) LensBlur();
     if((moveR || lens) && fGaussianBlur > 0 && !blurredAway)
         for(int y = 0; y < mOverlayHeight; y++)
@@ -2044,6 +2296,10 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
         byte* const b = mpOverlayBuffer + 1;
         for(size_t k = 0, n = (size_t)mOverlayWidth * mOverlayHeight; k < n; k++) b[2 * k] = 0;
         if(mpFine[1]) memset(mpFine[1], 0, 2 * (size_t)mOverlayWidth * mOverlayHeight);
+#ifdef _VSMOD
+        for(size_t k = 0, n = mpSharp ? (size_t)mSharpW * mSharpH : 0; k < n; k++) mpSharp[2 * k + 1] = 0;
+        if(mpSharpFine[1]) memset(mpSharpFine[1], 0, 2 * (size_t)mSharpW * mSharpH);
+#endif
     }
     else if(fGaussianBlur > 0)
     {
@@ -2051,12 +2307,22 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
         if(mOverlayWidth >= filter.width && mOverlayHeight >= filter.width
            && !vsfm::BlurPlane(mpOverlayBuffer, blurred, mOverlayWidth, mOverlayHeight, filter, direction, from[blurred], to[blurred], mpFine[blurred]))
             return(false);
+#ifdef _VSMOD
+        if(mpSharp && mSharpW >= filter.width && mSharpH >= filter.width
+           && !vsfm::BlurPlane(mpSharp, blurred, mSharpW, mSharpH, filter, direction, sharpFrom, sharpTo, mpSharpFine[blurred]))
+            return(false);
+#endif
     }
 
     // \be, as many passes as there is time for
     if(fBlur > 0 && !vsfm::EdgeBlur(mpOverlayBuffer, blurred, mOverlayWidth, mOverlayHeight,
                                     (int)min((double)fBlur, vsfm::kMostEdgeBlur / ((double)mOverlayWidth * mOverlayHeight) + 1), mpFine[blurred]))
         return(false);
+#ifdef _VSMOD
+    if(fBlur > 0 && mpSharp && !vsfm::EdgeBlur(mpSharp, blurred, mSharpW, mSharpH,
+                                               (int)min((double)fBlur, vsfm::kMostEdgeBlur / ((double)mOverlayWidth * mOverlayHeight) + 1), mpSharpFine[blurred]))
+        return(false);
+#endif
 
     return true;
 }
@@ -2142,14 +2408,14 @@ static void FaceFrom(const double m[9], double a, double b, double c, double d, 
     }
 }
 
-bool Rasterizer::BitmapFace(Face& f) const
+bool Rasterizer::BitmapFace(Face& f, int left, int top, int width, int height) const
 {
     if(!mFaceOn) return false;
     double o[9];
     // the middle of a pixel, from the anchor
-    FaceFrom(mFace, 1, mOffsetX / 8.0 + 0.5, 1, mOffsetY / 8.0 + 0.5, o);
+    FaceFrom(mFace, 1, mOffsetX / 8.0 + left + 0.5, 1, mOffsetY / 8.0 + top + 0.5, o);
     // about 1 below the line in the middle of the bitmap, so that the numbers keep their digits as floats
-    const double w = o[6] * mOverlayWidth / 2 + o[7] * mOverlayHeight / 2 + o[8];
+    const double w = o[6] * width / 2 + o[7] * height / 2 + o[8];
     if(!(w > 0)) return false;
     for(int k = 0; k < 9; k++) f.m[k] = (float)(o[k] / w);
     return true;
@@ -2295,7 +2561,48 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     rnfo.mod_grad.midX = xsub / 8.0 + (mPathBox[0] + mPathBox[2]) / 2;
     rnfo.mod_grad.midY = ysub / 8.0 + (mPathBox[1] + mPathBox[3]) / 2;
     Face face;
-    rnfo.mod_grad.face = BitmapFace(face) ? &face : NULL;
+    rnfo.mod_grad.face = BitmapFace(face, 0, 0, mOverlayWidth, mOverlayHeight) ? &face : NULL;
+    // \dof and \shutter: the colours are those of the card without its lens and its moves (card), and then go through them
+    // as its coverage did (SoftColours). through: the part of the overlay that takes. Glass bends what is behind it by its
+    // coverage as it is seen
+    std::unique_ptr<RasterizerNfo> sharp;
+    CRect through(0, 0, 0, 0);
+    DWORD sharpSw[4];
+    Face sharpFace;
+    if(mpSharp && mod_blendMode != BLEND_GLASS)
+    {
+        int across, down, part;
+        SoftReach(w, h, xo, yo, across, down, part);
+        through = CRect(max(0, xo - across), max(0, yo - down), min(mOverlayWidth, xo + w + across), min(mOverlayHeight, yo + h + down));
+        through.left -= through.left % part; // as the overlay was shrunk for a wide lens
+        through.top -= through.top % part;
+        const CRect own = through & CRect(mSharpX, mSharpY, mSharpX + mSharpW, mSharpY + mSharpH);
+        if(own.IsRectEmpty()) return CRect(0, 0, 0, 0);
+        sharp.reset(new RasterizerNfo(rnfo));
+        RasterizerNfo& c = *sharp;
+        c.xo = own.left - mSharpX;
+        c.yo = own.top - mSharpY;
+        c.w = own.Width();
+        c.h = own.Height();
+        c.overlayp = mSharpW;
+        const size_t at = (size_t)mSharpW * c.yo + c.xo;
+        c.src = mpSharp + 2 * at;
+        c.s = fBorder ? c.src + 1 : c.src;
+        for(int k = 0; k < 2; k++) c.fine[k] = mpSharpFine[k] ? mpSharpFine[k] + at : NULL;
+        for(int k = 0; k < 4; k++) sharpSw[k] = switchpts[k];
+        sharpSw[3] = (DWORD)((int)switchpts[3] - mSharpX);
+        c.sw = sharpSw;
+        c.mod_grad.width = mSharpW;
+        c.mod_grad.height = mSharpH;
+        c.mod_grad.inkHeight = mSharpInk;
+        c.mod_grad.xoffset = c.xo;
+        c.mod_grad.yoffset = c.yo;
+        c.mod_grad.clipDiff = mSharpH - c.yo - c.h;
+        c.mod_grad.scrLeft = x - xo + mSharpX;
+        c.mod_grad.scrBottom = yBeforeClip + mSharpY + mSharpH - 1;
+        c.mod_grad.face = BitmapFace(sharpFace, mSharpX, mSharpY, mSharpW, mSharpH) ? &sharpFace : NULL;
+    }
+    RasterizerNfo& card = sharp ? *sharp : rnfo;
 #else
     // The complex "vector clip mask" I think.
     rnfo.am = pAlphaMask + spd.w * y + x;
@@ -2360,19 +2667,19 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     }
     else
     {
-        if (madeOn) rnfo.mod_grad.fadalpha = 0;
+        if (madeOn) card.mod_grad.fadalpha = 0;
         // the corners of a gradient that differ in light: each colour against the brightest
         for (int k = 0; k < 2; k++)
             for (int j = 0; j < 4 && hdrPass && hdrCorners[k] && (k == 0 || hdrColour[1] != hdrColour[0]); j++)
             {
                 const int q = (int)(hdrCorner[k][j] * 256 + 0.5f);
-                COLORREF& c = rnfo.mod_grad.color[hdrColour[k]][j];
+                COLORREF& c = card.mod_grad.color[hdrColour[k]][j];
                 if (q < 256) c = ((c & 0xff) * q >> 8) | ((((c >> 8) & 0xff) * q >> 8) << 8) | ((((c >> 16) & 0xff) * q >> 8) << 16);
             }
-        Color = new COverlayGradient(rnfo.mod_grad, typ);
-        rnfo.mod_grad.fadalpha = mod_grad.fadalpha;
+        Color = new COverlayGradient(card.mod_grad, typ);
+        card.mod_grad.fadalpha = mod_grad.fadalpha;
         for (int k = 0; k < 2; k++)
-            for (int j = 0; j < 4; j++) rnfo.mod_grad.color[hdrColour[k]][j] = mod_grad.color[hdrColour[k]][j];
+            for (int j = 0; j < 4; j++) card.mod_grad.color[hdrColour[k]][j] = mod_grad.color[hdrColour[k]][j];
     }
     // the two colours of a fill that differ in light (the letters sung and those to come)
     if (hdrPass && (hdrRel[0] < 1 || hdrRel[1] < 1))
@@ -2386,18 +2693,28 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         vsfm::made::Word word = { mpOverlayBuffer, (ptrdiff_t)2 * mOverlayWidth, x - xo, yBeforeClip, mOverlayWidth, mOverlayHeight,
                                           xsub / 8.0 + mPathBox[0], ysub / 8.0 + mPathBox[1], mPathBox[2] - mPathBox[0], mPathBox[3] - mPathBox[1] };
         word.letters = FrameFace(xsub, ysub, word.face, word.faceSize);
-        COverlayMade* const made = new COverlayMade(Color, rnfo, *s_madeScene, word, typ, madeFade);
+        if (sharp)
+        {
+            word.cover = mpSharp;
+            word.pitch = (ptrdiff_t)2 * mSharpW;
+            word.x += mSharpX;
+            word.y += mSharpY;
+            word.w = mSharpW;
+            word.h = mSharpH;
+        }
+        COverlayMade* const made = new COverlayMade(Color, card, *s_madeScene, word, typ, madeFade);
         rnfo.film = made->film;
         const unsigned int dark = 0xff000000;
         if (hdrPass && made->film && mod_blendMode == BLEND_NORMAL)
-            bare = new COverlayMade(Color, rnfo, s_madeScene->Over(dark), word, typ, madeFade, true);
+            bare = new COverlayMade(Color, card, s_madeScene->Over(dark), word, typ, madeFade, true);
         Color = made;
     }
     FindMatte(rnfo.mod_grad);
-    if (mod_grad.maskOn)
+    // (a matte of numbers alone is on the card; one that is a group lies on the frame, and so over what the lens makes)
+    if (mod_grad.maskOn && !(sharp && mod_grad.maskOn == 2))
     {
-        Color = new COverlayMasked(Color, rnfo.mod_grad);
-        if (bare) bare = new COverlayMasked(bare, rnfo.mod_grad);
+        Color = new COverlayMasked(Color, card.mod_grad);
+        if (bare) bare = new COverlayMasked(bare, card.mod_grad);
     }
     COverlayLit* glassLit = NULL; // glass lights its bevel itself
     COverlayLit* litObj = NULL;   // \rays: the card's lights
@@ -2407,8 +2724,21 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             litObj = glassLit = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
         else
         {
-            Color = litObj = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
-            if (bare) bare = new COverlayLit(bare, mLit, rnfo.mod_grad, this);
+            Color = litObj = new COverlayLit(Color, mLit, card.mod_grad, this);
+            if (bare) bare = new COverlayLit(bare, mLit, card.mod_grad, this);
+        }
+    }
+    std::unique_ptr<COverlayLit> raysLit;
+    if (sharp)
+    {
+        // (rays ask the lights about places on the overlay)
+        if (litObj) raysLit.reset(litObj = new COverlayLit(new COverlayColor(0, 0), mLit, rnfo.mod_grad, this));
+        if (bare) bare = SoftColours(bare, card, rnfo, through, CPoint(mSharpX, mSharpY), fBody, *this);
+        Color = SoftColours(Color, card, rnfo, through, CPoint(mSharpX, mSharpY), fBody, *this);
+        if (mod_grad.maskOn == 2)
+        {
+            Color = new COverlayMasked(Color, rnfo.mod_grad);
+            if (bare) bare = new COverlayMasked(bare, rnfo.mod_grad);
         }
     }
     // \rays: drawn after the body, as light of its own (none in the occluder pass), in the line's colour before

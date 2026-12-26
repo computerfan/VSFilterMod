@@ -391,6 +391,131 @@ COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, con
     owner.release();
 }
 
+COverlayGetter* SoftColours(COverlayGetter* of, const RasterizerNfo& card, const RasterizerNfo& shown, const CRect& through,
+                            CPoint sharp, bool Body, const Rasterizer& word)
+{
+    std::unique_ptr<COverlayGetter> in(of);
+    // the columns of the letters sung, which are in the first colour
+    const int gran = card.sw[1] == 0xffffffff ? card.w : min((int)card.sw[3] + 1 - card.xo, card.w);
+    if (of->plain())
+    {
+        const DWORD c1 = of->getcolor1(0, 0), c2 = of->getcolor2(0, 0);
+        if (c1 == c2) return in.release();
+        if (gran >= card.w) return new COverlayColor(c1, c1);
+        if (gran <= 0) return new COverlayColor(c2, c2);
+    }
+    const bool late = of->late();
+    const int W = through.Width(), H = through.Height(), own = card.s != card.src ? 1 : 0;
+    // Planes: the coverage, and times it the blue, green, red and opacity; late: what is added and what is left of the
+    // video, seven of them
+    const int count = late ? 8 : 5;
+    const size_t n = (size_t)W * H;
+    const vsfm::BigHeld store = { vsfm::BigAlloc(n * count * sizeof(float)) };
+    if (!store.p) throw std::bad_alloc();
+    float* planes[8];
+    for (int k = 0; k < count; k++) planes[k] = (float*)store.p + n * k;
+    const int left = sharp.x + card.xo - through.left, top = sharp.y + card.yo - through.top;
+    SRWLOCK lock = SRWLOCK_INIT;
+    float lo[4] = { 1e9f, 1e9f, 1e9f, 1e9f }, hi[4] = { -1, -1, -1, -1 };
+    DWORD one = 0;
+    vsfm::ParallelRows(H, W, [&](int r0, int r1)
+    {
+        for (int k = 0; k < count; k++) memset(planes[k] + (size_t)W * r0, 0, (size_t)W * (r1 - r0) * sizeof(float));
+        float l[4] = { 1e9f, 1e9f, 1e9f, 1e9f }, h[4] = { -1, -1, -1, -1 };
+        DWORD some = 0;
+        for (int r = max(0, r0 - top); r < min(card.h, r1 - top); r++)
+        {
+            const size_t row = (size_t)W * (r + top) + left;
+            const int y = card.h - 1 - r;
+            for (int x = 0; x < card.w; x++)
+            {
+                const int cover = Body ? card.cover(own, x, r) : card.cover(1, x, r) - card.cover(0, x, r);
+                if (cover <= 0) continue;
+                const float s = cover * (1.0f / vsfm::kFineUnit);
+                planes[0][row + x] = s;
+                if (late)
+                {
+                    float add[4], takes[3];
+                    of->over(x, y, x >= gran, add, takes);
+                    for (int k = 0; k < 4; k++) planes[1 + k][row + x] = s * add[k];
+                    for (int k = 0; k < 3; k++) planes[5 + k][row + x] = s * takes[k];
+                    continue;
+                }
+                float c[4];
+                if (x < gran) of->fine1(x, y, c);
+                else of->fine2(x, y, c);
+                if (h[3] < 0) some = x < gran ? of->getcolor1(x, y) : of->getcolor2(x, y);
+                for (int k = 0; k < 4; k++)
+                {
+                    l[k] = min(l[k], c[k]);
+                    h[k] = max(h[k], c[k]);
+                }
+                const float a = s * c[3] * (1 / 255.0f);
+                for (int k = 0; k < 3; k++) planes[1 + k][row + x] = a * c[k];
+                planes[4][row + x] = a;
+            }
+        }
+        if (late || h[3] < 0) return;
+        const vsfm::Held held(lock);
+        if (hi[3] < 0) one = some;
+        for (int k = 0; k < 4; k++)
+        {
+            lo[k] = min(lo[k], l[k]);
+            hi[k] = max(hi[k], h[k]);
+        }
+    }, 8, of->costly() ? 2048 : 16384);
+    std::unique_ptr<COverlaySoft> to(new COverlaySoft(shown.w, shown.h));
+    if (!late)
+    {
+        if (hi[3] < 0) return new COverlayColor(0, 0); // nothing of the card is there
+        // one colour all over stays what it is
+        if (!card.dither && lo[0] == hi[0] && lo[1] == hi[1] && lo[2] == hi[2] && lo[3] == hi[3]) return new COverlayColor(one, one);
+    }
+    const bool even = !late && lo[3] == hi[3];
+    if (!word.Soften(planes, even ? 4 : count, W, H, through.left, through.top)) throw std::bad_alloc();
+    const size_t m = (size_t)shown.w * shown.h;
+    if (late) to->parts.reset(new float[m * 7]);
+    else to->colours.reset(new unsigned short[m * 4]);
+    vsfm::ParallelRows(shown.h, shown.w, [&](int r0, int r1)
+    {
+        for (int r = r0; r < r1; r++)
+        {
+            const size_t row = (size_t)W * (r + shown.yo - through.top) + shown.xo - through.left;
+            for (int x = 0; x < shown.w; x++)
+            {
+                const size_t q = row + x;
+                const float s = planes[0][q];
+                if (late)
+                {
+                    float* const d = &to->parts[((size_t)shown.w * r + x) * 7];
+                    const float by = s > 0.001f ? 1 / s : 0;
+                    for (int k = 0; k < 4; k++) d[k] = min(max(planes[1 + k][q] * by, 0.0f), 1.0f);
+                    for (int k = 0; k < 3; k++) d[4 + k] = min(max(planes[5 + k][q] * by, -1.0f), 1.0f);
+                    continue;
+                }
+                unsigned short* const d = &to->colours[((size_t)shown.w * r + x) * 4];
+                const float a = even ? s * lo[3] * (1 / 255.0f) : planes[4][q];
+                if (!(s > 0.001f) || !(a > 0))
+                {
+                    d[0] = d[1] = d[2] = d[3] = 0;
+                    continue;
+                }
+                const float by = 257 / a;
+                for (int k = 0; k < 3; k++) d[k] = (unsigned short)(min(max(planes[3 - k][q] * by, 0.0f), 65535.0f) + 0.5f);
+                d[3] = (unsigned short)(min(even ? lo[3] * 257 : a / s * 65535, 65535.0f) + 0.5f);
+            }
+        }
+    }, 16, 16384);
+    if (late)
+    {
+        to->inHeight = card.h;
+        to->dx = sharp.x + card.xo - shown.xo;
+        to->dy = sharp.y + card.yo - shown.yo;
+        to->in.swap(in);
+    }
+    return to.release();
+}
+
 void COverlayMade::over(int x, int y, bool, float add[4], float takes[3])
 {
     x = x < 0 ? 0 : x < width ? x : width - 1;
@@ -3357,14 +3482,85 @@ public:
     }
 };
 
+// a layer's pixels in four planes of floats, its colours times its opacity
+class PlaneRows : public vsfm::made::Rows
+{
+public:
+    float* plane[4];
+    int left, top, width;
+    void Run(int x, int y, int n, const float* const c[4])
+    {
+        const size_t at = (size_t)width * (y - top) + (x - left);
+        for (int i = 0; i < n; i++)
+        {
+            const float a = c[3][i] > 0 ? min(c[3][i], 1.0f) : 0;
+            for (int k = 0; k < 3; k++) plane[k][at + i] = min(max(c[k][i], 0.0f), 1.0f) * a;
+            plane[3][at + i] = a;
+        }
+    }
+};
+
+// \dof and \shutter: the layer as it comes through the lens and the moves of the word `lens`, painted at `at`, into `to`.
+// False: the tag has a mistake
+static bool KeepSoft(const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word, const Rasterizer& lens,
+                     CPoint at, KeptRows& to)
+{
+    int w, h, X, Y, box[4], across, down, part;
+    lens.Coverage(at.x, at.y, w, h, X, Y);
+    vsfm::made::LayerArea(use, scene, word, box);
+    const CRect& r = to.at;
+    lens.SoftReach(r.Width(), r.Height(), r.left - X, r.top - Y, across, down, part);
+    CRect t(r.left - across, r.top - down, r.right + across, r.bottom + down);
+    t.left -= ((t.left - X) % part + part) % part; // as the word's bitmap was shrunk for a wide lens
+    t.top -= ((t.top - Y) % part + part) % part;
+    const CRect s = t & CRect(box[0], box[1], box[2], box[3]);
+    const int W = t.Width(), H = t.Height();
+    const size_t n = (size_t)W * H;
+    if ((double)W * H > vsfm::kMostPixels) return false;
+    const vsfm::BigHeld store = { vsfm::BigAlloc(n * 4 * sizeof(float)) };
+    if (!store.p) throw std::bad_alloc();
+    PlaneRows rows;
+    rows.left = t.left;
+    rows.top = t.top;
+    rows.width = W;
+    for (int k = 0; k < 4; k++) rows.plane[k] = (float*)store.p + n * k;
+    vsfm::ParallelRows(H, W, [&](int r0, int r1)
+    {
+        for (int k = 0; k < 4; k++) memset(rows.plane[k] + (size_t)W * r0, 0, (size_t)W * (r1 - r0) * sizeof(float));
+    }, 32, 65536);
+    if (s.IsRectEmpty()) return true;
+    if (!vsfm::made::PaintLayer(use, scene, word, s.left, s.top, s.Width(), s.Height(), rows)) return false;
+    if (!lens.Soften(rows.plane, 4, W, H, t.left - X, t.top - Y)) throw std::bad_alloc();
+    const float gain = lens.SoftGain();
+    vsfm::ParallelRows(r.Height(), r.Width(), [&](int r0, int r1)
+    {
+        for (int y = r0; y < r1; y++)
+        {
+            const size_t row = (size_t)W * (y + r.top - t.top) + (r.left - t.left);
+            unsigned short* const d = &to.to[(size_t)4 * r.Width() * y];
+            for (int x = 0; x < r.Width(); x++)
+            {
+                const float a = rows.plane[3][row + x], g = a * gain > 1 ? 1 / a : gain; // (not more than whole)
+                for (int k = 0; k < 4; k++)
+                    d[4 * x + k] = a > 0.00001f ? (unsigned short)(min(max(rows.plane[k][row + x] * g, 0.0f), 1.0f) * 65535 + 0.5f) : 0;
+            }
+        }
+    }, 16, 16384);
+    return true;
+}
+
 // a layer that reads a video that is not at hand (Scene::late), from what it makes of a black and of a white one
 static void LateLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
-                      const LayerRows& to)
+                      const LayerRows& to, const Rasterizer* lens, CPoint at)
 {
     const CRect r = to.at;
     const unsigned int dark = 0xff000000, light = 0xffffffff;
     KeptRows black(r), white(r);
-    if (!vsfm::made::PaintLayer(use, scene.Over(dark), word, r.left, r.top, r.Width(), r.Height(), black)
+    if (lens)
+    {
+        if (!KeepSoft(use, scene.Over(dark), word, *lens, at, black) || !KeepSoft(use, scene.Over(light), word, *lens, at, white)) return;
+    }
+    else if (!vsfm::made::PaintLayer(use, scene.Over(dark), word, r.left, r.top, r.Width(), r.Height(), black)
         || !vsfm::made::PaintLayer(use, scene.Over(light), word, r.left, r.top, r.Width(), r.Height(), white))
         return;
     volatile LONG shown = 0;
@@ -3422,7 +3618,7 @@ static void LateLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::m
 
 CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
                     const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc, MOD_BLEND mode, int fade, float light,
-                    const MOD_GRADIENT* matte)
+                    const MOD_GRADIENT* matte, const Rasterizer* lens, CPoint at)
 {
     DrawGlows();
     if (light == 0 && (mode == BLEND_ADD || mode == BLEND_SCREEN)) return CRect(0, 0, 0, 0); // adds nothing
@@ -3431,6 +3627,14 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     CRect seen(0, 0, 0, 0);
     for (int k = 0; k < nclips; k++) seen |= clips[k] & CRect(0, 0, spd.w, spd.h);
     CRect r(box[0], box[1], box[2], box[3]);
+    if (lens && !lens->Softens()) lens = NULL;
+    if (lens)
+    {
+        int w, h, x, y, across, down, part;
+        lens->Coverage(at.x, at.y, w, h, x, y);
+        lens->SoftReach(r.Width(), r.Height(), r.left - x, r.top - y, across, down, part);
+        r.InflateRect(across, down);
+    }
     r &= seen;
     if (r.IsRectEmpty() || fade >= 255) return CRect(0, 0, 0, 0);
     if (mode != BLEND_NORMAL) NotePictureRead();
@@ -3453,13 +3657,39 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     to.matte = matte;
     if (scene.late && to.film && mode == BLEND_NORMAL)
     {
-        LateLayer(spd, use, scene, word, to);
+        LateLayer(spd, use, scene, word, to, lens, at);
         return r;
     }
     const bool passed = light >= 0 && to.film && scene.video && mode == BLEND_NORMAL;
     KeptRows bare(passed ? r : CRect(0, 0, 0, 0));
     const unsigned int dark = 0xff000000;
-    if (passed && vsfm::made::PaintLayer(use, scene.Over(dark), word, r.left, r.top, r.Width(), r.Height(), bare)) to.bare = &bare.to[0];
+    if (passed && (lens ? KeepSoft(use, scene.Over(dark), word, *lens, at, bare)
+                        : vsfm::made::PaintLayer(use, scene.Over(dark), word, r.left, r.top, r.Width(), r.Height(), bare)))
+        to.bare = &bare.to[0];
+    if (lens)
+    {
+        KeptRows kept(r);
+        if (!KeepSoft(use, scene, word, *lens, at, kept)) return CRect(0, 0, 0, 0);
+        vsfm::ParallelRows(r.Height(), r.Width(), [&](int r0, int r1)
+        {
+            float c[4][256];
+            const float* const all[4] = { c[0], c[1], c[2], c[3] };
+            for (int y = r0; y < r1; y++)
+                for (int x = 0; x < r.Width(); x += 256)
+                {
+                    const int n = min(256, r.Width() - x);
+                    const unsigned short* const d = &kept.to[((size_t)r.Width() * y + x) * 4];
+                    for (int i = 0; i < n; i++)
+                    {
+                        const float by = d[4 * i + 3] ? 1.0f / d[4 * i + 3] : 0;
+                        for (int k = 0; k < 3; k++) c[k][i] = d[4 * i + k] * by;
+                        c[3][i] = d[4 * i + 3] * (1 / 65535.0f);
+                    }
+                    to.Run(r.left + x, r.top + y, n, all);
+                }
+        }, 8, 16384);
+        return r;
+    }
     vsfm::made::PaintLayer(use, scene, word, r.left, r.top, r.Width(), r.Height(), to);
     return r;
 }

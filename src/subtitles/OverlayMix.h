@@ -241,6 +241,46 @@ public:
     double rayLight(size_t i, int x, int y) const;
 };
 
+// \dof and \shutter: the colours of a card as its lens and its moves make them, all at once when they are made (SoftColours)
+class COverlaySoft : public COverlayGetter
+{
+public:
+    int width, height;
+    std::unique_ptr<unsigned short[]> colours; // red, green, blue and opacity, 65535 the most, from the top
+    // late: what over() gives (seven to a pixel), and the colours they come from, which begin at column dx, row dy
+    std::unique_ptr<float[]> parts;
+    std::unique_ptr<COverlayGetter> in;
+    int inHeight, dx, dy;
+
+    COverlaySoft(int w, int h) : width(w), height(h), inHeight(0), dx(0), dy(0) {}
+    size_t at(int x, int y) const
+    {
+        x = x < 0 ? 0 : x < width ? x : width - 1;
+        y = y < 0 ? 0 : y < height ? y : height - 1;
+        return (size_t)width * (height - 1 - y) + x;
+    }
+    DWORD getcolor1(int x, int y)
+    {
+        const unsigned short* const p = &colours[at(x, y) * 4];
+        return (DWORD)((p[3] + 128) / 257) << 24 | ((p[0] + 128) / 257) << 16 | ((p[1] + 128) / 257) << 8 | (p[2] + 128) / 257;
+    }
+    DWORD getcolor2(int x, int y) { return getcolor1(x, y); }
+    void fine1(int x, int y, float c[4])
+    {
+        const unsigned short* const p = &colours[at(x, y) * 4];
+        for (int k = 0; k < 4; k++) c[k] = p[k < 3 ? 2 - k : 3] * (1 / 257.0f);
+    }
+    void fine2(int x, int y, float c[4]) { fine1(x, y, c); }
+    bool late() { return parts != NULL; }
+    void over(int x, int y, bool second, float add[4], float takes[3])
+    {
+        const float* const p = &parts[at(x, y) * 7];
+        for (int k = 0; k < 4; k++) add[k] = p[k];
+        for (int k = 0; k < 3; k++) takes[k] = p[4 + k];
+    }
+    DWORD under(int x, int y) { return in->under(x - dx, inHeight - 1 - (height - 1 - y - dy)); }
+};
+
 // Clip mask
 class COverlayAlpha : public COverlayGetter
 {
@@ -350,6 +390,11 @@ public:
 #endif
 
 #ifdef _VSMOD
+// The colours of (which it takes over) of a card without its lens and its moves, for the piece `card` of it, as they come
+// through both, for the piece `shown` of the word's bitmap. through: the part of the bitmap that takes; sharp: where on it
+// the card without them lies; Body: as in COverlayMixer::Draw
+COverlayGetter* SoftColours(COverlayGetter* of, const RasterizerNfo& card, const RasterizerNfo& shown, const CRect& through,
+                            CPoint sharp, bool Body, const Rasterizer& word);
 // \blend(glass): refracts the video behind the line by the slope of its coverage
 void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit);
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out);
@@ -389,10 +434,11 @@ bool CanBeLate(const vsfm::made::Tag& tag, bool grouped);
 void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode, bool hdrPass = false);
 // a layer of the script's own (\~name~tag): its colours put onto spd inside the rectangles and the clip mask (NULL: none).
 // fade: the line's, 0 to 255; light: the share of its light in the HDR passes, below 0: an ordinary render;
-// matte: with the \mask(name) that covers the layer, or NULL
+// matte: with the \mask(name) that covers the layer, or NULL; lens: the word, painted at `at`, whose lens and moves the layer
+// goes through, or NULL
 CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
                     const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc, MOD_BLEND mode, int fade, float light,
-                    const MOD_GRADIENT* matte);
+                    const MOD_GRADIENT* matte, const Rasterizer* lens, CPoint at);
 // whether a mode recolours what is below it rather than lying on it (normal) or adding light to it (add, scr)
 bool BlendRecolours(MOD_BLEND mode);
 #endif

@@ -1686,6 +1686,7 @@ void Tag::Read()
         c.Emit(v, *r);
         code.push_back(r);
         letters = letters || r->OnLetters();
+        pinned = pinned || r->OnWord();
     }
     if(!moved) return;
     std::string why;
