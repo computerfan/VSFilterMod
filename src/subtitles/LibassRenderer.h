@@ -49,6 +49,9 @@ public:
     // its styles changed, or its lines were taken away (a seek in a film whose subtitles come line by line); count: those left
     void Changed(size_t count);
 
+    // memory ran short: what libass keeps between frames may lack something
+    void Forget();
+
     // The frame at rt onto spd, as CRenderedTextSubtitle::Render draws: S_OK if something was drawn, within bbox.
     // black: every picture in black (what the HDR pass asks of lines without light of their own).
     HRESULT Render(CSimpleTextSubtitle& sts, SubPicDesc& spd, REFERENCE_TIME rt, double fps, bool black, RECT& bbox);

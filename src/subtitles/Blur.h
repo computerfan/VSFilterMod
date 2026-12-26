@@ -219,6 +219,7 @@ namespace vsfm
         const int rows = bottom - top + 1;
         short* const mid = (short*)BigAlloc(pitch * rows * sizeof(short));
         if(!mid) return false;
+        const BigHeld held = { mid };
         const std::vector<short> none(pitch, 0);
         auto Mid = [&](int y) -> const short* { return y < top || y > bottom ? none.data() : mid + pitch * (y - top); };
 
@@ -229,8 +230,6 @@ namespace vsfm
         for(int j = 0; j < nt; j += 2) tw[j / 2] = WeightPair(Tap(j), Tap(j + 1));
         auto Weight = [&](int j) { return j < (int)ker.box.size() ? ker.box[j].weight : 0; };
         for(int j = 0; j < nb; j += 2) bw[j / 2] = WeightPair(Weight(j), Weight(j + 1));
-
-        struct Free { short* p; ~Free() { BigFree(p); } } freed = { mid };
 
         // across: the covered rows, in the columns the bands that read them need
         const int work = (int)(std::min<long long>)(1 << 20, (long long)w * (direction == 2 ? 1 : ker.boxes() ? 4 : 2));

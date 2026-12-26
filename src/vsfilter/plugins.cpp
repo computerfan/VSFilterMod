@@ -28,6 +28,7 @@
 #include "resource.h"
 #include "..\subtitles\VobSubFile.h"
 #include "..\subtitles\RTS.h"
+#include "..\subtitles\Refused.h"
 #include "..\SubPic\MemSubPic.h"
 #include "vfr.h"
 
@@ -89,6 +90,29 @@ int DetectRange(int isoValue)
 
 namespace Plugin
 {
+
+// A frame of a film that is being encoded has to be whole. One for which there was not enough memory lacks a letter or
+// a glow: it is thrown away and drawn again, after longer and longer pauses, for half a minute at the most.
+class Whole
+{
+    ULONGLONG m_began;
+    DWORD m_pause;
+    long m_was;
+
+public:
+    Whole() : m_began(GetTickCount64()), m_pause(25), m_was(vsfm::Refused()) {}
+    // since the last call of Again, or since the beginning
+    bool Is() const { return vsfm::Refused() == m_was; }
+    // waits, for another program to let go of its memory; false: that was long enough
+    bool Again()
+    {
+        if(GetTickCount64() - m_began >= 30000) return false;
+        Sleep(m_pause);
+        m_pause = min(m_pause * 2, (DWORD)3000);
+        m_was = vsfm::Refused();
+        return true;
+    }
+};
 
 class CFilter : public CAMThread, public CCritSec
 {
@@ -183,6 +207,24 @@ public:
         pSubPic->AlphaBlt(r, r, &dst);
 
         return(true);
+    }
+
+    // opens a file. Without the memory for it there is none open: vsfm::Refused() tells why
+    template<class F> void TryOpen(F open)
+    {
+        try { open(); }
+        catch(...)
+        {
+            vsfm::NoteThrown();
+            m_pSubPicProvider = NULL;
+        }
+    }
+
+    // the picture kept for the frame drawn last may lack something
+    void Forget()
+    {
+        m_pSubPicQueue = NULL;
+        m_SubPicProviderId = 0;
     }
 
     // Draw straight into an RGB32 frame, as the CSRI renderer in Aegisub does, instead of into
@@ -284,7 +326,7 @@ class CVobSubFilter : virtual public CFilter
 public:
     CVobSubFilter(CString fn = _T(""))
     {
-        if(!fn.IsEmpty()) Open(fn);
+        if(!fn.IsEmpty()) TryOpen([&] { Open(fn); });
     }
 
     bool Open(CString fn)
@@ -330,7 +372,7 @@ public:
         : m_CharSet(CharSet), m_rts(NULL), m_libass(libass)
     {
         m_fps = fps;
-        if(!fn.IsEmpty()) Open(fn, CharSet);
+        if(!fn.IsEmpty()) TryOpen([&] { Open(fn, CharSet); });
     }
 
     int GetCharSet()
@@ -349,12 +391,15 @@ public:
             {
                 rts->UseLibass(m_libass);
                 m_pSubPicProvider = (ISubPicProvider*)rts;
-                if(rts->Open(CString(fn), CharSet)) SetFileName(fn), m_rts = rts;
+                if(rts->Open(CString(fn), CharSet))
+                {
+                    SetFileName(fn);
+                    m_rts = rts;
+                    m_script_selected_yuv = rts->m_eYCbCrMatrix;
+                    m_script_selected_range = rts->m_eYCbCrRange;
+                    m_video_matrix_wanted = rts->m_fYCbCrNone;
+                }
                 else m_pSubPicProvider = NULL;
-
-                m_script_selected_yuv = rts->m_eYCbCrMatrix;
-                m_script_selected_range = rts->m_eYCbCrRange;
-                m_video_matrix_wanted = rts->m_fYCbCrNone;
             }
         }
 
@@ -920,6 +965,8 @@ public:
         }
 
         Buffer = (uint8_t*)malloc(totalSize);
+        if (!Buffer)
+            throw ::std::bad_alloc();
 
         if (BITDEPTH <= 8)
         {
@@ -1078,6 +1125,27 @@ public:
 
     PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment* env)
     {
+        for (Whole whole;;)
+        {
+            try
+            {
+                const PVideoFrame frame = DrawFrame(n, env);
+                if (whole.Is()) return frame;
+            }
+            catch (const ::std::bad_alloc&) {}
+            Forget();
+            if (!whole.Again())
+#ifdef _VSMOD
+                env->ThrowError("TextSubMod: not enough memory to draw the subtitles of frame %d", n);
+#else
+                env->ThrowError("TextSub: not enough memory to draw the subtitles of frame %d", n);
+#endif
+        }
+    }
+
+private:
+    PVideoFrame DrawFrame(int n, IScriptEnvironment* env)
+    {
         PVideoFrame frame = child->GetFrame(n, env);
 
         if (WantsVideoMatrix())
@@ -1163,10 +1231,12 @@ public:
 class CVobSubAvisynthFilter : public CVobSubFilter, public CAvisynthFilter
 {
 public:
-    CVobSubAvisynthFilter(PClip c, const char* fn, IScriptEnvironment* env, bool utf8, bool accurate)
+    CVobSubAvisynthFilter(PClip c, const char* fn, IScriptEnvironment* env, bool utf8, bool accurate, long refused = vsfm::Refused())
         : CVobSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : AnsiFileName(fn))
         , CAvisynthFilter(c, env, nullptr, accurate)
     {
+        if(vsfm::Refused() != refused)
+            env->ThrowError("VobSub: not enough memory to open \"%s\"", fn);
         if(!m_pSubPicProvider)
             env->ThrowError("VobSub: Can't open \"%s\"", fn);
     }
@@ -1183,10 +1253,17 @@ AVSValue __cdecl VobSubCreateS(AVSValue args, void* user_data, IScriptEnvironmen
 class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
 {
 public:
-    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false, bool blend_video = false, float hdr = 0, bool libass = false) //vfr patch
+    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false, bool blend_video = false, float hdr = 0, bool libass = false,
+                            long refused = vsfm::Refused()) //vfr patch
         : CTextSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : AnsiFileName(fn), CharSet, fps, libass)
         , CAvisynthFilter(c, env, vfr, accurate, blend_video)
     {
+        if(vsfm::Refused() != refused) // some of its lines may be missing
+#ifdef _VSMOD
+            env->ThrowError("TextSubMod: not enough memory to open \"%s\"", fn);
+#else
+            env->ThrowError("TextSub: not enough memory to open \"%s\"", fn);
+#endif
         if(!m_pSubPicProvider)
 #ifdef _VSMOD
             env->ThrowError("TextSubMod: Can't open \"%s\"", fn);
@@ -1501,6 +1578,8 @@ namespace VapourSynth {
 				totalSize += BufStrides[i] * (i == 0 ? d->vi->height : hUV);
 			}
 			Buffer = (uint8_t*)malloc(totalSize);
+			if (!Buffer)
+				throw ::std::bad_alloc();
 
 			if (BITDEPTH <= 8)
 			{
@@ -1693,6 +1772,9 @@ namespace VapourSynth {
 		}
 	};
 
+    // a copy of the frame with the subtitles on it
+    static VSFrameRef * vsfilterDraw(int n, const VSFilterData * d, const VSFrameRef * src, VSCore *core, const VSAPI *vsapi);
+
     static const VSFrameRef *VS_CC vsfilterGetFrame(int n, int activationReason, void **instanceData, void **frameData, VSFrameContext *frameCtx, VSCore *core, const VSAPI *vsapi) {
         const VSFilterData * d = static_cast<const VSFilterData *>(*instanceData);
 
@@ -1712,8 +1794,32 @@ namespace VapourSynth {
                 d->textsub->SetVideoMatrix(matrix, range, d->vi->width, d->vi->height);
             }
 
-            VSFrameRef * dst = vsapi->copyFrame(src, core);
+            VSFrameRef * dst = nullptr;
+            for (Whole whole;;)
+            {
+                dst = vsfilterDraw(n, d, src, core, vsapi);
+                if (dst && whole.Is()) break;
+                if (dst) vsapi->freeFrame(dst);
+                dst = nullptr;
+                if (d->textsub) d->textsub->Forget();
+                else d->vobsub->Forget();
+                if (whole.Again()) continue;
+                vsapi->setFilterError(((d->textsub ? "TextSubMod" : "VobSub") + std::string(": not enough memory to draw the subtitles of frame ")
+                                       + std::to_string((long long)n)).c_str(), frameCtx);
+                break;
+            }
 
+            vsapi->freeFrame(src);
+            return dst;
+        }
+
+        return nullptr;
+    }
+
+    static VSFrameRef * vsfilterDraw(int n, const VSFilterData * d, const VSFrameRef * src, VSCore *core, const VSAPI *vsapi) {
+        VSFrameRef * dst = vsapi->copyFrame(src, core);
+        try
+        {
 			std::unique_ptr<VSFFrameBuf> frameBuf;
 
 			if (d->vi->format->colorFamily == cmRGB)
@@ -1757,12 +1863,13 @@ namespace VapourSynth {
 
 				frameBuf->WriteTo(dst);
 			}
-
-			vsapi->freeFrame(src);
-			return dst;
         }
-
-        return nullptr;
+        catch (const ::std::bad_alloc&)
+        {
+            vsapi->freeFrame(dst);
+            return nullptr;
+        }
+        return dst;
     }
 
     static void VS_CC vsfilterFree(void *instanceData, VSCore *core, const VSAPI *vsapi) {
@@ -1835,12 +1942,14 @@ namespace VapourSynth {
             }
         }
 
+        const long refused = vsfm::Refused();
         if (filterName == "TextSubMod")
             d.textsub = new CTextSubVapourSynthFilter { file.get(), charset, fps, libass, &err };
         else
             d.vobsub = new CVobSubVapourSynthFilter { file.get(), &err };
-        if (err) {
-            vsapi->setError(out, (filterName + ": can't open " + _file).c_str());
+        const bool cut = vsfm::Refused() != refused; // some of its lines may be missing
+        if (err || cut) {
+            vsapi->setError(out, (filterName + (cut ? ": not enough memory to open " : ": can't open ") + _file).c_str());
             vsapi->freeNode(d.node);
             delete d.textsub;
             delete d.vobsub;

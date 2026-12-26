@@ -2,6 +2,7 @@
 #include <emmintrin.h>
 #include <string>
 #include "LibassRenderer.h"
+#include "Refused.h"
 extern "C"
 {
 #include "../libass/libass/ass.h"
@@ -170,6 +171,13 @@ void CLibassRenderer::Stop()
     m_frame = CSize(0, 0);
 }
 
+void CLibassRenderer::Forget()
+{
+    if(m_renderer) ass_renderer_done(m_renderer);
+    m_renderer = NULL;
+    m_frame = CSize(0, 0);
+}
+
 bool CLibassRenderer::Start()
 {
     if(m_renderer) return true;
@@ -230,7 +238,9 @@ bool CLibassRenderer::MakeTrack(CSimpleTextSubtitle& sts)
     m_track = NULL;
     if(m_fromText)
     {
+        const long was = vsfm::Refused();
         m_track = ass_read_memory(m_library, &m_text[0], m_text.size(), NULL);
+        if(vsfm::Refused() != was) return false; // it may lack lines: read again for the next frame
         std::vector<char>().swap(m_text);
         m_given = m_inText;
         return m_track != NULL;
@@ -380,7 +390,9 @@ HRESULT CLibassRenderer::Render(CSimpleTextSubtitle& sts, SubPicDesc& spd, REFER
         if(!MakeTrack(sts)) return E_FAIL;
         m_stale = false;
     }
+    const long was = vsfm::Refused();
     GiveLines(sts, fps);
+    if(vsfm::Refused() != was) m_again = true;
 
     const CSize frame(spd.w, spd.h);
     const CRect video(spd.vidrect);

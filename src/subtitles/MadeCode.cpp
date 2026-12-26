@@ -669,6 +669,7 @@ Mover::Mover(const std::shared_ptr<const Module>& m)
     calls[0] = calls[1] = calls[2] = NULL;
     if(!i)
     {
+        if(strstr(err, "alloc")) throw std::bad_alloc(); // no memory for its own: not a mistake in it
         error = err;
         return;
     }

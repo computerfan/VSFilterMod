@@ -185,6 +185,30 @@ Use the first line or the second. For a script that gives 8 bits, leave `--outpu
 
 To make lines shine brighter than white, or to burn a script into HDR video, see [HDR](hdr.md#burning-into-a-video).
 
+#### When the memory runs out
+
+> *Changed in r5.3.1-vmod.1.*
+
+A script full of effects needs a good deal of memory for each frame. So do the source plugin, the encoder, and whatever else the computer is doing meanwhile. When Windows has no more to give, the filter cannot draw a letter, a glow or a whole line.
+
+In AviSynth and VapourSynth it throws such a frame away and draws it again, for up to half a minute, with a longer pause before each try. That is often enough for another program to finish. If there is still no memory then, the render stops with an error that names the frame:
+
+```text
+TextSubMod: not enough memory to draw the subtitles of frame 5268
+```
+
+So no frame lacks text for this reason. What you see of the error is up to the program that reads the script. x264 shows it, closes a file that is too short, and does not report a failure; other programs may end without a word. If you start encodes from a batch file, compare the number of frames.
+
+When it stops:
+
+- Close other programs, and run one encode at a time.
+- Use a 64-bit program. A 32-bit one gets 2 to 4 GB, however much the computer has.
+- Encode the film in parts, for example with `Trim` after `TextSubMod`, and join them. Then only the part that stopped has to be made again.
+
+A script that finds no memory while it is opened is refused with an error at once. Players and Aegisub do not stop: they show such a frame with what could be drawn, and draw the next one afresh.
+
+r5.3.1-vmod and the versions before it leave out what they have no memory for and go on without a word. A letter lost in this way could stay away until its line ended. If a film you made with one of them lacks text in a few frames, render it again.
+
 ## libass
 
 > New in r5.3.1-vmod.

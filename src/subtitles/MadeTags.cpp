@@ -2798,12 +2798,25 @@ public:
             runs.erase(oldest);
         }
     }
+    void Forget()
+    {
+        Lock hold(lock);
+        runs.clear();
+    }
 };
 static Kept<SimRun> s_sims(kMostSims);
 static Kept<PointRun> s_points(kMostPointRuns);
 // the points runs that have failed (on too much work, or a mistake), which stay so when they are let go of
 static SRWLOCK s_failedLock = SRWLOCK_INIT;
 static std::map<vsfm::Key128, int> s_failed;
+
+void Forget()
+{
+    s_sims.Forget();
+    s_points.Forget();
+    Lock hold(s_failedLock);
+    s_failed.clear();
+}
 
 // the glyphs that a run starts from, and a number for all that it depends on: every part of a length that can change
 // comes after that length, so that the same bytes cannot stand for two runs

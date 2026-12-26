@@ -71,6 +71,9 @@
     <ClCompile Include="OverlayMix.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Refused.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Vertical.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -152,6 +155,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="OverlayMix.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Refused.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Vertical.h">
