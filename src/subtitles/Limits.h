@@ -38,6 +38,8 @@ namespace vsfm
     const int kMostWide = 1 << 24, kMostHigh = 1 << 17;
     // the edges of its outline, one for each scan line (an eighth of a pixel) each of its sides crosses
     const int kMostEdges = 1 << 26;
+    // each thread keeps at most this many bytes per edge or scan-line buffer
+    const size_t kScanBufferKeep = (size_t)16 << 20;
     // the bitmaps kept at one time, bytes
     const long long kMostKept = sizeof(void*) == 8 ? 4LL << 30 : 1LL << 30;
     // borders and blurs, pixels: a border covers a whole frame long before, and a blur leaves nothing to be seen

@@ -86,6 +86,19 @@ python tests\check_glass.py old.dll new.dll
 python tests\check_light.py old.dll new.dll
 ```
 
+To repeat the tightest worker allocation cases on Windows x64, run
+`python tests\check_low_commit.py new.dll --rounds 20 > low-commit.csv`.
+It reuses the word, blur and group scenes from `t_short.py`. Each child
+limits its own process for one frame and lifts the limit before the next.
+An incomplete frame under the limit is expected. A child exit or any
+pixel difference on the next frame fails this separate stress check.
+
+With a Windows job imposing a process memory limit, the renderer checks
+the remaining commit space at the start of each frame. If less than
+16 MiB remains, it uses the calling thread and the rolling outline buffer.
+This avoids starting workers whose stacks might fail to grow while
+handling an allocation failure. The next frame checks the limit again.
+
 ## Measuring the host and the complete encode
 
 AviSynth+ host timings and the FFMS2 encode are separate measurements. On

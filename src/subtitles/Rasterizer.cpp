@@ -815,7 +815,7 @@ bool Rasterizer::ScanConvert()
     // Dump the edge and scan buffers, since we no longer need them.
 
     // (kept by the thread: the bigger of what it holds and these)
-    const size_t keepMax = (size_t)16 << 20;
+    const size_t keepMax = vsfm::kScanBufferKeep;
     if(mEdgeHeapSize * sizeof(Edge) <= keepMax && mEdgeHeapSize > kept.edgeCap)
     {
         free(kept.edges);
