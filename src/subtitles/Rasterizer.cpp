@@ -3065,13 +3065,7 @@ byte MOD_MOVEVC::GetAlphaValue(int wx, int wy)
     else if (yInCanvas < 0 || yInCanvas >= spd.cy)
         alpham = isInverse ? kCovered : 0;
     else
-    {
-        if ((wx - pos.x) < -curpos.x + 1) alpham = 0;
-        else if ((wx - pos.x) > spd.cx - 1) alpham = 0; //canvas.cx
-        else if ((hfull - wy - pos.y) < -curpos.y + 1) alpham = 0;
-        else if ((hfull - wy - pos.y) > spd.cy - 1) alpham = 0;
-        else alpham = alphamask[wx - pos.x - pos.y*spd.cx + ((hfull - wy)*spd.cx)];
-    }
+        alpham = alphamask[wx - pos.x - pos.y*spd.cx + ((hfull - wy)*spd.cx)];
 
     return alpham;
 }

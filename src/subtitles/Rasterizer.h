@@ -54,7 +54,7 @@ public:
 
     MOD_MOVEVC();
 
-    byte GetAlphaValue(int wx, int wy);
+    byte GetAlphaValue(int wx, int wy); // wx: columns from curpos on; wy: rows from the lower end, 1 for the last
     void clear();
 };
 #endif

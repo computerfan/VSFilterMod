@@ -8330,8 +8330,9 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                 else if(to1 < m_time && m_time < to2)
                 {
                     double t = 1.0 * (m_time - to1) / (to2 - to1);
-                    mod_vc.pos.x = (int)((1 - t) * vcpos1.x + t * vcpos2.x);
-                    mod_vc.pos.y = (int)((1 - t) * vcpos1.y + t * vcpos2.y);
+                    // (a coordinate that does not change is not worked out: 13.999 would be cut to 13. Masaiki's fork of VSFilterMod, 14ec2a76)
+                    auto at = [t](int a, int b) { return a == b ? a : (int)((1 - t) * a + t * b); };
+                    mod_vc.pos = CPoint(at(vcpos1.x, vcpos2.x), at(vcpos1.y, vcpos2.y));
                 }
                 else mod_vc.pos = vcpos2;
                 mod_vc.enable = true;

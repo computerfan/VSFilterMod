@@ -297,8 +297,9 @@ private:
 public:
     COverlayAlpha(MOD_MOVEVC m) { mod_vc = m; }
 
-    DWORD getcolor1(int x, int y) { return mod_vc.GetAlphaValue(x, y); }
-    DWORD getcolor2(int x, int y) { return mod_vc.GetAlphaValue(x, y); }
+    // (y counts the rows below this one, GetAlphaValue counts this one too. From Masaiki's fork of VSFilterMod, 14ec2a76)
+    DWORD getcolor1(int x, int y) { return mod_vc.GetAlphaValue(x, y + 1); }
+    DWORD getcolor2(int x, int y) { return mod_vc.GetAlphaValue(x, y + 1); }
 };
 #else
 // Clip mask

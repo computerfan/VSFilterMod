@@ -30,6 +30,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\moves3` `\moves4` | [Moves on a curve](#spline-move) | r1 |  |
 | `\jitter` | [Shakes](#shaking) | r1 | r5.3.1-vmod |
 | `\movevc` | [Moves the clip](#moveable-vector-clip) | r1 | r5.3.1-vmod |
+| `\clip` `\iclip` with a drawing | [Cut at the pixels they name](#where-a-vector-clip-cuts) | VSFilter | r5.3.1-vmod.1 |
 | `\org` with 4 or 6 values | [Moves the origin](#moving-origin) | r1 | r5.3.1-vmod |
 | `\pos(x,y,z)` | [Position with depth](#position-with-depth) | r5.3.1-vmod |  |
 | `\kf` `\K` | [The edge between sung and unsung goes over the letters alone](#the-edge-of-a-sung-syllable-kf) | VSFilter | r5.3.1-vmod.1 |
@@ -522,6 +523,16 @@ It moves vector clips (\clip, \iclip) independently to subtitles (unaffected by 
 `{\pos(80,140)\movevc(0,-60,0,60)\clip(m 46 84 l 120 141 146 206 188 144 268 102 155 130)}Nya`
 
 ![](https://mirrors.vmoe.info/vsfiltermod/doc/img/14.gif)
+
+#### Where a vector clip cuts
+
+> *Changed in r5.3.1-vmod.1.*
+
+`\clip` takes a box, `\clip(100,60,380,200)`, or a drawing, `\clip(m 100 60 l 380 60 380 200 100 200)`. The second is called a vector clip. These two name the same box and now show the same rows of the picture.
+
+In earlier builds a vector clip lay one pixel of the video too high: the example showed the rows 59 to 198 in place of 60 to 199. It also left out the last row of every letter, which went unseen but for clips at the lower edge of the letters or the picture. Under `\movevc` the first column and the first row of the picture were missing as well, and a clip that moved straight down or straight across jumped to the side by a pixel now and then.
+
+A clip that was placed by eye may now look one pixel low. Move its points, or give it `\movevc(0,-1)` where the video has the script's size.
 
 ### Moving origin
 
