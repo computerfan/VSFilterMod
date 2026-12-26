@@ -18,14 +18,6 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | File | What it tries |
 |---|---|
 | `t_fill.py` | a tag `on fill`: every pixel against the reference interpreter, at 1, 2 and 3 times the script's size; the tags of ASS around it (`\t`, `\fad`, `\clip`, `\kf`, `\blend`, a `\3d` card); `video()`, `body()`, `edge()` |
-| `t_video.py` | successive `video()` reads by a layer behind, a fill, two layers over and the next line, with changing pictures, frame sizes, padded rows and negative strides |
-| `t_video_view.py`, `t_plane_io.py` | reads at row boundaries, overlapping reads and writes, and requests for a single plane |
-| `t_repaint.py`, `t_clip_paint.py`, `t_paint_fields.py` | reused layout against fresh renders of animated clips and colours, including out-of-order frames |
-| `t_clip_rows.py`, `t_gradient_row.py`, `t_layer_rows.py`, `t_mask_rows.py` | wide rows against independent scalar strips or single pixels |
-| `t_noise_row.py`, `t_noise_paint.py`, `t_still_noise.py` | wide noise fills compared with narrow strips, colour changes and reuse of static patterns |
-| `t_widen_memo.py` | outline reuse with the same dimensions but different shapes, and busy rows compared with smaller batches |
-| `t_scene_batch.py`, `t_seek.py`, `t_jacobi.py` | changes between plain and grouped lines, simulation checkpoints and repeated pressure passes |
-| `t_rays_rim.py`, `t_rays_scale.py` | the edge of `\rays` and reduced grids at odd dimensions and on seeks |
 | `t_layer.py` | layers and passes against the reference, pixel by pixel; then clips, fades, groups and blend modes around them, and [`\mask(name)`](../docs/tags.md#the-layers-of-the-scripts-own-tags), under which a layer painted like the letters has to come out like the letters |
 | `t_sim.py` | sims against the same rules written in Python; frames played in any order give the same pictures; a line that moves |
 | `t_wrong.py` | a mistake turns off its own tag and no other; impossible values and broken uses are drawn without a fault |
@@ -43,12 +35,30 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_light.py` | the light a colour names (`&HBBGGRR&@n`, `\hdr<n>`, see [HDR](../docs/hdr.md#brightness-in-a-script)) changes nothing in an SDR picture: on fills, borders, shadows, gradients, karaoke, in a `\t`, with glow, glass, rays and on a card |
 | `t_short.py` | [too little memory](../docs/install.md#when-the-memory-runs-out): the filter draws a frame while it may take only so much more, from 8 KB to 134 MB; whatever that frame lacks, the next one, with memory again, has to be whole: letters, borders, blurs, groups, glass, mattes and made tags |
 | `t_pack.py` | [packed lines](../docs/packed-lines.md) are drawn as the same lines unpacked, with each of the three methods: in a file, beside plain lines, gathered by time with their places written down, moved in time, and handed over one by one as a Matroska track's, in any order; one that cannot be opened leaves the lines around it alone; the limits; `tools/vmoepack.py` gives a script back byte for byte, with the same stretch for every packed line and with one that varies |
+| `t_noise_row.py` | a wide word with `\1noise` against the same word cut into narrow strips, which are drawn pixel by pixel |
+| `t_gradient_row.py` | the same for `\1vc` and `\1va` |
+| `t_still_noise.py` | noise that stands still is kept from frame to frame: under other letters, masks, colours and after a jump it is what a new script draws |
+| `t_mask_rows.py` | a plain colour under `\mask(name)`, by opacity and by each colour, against the drawing pixel by pixel |
+| `t_clip_rows.py` | a word in a large vector clip against the same word cut out in narrow pieces |
+| `t_layer_rows.py` | a layer of a made tag against the same layer cut into columns |
+| `t_repaint.py` | a word whose `\t` changes only its colours is kept and painted again: at every time, forwards and backwards, it is what a new script draws |
+| `t_noise_paint.py` | the same for noise |
+| `t_paint_fields.py` | the same for gradients, noise, `\bloom` and `\rays` |
+| `t_clip_paint.py` | the same for a rectangular `\clip` and `\iclip` |
+| `t_scene_batch.py` | plain lines, then groups and masks among as many lines, in one script |
+| `t_widen_memo.py` | widened outlines are kept: only for the very same outline and pen |
+| `t_rays_rim.py` | the rim that `\rays` start from, for every radius |
+| `t_rays_scale.py` | `\rays` on odd frame sizes, and after a jump back |
+| `t_jacobi.py` | the repeated pressure step of a simulation against a formula that means the same and is worked out as any other |
+| `t_seek.py` | jumps back and forth in long simulations |
+| `t_plane_io.py` | `body` and a pass of one channel, read beside and over the ends of a row |
+| `t_video.py` | `video()` read by a layer behind, by a fill, by two layers over and by the next line, with other pictures, frame sizes, padded rows and rows from the bottom up |
+| `t_video_view.py` | `video()` that reads where the same line draws |
 
 Beside them:
 
 | File | What it is |
 |---|---|
-| `bench.py` | manual CSRI timings, with an optional second DLL for paired timings and byte comparisons |
 | `run.py` | runs the files one after another and counts |
 | `csri.py` | opens a script in the filter and draws frames of it, or hands it the lines one by one as a player does with a Matroska track |
 | `ref.py` | the formula language of [made tags](../docs/made-tags.md) once more, in Python: slow, and the measure for `t_fill.py`, `t_layer.py` and `t_sim.py` |
@@ -62,77 +72,35 @@ A file named `t_` and something, in this folder, is run with the others. For eac
 
 Keep a check free of things that differ between machines: compare two frames of the same filter, or a frame with numbers worked out in the test, never with a picture kept from before.
 
-## Measuring performance on Windows
+## Two builds side by side
 
-Run these separately from the tests, on the same machine and with the same build settings. Save the old DLL before rebuilding. The comparison uses two different files. Both must match the Python process's architecture.
+Most of these need an older build as well, and all are run by hand. Keep its DLL before you build again; both have to be of the same kind as the Python.
 
-```cmd
-python tests\bench.py --heights 1080 2160 --out bin\bench\baseline
-python tests\bench.py --compare old\VSFilterMod.dll --cases dialogue fill video video_layer video4 --heights 1080 2160 --rounds 6 --out bin\bench\paired
-python tests\bench.py --ass example.ass --start 3 --fps 24 --out bin\bench\example
-```
-
-Each case, size and round gets a fresh process. Use `--dll` or `VSFILTERMOD_DLL` for the build to test. The built-in cases use the VSFilterMod text renderer and a patterned RGB32 frame. The default run measures the first frame at 1.04 s separately, warms up for 11 more frames and times 64 frames at 25 fps. Use `--order seek` to shuffle the same measured times. Pick an active time range for your own ASS file.
-
-Only `csri_render` is timed per frame. `--compare` alternates the two builds at each timestamp and checks every output byte, including the first frame and warmup, outside that timer. A difference fails the run. The CSV lists the current build's times in ms and the old build's in `before_*`. P50 and P95 pool measured frames across rounds. `paired_saving_ms` is the median of old minus current per frame. `over60` and `over24` count calls above 1000/60 and 1000/24 ms. The JSON keeps individual samples, script and DLL hashes, and run settings.
-
-`other_cpu_pct` estimates competing CPU load. `peak_mib` covers the worker, its host buffers and all loaded DLLs together. Run each DLL separately for a memory comparison. Inspect per-round medians and the tail before attributing small differences to code. These timings are for local comparisons and have no fixed CI speed threshold.
-
-For additional pixel comparisons, run the following commands with two x64 builds. The outline check compares changing pen sizes, rotations, clips and shapes at different frame sizes. The other two scripts exercise glass and lighting.
+| Script | What it does |
+|---|---|
+| `bench.py` | the time of a frame, alone or against an older build, and whether both draw the same bytes |
+| `check_glass.py`, `check_light.py`, `check_outlines.py` | random glass, lit cards and borders on two builds: every byte has to be the same |
+| `check_low_commit.py` | the scenes of `t_short.py` again and again with little memory, on one build: here a try that ends the program counts as a fault as well |
+| `plane_bits.cpp` | taking 10-bit and 16-bit rows apart and putting them together again, a program of its own |
+| `bench_avisynth.py`, `avs_frames.cpp` | frames as AviSynth+ gets them, in 4:2:0, 4:2:2 and 4:4:4 with 8, 10 and 16 bits: whether both builds give the same bytes, and with `--bench` the time of a frame |
+| `bench_pipeline.py` | the time of a whole encode: ffmpeg reads an AviSynth script with the subtitles and writes an H.264 file |
 
 ```cmd
-python tests\check_outlines.py old.dll new.dll --cases 120 --threads 4
-python tests\check_glass.py old.dll new.dll
-python tests\check_light.py old.dll new.dll
+python tests\bench.py --compare old\VSFilterMod.dll --cases noise cards bloom --heights 1080 --rounds 4 --out bin\bench\paired
+python tests\check_glass.py old\VSFilterMod.dll "bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll"
 ```
 
-To repeat the tightest worker allocation cases on Windows x64, run
-`python tests\check_low_commit.py new.dll --rounds 20 > low-commit.csv`.
-It reuses the word, blur and group scenes from `t_short.py`. Each child
-limits its own process for one frame and lifts the limit before the next.
-An incomplete frame under the limit is expected. A child exit or any
-pixel difference on the next frame fails this separate stress check.
+`bench.py` starts a new process for each case, size and round, draws twelve frames to warm up and then times 64 (`--ass`, `--start` and `--fps` take a script of your own). The table has the middle time (P50) and the time that 95 of 100 frames keep (P95). Close other programs, and look at the rounds one by one before you put a small difference down to the code.
 
-## Measuring the host and the complete encode
-
-AviSynth+ host timings and the FFMS2 encode are separate measurements. On
-Windows, match the AviSynth+, FFMS2, Python, FFmpeg, helper and filter bitness.
-Use Python 3.11 or newer for the file hashes. The CSRI tests still work without
-these two additional hosts. No filter registration is required.
-
-Build the helper in an x64 VS developer shell at the repository root. The first
-host command checks every visible byte from 8, 10 and 16 bit 4:2:0, 4:2:2 and
-4:4:4 frames, including a crop. The timed version runs a synthetic source and
-measures GetFrame after three warm-up calls. The helpers and filters open the
-files through narrow paths, so use directories representable in the local code page.
+The other two go through AviSynth+, which has to be installed; nothing is registered. `avs_frames.cpp` is a small program that `bench_avisynth.py` starts, so compile it first, in a developer command prompt of the same kind (64-bit) as the filter. `bench_pipeline.py` also takes the DLL of FFMS2, and needs an `ffmpeg` that reads AviSynth scripts and has libx264, with `ffprobe` beside it, on the PATH. It makes its own video first.
 
 ```cmd
 cl /nologo /O2 /EHsc /std:c++17 /Iinclude\avisynth tests\avs_frames.cpp /Febin\avs_frames.exe /Fobin\avs_frames.obj
-python tests\bench_avisynth.py bin\avs_frames.exe new.dll --before old.dll --cases plain motion idle --frames 8 --out bin\pixels.csv
-python tests\bench_avisynth.py bin\avs_frames.exe new.dll --before old.dll --cases plain motion idle --bench --frames 32 --rounds 4 --out bin\host.csv
+python tests\bench_avisynth.py bin\avs_frames.exe new.dll --before old.dll --cases plain motion idle --out bin\pixels.csv
+python tests\bench_avisynth.py bin\avs_frames.exe new.dll --before old.dll --cases plain motion idle --bench --frames 32 --out bin\host.csv
+python tests\bench_pipeline.py old.dll new.dll ffms2.dll --out bin\encode
 ```
 
-Install FFmpeg with AviSynth input and 8/10-bit libx264, and put ffmpeg and
-ffprobe on PATH. Pass a build of FFMS2 that exports FFVideoSource. The next
-commands use separate new output directories and generate their own H.264
-sources. The RGB run converts both the reference and the control to RGB32 and
-back to YUV420P8, as required by blend_video. Leave other workloads idle.
+## What is not here
 
-```cmd
-python tests\bench_pipeline.py old.dll new.dll ffms2.dll --out bin\encode-yuv
-python tests\bench_pipeline.py old.dll new.dll ffms2.dll --rgb --targets 1080p8 2160p8 --cases video4 --out bin\encode-rgb
-```
-
-Each sample measures a fresh FFmpeg process from launch through closing its
-output MP4. It includes DLL load, source opening, H.264 decoding, subtitle work,
-encoding and muxing. Source generation, the initial FFMS2 index, uncompressed
-frame hashes and output verification are outside the timed interval. The
-default is four rounds of 100 frames at 25 fps with six x264 threads and three
-decoder threads. Check runs.csv for individual times, summary.csv for medians
-and checks.json for the arguments, versions and hashes. A raw frame mismatch,
-a no-op filter, or a changed MP4 within one scene fails the run. Small timing
-differences can be noise, particularly for short clips with simple dialogues.
-
-## Other manual tests
-
-The 32-bit filter and scripts made to break the filter are also tried by hand before a release.
+The 32-bit filter, memory, whole films, and scripts made to break the filter are tried by hand before a release.

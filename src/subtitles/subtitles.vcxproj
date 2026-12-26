@@ -230,6 +230,7 @@
     <ClInclude Include="LibassRenderer.h" />
     <ClInclude Include="PackedLines.h" />
     <ClInclude Include="Rasterizer.h" />
+    <ClInclude Include="WidenMemo.h" />
     <ClInclude Include="RealTextParser.h" />
     <ClInclude Include="RenderedHdmvSubtitle.h" />
     <ClInclude Include="RTS.h" />
@@ -238,6 +239,7 @@
     <ClInclude Include="SSF.h" />
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="NoiseShared.h" />
+    <ClInclude Include="StillNoise.h" />
     <ClInclude Include="STS.h" />
     <ClInclude Include="SubtitleInputPin.h" />
     <ClInclude Include="TextFile.h" />

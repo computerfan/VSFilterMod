@@ -62,6 +62,12 @@
     <ClInclude Include="csri\stream.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="PlanarTarget.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="PlaneBits.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="DirectVobSub.h">
       <Filter>Header Files</Filter>
     </ClInclude>

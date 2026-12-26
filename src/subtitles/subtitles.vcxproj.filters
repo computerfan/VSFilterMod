@@ -139,6 +139,9 @@
     <ClInclude Include="NoiseShared.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="StillNoise.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="STS.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -164,6 +167,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Refused.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="WidenMemo.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Vertical.h">

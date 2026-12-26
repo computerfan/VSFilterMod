@@ -233,6 +233,8 @@
     <ClInclude Include="StdAfx.h" />
     <ClInclude Include="csri.h" />
     <ClInclude Include="csri\stream.h" />
+    <ClInclude Include="PlanarTarget.h" />
+    <ClInclude Include="PlaneBits.h" />
     <ClInclude Include="DirectVobSub.h" />
     <ClInclude Include="DirectVobSubFilter.h" />
     <ClInclude Include="DirectVobSubPropPage.h" />
