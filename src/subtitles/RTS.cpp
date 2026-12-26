@@ -5436,8 +5436,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 if(!fAnimate) style.mod_grad.borders.reset();
                 continue;
             }
-            b.scaleX = (m_fScaledBAS ? sub->m_scalex : 1) * 8;
-            b.scaleY = (m_fScaledBAS ? sub->m_scaley : 1) * 8;
             for(int k = 0; fAnimate && k < b.count; k++)
             {
                 MOD_BORDERS::Ring& r = b.rings[k];
@@ -7761,12 +7759,11 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
             {
                 tmp.outlineWidthX += b->total();
                 tmp.outlineWidthY += b->total();
-                if(n < b->count)
-                {
-                    auto used = std::make_shared<MOD_BORDERS>(*b);
-                    used->count = n;
-                    tmp.mod_grad.borders = used;
-                }
+                auto used = std::make_shared<MOD_BORDERS>(*b);
+                used->count = n;
+                used->scaleX = borderx * 8; // the rings count as the border does
+                used->scaleY = bordery * 8;
+                tmp.mod_grad.borders = used;
             }
         }
 #endif

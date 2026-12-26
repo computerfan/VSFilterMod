@@ -23,7 +23,7 @@ def times(size, n): return int(size[0] * n), int(size[1] * n)
 def off(a, b): return int((a != b).any(-1).sum())
 
 WORD = r'{\pos(192,108)%s}Word'
-LOOKS = [('a border and a shadow', r'\bord5\shad4'), (r'\blur', r'\bord3\blur4'), (r'\xblur', r'\xblur6'), (r'\be', r'\bord3\be3'), (r'\frx and \fry', r'\bord3\frx40\fry50'), (r'\z', r'\fry30\z40'),
+LOOKS = [('a border and a shadow', r'\bord5\shad4'), (r'\mbord', r'\bord3\mbord(4,&HFFFFFF&,3,&H20C0F0&)\mbsoft(0,2)'), (r'\blur', r'\bord3\blur4'), (r'\xblur', r'\xblur6'), (r'\be', r'\bord3\be3'), (r'\frx and \fry', r'\bord3\frx40\fry50'), (r'\z', r'\fry30\z40'),
          (r'\frz, \fax and \fsp', r'\frz30\fax0.3\fsp5'), ('a drawing', r'\frx50\bord4\p1'), ('a card', r'\3d1\fry40\bord3\blur2'), (r'\bloom and \rays', r'\bloom(20,1)\rays(1.2,2.5,2)'), ('a tag of its own', r'\frz20\~my~a()')]
 def text(tags): return (WORD % tags).replace('Word', 'm 0 0 l 160 0 160 90 0 90') if r'\p1' in tags else WORD % tags
 
@@ -34,12 +34,13 @@ for name, tags in LOOKS:
 n = off(draw(times(P, 2), text(r'\frx30'), layout=P, style='Box'), draw(times(P, 2), text(r'\frx30'), style='Box')); say(not n, 'the size of PlayRes, a box behind the text: %d' % n)
 
 # on the video it names, a script without ScaledBorderAndShadow is as without the keys; the perspective is that video's as well
-for name, tags in LOOKS[:4]:
+for name, tags in LOOKS[:5]:
     v = times(P, 2); n = off(draw(v, text(tags), layout=v, bas='no'), draw(v, text(tags), bas='no')); say(not n, 'the video it names, ScaledBorderAndShadow: no, %s: %d' % (name, n))
 # ... and on others as a script in which the same lengths are written in script pixels
 for k in (1, 2, 3):
     v = times(P, k); L = times(P, 2)
     n = off(draw(v, text(r'\bord8\shad6'), layout=L, bas='no'), draw(v, text(r'\bord4\shad3'))); say(not n, 'twice PlayRes, no, a border and a shadow of 8 and 6 against 4 and 3 script pixels, %d times: %d' % (k, n))
+    n = off(draw(v, text(r'\bord4\mbord(6,&HFFFFFF&,4,&H20C0F0&)\mbsoft(2,1)'), layout=L, bas='no'), draw(v, text(r'\bord2\mbord(3,&HFFFFFF&,2,&H20C0F0&)\mbsoft(1,.5)'))); say(not n, 'twice PlayRes, no, added borders of twice the width, %d times: %d' % (k, n))
     n = [off(draw(v, text(r'\bord4' + s), layout=L, bas='yes'), draw(v, text(r'\bord4\blur3'))) for s in (r'\blur6', r'\xblur6\yblur6')]; say(not any(n), r'twice PlayRes, yes, \blur6 against 3 script pixels, %d times: %s' % (k, n))
     a = draw(v, r'{\pos(192,108)\frx50\fry20\bord4}Word', layout=L); b = draw(v, r'{\pos(384,216)\frx50\fry20\bord8}Word', play=L, fs=140); say(not off(a, b), 'twice PlayRes, perspective against a script written at that size, %d times: %d' % (k, off(a, b)))
     a = draw(v, r'{\pos(192,108)\frx50\bord4\p1}m 0 0 l 160 0 160 90 0 90', layout=L); b = draw(v, r'{\pos(384,216)\frx50\bord8\p1}m 0 0 l 320 0 320 180 0 180', play=L); say(not off(a, b), '... of a drawing: %d' % off(a, b))
@@ -47,7 +48,7 @@ a, b = (draw(P, r'{\pos(192,108)\frx50\p%d}m 0 0 l %d 0 %d %d 0 %d' % (p, 160 * 
 
 # the same script on a small and a large video looks the same
 def shrink(p, k): h, w = p.shape[0] // k, p.shape[1] // k; return p.reshape(h, k, w, k, 3).mean((1, 3))
-for name, tags in LOOKS[:7]:
+for name, tags in LOOKS[:8]:
     if name == r'\be': continue # (passes over the pixels there are)
     d = [[np.abs(shrink(draw(times(P, k), text(tags), layout=l, bas='no'), k) - draw(P, text(tags), layout=l, bas='no')).mean() for k in (2, 3)] for l in (P, None)]
     say(max(d[0]) < 1.2 and (name[:2] in (r'\f', r'\z') or min(d[1]) > 2 * max(d[0])), 'ScaledBorderAndShadow: no, %s: %.2f and %.2f levels from the small video on one of 2 and 3 times its size; without the keys %.2f and %.2f' % (name, *d[0], *d[1]))

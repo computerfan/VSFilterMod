@@ -156,8 +156,8 @@ LayoutResY: 1080
 
 | What | Without the two keys | With them |
 |---|---|---|
-| border and shadow, in a script without `ScaledBorderAndShadow: yes` | pixels of the video | pixels of `LayoutRes` |
-| border and shadow, with `ScaledBorderAndShadow: yes` | script pixels | script pixels |
+| border, added borders ([`\mbord`](lettering.md#borders)) and shadow, in a script without `ScaledBorderAndShadow: yes` | pixels of the video | pixels of `LayoutRes` |
+| the same, with `ScaledBorderAndShadow: yes` | script pixels | script pixels |
 | `\blur`, `\xblur`, `\yblur` | script pixels with `ScaledBorderAndShadow: yes`, or else pixels of the video | pixels of `LayoutRes`, with or without it |
 | perspective of `\frx`, `\fry` and `\z` on a flat line: how far away the eye is | 20 000 / 64 = 312.5 script pixels | 312.5 pixels of `LayoutRes` |
 | letters, where the video is stored narrower than it is shown (a DVD of 720x480, shown at 16:9) | as wide as if it were not | as wide as on the video the script was made for |
