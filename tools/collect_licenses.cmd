@@ -23,6 +23,7 @@ call :one src\libass\fribidi\COPYING          FriBidi.txt                 || exi
 call :one src\libass\harfbuzz\COPYING         HarfBuzz.txt                || exit /b 1
 call :one src\wamr\LICENSE                    WebAssembly-Micro-Runtime.txt || exit /b 1
 call :one src\wamr\asmjit\LICENSE.md          AsmJit.txt                  || exit /b 1
+call :one src\subtitles\LICENSE-UNICODE       Unicode.txt                 || exit /b 1
 call :one src\libpng\LICENSE                  libpng.txt                  || exit /b 1
 call :one src\zlib\LICENSE                    zlib.txt                    || exit /b 1
 call :one src\zstd\LICENSE                    Zstandard.txt               || exit /b 1

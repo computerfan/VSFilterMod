@@ -13,6 +13,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\fsc` | [Font scale](#font-scale) | r1 |  |
 | `\fsvp` `\fshp` | [Moves letters up, or left](#leading) | r1, r5.2.7b | r5.3.1-vmod |
 | `\frs` | [Turns each letter on its baseline](#baseline-obliquity) | r1 |  |
+| `\vert` | [Vertical text with the font's own letters](#vertical-text-vert), at its full size | r5.3.1-vmod.1 |  |
 | `\z` | [Depth](#z-coordinate) | r1 | r5.3.1-vmod |
 | `\ortho` | [Turns without perspective](#orthogonal-projection) | r5.2.7b |  |
 | `\distort` | [Moves the corners](#distortion) | r1 |  |
@@ -185,6 +186,67 @@ Character's baseline obliquity. Rotation anchor depends from style definition an
 `{\frs45\frz-45\fsp5}\frs45\frz-45\fsp5`
 
 ![](https://mirrors.vmoe.info/vsfiltermod/doc/img/4.jpg)
+
+### Vertical text: `\vert`
+
+> New in r5.3.1-vmod.1.
+
+`\vert<0|1|2>`, text, fixed
+
+For text that runs from top to bottom. The letters, their size and their spacing come from the font itself (its OpenType tables) instead of from Windows.
+
+| Value | |
+|---|---|
+| 0 | Windows' `@`, as every VSFilter draws it. This is the default |
+| 1, or `\vert` alone | the font's own vertical letters. Latin letters and digits lie on their side |
+| 2 | the same, and Latin letters and digits stand upright, one under the other |
+
+<!-- shot: t=1.5 bg=photo cells=vert w=300 h=270 cols=3 -->
+```ass
+{\an5\pos(150,135)\fn@Noto Sans CJK SC Bold\b0\fs50\frz270\vert0}「春ー。」A1
+{\an5\pos(150,135)\fn@Noto Sans CJK SC Bold\b0\fs50\frz270\vert1}「春ー。」A1
+{\an5\pos(150,135)\fn@Noto Sans CJK SC Bold\b0\fs50\frz270\vert2}「春ー。」A1
+```
+
+![The same line three times: tiny with 0; at its full size with 1, the letter A and the 1 on their side; with 2 all of them upright](img/vert.png)
+
+**How ASS writes vertical text.** ASS has no tag for the direction of a line. A font name with `@` in front of it, such as `@Noto Sans CJK SC`, asks Windows for the font with its Chinese, Japanese and Korean letters lying on their backs. `\frz270` then turns the line a quarter to the right: the letters stand up, and the line runs down. `\vert` changes only the letters. The `@` and the `\frz270` stay.
+
+**What is wrong with Windows' `@`.** In fonts with the ending `.otf` it comes out too small. `\fs` is the height of a line, and for `@` Windows takes the width of a box that would hold any letter of the font instead. Noto Sans and Source Han Sans have a dash three letters long, so their box is nearly four letters wide, and the text shrinks to 37% of its size. Fonts with the ending `.ttf` keep their size.
+
+**What `\vert1` does**
+
+- **Size.** `\fs50` gives letters and rows as large as `\fs50` without `@`. If the script makes up for the small letters with a larger `\fs`, take that away when you add the tag.
+- **Vertical forms.** 「 」 ー 。 and small kana such as ょ look different, or sit in another corner, in vertical text. The font has these forms under the name `vert`, which the tag is called after.
+- **Spacing.** Each letter takes the height the font gives it, which is one full letter in nearly every font. `\fsp` adds to it.
+
+**Which letters stand**
+
+| | `\vert1` | `\vert2` |
+|---|---|---|
+| kanji, kana, hangul, full-width letters and digits (Ａ １), ♪ ★ ※ | stand | stand |
+| 「 」 （ ） ー 〜 ： | the vertical form; if the font has none, they lie | the same |
+| Latin, Greek and Cyrillic letters, digits, `!` `?` `&`, half-width kana | lie | stand |
+| `(` `)` `[` `]`, dashes, “ ”, …, spaces | lie | lie |
+
+The first column is Unicode's list for vertical text ([UAX #50](https://www.unicode.org/reports/tr50/)). Web browsers follow it too: `\vert1` is `writing-mode: vertical-rl` with `text-orientation: mixed` in CSS, and `\vert2` is close to `upright`. In Photoshop and Illustrator, `\vert2` is the option *Standard Vertical Roman Alignment*.
+
+To make a single digit stand in a line with `\vert1`, write it full-width (`１`), or put `{\vert2}1{\vert1}` around it.
+
+**Where the line goes.** Every tag counts for the line before `\frz270` turns it. Its start is then the top, and its upper side is the right.
+
+| To put at `\pos` | Use |
+|---|---|
+| the top right corner, where vertical text begins | `\an7` |
+| the middle of the top | `\an4` |
+| the middle | `\an5` |
+| the bottom left corner | `\an3` |
+
+- A second row, after `\N`, stands to the left of the first, as in a book.
+- `\kf` runs down the line, and `\fscx` makes the letters longer from top to bottom.
+- **Keep the `@`.** Other renderers pass over `\vert1`. With the `@` they still draw vertical text: libass at the right size, other VSFilters as with `\vert0`. This filter draws vertical letters without the `@` too, but in other renderers all letters then lie on their side.
+- **Measuring in Aegisub.** Karaoke templates and other automation scripts ask Windows how wide a text is, so for an `@` font they get the small size. Measure with the font's name without the `@`: a full-width letter is as wide as it is high.
+- `\r` ends it, and so does `\vert0`. A style cannot hold it, so each line needs the tag.
 
 ### Z coordinate
 

@@ -71,6 +71,9 @@
     <ClCompile Include="OverlayMix.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Vertical.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="LibassRenderer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -149,6 +152,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="OverlayMix.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Vertical.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="VerticalTable.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="BigBlocks.h">

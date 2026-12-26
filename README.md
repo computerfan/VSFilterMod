@@ -29,7 +29,7 @@ Take `VSFilterMod.dll` from the [releases](https://github.com/computerfan/VSFilt
 
 ## Known issues
 
-- OpenType fonts such as Source Han Sans come out much smaller when written vertically (`@Source Han Sans`). The filter draws fonts with GDI, as every VSFilter does, and GDI handles such fonts badly.
+- OpenType fonts such as Source Han Sans come out much smaller when written vertically (`@Source Han Sans`), as in every VSFilter. [`\vert1`](docs/tags.md#vertical-text-vert) gives them their full size. It is a tag of its own because many scripts already make up for the small letters with a larger font size.
 - Simulations, such as the smoke and ink samples, and big blurs need a lot of time and memory. Use the 64-bit version for heavy scripts.
 
 ## Where it comes from

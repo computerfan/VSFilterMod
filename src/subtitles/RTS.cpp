@@ -575,6 +575,12 @@ CMyFont::CMyFont(STSStyle& style)
     lf.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
 #ifdef _VSMOD // patch m007. symbol rotating
     lf.lfOrientation = (LONG)style.mod_fontOrient;
+    // \vert: the letters are turned here, and the font is the upright one
+    if(style.mod_vert && lf.lfFaceName[0] == '@')
+    {
+        memmove(lf.lfFaceName, lf.lfFaceName + 1, sizeof(lf.lfFaceName) - sizeof(lf.lfFaceName[0]));
+        lf.lfFaceName[LF_FACESIZE - 1] = 0;
+    }
 #endif
 
     m_lf = lf;
@@ -653,9 +659,10 @@ namespace
         LOGFONT lf;
         double spacing;
         std::wstring str;
+        int vert; // \vert
         bool operator==(const TextKey& o) const
         {
-            return spacing == o.spacing && str == o.str && !memcmp(&lf, &o.lf, sizeof(lf));
+            return spacing == o.spacing && vert == o.vert && str == o.str && !memcmp(&lf, &o.lf, sizeof(lf));
         }
     };
 
@@ -669,6 +676,7 @@ namespace
             p = (const BYTE*)&k.spacing;
             for(size_t i = 0; i < sizeof(k.spacing); i++) h = (h ^ p[i]) * 1099511628211ull;
             for(size_t i = 0; i < k.str.size(); i++) h = (h ^ k.str[i]) * 1099511628211ull;
+            h = (h ^ k.vert) * 1099511628211ull;
             return (size_t)(h ^ (h >> 32));
         }
     };
@@ -1933,7 +1941,11 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
 
     CMyFont font(m_style);
 
-    const TextKey key = { font.m_lf, m_style.fontSpacing, std::wstring((LPCWSTR)m_str) };
+#ifdef _VSMOD
+    const TextKey key = { font.m_lf, m_style.fontSpacing, std::wstring((LPCWSTR)m_str), m_style.mod_vert };
+#else
+    const TextKey key = { font.m_lf, m_style.fontSpacing, std::wstring((LPCWSTR)m_str), 0 };
+#endif
     int cachedWidth;
     if(TextCacheWidth(key, cachedWidth))
     {
@@ -1943,6 +1955,21 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
 
     HFONT hOldFont = SelectFont(TextDC(), font);
 
+#ifdef _VSMOD
+    if(m_style.mod_vert)
+    {
+        std::vector<vert::Part> parts;
+        double width;
+        if(vert::Place(TextDC(), m_style.mod_vert, m_str, m_str.GetLength(), m_style.fontSpacing, parts, width))
+        {
+            SelectFont(TextDC(), hOldFont);
+            cachedWidth = (int)(width + 0.5);
+            TextCachePut(key, cachedWidth, NULL, NULL, 0);
+            m_width = (int)(m_style.fontScaleX / 100 * cachedWidth + 4) >> 3;
+            return;
+        }
+    }
+#endif
 #ifdef _VSMOD // patch m007. symbol rotating
     double t = (double)m_style.mod_fontOrient * 3.1415926 / 1800;
 #endif
@@ -2006,11 +2033,97 @@ bool CText::Append(CWord* w)
     return(dynamic_cast<CText*>(w) && CWord::Append(w));
 }
 
+#ifdef _VSMOD
+bool CText::CreateVerticalPath(const std::vector<vert::Part>& parts)
+{
+    const HDC dc = TextDC();
+    bool whole = true;
+    // the lines under and through letters that stand run along the text, and are drawn here
+    const bool lines = m_style.fUnderline || m_style.fStrikeOut;
+    std::unique_ptr<CMyFont> bare;
+    if(lines)
+    {
+        STSStyle style = m_style;
+        style.fUnderline = style.fStrikeOut = false;
+        bare.reset(new CMyFont(style));
+    }
+
+    PartialBeginPath(dc, true); // no outline yet
+    whole = PartialEndPath(dc, 0, 0);
+    for(size_t i = 0; i < parts.size(); i++)
+    {
+        const vert::Part& p = parts[i];
+        const HGDIOBJ old = p.stands && lines ? SelectObject(dc, *bare) : NULL;
+        const int from = mPathPoints;
+        PartialBeginPath(dc, false);
+        if(p.glyph >= 0)
+        {
+            const wchar_t g = (wchar_t)p.glyph;
+            ExtTextOutW(dc, 0, 0, ETO_GLYPH_INDEX, NULL, &g, 1, NULL);
+        }
+        else
+            TextOutW(dc, 0, 0, (LPCWSTR)m_str + p.at, (int)p.n);
+        whole = PartialEndPath(dc, 0, 0) && whole;
+        if(old) SelectObject(dc, old);
+
+        const LONG x = (LONG)floor(p.x + 0.5), y = (LONG)floor(p.y + 0.5);
+        for(int k = from; k < mPathPoints; k++)
+        {
+            const POINT q = mpPathPoints[k];
+            mpPathPoints[k].x = x + (p.stands ? q.y : q.x);
+            mpPathPoints[k].y = y + (p.stands ? -q.x : q.y);
+        }
+    }
+    if(!lines) return whole;
+
+    OUTLINETEXTMETRICW m;
+    memset(&m, 0, sizeof(m));
+    m.otmSize = sizeof(m);
+    if(!GetOutlineTextMetricsW(dc, sizeof(m), &m)) return whole;
+    // the same way round as the letters, so that nothing is cut out where they meet
+    double area = 0;
+    for(int k = 0; k + 1 < mPathPoints; k++)
+        if(!(mpPathTypes[k] & PT_CLOSEFIGURE))
+            area += (double)mpPathPoints[k].x * mpPathPoints[k + 1].y - (double)mpPathPoints[k + 1].x * mpPathPoints[k].y;
+    for(size_t i = 0; i < parts.size(); i++)
+    {
+        if(!parts[i].stands) continue;
+        const LONG x0 = (LONG)floor(parts[i].from + 0.5);
+        while(i + 1 < parts.size() && parts[i + 1].stands) i++;
+        const LONG x1 = (LONG)floor(parts[i].to + 0.5);
+        for(int k = 0; k < 2; k++)
+        {
+            if(!(k ? m_style.fStrikeOut : m_style.fUnderline)) continue;
+            const LONG y0 = m.otmTextMetrics.tmAscent - (k ? m.otmsStrikeoutPosition : m.otmsUnderscorePosition);
+            const LONG y1 = y0 + (LONG)(k ? m.otmsStrikeoutSize : m.otmsUnderscoreSize);
+            const POINT box[4] = { { x0, y0 }, { area < 0 ? x0 : x1, area < 0 ? y1 : y0 }, { x1, y1 },
+                                   { area < 0 ? x1 : x0, area < 0 ? y0 : y1 } };
+            BYTE* const types = (BYTE*)realloc(mpPathTypes, (mPathPoints + 4) * sizeof(BYTE));
+            if(types) mpPathTypes = types;
+            POINT* const points = (POINT*)realloc(mpPathPoints, (mPathPoints + 4) * sizeof(POINT));
+            if(points) mpPathPoints = points;
+            if(!types || !points) return false;
+            for(int c = 0; c < 4; c++)
+            {
+                points[mPathPoints + c] = box[c];
+                types[mPathPoints + c] = c == 0 ? PT_MOVETO : c < 3 ? PT_LINETO : PT_LINETO | PT_CLOSEFIGURE;
+            }
+            mPathPoints += 4;
+        }
+    }
+    return whole;
+}
+#endif
+
 bool CText::CreatePath()
 {
     CMyFont font(m_style);
 
-    const TextKey key = { font.m_lf, m_style.fontSpacing, std::wstring((LPCWSTR)m_str) };
+#ifdef _VSMOD
+    const TextKey key = { font.m_lf, m_style.fontSpacing, std::wstring((LPCWSTR)m_str), m_style.mod_vert };
+#else
+    const TextKey key = { font.m_lf, m_style.fontSpacing, std::wstring((LPCWSTR)m_str), 0 };
+#endif
     if(TextCachePath(key, [&](const BYTE* types, const POINT* points, size_t n)
     {
         free(mpPathTypes);
@@ -2040,6 +2153,13 @@ bool CText::CreatePath()
     int width = 0;
     bool whole = true; // every outline came: Windows may be out of memory for one
 
+#ifdef _VSMOD
+    std::vector<vert::Part> parts;
+    double length;
+    if(m_style.mod_vert && vert::Place(TextDC(), m_style.mod_vert, m_str, m_str.GetLength(), m_style.fontSpacing, parts, length))
+        whole = CreateVerticalPath(parts);
+    else
+#endif
     if(m_style.fontSpacing || (long)GetVersion() < 0)
     {
         bool bFirstPath = true;
@@ -3837,7 +3957,7 @@ bool HasFullForm(const CStringW& name)
         L"fov", L"frs", L"fsc", L"fshp", L"fsvp", L"glass", L"group", L"hdr", L"jitter", L"lcone", L"lens",
         L"lfall", L"light", L"lint", L"lit", L"lpos", L"lshadow", L"ltarget", L"ltype", L"mask", L"mat",
         L"mover", L"moves3", L"moves4", L"movevc", L"occl", L"org", L"ortho", L"pos", L"rays", L"rnd", L"rnds", L"rndx",
-        L"rndy", L"rndz", L"shutter", L"xblur", L"yblur", L"z",
+        L"rndy", L"rndz", L"shutter", L"vert", L"xblur", L"yblur", L"z",
     };
     LPCWSTR s = name;
     if(s[0] >= L'1' && s[0] <= L'4' && (!wcscmp(s + 1, L"vc") || !wcscmp(s + 1, L"va") || !wcscmp(s + 1, L"img")
@@ -4146,6 +4266,8 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
         else if (StartsWith(cmd, L"yblur"))
             params.Add(cmd.Mid(5)), cmd = cmd.Left(5);
 #ifdef _VSMOD // patch m002. Z-coord
+        else if(StartsWith(cmd, L"vert"))
+            params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
         else if(StartsWith(cmd, L"z"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
         else if(StartsWith(cmd, L"ortho")) // vpatch v001. ortho
@@ -6029,6 +6151,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             : org.fGaussianBlurY;
         }
 #ifdef _VSMOD // patch m002. Z-coord
+        else if(cmd == L"vert")
+        {
+            // \vert1 (or \vert): the font's own vertical letters; \vert2: and Latin letters upright; \vert0: Windows' @
+            const int n = p.IsEmpty() ? 1 : wcstol(p, NULL, 10);
+            if(!fAnimate && n >= 0 && n <= 2) style.mod_vert = n;
+        }
         else if(cmd == L"z")
         {
             double dst = TagNumber(p) * 80;

@@ -26,6 +26,7 @@
 #include <unordered_set>
 #include "STS.h"
 #include "Rasterizer.h"
+#include "Vertical.h"
 #include "..\SubPic\ISubPic.h"
 
 // a font for a style, borrowed from a cache of the fonts made so far (it is never deleted through this object)
@@ -134,6 +135,11 @@ private:
 
 class CText : public CWord
 {
+#ifdef _VSMOD
+    // the outline of the letters of \vert, in the font selected into the text's context
+    bool CreateVerticalPath(const std::vector<vert::Part>& parts);
+#endif
+
 protected:
     virtual bool CreatePath();
 

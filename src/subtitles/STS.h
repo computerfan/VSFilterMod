@@ -366,6 +366,8 @@ public:
     MOD_GRADIENT mod_grad;
     // patch m007. symbol rotating
     int mod_fontOrient;
+    // \vert: 0 Windows' vertical letters (@), 1 the font's own, 2 and Latin letters upright
+    int mod_vert;
     // patch m008. distort
     MOD_DISTORT mod_distort;
     // patch m011. jitter

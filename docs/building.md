@@ -101,6 +101,8 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | Zstandard | 1.6.0 | BSD, or GPLv2 | `src/zstd` |
 | XZ Embedded | 2026-11-20 (`52f2742`) | 0BSD | `src/xz` |
 
+The list of the characters that stand in vertical text, `src/subtitles/VerticalTable.h`, is made from Unicode 15.1 (Unicode License v3, `src/subtitles/LICENSE-UNICODE`).
+
 libass and its three libraries are the files the build needs from the official releases, unchanged. The settings for this build are in `src/libass/msvc`. libass finds fonts through DirectWrite and is built without its assembly.
 
 zlib is the C files of its release, unchanged. `ZLIB.RC` and `ZLIB.DEF` are `zlib1.rc` and `zlib.def` of its `win32` folder.

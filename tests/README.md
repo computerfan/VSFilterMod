@@ -30,6 +30,7 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_samples.py` | [`samples`](../docs/made-tags.md#smooth-edges-and-colours) of a made tag: every pixel is the mean of the formulas at the 4, 8 or 16 places in it; opacity, layers and clamping; stripes in turned letters; mistakes in the item turn the tag off |
 | `t_grad.py` | a plain colour beside a gradient, an image or a pattern ([what changed in r5.3.1-vmod](../docs/tags.md#a-plain-colour-beside-a-gradient)): `\1c` after `\1vc`, the two fills of a karaoke line, colours with alpha and under a fade, a colour reached by `\t` on a gradient |
 | `t_letters.py` | a pattern [on the letters](../docs/tags.md#a-pattern-on-the-letters-screen-2): small marks drawn as part of the word show where a point of it is seen when it is scaled, turned, leaned or put on a card, and the pattern (`\1noise`, `\mask`, `lx` `ly` of a made tag, in fills and layers) has to be there as it is on the word at rest; a tag with names of its own called `lx`, `ly`, `lw` |
+| `t_vert.py` | [`\vert`](../docs/tags.md#vertical-text-vert): in two fonts whose letters are boxes, one `.ttf` and one `.otf`, every pixel of a vertical line: which letters stand and which lie, their vertical forms, their places and their spacing; then the tag in syllables, in a `\t` and before a `\r`, lines under and through the letters, letters the font does not have, joined and broken characters |
 | `t_light.py` | the light a colour names (`&HBBGGRR&@n`, `\hdr<n>`, see [HDR](../docs/hdr.md#brightness-in-a-script)) changes nothing in an SDR picture: on fills, borders, shadows, gradients, karaoke, in a `\t`, with glow, glass, rays and on a card |
 | `t_pack.py` | [packed lines](../docs/packed-lines.md) are drawn as the same lines unpacked, with each of the three methods: in a file, beside plain lines, gathered by time with their places written down, moved in time, and handed over one by one as a Matroska track's, in any order; one that cannot be opened leaves the lines around it alone; the limits; `tools/vmoepack.py` gives a script back byte for byte, with the same stretch for every packed line and with one that varies |
 
@@ -41,6 +42,7 @@ Beside them:
 | `csri.py` | opens a script in the filter and draws frames of it, or hands it the lines one by one as a player does with a Matroska track |
 | `ref.py` | the formula language of [made tags](../docs/made-tags.md) once more, in Python: slow, and the measure for `t_fill.py`, `t_layer.py` and `t_sim.py` |
 | `head.py` | the head of a test script |
+| `font.py` | makes the small fonts of `t_vert.py` and gives them to Windows for as long as the test runs |
 | `soft.py` | the blurs of a box and `\be` worked out in Python, for `t_blur.py` and `t_dither.py` |
 
 ## Adding a test

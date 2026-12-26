@@ -10,6 +10,7 @@ Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps
 
 - `\blur`, `\xblur`, `\yblur` and `\be`: [soft edges without steps](docs/tags.md#soft-edges-without-steps). A wide glow no longer shows bands, and wide blurs take less time.
 - `\dither1`: new, [fine noise in place of the last steps](docs/tags.md#fine-noise-instead-of-steps-dither) of a soft edge, a gradient or a fade. Only for lines that have it.
+- `\vert1`, `\vert2`: new, [vertical text with the font's own letters](docs/tags.md#vertical-text-vert). `@` fonts such as `@Noto Sans CJK SC` and `@Source Han Sans` get their full size ([#1](https://github.com/computerfan/VSFilterMod/issues/1)). Only for lines that have the tag.
 - `\bloom`: the glows of lines that follow one another are [drawn as one](docs/tags.md#glow-bloom). A light for each letter now costs little more than one for the whole line.
 - `\$noise` and `\mask`: with [`screen` 2](docs/tags.md#a-pattern-on-the-letters-screen-2) the pattern is printed on the letters. It scales and turns with them, on `\3d` cards too.
 - `\$noise`, `\mask` and `\$img`: the pattern [no longer shakes](docs/tags.md#a-pattern-on-the-letters-screen-2) on a word that slowly moves up or down. With `screen` 0 it holds still too when the word grows or turns.
