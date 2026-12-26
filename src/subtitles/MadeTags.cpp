@@ -2051,13 +2051,8 @@ void Bound(const Param& p, float* v)
 }
 
 // ---- moves
-// Where a curve has brought a place, in whole numbers as the even way has them: cut off, but for the little by which a
-// curve, whose p is a single-precision number, falls short of a whole one
-static int Whole(double v) { return vsfm::ToInt(v + (v < 0 ? -0.004 : 0.004)); }
-
-// \mover keeps its angles in degrees times 10000. (At 300 degrees a line stands within 0.0002 of a whole eighth of a
-// pixel: which one it gets hangs on this pi and on the steps being taken in double precision)
-static double Radians(int angle) { return angle * (double)3.141592654f / 1800000; }
+// \mover keeps its angles in degrees times 10000
+static double Radians(int angle) { return angle * 3.14159265358979323846 / 1800000; }
 
 void Move::Along(double f, double& x, double& y) const
 {
@@ -2067,9 +2062,8 @@ void Move::Along(double f, double& x, double& y) const
     case Round: // the middle goes straight, and the line round it
     {
         const double angle = g * Radians(x3) + f * Radians(y3), radius = g * x4 + f * y4;
-        // (the two are cut to whole numbers each, as the even way cuts them)
-        x = Whole(g * x1 + f * x2) + Whole(cos(angle) * radius);
-        y = Whole(g * y1 + f * y2) - Whole(sin(angle) * radius);
+        x = g * x1 + f * x2 + cos(angle) * radius;
+        y = g * y1 + f * y2 - sin(angle) * radius;
         break;
     }
     case Spline3:
@@ -2090,60 +2084,32 @@ void Move::At(double t, int& x, int& y, double* deeper) const
 {
     x = y = 0;
     if(!moving) return;
-    const bool same = kind == Straight && x1 == x2 && y1 == y2;
     const double f = t <= t1 ? 0 : t < t2 ? (t - t1) / (double)(t2 - t1) : 1;
+    const float* const values = curveValue.empty() ? NULL : &curveValue[0];
     double fx, fy;
-    if(curve && (curve->Places() || !same))
+    if(curve && curve->Places())
     {
-        const float* const values = curveValue.empty() ? NULL : &curveValue[0];
-        if(curve->Places())
-        {
-            // the curve lays the way itself: x and y, and for a card z
-            const double sx = ux > 0 ? ux : 8, sy = uy > 0 ? uy : 8;
-            double ax, ay, bx, by;
-            Along(f, fx, fy);
-            Along(0, ax, ay);
-            Along(1, bx, by);
-            double place[3] = { fx / sx, fy / sy, depth };
-            const double ends[4] = { ax / sx, ay / sy, bx / sx, by / sy };
-            curve->Placed(values, f, t2 - t1, t, start + t, dur, place, ends);
-            fx = place[0] * sx;
-            fy = place[1] * sy;
-            if(deeper) *deeper = place[2] - depth;
-        }
-        else // it goes along the tag's own way, as far as the curve says (not a number: 0)
-            Along(vsfm::Bounded(curve->Eased(values, f, t2 - t1, t, start + t, dur)), fx, fy);
-        x = Whole(fx);
-        y = Whole(fy);
-        return;
-    }
-    if(t > t1 && t < t2 && !(same && (held != Nothing || curve)))
-    {
-        if(kind == Round)
-        {
-            const double angle = (1 - f) * Radians(x3) + f * Radians(y3), radius = (1 - f) * x4 + f * y4;
-            x = (int)((1 - f) * x1 + f * x2) + (int)(cos(angle) * radius);
-            y = (int)((1 - f) * y1 + f * y2) - (int)(sin(angle) * radius);
-            return;
-        }
+        // the curve lays the way itself: x and y, and for a card z
+        const double sx = ux > 0 ? ux : 8, sy = uy > 0 ? uy : 8;
+        double ax, ay, bx, by;
         Along(f, fx, fy);
-        x = held == Coordinate && x1 == x2 ? x1 : (int)fx;
-        y = held == Coordinate && y1 == y2 ? y1 : (int)fy;
-        return;
+        Along(0, ax, ay);
+        Along(1, bx, by);
+        double place[3] = { fx / sx, fy / sy, depth };
+        const double ends[4] = { ax / sx, ay / sy, bx / sx, by / sy };
+        curve->Placed(values, f, t2 - t1, t, start + t, dur, place, ends);
+        fx = place[0] * sx;
+        fy = place[1] * sy;
+        if(deeper) *deeper = place[2] - depth;
     }
-    // at one of its ends
-    const bool first = t <= t1;
-    if(kind == Round)
-    {
-        const double angle = Radians(first ? x3 : y3);
-        const int radius = first ? x4 : y4;
-        x = (int)((first ? x1 : x2) + cos(angle) * radius);
-        y = (int)((first ? y1 : y2) - sin(angle) * radius);
-    }
-    else if(first) x = x1, y = y1;
-    else if(kind == Spline3) x = x3, y = y3;
-    else if(kind == Spline4) x = x4, y = y4;
-    else x = x2, y = y2;
+    else // along the tag's own way, evenly or as far as the curve says (not a number: 0)
+        Along(curve ? vsfm::Bounded(curve->Eased(values, f, t2 - t1, t, start + t, dur)) : f, fx, fy);
+    // What is less than a whole number is cut off, once. The little by which rounding on the way leaves a whole number
+    // short does not count, or a place that stands still would twitch: 13.9999999 would be 13. (Behind a curve it is more,
+    // since its p is a single-precision number. Masaiki's fork of VSFilterMod met this in \movevc, 14ec2a76)
+    const double little = curve ? 0.004 : 1e-6;
+    x = vsfm::ToInt(fx + (fx < 0 ? -little : little));
+    y = vsfm::ToInt(fy + (fy < 0 ? -little : little));
 }
 
 // ---- simulations

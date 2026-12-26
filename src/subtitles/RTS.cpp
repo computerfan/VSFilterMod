@@ -4370,8 +4370,6 @@ static vsfm::made::Move WayOf(const CSubtitle* s, int effect, int delay, double 
     }
     // \org and \movevc stay at their first place where both times are the same; a \move goes to its last
     else if(effect != EF_MOVE && m.t1 == m.t2) m.x2 = m.x1, m.y2 = m.y1;
-    // (\movevc: from Masaiki's fork of VSFilterMod, 14ec2a76)
-    m.held = effect == EF_MOVE ? Move::Place : effect == EF_VECTCLP ? Move::Coordinate : Move::Nothing;
     return m;
 }
 

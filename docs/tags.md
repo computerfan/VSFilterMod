@@ -480,6 +480,20 @@ Everybody who puts smooth pictures into 8 bits does this. Photoshop's gradient t
 
 ## Movement
 
+### Moves without a twitch
+
+> *Changed in r5.3.1-vmod.1* for `\move`, `\mover`, `\moves3`, `\moves4` and `\org`. There is nothing to switch on.
+
+The filter puts a line down in eighths of a pixel. For every frame it works out how far the line has come and drops what is less than an eighth. Computers calculate such places with a tiny error, so one that should be 14 eighths may come out as 13.9999999, and then 13 is left.
+
+In earlier builds this happened in single frames, and the line twitched:
+
+- A line that a `\move` takes straight across went up by an eighth of a pixel now and then, though its height never changes. With `\moves3` and `\moves4` it did so in about every sixth frame.
+- A line that is turned about a fixed `\org` jumped by up to a third of a pixel, also while it stood still.
+- A `\mover` dropped the rest twice, once for the middle of the circle and once for the way round it. Its steps were uneven, and it jumped by an eighth when it arrived. Once round from 0 to 360 degrees ended beside the place where it began.
+
+Now the tiny error no longer counts, and the rest is dropped once. Lines with `\mover` lie up to an eighth of a pixel beside where they were.
+
 ### Polar move
 
 > Since r1. *Changed in r5:* the line stays at the right place after the movement ends.

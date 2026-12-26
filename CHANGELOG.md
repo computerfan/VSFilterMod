@@ -23,6 +23,7 @@ Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps
 - `\fscx`, `\fscy`: [a fraction counts](docs/tags.md#font-scale), as it always did in `\fsc`: `\fscx101.5` is 101.5 and no longer 101. The fix comes from Masaiki.
 - `\clip`, `\iclip` with a drawing, and `\movevc`: the clip [cuts at the pixels it names](docs/tags.md#where-a-vector-clip-cuts). It lay one pixel too high. The fix comes from Masaiki.
 - `\moves3`, `\moves4`: a path [whose first two points are the same](docs/tags.md#spline-move) is followed. The line stood still and jumped to the end. The fix comes from Masaiki.
+- `\move`, `\mover`, `\moves3`, `\moves4`, `\org`: [no more twitches](docs/tags.md#moves-without-a-twitch) of an eighth of a pixel in single frames, as on a line that goes straight across or is turned about a fixed point.
 - `\mover`, `\moves3`, `\moves4` on `\3d` cards: a card that passes behind another [is drawn behind it](docs/tags.md#cards-and-the-camera-3d-camera). Its first place decided, however far it had gone.
 - `\$img`: an opacity set [before the image or in the style](docs/tags.md#the-opacity-of-an-image) counts too, not only one behind it. The fix comes from Masaiki.
 - madVR: a script that is slow to draw [no longer holds up the video](docs/install.md#mpc-be-and-other-directshow-players). The video keeps its full rate, and the subtitles move in fewer steps, still in time. [What a script's own tags make of the video](docs/made-tags.md#the-video-in-a-tag) is then laid over the frame on the screen.

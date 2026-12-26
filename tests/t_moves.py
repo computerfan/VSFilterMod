@@ -264,7 +264,7 @@ cmp('... and \\move with a curve of the script\'s own', ['%s{%s}%s' % (P0, M3, T
 cmp('\\moves4 is \\move with bezier() of four', ['%s{\\moves4(120,420,300,60,660,480,840,120)}%s' % (P0, T)],
     ['%s{\\move(120,420,840,120)\\~vmoe~curve(x = bezier(p, 120, 300, 660, 840); y = bezier(p, 420, 60, 480, 120))}%s' % (P0, T)], few=150)
 cmp('\\mover is \\move with sines', ['%s{\\mover(300,270,600,270,0,300,40,120)}%s' % (P0, T)],
-    ['%s{\\move(300,270,600,270)\\~vmoe~curve(a = 300 * p; r = mix(40, 120, p); x = x + r * cos(a); y = y - r * sin(a))}%s' % (P0, T)], tol=80, few=200)  # (\mover cuts its two parts to eighths each)
+    ['%s{\\move(300,270,600,270)\\~vmoe~curve(a = 300 * p; r = mix(40, 120, p); x = x + r * cos(a); y = y - r * sin(a))}%s' % (P0, T)])
 cmp('a curve with a name and a value', ['%s{%s\\~vmoe~curve(y = y - 150 * sin(p * 180))}%s' % (P0, MV, T)], ['%s{%s\\~my~hill(150)}%s' % (P0, MV, T)])
 cmp('on the spline of \\moves3: x and y start on it', ['%s{%s}%s' % (P0, M3, T)], ['%s{%s\\~vmoe~curve(y = y + 0 * sin(p * 1800))}%s' % (P0, M3, T)])
 cmp('... and a wave does something there', ['%s{%s}%s' % (P0, M3, T)], ['%s{%s\\~vmoe~curve(y = y + 40 * sin(p * 1800))}%s' % (P0, M3, T)], differs=500, times=(0.2, 0.6, 1.0))
@@ -306,6 +306,26 @@ for name, way, at in (('\\move', '\\move(200,270,760,270)', PASS), ('\\moves3', 
         cmp('%s%s takes a card past another, seen from the side' % (name, ' with a curve' if tag else ''),
             lambda tt: [SIDE, '{\\3d\\an5\\pos(480,270)%s\\fs120}MMMM' % RED, '{\\3d\\an5\\pos(%.3f,%.3f)%s\\fs120}MMMM' % (at(how(tt / 4)) + (BLUE,))],
             [SIDE, '{\\3d\\an5\\pos(480,270)%s\\fs120}MMMM' % RED, '{\\3d\\an5%s%s%s\\fs120}MMMM' % (way, tag, BLUE)], times=(0.4, 1.2, 2.4, 3.2, 3.8), few=150)
+# a place is cut to eighths of a pixel once, and what stands still does not twitch: 13.9999999 eighths are 14
+MS = range(1, 4000, 40)
+def frames(line): return draw([line], [(ms + 0.5) / 1000 for ms in MS])
+BOX = '\\an7\\bord0\\shad0%s\\p1}m 0 0 l 100 0 100 100 0 100'
+A = frames('{' + BOX % '\\move(100,173,700,173)')
+same('\\move straight across: its height never changes', sum((a[150:350, int(100 + 600 * ms / 4000) + 50] == 240).all(-1).sum() != 100 for a, ms in zip(A, MS)))
+A = frames('{' + BOX % '\\moves4(100,173,300,173,500,173,700,173)')
+same('\\moves4 straight across: the same', sum((a[150:350, int(100 + 600 * ms / 4000) + 50] == 240).all(-1).sum() != 100 for a, ms in zip(A, MS)))
+A = frames('{\\an5\\pos(480,270)\\frz170\\org(400,301)}' + T)
+same('a line turned about a fixed \\org stands still', sum((a != A[0]).any() for a in A))
+A = draw(['{\\an5\\mover(480,270,480,270,0,360,120,120,1000,3000)}' + T], [0.5, 3.5])
+same('\\mover once round ends where it began', int((A[0] != A[1]).any(-1).sum()))
+def eighth(v): return math.floor(v * 8 + 1e-6) / 8 + 0.04  # (the 0.04 is cut off by \\pos)
+def bezier(f, *v): return v[0] if len(v) == 1 else (1 - f) * bezier(f, *v[:-1]) + f * bezier(f, *v[1:])
+def circle(f): a = math.radians(lerp(20, 740, f)); r = lerp(200, 40, f); return lerp(300, 600, f) + r * math.cos(a), 270 - r * math.sin(a)
+for name, tag, at in (('\\move', '\\move(160,140,800,411)', lambda f: (lerp(160, 800, f), lerp(140, 411, f))), ('\\mover', '\\mover(300,270,600,270,20,740,200,40)', circle),
+                      ('\\moves3', '\\moves3(120,420,480,60,840,420)', lambda f: (bezier(f, 120, 480, 840), bezier(f, 420, 60, 420))),
+                      ('\\moves4', '\\moves4(120,420,300,60,660,480,840,120)', lambda f: (bezier(f, 120, 300, 660, 840), bezier(f, 420, 60, 480, 120)))):
+    A = frames('{%s%s' % (tag, BOX % ''))
+    same('%s: every frame is where the sums have it' % name, sum((a != draw(['{' + BOX % ('\\pos(%.3f,%.3f)' % tuple(eighth(v) for v in at(ms / 4000)))], [1])[0]).any() for a, ms in zip(A, MS)))
 # a sim follows the place
 L1 = ['{\\an5\\move(200,200,760,340)\\~my~drift()}drift']; L2 = ['{\\an5\\move(200,200,760,340)\\~vmoe~curve(x = x; y = y)\\~my~drift()}drift']
 TS = [k / 10 for k in range(1, 30, 2)]

@@ -287,9 +287,6 @@ namespace made
         double ux, uy;                    // of those whole numbers, how many in a script pixel, across and down
         Kind kind;
         int x3, y3, x4, y4;               // of a spline its other points; Round: the angles and the radii at both ends
-        // On the even way 13.999 is cut to 13, also where both ends are 14. What is the same at both ends and so left as it
-        // is: Nothing (\org), a place if both its coordinates are (\move), or each coordinate by itself (\movevc)
-        enum Hold { Nothing, Place, Coordinate } held;
         double depth;                     // the card's depth as \z counts it, for a curve that lays its way (0: none)
 
         // deeper: how much deeper such a curve has the card then; it stays as it was where there is none
