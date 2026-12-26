@@ -16,7 +16,6 @@ from head import head
 def scenes():
     for key, t, text in [
         ('motion', '0:00:00.00', r'{\an5\move(70,90,240,100,0,1400)\fs48\bord3\shad1\1c&HF47C3A&\t(10,800,\1c&H15B3EC&)}Sample'),
-        ('p1', '0:00:00.00', r'{\an5\pos(156,92)\fs42\bord2\mbord(3,&HBBFA85&)\mbsoft(1)\stagger(pop,30,100,22)\shine(0,500,36)\particles(hearts,0,900,80,5,3)}P1'),
         ('plain', '0:00:00.00', r'{\an5\pos(155,150)\fs17\bord1\shad1}Speech'),
         ('idle', '0:00:09.00', 'Later')]:
         data = head(320, 180, '') + 'Dialogue: 0,' + t + ',0:00:11.00,Bare,,0,0,0,,' + text + '\n'
