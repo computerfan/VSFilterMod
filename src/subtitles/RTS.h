@@ -122,6 +122,8 @@ public:
     std::vector<BYTE> m_shapedTypes;
     void Repath() { m_fDrawn = false; }
     bool m_wantsFace; // a layer of the line reads the place on its glyphs (Rasterizer::mFace)
+    int m_layered;    // the line has layers of the script's own tags; 2: that go along with the word
+    int Patterned() const; // whether more than one colour may be on its card, in this frame or another; 2: that go along with it
     // \jitter: how far the word is moved at a time, in eighths of a pixel of the frame
     CPoint JitterAt(REFERENCE_TIME rt) { return m_style.mod_jitter.getOffset(rt, m_scalex, m_scaley); }
     double SceneDepth() const { return m_style.mod_z / 80 * (m_scalex + m_scaley) / 2; } // \z and \pos(x,y,z) keep it times 80

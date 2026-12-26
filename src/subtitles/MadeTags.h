@@ -100,6 +100,7 @@ namespace made
         size_t Operations() const { return pixel.size(); }
         bool Uses(int picture) const { return Channels(picture) != 0; }
         bool OnLetters() const;
+        bool OnWord() const { return cellOf[gBx] >= 0 || cellOf[gBy] >= 0; }
         // which channels of a picture are read, a bit each
         int Channels(int picture) const { return picture < pPasses + kMostPasses ? reads[picture] : 0; }
         int steps;           // as counted for the limit
@@ -176,6 +177,8 @@ namespace made
         bool Sims() const;
         // whether its formulas ask for the place on the letters (lx, ly, lw, lh)
         bool OnLetters() const { return Error().empty() && letters; }
+        // whether they ask for the place in the word (bx, by, and so lx and ly too): what they paint goes along with it
+        bool OnWord() const { return Error().empty() && pinned; }
         const std::shared_ptr<const Module>& Points() const { return points; }
         // its code as a number: the same for the same code, and kept apart from other code by a key that changes from
         // process to process
@@ -193,7 +196,7 @@ namespace made
 
     private:
         friend class Library;
-        Tag() : on(None), fill(0), blend("normal"), samples(1), logic(false), declared(false), own(false), lock(NULL), done(false), letters(false), places(false), shown(0), id() {}
+        Tag() : on(None), fill(0), blend("normal"), samples(1), logic(false), declared(false), own(false), lock(NULL), done(false), letters(false), pinned(false), places(false), shown(0), id() {}
         void Read();
         void Declare(const std::string& s);
 
@@ -203,7 +206,7 @@ namespace made
         std::map<std::string, std::vector<std::string> > lines; // by the pass's name; "" for the last
         mutable void* lock;  // an SRWLOCK (<mutex> does not go with the project's stdint.h)
         mutable bool done;
-        mutable bool letters;
+        mutable bool letters, pinned;
         mutable bool places; // of a curve: its formulas set x, y or z
         mutable volatile int shown;
         bool RunCurve(const float* params, double p, double span, double t, double now, double dur, int part,

@@ -870,6 +870,7 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     m_litSpace = 0;
     m_fShaped = false;
     m_wantsFace = false;
+    m_layered = 0;
 #endif
 }
 
@@ -1326,6 +1327,7 @@ void CWord::Transform3D(CPoint org)
     }
     mLensR = 0;
     mMotionOn = 0;
+    mKeepSharp = 0;
     mLit.on = mLit.geo = 0;
     mLit.castOnly = m_mat.cast == 2;
     if(n == 0) return;
@@ -1472,6 +1474,17 @@ void CWord::Transform3D(CPoint org)
         }
         L.sr = (float)(sqrt(r2) + grow);
     }
+    mKeepSharp = Patterned();
+}
+
+int CWord::Patterned() const
+{
+    const MOD_GRADIENT& g = m_style.mod_grad;
+    int most = mLit.on || m_ktype == 1 ? 2 : m_layered;
+    for(int i = 0; i < 4; i++) if(g.mode[i]) most = max(most, g.mode[i] == 3 && g.noise[i].screen == 1 ? 1 : 2);
+    if(g.maskOn == 1) most = max(most, g.mask.screen == 1 ? 1 : 2);
+    for(size_t k = 0; g.made && k < g.made->uses.size(); k++) most = max(most, g.made->uses[k].tag->OnWord() ? 2 : 1);
+    return most;
 }
 #endif
 
@@ -3100,7 +3113,14 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
             w->Paint(CPoint(x, y), org);
 #endif
 
+#ifdef _VSMOD
+        // (over the card, not over what its lens and its moves add around it)
+        int cardLeft;
+        const int cardWidth = w->CardWidth(cardLeft);
+        sw[3] = ((int)(w->m_style.outlineWidthX + t * cardWidth + t * bluradjust) >> 3) + cardLeft;
+#else
         sw[3] = (int)(w->m_style.outlineWidthX + t * w->getOverlayWidth() + t * bluradjust) >> 3;
+#endif
 
 #ifdef _VSMOD // patch m004. gradient colors
         bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 0, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
@@ -6756,7 +6776,7 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
                     }
                     paint(w, whole);
                     int bw = 0, bh = 0, bx = 0, by = 0;
-                    const BYTE* const b = w->Coverage(whole.x, whole.y, bw, bh, bx, by);
+                    const BYTE* const b = w->CardCoverage(whole.x, whole.y, bw, bh, bx, by);
                     if(b) copy.assign(b, b + (size_t)2 * bw * bh);
                     if(shaped)
                     {
@@ -6770,7 +6790,7 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
                     word.npieces = 1;
                 }
                 paint(w, at);
-                word.cover = w->Coverage(at.x, at.y, word.w, word.h, word.x, word.y);
+                word.cover = w->CardCoverage(at.x, at.y, word.w, word.h, word.x, word.y);
                 if(!word.cover || word.w <= 0 || word.h <= 0) continue;
                 word.pitch = (ptrdiff_t)2 * word.w;
                 double q[4];
@@ -6864,7 +6884,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
 #endif
             if(!first) first = &w->m_style;
             Part pc;
-            pc.b = w->Coverage(at.x, at.y, pc.w, pc.h, pc.x, pc.y);
+            pc.b = w->CardCoverage(at.x, at.y, pc.w, pc.h, pc.x, pc.y);
             if(!pc.b) continue;
             const Place pl = { w, at };
             places.push_back(pl);
@@ -6970,7 +6990,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
                 w->Paint(at, org2);
 #endif
                 int bw = 0, bh = 0, bx = 0, by = 0;
-                const BYTE* const b = w->Coverage(at.x, at.y, bw, bh, bx, by);
+                const BYTE* const b = w->CardCoverage(at.x, at.y, bw, bh, bx, by);
                 if(b) copies[i].assign(b, b + (size_t)2 * bw * bh);
                 else bw = bh = 0;
                 const Piece pc = { b ? &copies[i][0] : NULL, (ptrdiff_t)2 * bw, bw, bh, bx * 8 + places[i].at.x - at.x - nowX + atX,
@@ -6994,7 +7014,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
             {
                 int q;
                 for(size_t i = 0; i < places.size(); i++)
-                    if(const BYTE* const b = places[i].w->Coverage(places[i].at.x, places[i].at.y, q, q, q, q)) word.cover = b;
+                    if(const BYTE* const b = places[i].w->CardCoverage(places[i].at.x, places[i].at.y, q, q, q, q)) word.cover = b;
             }
         }
         const bool reads = u.tag->Reads(pVideo);
@@ -7012,7 +7032,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
             ReadFrame(frame, video, scene, spd.bits != frame.bits || smallLayer);
         }
         drawn |= DrawMadeLayer(spd, u, scene, word, clips, nclips, pAlphaMask, mod_vc, BlendByName(CStringW(u.tag->blend.c_str()), BLEND_NORMAL),
-                               alpha, light, matte.maskOn == 2 ? &matte : NULL);
+                               alpha, light, matte.maskOn == 2 ? &matte : NULL, places[places.size() / 2].w, places[places.size() / 2].at);
     }
     return drawn;
 }
@@ -7320,13 +7340,22 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 #endif
 #ifdef _VSMOD
     // a layer that reads the place on the letters asks its words for it
-    bool letters = false;
-    for(size_t k = 0; sub->m_layers && k < sub->m_layers->uses.size(); k++) letters = letters || sub->m_layers->uses[k].tag->OnLetters();
-    if(letters)
+    bool letters = false, along = false;
+    for(size_t k = 0; sub->m_layers && k < sub->m_layers->uses.size(); k++)
+    {
+        letters = letters || sub->m_layers->uses[k].tag->OnLetters();
+        along = along || sub->m_layers->uses[k].tag->OnWord();
+    }
+    if(sub->m_layers)
         for(POSITION lp = sub->GetHeadPosition(); lp; )
         {
             CLine* l = sub->GetNext(lp);
-            for(POSITION wp = l->GetHeadPosition(); wp; ) l->GetNext(wp)->m_wantsFace = true;
+            for(POSITION wp = l->GetHeadPosition(); wp; )
+            {
+                CWord* const w = l->GetNext(wp);
+                w->m_layered = along ? 2 : 1;
+                if(letters) w->m_wantsFace = true;
+            }
         }
 #endif
 
