@@ -419,12 +419,10 @@ COverlayGetter* SoftColours(COverlayGetter* of, const RasterizerNfo& card, const
     const int left = sharp.x + card.xo - through.left, top = sharp.y + card.yo - through.top;
     SRWLOCK lock = SRWLOCK_INIT;
     float lo[4] = { 1e9f, 1e9f, 1e9f, 1e9f }, hi[4] = { -1, -1, -1, -1 };
-    DWORD one = 0;
     vsfm::ParallelRows(H, W, [&](int r0, int r1)
     {
         for (int k = 0; k < count; k++) memset(planes[k] + (size_t)W * r0, 0, (size_t)W * (r1 - r0) * sizeof(float));
         float l[4] = { 1e9f, 1e9f, 1e9f, 1e9f }, h[4] = { -1, -1, -1, -1 };
-        DWORD some = 0;
         for (int r = max(0, r0 - top); r < min(card.h, r1 - top); r++)
         {
             const size_t row = (size_t)W * (r + top) + left;
@@ -446,7 +444,6 @@ COverlayGetter* SoftColours(COverlayGetter* of, const RasterizerNfo& card, const
                 float c[4];
                 if (x < gran) of->fine1(x, y, c);
                 else of->fine2(x, y, c);
-                if (h[3] < 0) some = x < gran ? of->getcolor1(x, y) : of->getcolor2(x, y);
                 for (int k = 0; k < 4; k++)
                 {
                     l[k] = min(l[k], c[k]);
@@ -459,7 +456,6 @@ COverlayGetter* SoftColours(COverlayGetter* of, const RasterizerNfo& card, const
         }
         if (late || h[3] < 0) return;
         const vsfm::Held held(lock);
-        if (hi[3] < 0) one = some;
         for (int k = 0; k < 4; k++)
         {
             lo[k] = min(lo[k], l[k]);
@@ -471,7 +467,12 @@ COverlayGetter* SoftColours(COverlayGetter* of, const RasterizerNfo& card, const
     {
         if (hi[3] < 0) return new COverlayColor(0, 0); // nothing of the card is there
         // one colour all over stays what it is
-        if (!card.dither && lo[0] == hi[0] && lo[1] == hi[1] && lo[2] == hi[2] && lo[3] == hi[3]) return new COverlayColor(one, one);
+        if (!card.dither && lo[0] == hi[0] && lo[1] == hi[1] && lo[2] == hi[2] && lo[3] == hi[3])
+        {
+            DWORD one = 0;
+            for (int k = 0; k < 4; k++) one |= (DWORD)(min(max(lo[k], 0.0f), 255.0f) + 0.5f) << (8 * k);
+            return new COverlayColor(one, one);
+        }
     }
     const bool even = !late && lo[3] == hi[3];
     if (!word.Soften(planes, even ? 4 : count, W, H, through.left, through.top)) throw std::bad_alloc();

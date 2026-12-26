@@ -63,4 +63,13 @@ for what, more in (('\\dof', r'\dof(%g,40)' % (FOC / 2)), ('\\dof, a wide lens',
     say(what + ': half out of the picture', np.abs(part[:, 480:] - whole[:, :480]).max(), 2)
     cut = draw([r'{\camera%s}' % more], [l.replace('{', r'{\clip(301,200,660,333)', 1) for l in word(490)]); want = np.zeros_like(whole); want[200:333, 301:660] = whole[200:333, 301:660]
     say(what + ': in a clip', np.abs(cut - want).max(), 1)
+# a gradient with four corners alike is the plain colour, whichever thread comes to it first
+for what, more in (('\\dof', r'\dof(%g,40)' % (FOC / 2)), ('\\shutter', r'\shutter(360)' + go)):
+    off = 0
+    for c, al in (('FFFFFF', '00'), ('FFFFFF', '60'), ('4183C5', '00'), ('070B0D', '20')):
+        ls = [r'{\3d\an5\pos(480,270)\bord9\fs150\1a&H%s&\3a&H%s&%%s}up\Ndown' % (al, al)]
+        one = draw([r'{\camera%s}' % more], [ls[0] % (r'\1c&H%s&\3c&H%s&' % (c, c))], 2.4)
+        four = ''.join(r'\%dvc(%s)' % (k, ','.join(['&H%s&' % c] * 4)) for k in (1, 3))
+        for _ in range(6): off = max(off, np.abs(draw([r'{\camera%s}' % more], [ls[0] % four], 2.4) - one).max())
+    say(what + ': a gradient of one colour is that colour', off, 0)
 print('WRONG: %d' % bad)
