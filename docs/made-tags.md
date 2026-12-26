@@ -65,7 +65,7 @@ The items are parted by `;`.
 | Item | Meaning |
 |---|---|
 | `on fill` | paints the letters. `on fill 3`: the border, `on fill 4`: the shadow |
-| `on layer behind`, `on layer over` | draws a picture of its own under or over the whole line |
+| `on layer behind`, `on layer over` | draws a picture of its own under or over the whole line. A [`\mask(name)`](tags.md#the-layers-of-the-scripts-own-tags) on the line covers it too, since r5.3.1-vmod.1 |
 | `on shape` | gives the letters another outline |
 | `on curve` | draws nothing: says [how a `\t` goes](#curves) from its old values to its new ones |
 | `blend add` | for a layer: a [blend mode](tags.md#blending-mode) by its name |

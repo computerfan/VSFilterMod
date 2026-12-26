@@ -1011,11 +1011,11 @@ Lines with the same name are first drawn together on a clear layer, and that lay
 
 ### Mattes: `\mask`
 
-> Since r5.3.1-vmod.
+> Since r5.3.1-vmod. *Changed in r5.3.1-vmod.1:* `\mask(name)` also covers [what the script's own tags draw over or under the line](#the-layers-of-the-scripts-own-tags).
 
 `\mask(name[,channel[,black,white[,gamma]]])`, text
 
-Other lines say how much of this line is seen. They are its matte: the [group](#layer-groups-group) called `name`. At every place the letters, their border and their shadow are multiplied by what that group has drawn there. Film editors call this a track matte. `\mask` alone turns it off.
+Other lines say how much of this line is seen. They are its matte: the [group](#layer-groups-group) called `name`. At every place the letters, their border, their shadow and the layers of the script's own tags are multiplied by what that group has drawn there. Film editors call this a track matte. `\mask` alone turns it off.
 
 The matte can be anything that draws: letters, a drawing, a gradient, a picture, a [pattern](#moving-pattern-noise), a [tag of the script's own](made-tags.md), one line or many. It may move and change while the line that reads it stands still.
 
@@ -1067,6 +1067,20 @@ The first line is the matte: big letters, not shown. The second is a dark plate 
 **Where the matte's lines stand.** Anywhere in the script and on any layer. A hidden group is drawn before everything else, and it does not push other lines aside. A group that is shown can be read too, by the lines above it.
 
 **In `\t`.** `black`, `white` and `gamma` animate. Give the name and the channel again: `\t(\mask(t,a,0.5,1))`.
+
+#### The layers of the script's own tags
+
+A [tag of the script's own](made-tags.md) can draw a picture `on layer behind` or `on layer over` the line: a glow, smoke, coloured edges. It belongs to the line, so the matte covers it too, on the letters and beyond them. Here a word with the glow [`\~my~halo`](made-tags.md#passes) goes behind a round shape that is not shown itself:
+
+```ass
+{\group(moon,hide)\an5\pos(300,75)\bord0\p1}m 60 0 b 93 0 120 27 120 60 b 120 93 93 120 60 120 b 27 120 0 93 0 60 b 0 27 27 0 60 0
+{\an5\pos(235,75)\fs84\bord0\~my~halo(14)\mask(moon,a,1,0)}Eclipse
+```
+![A word with a wide glow, whole, and with a round piece cut out of the letters and the glow alike](img/mask-layer.png)
+
+- A layer is one picture for the whole line, so it goes by the `\mask` at the line's first letters.
+- `\mask` [with numbers alone](#with-numbers-alone) leaves the layers whole. Its pattern is laid out for each word, and a layer has no word to go by.
+- r5.3.1-vmod masks the letters, border and shadow only, and the layer stays where the letters are gone.
 
 #### Dissolve
 
@@ -1122,7 +1136,7 @@ A fine pattern that stands still gives the letters a rough surface.
 
 `\mask(black,white,gamma,scale,speed,octaves,seed,warp,type,angle,stretch,offset,chan,screen)`, text
 
-When the first value is a number, the tag has a matte of its own and needs no other line: a pattern with the values of [`\$noise`](#moving-pattern-noise), read as `l`. This keeps a script small that masks thousands of lines, each with its own pattern or its own wipe.
+When the first value is a number, the tag has a matte of its own and needs no other line: a pattern with the values of [`\$noise`](#moving-pattern-noise), read as `l`. This keeps a script small that masks thousands of lines, each with its own pattern or its own wipe. It covers the letters, their border and their shadow, not [the layers of the script's own tags](#the-layers-of-the-scripts-own-tags).
 
 | Value | Default | Meaning |
 |---|---|---|

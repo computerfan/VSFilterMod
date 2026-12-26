@@ -3248,8 +3248,9 @@ public:
     // the HDR passes, with colours made from the video's: the same over a black video (KeptRows, of `at`), or NULL. The
     // rest of them is the video's light, which stays as it is
     const unsigned short* bare;
+    const MOD_GRADIENT* matte; // with the line's \mask(name), or NULL
 
-    LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m), bare(NULL) {}
+    LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m), bare(NULL), matte(NULL) {}
     void Run(int x, int y, int n, const float* const c[4])
     {
         DWORD* const dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)spd.pitch * y);
@@ -3278,9 +3279,17 @@ private:
                 cover = mod_vc.GetAlphaValue(X - at.left, at.bottom - y);
                 if (!cover) continue;
             }
+            __m128 tint = one; // what the matte leaves of the colours
+            if (matte)
+            {
+                double t[3];
+                if (matte->groupMatte(X, y, t)) tint = _mm_set_ps(0, (float)t[0], (float)t[1], (float)t[2]);
+                else if (!((a *= (float)t[0]) > 0)) continue;
+            }
             __m128 s = _mm_min_ps(_mm_max_ps(_mm_set_ps(0, c[0][i], c[1][i], c[2][i]), none), one);
             if (!plain)
             {
+                s = _mm_mul_ps(s, tint);
                 const __m128i q = _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(s, full), _mm_set1_ps(0.5f)));
                 const DWORD rgb = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
                 Mix(&dst[X], (rgb & 0xffffff) | (DWORD)(a * 255 + 0.5f) << 24, (BYTE)cover);
@@ -3297,6 +3306,7 @@ private:
                 s = _mm_mul_ps(_mm_min_ps(s, one), full);
             }
             else s = _mm_mul_ps(_mm_mul_ps(s, full), _mm_set1_ps(k));
+            s = _mm_mul_ps(s, tint);
             if (mode == BLEND_ADD) s = _mm_min_ps(_mm_add_ps(s, d), full);
             else if (mode == BLEND_SCREEN)
                 s = _mm_sub_ps(full, _mm_mul_ps(_mm_mul_ps(_mm_sub_ps(full, s), _mm_sub_ps(full, d)), _mm_set_ps(0, 1.0f / 255, 1.0f / 255, 1.0f / 255)));
@@ -3386,6 +3396,17 @@ static void LateLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::m
                         takes[k] = (most - l[3] + l[2 - k] - d[2 - k]) * unit;
                     }
                     s |= lateShows(takes);
+                    if (to.matte)
+                    {
+                        double t[3];
+                        if (to.matte->groupMatte(x, y, t))
+                            for (int k = 0; k < 3; k++)
+                            {
+                                add[k] *= (float)t[2 - k];
+                                takes[k] *= (float)t[2 - k];
+                            }
+                        else if (!((a *= (float)t[0]) > 0)) continue;
+                    }
                     dst[x] = overLate(dst[x], dst[x], add, takes, a, to.isolated, 0.5f); // (nothing of the line is under it that it does not show)
                 }
             }
@@ -3400,7 +3421,8 @@ static void LateLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::m
 }
 
 CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
-                    const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc, MOD_BLEND mode, int fade, float light)
+                    const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc, MOD_BLEND mode, int fade, float light,
+                    const MOD_GRADIENT* matte)
 {
     DrawGlows();
     if (light == 0 && (mode == BLEND_ADD || mode == BLEND_SCREEN)) return CRect(0, 0, 0, 0); // adds nothing
@@ -3428,6 +3450,7 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     to.isolated = s_isolated;
     to.share = BlendShare();
     to.film = use.tag->Reads(vsfm::made::pVideo);
+    to.matte = matte;
     if (scene.late && to.film && mode == BLEND_NORMAL)
     {
         LateLayer(spd, use, scene, word, to);

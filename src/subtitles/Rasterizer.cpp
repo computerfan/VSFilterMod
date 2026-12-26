@@ -2102,6 +2102,20 @@ thread_local float Rasterizer::s_hdrPass = 0;
 thread_local const Rasterizer::GroupLayer* Rasterizer::s_groupLayers = NULL;
 thread_local int Rasterizer::s_groupLayerCount = 0;
 
+void Rasterizer::FindMatte(MOD_GRADIENT& g)
+{
+    if (g.maskOn != 2) return;
+    g.matteBits = NULL;
+    for (int k = 0; k < s_groupLayerCount; k++)
+    {
+        if (s_groupLayers[k].name != g.matteName) continue;
+        g.matteBits = s_groupLayers[k].bits;
+        g.matteW = s_groupLayers[k].w;
+        g.matteH = s_groupLayers[k].h;
+        return;
+    }
+}
+
 // the HDR pass: (g-1)/(G-1) of the line's light in linear terms; the occluder pass: none of it; an ordinary render: all
 float Rasterizer::HdrFactor(float g)
 {
@@ -2372,19 +2386,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             bare = new COverlayMade(Color, rnfo, s_madeScene->Over(dark), word, typ, madeFade, true);
         Color = made;
     }
-    if (mod_grad.maskOn == 2)
-    {
-        // \mask(name): the group's layer as it is now
-        rnfo.mod_grad.matteBits = NULL;
-        for (int k = 0; k < s_groupLayerCount; k++)
-            if (s_groupLayers[k].name == mod_grad.matteName)
-            {
-                rnfo.mod_grad.matteBits = s_groupLayers[k].bits;
-                rnfo.mod_grad.matteW = s_groupLayers[k].w;
-                rnfo.mod_grad.matteH = s_groupLayers[k].h;
-                break;
-            }
-    }
+    FindMatte(rnfo.mod_grad);
     if (mod_grad.maskOn)
     {
         Color = new COverlayMasked(Color, rnfo.mod_grad);

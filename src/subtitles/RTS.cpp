@@ -6731,6 +6731,9 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
     vsfm::made::Scene scene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time, (float)m_absTime,
                     (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
     const float light = Rasterizer::s_hdrPass > 1 || Rasterizer::s_hdrPass < 0 ? Rasterizer::HdrFactor(first->mod_grad.hdr[0]) : -1.0f;
+    // a \mask(name) covers the layers as well: that of the line's first word
+    MOD_GRADIENT matte = first->mod_grad;
+    Rasterizer::FindMatte(matte);
     CRect drawn(0, 0, 0, 0);
     std::vector<DWORD> video;
     for(size_t k = 0; k < s->m_layers->uses.size(); k++)
@@ -6792,7 +6795,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
                      && CanBeLate(*u.tag, spd.bits != frame.bits);
         if(reads && !scene.late) CopyFrame(frame, video, scene); // as it is now: what the line has drawn so far is on it
         drawn |= DrawMadeLayer(spd, u, scene, word, clips, nclips, pAlphaMask, mod_vc, BlendByName(CStringW(u.tag->blend.c_str()), BLEND_NORMAL),
-                               alpha, light);
+                               alpha, light, matte.maskOn == 2 ? &matte : NULL);
     }
     return drawn;
 }

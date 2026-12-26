@@ -266,7 +266,7 @@ public:
     int				maskOn;		// \mask: 1 = a noise field of the tag's own (the form with numbers alone), 2 = a group's layer
     DWORD			matteName;	// \mask(name,...): the group whose layer is the matte, as a number (GroupNameHash)
     int				matteChan;	// its channel: 0 opacity, 1 brightness, 2 red, 3 green, 4 blue, 5 red, green and blue each for the line's own
-    const DWORD*	matteBits;	// that layer in the frame being drawn, NULL: no such group now (set by Rasterizer::Draw)
+    const DWORD*	matteBits;	// that layer in the frame being drawn, NULL: no such group now (set by Rasterizer::FindMatte)
     int				matteW, matteH;
     int				dither;		// \dither: rounded up or down by an even pattern, not to the nearest level
     const Face*		face;		// from the word's bitmap (columns and rows, from the top) to its glyphs, NULL: not known (set by Rasterizer::Draw)
@@ -293,6 +293,9 @@ public:
     void maskfine(float c[4], int tx, int ty);
     // \mask at a pixel, through its levels, 0 to 1. True: a value each for red, green and blue; false: t[0], of the opacity
     bool matte(int tx, int ty, double t[3]);
+    double maskLevel(double t) const;
+    // the same of \mask(name) alone, at a pixel of the frame
+    bool groupMatte(int sx, int sy, double t[3]) const;
     void basecoords(int tx, int ty, int screen, double& u, double& v);
     DWORD applymask(DWORD c, int tx, int ty);
 };

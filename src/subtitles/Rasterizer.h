@@ -298,6 +298,7 @@ public:
     struct GroupLayer { DWORD name; const DWORD* bits; int w, h; };
     static thread_local const GroupLayer* s_groupLayers;
     static thread_local int s_groupLayerCount;
+    static void FindMatte(MOD_GRADIENT& g); // that layer as it is now, for a \mask(name)
     static float HdrFactor(float g); // the factor on the light of a colour g times as bright as SDR white in the pass being drawn, gamma-encoded
 #ifdef _VSMOD
     // \light: set by a \3d word (see CWord::Transform3D); Draw lights its colours when it is on

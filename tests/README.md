@@ -18,7 +18,7 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | File | What it tries |
 |---|---|
 | `t_fill.py` | a tag `on fill`: every pixel against the reference interpreter, at 1, 2 and 3 times the script's size; the tags of ASS around it (`\t`, `\fad`, `\clip`, `\kf`, `\blend`, a `\3d` card); `video()`, `body()`, `edge()` |
-| `t_layer.py` | layers and passes against the reference, pixel by pixel; then clips, fades, groups and blend modes around them |
+| `t_layer.py` | layers and passes against the reference, pixel by pixel; then clips, fades, groups and blend modes around them, and [`\mask(name)`](../docs/tags.md#the-layers-of-the-scripts-own-tags), under which a layer painted like the letters has to come out like the letters |
 | `t_sim.py` | sims against the same rules written in Python; frames played in any order give the same pictures; a line that moves |
 | `t_wrong.py` | a mistake turns off its own tag and no other; impossible values and broken uses are drawn without a fault |
 | `t_curve.py` | curves in a `\t`: from the header and in the line, beyond the ends, with colours and alphas, with mistakes |

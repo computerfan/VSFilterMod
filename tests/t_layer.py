@@ -1,4 +1,4 @@
-"""t_layer.py: layers and passes in the real filter against the reference interpreter, given the same glyphs, pixel by pixel; then what is around them"""
+"""t_layer.py: layers and passes in the real filter against the reference interpreter, given the same glyphs, pixel by pixel; then what is around them, and the \\mask of the line"""
 import sys, re, time, numpy as np, ref, head as H; from csri import Dll; from head import head, T
 np.seterr(all='ignore'); d=Dll(); BK=(64,48,32); bad=0
 SH='m 0 0 l 180 0 90 60 180 150 0 150 60 80'; BOX=(230,100,180,150)   # a shape with a known box, at script pixels
@@ -70,4 +70,20 @@ if __name__=='__main__':
     say('off the frame: nothing',draw(full,line('\\~my~a()','\\bord0').replace('pos(230,100)','pos(-900,100)')),rect(0,0,0,0),0)
     f2='vmoe tag my~a: on fill; pass p 1/2\nvmoe formula my~a p: out = rgba(bx / w, by / h, body(x, y), 1)\nvmoe formula my~a: out = p(x, y)\n'; f1='vmoe tag my~a: on fill\nvmoe formula my~a: out = rgba(bx / w, by / h, 1, 1)\n'
     m=np.zeros((360,640,1)); m[110:240,295:312]=1; say('a pass on a fill',draw(f2,line('\\~my~a()','\\bord0'))*m,draw(f1,line('\\~my~a()','\\bord0'))*m,1.1)
+    # ---- \mask(name) covers the layers as it does the letters
+    M=lambda t: 'Dialogue: 0,0:00:01.00,0:00:05.00,Bare,,0,0,0,,{\\an7\\pos(0,0)\\bord0\\group(m,hide)%s\n'%t; hole=M('\\p1}m 300 120 l 330 120 330 200 300 200')
+    say('\\mask(m): a full layer in the box of the matte',draw(full,L('\\mask(m)'),more=hole),rect(300,120,330,200),0)
+    say('\\mask(m,a,1,0): outside of it',draw(full,L('\\mask(m,a,1,0)'),more=hole),g,0)
+    say('\\mask in a \\t',draw(full,L('\\mask(m,a,0,1)\\t(0,3200,\\mask(m,a,1,3))'),more=hole),rect(300,120,330,200,al=1/3),1.1)
+    say('no such group: nothing',draw(full,L('\\mask(none)')),rect(0,0,0,0),0); say('no such group, turned around: all of it',draw(full,L('\\mask(none,a,1,0)')),rect(x0,y0,x1,y1),0)
+    say('\\mask alone takes it off',draw(full,L('\\mask(m)\\mask'),more=hole),rect(x0,y0,x1,y1),0)
+    say('\\mask with numbers leaves the layer whole',draw(full,L('\\mask(2,3,1)')),rect(x0,y0,x1,y1),0)
+    say('\\mask(m) in a \\group',draw(P('&H00FF00&','on layer behind; reach = 20'),gr%'\\1a&HFF&\\~my~a()\\mask(m)',more=hole),rect(300,120,330,200),1)
+    soft=M('\\blur12\\1vc(&H2010F0&,&HE04020&,&H20D060&,&HF0E0A0&)\\p1}m 180 90 l 380 90 380 230 180 230'); two='vmoe tag my~a: on layer over%s\nvmoe formula my~a: out = rgba(0.2, 0.8, 0.4, body(x, y))\n'
+    for ch in ('m','m,l','m,r','m,g','m,b','m,rgb','m,l,0.2,0.7,2','m,a,0.9,0.1'):
+        say('\\mask(%s): a layer as the letters'%ch,draw(two%'',L('\\mask(%s)'%ch),more=soft),draw('',line('\\1c&H66CC33&\\mask(%s)'%ch,'\\bord0'),more=soft),2.1)
+    for bl in ('add','scr','mult','over'):
+        for ch in ('m','m,rgb'): say('... blend %s, \\mask(%s)'%(bl,ch),draw(two%('; blend '+bl),L('\\mask(%s)'%ch),more=soft),draw('',line('\\1c&H66CC33&\\blend(%s)\\mask(%s)'%(bl,ch),'\\bord0'),more=soft),2.6)
+    w2=lambda a,b: draw(P('rgba(1, 0, 0, 0.5)','on layer over; reach = 5'),'{\\an7\\pos(240,110)\\1a&HFF&\\~my~a()%s}ab {%s}cd'%(a,b),more=hole)
+    say('the \\mask at the first letters counts',w2('\\mask(m)','\\mask'),w2('\\mask(m)',''),0); say('... and none there is none',w2('','\\mask(m)'),w2('',''),0)
     print('WRONG: %d'%bad if bad else 'all as wanted')

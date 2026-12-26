@@ -4845,38 +4845,40 @@ void MOD_GRADIENT::mixfine(int tx, int ty, int i, float c[4])
 // their own instead (exact for add and screen layers)
 bool MOD_GRADIENT::matte(int tx, int ty, double t[3])
 {
+    if(maskOn == 2) return groupMatte(scrLeft + tx + xoffset, scrBottom - (ty + clipDiff), t);
     double u, v;
-    const double span = fabs(maskHi - maskLo) < 0.0001 ? (maskHi >= maskLo ? 0.0001 : -0.0001) : maskHi - maskLo;
-    const double gam = maskGamma > 0.01 ? 1.0 / maskGamma : 100.0;
-    auto lev = [&](double t) -> double
-    {
-        t = (t - maskLo) / span;
-        return t <= 0 ? 0 : t >= 1 ? 1 : pow(t, gam);
-    };
-    if(maskOn == 2)
-    {
-        // a layer holds its colours times its coverage, with what it lets through above them; outside it, and
-        // where no group has the name now, the matte is clear
-        const int sx = scrLeft + tx + xoffset, sy = scrBottom - (ty + clipDiff);
-        const DWORD g = matteBits && sx >= 0 && sy >= 0 && sx < matteW && sy < matteH ? matteBits[(size_t)sy * matteW + sx] : 0xFF000000;
-        const double ch[3] = { ((g >> 16) & 0xFF) / 255.0, ((g >> 8) & 0xFF) / 255.0, (g & 0xFF) / 255.0 };
-        if(matteChan == 5)
-        {
-            for(int k = 0; k < 3; k++) t[k] = lev(ch[k]);
-            return true;
-        }
-        t[0] = lev(matteChan == 1 ? 0.3 * ch[0] + 0.59 * ch[1] + 0.11 * ch[2]
-                   : matteChan >= 2 && matteChan <= 4 ? ch[matteChan - 2] : (255 - (g >> 24)) / 255.0);
-        return false;
-    }
     basecoords(tx + xoffset, ty, mask.screen, u, v);
     if(maskChan == 0)
     {
-        t[0] = lev(noiseField(mask, u, v, 0));
+        t[0] = maskLevel(noiseField(mask, u, v, 0));
         return false;
     }
-    for(int k = 0; k < 3; k++) t[k] = lev(noiseField(mask, u, v, 13.7 * (k + 1)));
+    for(int k = 0; k < 3; k++) t[k] = maskLevel(noiseField(mask, u, v, 13.7 * (k + 1)));
     return true;
+}
+
+double MOD_GRADIENT::maskLevel(double t) const
+{
+    const double span = fabs(maskHi - maskLo) < 0.0001 ? (maskHi >= maskLo ? 0.0001 : -0.0001) : maskHi - maskLo;
+    const double gam = maskGamma > 0.01 ? 1.0 / maskGamma : 100.0;
+    t = (t - maskLo) / span;
+    return t <= 0 ? 0 : t >= 1 ? 1 : pow(t, gam);
+}
+
+bool MOD_GRADIENT::groupMatte(int sx, int sy, double t[3]) const
+{
+    // a layer holds its colours times its coverage, with what it lets through above them; outside it, and
+    // where no group has the name now, the matte is clear
+    const DWORD g = matteBits && sx >= 0 && sy >= 0 && sx < matteW && sy < matteH ? matteBits[(size_t)sy * matteW + sx] : 0xFF000000;
+    const double ch[3] = { ((g >> 16) & 0xFF) / 255.0, ((g >> 8) & 0xFF) / 255.0, (g & 0xFF) / 255.0 };
+    if(matteChan == 5)
+    {
+        for(int k = 0; k < 3; k++) t[k] = maskLevel(ch[k]);
+        return true;
+    }
+    t[0] = maskLevel(matteChan == 1 ? 0.3 * ch[0] + 0.59 * ch[1] + 0.11 * ch[2]
+                     : matteChan >= 2 && matteChan <= 4 ? ch[matteChan - 2] : (255 - (g >> 24)) / 255.0);
+    return false;
 }
 
 DWORD MOD_GRADIENT::applymask(DWORD c, int tx, int ty)

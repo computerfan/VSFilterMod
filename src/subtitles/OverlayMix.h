@@ -388,9 +388,11 @@ bool PictureRead();
 bool CanBeLate(const vsfm::made::Tag& tag, bool grouped);
 void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode, bool hdrPass = false);
 // a layer of the script's own (\~name~tag): its colours put onto spd inside the rectangles and the clip mask (NULL: none).
-// fade: the line's, 0 to 255; light: the share of its light in the HDR passes, below 0: an ordinary render
+// fade: the line's, 0 to 255; light: the share of its light in the HDR passes, below 0: an ordinary render;
+// matte: with the \mask(name) that covers the layer, or NULL
 CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
-                    const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc, MOD_BLEND mode, int fade, float light);
+                    const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc, MOD_BLEND mode, int fade, float light,
+                    const MOD_GRADIENT* matte);
 // whether a mode recolours what is below it rather than lying on it (normal) or adding light to it (add, scr)
 bool BlendRecolours(MOD_BLEND mode);
 #endif
