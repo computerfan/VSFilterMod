@@ -26,6 +26,22 @@ A script can be too heavy to be drawn for every frame. The video then goes on at
 - Glass shows the video as it was when its drawing began, a few frames earlier.
 - On pause, and when stepping frame by frame, every frame gets its own exact drawing.
 
+## The encoding of a script
+
+A text file holds numbers, and its encoding says which letter each number is. Save scripts as UTF-8 or UTF-16: these are Unicode and have the letters of every language. Aegisub writes UTF-8 by itself.
+
+Older scripts are often in the code page of the computer they were made on: GBK for simplified Chinese, Big5 for traditional Chinese, Shift-JIS for Japanese, Windows-1251 for Russian. Such a file does not say which one it is, and each of them gives the same numbers other letters. The filter goes by the script itself:
+
+| What | How it is read |
+|---|---|
+| the text of a line | by the `Encoding` of its style, the last number of a `Style:` line: 134 is GBK, 136 Big5, 128 Shift-JIS, 129 Korean, 204 Russian, 0 Western European, 1 the code page of this computer. `\fe<n>` changes it within a line |
+| the font of a style | in the same way. With `Encoding` 0, 1 or 2: the code page of this computer |
+| the names of styles and of embedded files | the code page of this computer, or the one that `charset` of [`TextSubMod`](#parameters) names |
+
+> *Changed in r5.3.1-vmod.1.* r5.3.1-vmod and r5.2.7b show wrong letters for every such script, even where its styles name the right encoding: the line was turned into Unicode twice.
+
+If the letters of an old script are still wrong, look at the `Encoding` of its styles: many have 0 there, whatever the text is in. Put in the right number, or open the script in a text editor in its own encoding and save it as UTF-8.
+
 ## Settings without a button
 
 *(r5.3.1-vmod)* DWORD values under `HKEY_CURRENT_USER\Software\Gabest\VSFilterMod`, for DirectShow players:
@@ -71,7 +87,7 @@ It takes RGB24, and YUV 4:2:0, 4:2:2 and 4:4:4 with 8, 10 or 16 bits (`YUV420P8`
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `charset` | 1 | character set of scripts that are not Unicode |
+| `charset` | 1 | character set of scripts that are not Unicode, for what [no style names](#the-encoding-of-a-script) |
 | `fps` | the clip's | frame rate for scripts timed in frames |
 | `vfr` | – | a timecode file, for a variable frame rate |
 | `utf8` | false | AviSynth: `file` is written in UTF-8, not in the system's code page |

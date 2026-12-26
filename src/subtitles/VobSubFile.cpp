@@ -409,6 +409,7 @@ bool CVobSubFile::ReadIdx(CString fn, int& ver)
     CString str;
     for(ptrdiff_t line = 0; !fError && f.ReadString(str); line++)
     {
+        str = f.Text(str);
         str.Trim();
 
         if(line == 0)

@@ -258,6 +258,12 @@ static DWORD CharSetToCodePage(DWORD dwCharSet)
     return cs.ciACP;
 }
 
+// The code page of a font's name in a file that is not Unicode: that of the style's character set where it names one
+static DWORD FontNameCodePage(int styleCharSet, int CharSet)
+{
+    return CharSetToCodePage(styleCharSet > SYMBOL_CHARSET ? styleCharSet : CharSet);
+}
+
 int FindChar(CStringW str, WCHAR c, int pos, bool fUnicode, int CharSet)
 {
     if(fUnicode) return(str.Find(c, pos));
@@ -922,7 +928,7 @@ static bool OpenMicroDVD(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
             int i;
             if(buff.Find('{') == 0 && (i = buff.Find('}')) > 1 && i < buff.GetLength())
             {
-                if(STSStyle* s = GetMicroDVDStyle(WToT(buff.Mid(i + 1)), CharSet))
+                if(STSStyle* s = GetMicroDVDStyle(file->Text(buff.Mid(i + 1), CharSetToCodePage(CharSet)), CharSet))
                 {
                     style = buff.Mid(1, i - 1);
                     style.MakeUpper();
@@ -1714,6 +1720,7 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
 
     int version = 3, sver = 3;
     int dialogues = 0; // the Dialogue lines read so far
+    const DWORD names = CharSetToCodePage(CharSet); // what the names in a file that is not Unicode are written in
 
     CStringW buff;
     while(file->ReadString(buff))
@@ -1925,8 +1932,8 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
                 CString StyleName;
                 int alpha;
 
-                StyleName = WToT(GetStr(buff));
-                style->fontName = WToT(GetStr(buff));
+                StyleName = file->Text(GetStr(buff), names);
+                const CStringW fontName = GetStr(buff);
                 style->fontSize = GetFloat(buff);
                 for(ptrdiff_t i = 0; i < 4; i++) style->colors[i] = (COLORREF)GetInt(buff);
                 style->fontWeight = !!GetInt(buff) ? FW_BOLD : FW_NORMAL;
@@ -1947,6 +1954,7 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
                 if(sver >= 6)	style->marginRect.bottom = GetInt(buff);
                 if(sver <= 4)	alpha = GetInt(buff);
                 style->charSet = FontCharSet(GetInt(buff));
+                style->fontName = file->Text(fontName, FontNameCodePage(style->charSet, CharSet));
                 if(sver >= 6)	style->relativeTo = GetInt(buff);
 
                 if(sver <= 4)	style->colors[2] = style->colors[3]; // style->colors[2] is used for drawing the outline
@@ -2014,6 +2022,9 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
                 CString Style, Actor, Effect;
                 CRect marginRect;
                 DialogueFields(buff, version, layer, start, end, Style, Actor, marginRect, Effect);
+                Style = file->Text(Style, names);
+                Actor = file->Text(Actor, names);
+                Effect = file->Text(Effect, names);
 
                 // its place is its count among the Dialogue lines of the file, as a Matroska muxer numbers them,
                 // whether or not the lines above it are kept
@@ -2031,7 +2042,7 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
 #ifdef _VSMOD // load png graphic from text resources
         else if(entry == L"filename")
         {
-            ret.LoadUUEFile(file, GetStr(buff));
+            ret.LoadUUEFile(file, file->Text(GetStr(buff), CharSetToCodePage(CharSet)));
         }
         else if (entry == L"update details")
         {
@@ -2130,8 +2141,9 @@ static bool OpenXombieSub(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet
             {
                 CString StyleName;
 
-                StyleName = WToT(GetStr(buff)) + _T("_") + WToT(GetStr(buff));
-                style->fontName = WToT(GetStr(buff));
+                StyleName = file->Text(GetStr(buff), CharSetToCodePage(CharSet)) + _T("_");
+                StyleName += file->Text(GetStr(buff), CharSetToCodePage(CharSet));
+                const CStringW fontName = GetStr(buff);
                 style->fontSize = GetFloat(buff);
                 for(ptrdiff_t i = 0; i < 4; i++) style->colors[i] = (COLORREF)GetInt(buff);
                 for(ptrdiff_t i = 0; i < 4; i++) style->alpha[i] = GetInt(buff);
@@ -2154,6 +2166,7 @@ static bool OpenXombieSub(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet
                 style->marginRect.right = GetInt(buff);
                 style->marginRect.top = style->marginRect.bottom = GetInt(buff);
                 style->charSet = FontCharSet(GetInt(buff));
+                style->fontName = file->Text(fontName, FontNameCodePage(style->charSet, CharSet));
 
                 style->fontScaleX = max(style->fontScaleX, 0);
                 style->fontScaleY = max(style->fontScaleY, 0);
@@ -2192,8 +2205,9 @@ static bool OpenXombieSub(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet
                 mm2 = GetInt(buff, ':');
                 ss2 = GetInt(buff, '.');
                 ms2 = GetInt(buff);
-                Style = WToT(GetStr(buff)) + _T("_") + WToT(GetStr(buff));
-                Actor = WToT(GetStr(buff));
+                Style = file->Text(GetStr(buff), CharSetToCodePage(CharSet)) + _T("_");
+                Style += file->Text(GetStr(buff), CharSetToCodePage(CharSet));
+                Actor = file->Text(GetStr(buff), CharSetToCodePage(CharSet));
                 marginRect.left = GetInt(buff);
                 marginRect.right = GetInt(buff);
                 marginRect.top = marginRect.bottom = GetInt(buff);
@@ -2221,7 +2235,7 @@ static bool OpenXombieSub(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet
 #ifdef _VSMOD // load png graphic from text resources
         else if(entry == L"filename")
         {
-            ret.LoadUUEFile(file, GetStr(buff));
+            ret.LoadUUEFile(file, file->Text(GetStr(buff), CharSetToCodePage(CharSet)));
         }
 #endif
     }

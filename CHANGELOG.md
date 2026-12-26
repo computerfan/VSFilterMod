@@ -21,6 +21,7 @@ Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps
 - madVR: a script that is slow to draw [no longer holds up the video](docs/install.md#mpc-be-and-other-directshow-players). The video keeps its full rate, and the subtitles move in fewer steps, still in time. [What a script's own tags make of the video](docs/made-tags.md#the-video-in-a-tag) is then laid over the frame on the screen.
 - Drawing takes less time and gives the same picture. This holds for wide borders on large letters, words of which only the colours change, `\$noise` and gradients, glass, light on cards, `\bloom` and `\rays`, for simulations, layers and `video()` in the script's own tags, and for 8, 10 and 16-bit YUV clips in AviSynth and VapourSynth. Most of it is the work of qwe7989199 ([pull request 7](https://github.com/computerfan/VSFilterMod/pull/7)).
 - Rendering with AviSynth or VapourSynth: when [the memory runs out](docs/install.md#when-the-memory-runs-out), the filter draws the frame again, and in the end stops with an error. It left text out and said nothing.
+- Scripts that are not Unicode, such as old ones in GBK, Big5 or Shift-JIS, [have the right letters again](docs/install.md#the-encoding-of-a-script). Earlier builds garbled them. The fix comes from Masaiki; here the names of fonts and styles in such scripts are read too.
 - HDR video: a script's own tag that shows the video, as hot air over a fire, [keeps the light of the lamps in it](docs/hdr.md#what-holds-for-both). They were cut to white there.
 
 ## r5.3.1-vmod (2026-12-25)

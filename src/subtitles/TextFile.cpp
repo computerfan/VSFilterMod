@@ -407,7 +407,9 @@ BOOL CTextFile::ReadString(CStringW& str)
             if(c == '\n') break;
             stra += c;
         }
-        str = CStringW(CString(stra)); // TODO: codepage
+        // the parser reads these bytes in the character set of the line's style (ConvertUnicode, GetStrW). Read in the
+        // system's code page here, they would be read twice. From Masaiki's fork of VSFilterMod, 43cdf1d9
+        str = AToW(stra);
     }
     else if(m_encoding == UTF8)
     {
@@ -506,6 +508,18 @@ BOOL CTextFile::ReadString(CStringW& str)
 //
 // CWebTextFile
 //
+
+CString CTextFile::Text(const CStringW& str, UINT codePage)
+{
+    if(IsUnicode()) return WToT(str);
+    const CStringA bytes = WToA(str);
+    const int n = MultiByteToWideChar(codePage, 0, bytes, bytes.GetLength(), NULL, 0);
+    if(n <= 0) return WToT(str);
+    CStringW text;
+    MultiByteToWideChar(codePage, 0, bytes, bytes.GetLength(), text.GetBuffer(n), n);
+    text.ReleaseBuffer(n);
+    return WToT(text);
+}
 
 CWebTextFile::CWebTextFile(LONGLONG llMaxSize)
     : m_llMaxSize(llMaxSize)

@@ -1,5 +1,5 @@
 """font.py: makes small fonts whose letters are boxes, as .ttf (glyf) or .otf (CFF), for tests that must know where every edge is.
-make(name, glyphs, cff): glyphs is a list of dicts: code (or None), boxes [(x0, y0, x1, y1)], adv, and for vertical text vadv, vert
+make(name, glyphs, cff, pages): pages has a bit for each code page the font says it is for (OS/2); glyphs is a list of dicts: code (or None), boxes [(x0, y0, x1, y1)], adv, and for vertical text vadv, vert
 (the index of the form for it) - in thousandths of the letter's size. load(font) gives it to Windows, for this process only."""
 import ctypes, struct
 P = lambda f, *v: struct.pack('>' + f, *v)
@@ -24,7 +24,7 @@ def cff(name, glyphs, box):
     def top(a, b, c): return b''.join(num(v) for v in box) + b'\x05' + big(a) + b'\x0f' + big(b) + b'\x11' + big(len(private)) + big(c) + b'\x12'
     at = len(head) + len(nm) + len(index([top(0, 0, 0)])) + len(st) + len(gs)
     return head + nm + index([top(at, at + len(charset), at + len(charset) + len(cs))]) + st + gs + charset + cs + private
-def make(name, glyphs, cffs=False, vertical=True):
+def make(name, glyphs, cffs=False, vertical=True, pages=1 | 1 << 17):
     n = len(glyphs); box = [f(v) for f, v in zip((min, min, max, max), zip(*[bounds(g['boxes']) for g in glyphs if g['boxes']]))]
     t = {}; codes = sorted((g['code'], i) for i, g in enumerate(glyphs) if g.get('code'))
     if cffs: t[b'CFF '] = cff(name, glyphs, box)
@@ -45,7 +45,7 @@ def make(name, glyphs, cffs=False, vertical=True):
     t[b'hmtx'] = b''.join(P('Hh', g['adv'], bounds(g['boxes'])[0]) for g in glyphs)
     t[b'maxp'] = P('IH', 0x5000, n) if cffs else P('IHHHHHHHHHHHHHH', 0x10000, n, 64, 8, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)
     t[b'OS/2'] = (P('HhHHH', 4, 500, 400, 5, 0) + P('hhhhhhhhhh', 650, 600, 0, 75, 650, 600, 0, 350, 50, 250) + P('h', 0) + b'\2\x0b\6\0\0\0\0\0\0\0' + P('IIII', 0x20000001, 0x28000000, 0, 0)
-                  + b'TEST' + P('HHHhhhHH', 0x40, codes[0][0], codes[-1][0], *TYPO, 0, ASC, DESC) + P('II', 1 | 1 << 17, 0) + P('hhHHH', 500, 700, 0, 32, 2))
+                  + b'TEST' + P('HHHhhhHH', 0x40, codes[0][0], codes[-1][0], *TYPO, 0, ASC, DESC) + P('II', pages, 0) + P('hhHHH', 500, 700, 0, 32, 2))
     seg = [(c, c, (i - c) & 0xffff) for c, i in codes] + [(0xffff, 0xffff, 1)]; m = len(seg); e = max(k for k in range(9) if 1 << k <= m)
     sub = P('HHHH', 2 * m, 2 << e, e, 2 * m - (2 << e)) + b''.join(P('H', s[1]) for s in seg) + P('H', 0) + b''.join(P('H', s[0]) for s in seg) + b''.join(P('H', s[2]) for s in seg) + b'\0\0' * m
     t[b'cmap'] = P('HHHHI', 0, 1, 3, 1, 12) + P('HHH', 4, len(sub) + 6, 0) + sub

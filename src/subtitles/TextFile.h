@@ -63,7 +63,11 @@ public:
     void WriteString(LPCSTR lpsz/*CStringA str*/);
     void WriteString(LPCWSTR lpsz/*CStringW str*/);
     BOOL ReadString(CStringA& str);
+    // (a line of a file that is not Unicode comes as its bytes, one in each WCHAR: only its style knows what characters
+    // they are)
     BOOL ReadString(CStringW& str);
+    // a name or a path in such a line: its bytes read in this code page
+    CString Text(const CStringW& str, UINT codePage = CP_ACP);
 };
 
 class CWebTextFile : public CTextFile
