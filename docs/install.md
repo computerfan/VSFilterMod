@@ -30,6 +30,8 @@ A script can be too heavy to be drawn for every frame. The video then goes on at
 
 A text file holds numbers, and its encoding says which letter each number is. Save scripts as UTF-8 or UTF-16: these are Unicode and have the letters of every language. Aegisub writes UTF-8 by itself.
 
+Such a file may begin with a mark that says which of the two it is (a byte order mark, BOM). UTF-16 needs its mark. UTF-8 is known without one: when all of a file fits the rules of UTF-8, it is read as UTF-8. Text in another encoding hardly ever does so by chance, as UTF-8 allows only certain numbers behind one another. *(Since r5.3.1-vmod.1. Earlier builds show wrong letters where the mark is missing.)*
+
 Older scripts are often in the code page of the computer they were made on: GBK for simplified Chinese, Big5 for traditional Chinese, Shift-JIS for Japanese, Windows-1251 for Russian. Such a file does not say which one it is, and each of them gives the same numbers other letters. The filter goes by the script itself:
 
 | What | How it is read |

@@ -39,6 +39,7 @@ private:
     std::vector<WCHAR> m_line; // the line ReadString(CStringW&) is reading
     bool ReadByte(BYTE& b);
     bool ReadWord(WORD& w);
+    bool HoldsUtf8();
 
 public:
     CTextFile(enc e = ASCII);

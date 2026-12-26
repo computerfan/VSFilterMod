@@ -57,6 +57,48 @@ bool CTextFile::ReadWord(WORD& w)
     return true;
 }
 
+// Whether a file without a mark is UTF-8, read from its start: its bytes above 127 are all in whole characters, and there
+// are some. Text of a code page hardly ever is that by chance. (A character cut off by the file's end is let pass)
+bool CTextFile::HoldsUtf8()
+{
+    std::vector<BYTE> part(65536);
+    bool any = false;
+    int left = 0;                 // how many bytes of a character are still to come
+    BYTE lowest = 0, highest = 0; // what the next of them may be
+    for(int n; (n = (int)__super::Read(part.data(), (UINT)part.size())) > 0;)
+    {
+        for(int i = 0; i < n; i++)
+        {
+            const BYTE b = part[i];
+            if(left > 0)
+            {
+                if(b < lowest || b > highest) return false;
+                lowest = 0x80;
+                highest = 0xbf;
+                if(--left == 0) any = true;
+            }
+            else if(b < 0x80)
+            {
+                // most of a script is this: eight bytes at a time
+                for(unsigned __int64 eight; i + 8 < n; i += 8)
+                {
+                    memcpy(&eight, &part[i + 1], 8);
+                    if(eight & 0x8080808080808080ull) break;
+                }
+            }
+            else
+            {
+                // neither longer than it needs to be, nor half of a surrogate pair, nor beyond U+10FFFF
+                left = b >= 0xc2 && b <= 0xdf ? 1 : b >= 0xe0 && b <= 0xef ? 2 : b >= 0xf0 && b <= 0xf4 ? 3 : 0;
+                if(!left) return false;
+                lowest = b == 0xe0 ? 0xa0 : b == 0xf0 ? 0x90 : 0x80;
+                highest = b == 0xed ? 0x9f : b == 0xf4 ? 0x8f : 0xbf;
+            }
+        }
+    }
+    return any;
+}
+
 bool CTextFile::Open(LPCTSTR lpszFileName)
 {
     if(!__super::Open(lpszFileName, modeRead | typeBinary | shareDenyNone))
@@ -117,6 +159,8 @@ bool CTextFile::Open(LPCTSTR lpszFileName)
         // Masaiki's fork of VSFilterMod, 3af15543).
         if(!__super::Open(lpszFileName, modeRead | typeBinary | shareDenyNone))
             return(false);
+        if(HoldsUtf8()) m_encoding = UTF8;
+        __super::Seek(0, CFile::begin);
     }
 
     return(true);
