@@ -41,3 +41,30 @@ for x in (30, 184):
                 print('ok', x, tag, t)
         finally:
             sub.close()
+
+
+
+# Thin, widely separated bars put more spans into a few output rows than
+# the average input row suggests. Compare the whole outline with batches
+# small enough for the serial path. Their borders never touch.
+def comb(batch):
+    def bar(i):
+        x = i*12
+        y = 0 if i == 0 else 140
+        return 'm %d %d l %d %d %d 148 %d 148' % (x, y, x+3, y, x+3, x)
+    data = head(1024, 320, '')
+    for lo in range(0, 80, batch):
+        data += (r'Dialogue: 0,0:00:01.00,0:00:09.00,Bare,,0,0,0,,'
+                 r'{\an7\pos(20,80)\p1\xbord2\ybord60\3c&H00FFFF&}')
+        data += ' '.join(bar(i) for i in range(lo, lo+batch)) + '\n'
+    sub = dll.open(data.encode('utf-8-sig'), w=1024, h=320)
+    try:
+        return sub.draw(2., (0, 0, 0))
+    finally:
+        sub.close()
+
+
+bars = comb(80)
+assert (bars[200, :, 1] > 0).sum() > 400
+assert np.array_equal(bars, comb(5))
+print('ok dense rows in an otherwise sparse outline')

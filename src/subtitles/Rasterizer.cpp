@@ -27,6 +27,7 @@
 #include "Parallel.h"
 #include "BigBlocks.h"
 #include "WidenMemo.h"
+#include <type_traits>
 #include "Limits.h"
 #include "Refused.h"
 #include "Rasterizer.h"
@@ -950,7 +951,8 @@ void Rasterizer::_OverlapRegion(tSpanBuffer& dst, tSpanBuffer& src, int dx, int 
 typedef std::pair<unsigned __int64, unsigned __int64> WidenSpan;
 
 // puts c among a row's spans, which are kept in order and apart
-static void WidenAdd(std::vector<WidenSpan>& u, const WidenSpan& c)
+template<bool Grow = true>
+static bool WidenAdd(std::vector<WidenSpan>& u, const WidenSpan& c)
 {
     // the first span that ends where c starts or after it
     size_t lo = 0, hi = u.size();
@@ -962,12 +964,13 @@ static void WidenAdd(std::vector<WidenSpan>& u, const WidenSpan& c)
     }
     if(lo == u.size() || u[lo].first > c.second)
     {
+        if(!Grow && u.size() == u.capacity()) return false;
         u.insert(u.begin() + lo, c);
-        return;
+        return true;
     }
     WidenSpan& s = u[lo];
     if(c.first < s.first) s.first = c.first;
-    if(c.second <= s.second) return;
+    if(c.second <= s.second) return true;
     s.second = c.second;
     size_t e = lo + 1;
     while(e < u.size() && u[e].first <= s.second)
@@ -976,6 +979,7 @@ static void WidenAdd(std::vector<WidenSpan>& u, const WidenSpan& c)
         e++;
     }
     u.erase(u.begin() + lo + 1, u.begin() + e);
+    return true;
 }
 
 // (false: too much work, and nothing done)
@@ -1050,7 +1054,14 @@ static bool WidenRows(std::vector<WidenSpan>& dst, const std::vector<WidenSpan>&
         const int* up = k.reachUp.data();
         const int* down = k.reachDown.data();
         const int bands = min(count / 64, min(48, (int)(work / 16384)));
-        vsfm::ParallelFor(bands, [&](int b) {
+        // Allocate on the calling thread. Under a tight job memory limit a
+        // worker may lack even the space needed to handle an allocation
+        // failure. Retry only the bands which outgrow their rows.
+        const size_t room = min((size_t)64, 8 + 2*n/nr);
+        for(int y=0; y<count; ++y) rows[y].reserve(room);
+        bool retry[48] = {};
+        auto fill = [&](int b, auto grow) {
+            constexpr bool canGrow = decltype(grow)::value;
             const int lo = count*b/bands, hi = count*(b+1)/bands;
             for(int y=lo; y<hi; y++) rows[y].clear();
             const int last = min(nr, hi);
@@ -1062,21 +1073,25 @@ static bool WidenRows(std::vector<WidenSpan>& dst, const std::vector<WidenSpan>&
                 for(size_t i=at[r]; i<at[r+1]; i++)
                 {
                     const WidenSpan& s = src[i];
-                    if(centre) WidenAdd(rows[y], WidenSpan(s.first-w[0], s.second+w[0]));
+                    if(centre && !WidenAdd<canGrow>(rows[y], WidenSpan(s.first-w[0], s.second+w[0]))) return false;
                     const int dn = min(down[i], hi-y-1), un = min(up[i], y-lo);
                     for(int d=d0; d<=dn; d++)
                     {
                         const unsigned __int64 o = (unsigned __int64)d << 32;
-                        WidenAdd(rows[y+d], WidenSpan(s.first+o-w[d], s.second+o+w[d]));
+                        if(!WidenAdd<canGrow>(rows[y+d], WidenSpan(s.first+o-w[d], s.second+o+w[d]))) return false;
                     }
                     for(int d=u0; d<=un; d++)
                     {
                         const unsigned __int64 o = (unsigned __int64)d << 32;
-                        WidenAdd(rows[y-d], WidenSpan(s.first-o-w[d], s.second-o+w[d]));
+                        if(!WidenAdd<canGrow>(rows[y-d], WidenSpan(s.first-o-w[d], s.second-o+w[d]))) return false;
                     }
                 }
             }
-        });
+            return true;
+        };
+        vsfm::ParallelFor(bands, [&](int b) { retry[b] = !fill(b, std::false_type()); });
+        for(int b=0; b<bands; ++b)
+            if(retry[b]) fill(b, std::true_type());
         size_t extra = 0;
         for(int y=0; y<count; y++) extra += rows[y].size();
         dst.reserve(dst.size()+extra);
