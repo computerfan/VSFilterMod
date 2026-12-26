@@ -34,6 +34,10 @@ Lengths use script coordinates and times are in milliseconds from the start of t
 
 `\tail(x,y,base)` sets the pointer on an existing plate. The tip is a point in the script, so it can stay on the speaker while the caption moves. The base joins the nearest edge and defaults to 24 units. Use `\tail()` to remove the pointer. The last three arguments of `\plate` set the same values directly, with a default base of zero.
 
+The plate lies in the plane of the letters. Turn the caption with `\frz`, `\frx` or `\fry`, or put it on a [`\3d` card](tags.md#cards-and-the-camera-3d-camera), and the plate turns with it, its padding, corners and offset measured on that plane. The tip of the pointer keeps its point in the script. What only bends the letters (`\fax`, `\fay`, `\distort`) leaves the plate straight. Where the words of a line are turned differently, the plate goes by the first.
+
+![Four captions that are turned: a speech bubble with \frz, one on a \3d card, a marker stroke on two slanting lines, and a plate for each line in perspective](img/lettering-turned.png)
+
 ## Stickers and extrusion
 
 ```ass
@@ -62,6 +66,8 @@ Lengths use script coordinates and times are in milliseconds from the start of t
 `\marker(thickness,anchor,extend,ink,rise,slant,rough,begin,duration,direction,layout,delay,grain)` draws a highlighter stroke behind the text. The default stroke is 36 units thick and yellow, centred 82% of the way down each line, with an extra 18 units at the ends. The default rise, slant and roughness are 6, 12 and 2.
 
 By default the stroke starts at 0 and takes 340 ms. Use zero duration for an immediate stroke. The direction can be `right` (default), `left` or `center`. Use `line` to mark each row with an optional delay between starts, or `block` to mark the whole caption. Delay defaults to zero. Grain runs from 0 to 1, default 0.15.
+
+The stroke lies in the plane of the letters and turns with them, as a [plate](#plates-and-pointers) does.
 
 ## Combining layers
 

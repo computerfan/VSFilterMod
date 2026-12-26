@@ -324,6 +324,11 @@ namespace made
         struct LineBox { double bounds[4]; };
         const LineBox* lines;
         size_t nlines;
+        // A line that is turned (\frz, \frx, \fry, \3d): the way from the frame into the plane of its letters, where
+        // they are as if they were not turned, and back, pixels both; the boxes of the lines and the one around them
+        // are given there. NULL: it is not turned. seen: false where the plane is seen from its edge
+        struct Plane { bool seen; double to[9], from[9], box[4]; };
+        const Plane* plane;
     };
 
     // on fill: changes w * h colours (0xAARRGGBB, not multiplied) from (x, y) of the frame on, by one tag. Those that the

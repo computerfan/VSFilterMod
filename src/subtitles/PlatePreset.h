@@ -72,6 +72,85 @@ class PlatePreset final : public Preset
             return pos && neg ? sqrtf(d) : -sqrtf(d);
         }
     };
+    // The tip is a point of the script. On a turned line: where that point is in the plane
+    static bool Tip(const float* v, const Scene& s, const Word::Plane* plane, double& x, double& y)
+    {
+        x = v[TipX]*s.sx;
+        y = v[TipY]*s.sy;
+        if(!plane) return true;
+        // On a steep plane the point may lie beyond its horizon, where the plane never comes: then as far towards it, on
+        // the frame, as the plane goes. (The third row is 0 at the horizon and grows evenly to the middle of the text)
+        const double *const m = plane->to, *const b = plane->from;
+        const double u = (plane->box[0]+plane->box[2])*.5, v0 = (plane->box[1]+plane->box[3])*.5, w = b[6]*u+b[7]*v0+b[8];
+        if(!(w > 1e-9)) return false;
+        const double cx = (b[0]*u+b[1]*v0+b[2])/w, cy = (b[3]*u+b[4]*v0+b[5])/w;
+        const double here = m[6]*cx+m[7]*cy+m[8], there = m[6]*x+m[7]*y+m[8], least = .03*here;
+        if(!(here > 0)) return false;
+        if(there < least)
+        {
+            const double t = (here-least)/(here-there);
+            x = cx+(x-cx)*t;
+            y = cy+(y-cy)*t;
+        }
+        Look p;
+        if(!p.At(m,x,y) || !(fabs(p.u) < 1e6 && fabs(p.v) < 1e6)) return false;
+        x = p.u;
+        y = p.v;
+        return true;
+    }
+    // The same plate in the plane of a turned line: each pixel asks for its place there, and the distances to the edges
+    // are brought back to the frame's pixels, so that an edge is as sharp as an upright one wherever it lies
+    static void PaintTurned(const float* v, const double m[9], const std::vector<Rect>& rects, const Pointer& tail,
+                            float border, int x, int y, int w, int h, Rows& out)
+    {
+        ParallelRows(h,w,[&](int start,int end)
+        {
+            float rgba[4][kRun];
+            const float* row[4] = {rgba[0],rgba[1],rgba[2],rgba[3]};
+            const Rect* active[128];
+            for(int j=start; j<end; j++)
+                for(int a=x; a<x+w; a+=kRun)
+                {
+                    const int len = min(kRun,x+w-a);
+                    const Stretch part(m,a+.5,y+j+.5,len);
+                    size_t count = 0;
+                    for(const Rect& q : rects)
+                        if(part.Meets(q.x-q.w,q.y-q.h,q.x+q.w,q.y+q.h,border)) active[count++] = &q;
+                    const bool arrow = tail.set && part.Meets(tail.left,tail.top,tail.right,tail.bottom,border);
+                    if(!count && !arrow) continue;
+                    const auto distance = [&](double px, double py)
+                    {
+                        float d = 1e30f;
+                        for(size_t k=0; k<count; k++) d = min(d,active[k]->Distance((float)px,(float)py));
+                        return arrow ? min(d,tail.Distance((float)px,(float)py)) : d;
+                    };
+                    bool any = false;
+                    for(int i=0; i<len; i++)
+                    {
+                        Look p;
+                        rgba[3][i] = 0;
+                        if(!p.At(m,a+i+.5,y+j+.5)) continue;
+                        const double most = p.Most();
+                        float d = distance(p.u,p.v), edge = d-border;
+                        if(edge >= most) continue;
+                        if(d > -most)
+                        {
+                            const double e = .125, gx = distance(p.u+e,p.v)-distance(p.u-e,p.v), gy = distance(p.u,p.v+e)-distance(p.u,p.v-e);
+                            const double n = sqrt(gx*gx+gy*gy);
+                            d /= (float)(n > .01 ? p.Along(gx/n,gy/n,d) : most);
+                            edge /= (float)(n > .01 ? p.Along(gx/n,gy/n,edge) : most);
+                        }
+                        else d = edge = -1;
+                        const float inner = Unit(.5f-d);
+                        const float fill = inner*v[Fill+3], line = (Unit(.5f-edge)-inner)*v[Stroke+3], sum = fill+line;
+                        for(int c=0; c<3; c++) rgba[c][i] = sum>0 ? (v[Fill+c]*fill+v[Stroke+c]*line)/sum : 0;
+                        rgba[3][i] = sum;
+                        any = any || sum > 0;
+                    }
+                    if(any) out.Run(a,y+j,len,row);
+                }
+        },8,16384);
+    }
 public:
     PlatePreset() : Preset("plate", Tag::Behind)
     {
@@ -93,17 +172,25 @@ public:
     void Area(const Use& u, const Scene& s, const Word& word, int box[4]) const override
     {
         const float* v = u.value;
-        const double x = word.left + v[Dx]*s.sx, y = word.top + v[Dy]*s.sy;
+        const Word::Plane* const plane = word.plane;
+        if(plane && !plane->seen)
+        {
+            box[0] = box[1] = box[2] = box[3] = 0;
+            return;
+        }
+        const double x = (plane ? plane->box[0] : word.left) + v[Dx]*s.sx, y = (plane ? plane->box[1] : word.top) + v[Dy]*s.sy;
+        const double across = plane ? plane->box[2]-plane->box[0] : word.across, down = plane ? plane->box[3]-plane->box[1] : word.down;
         const double px = v[PadX]*s.sx, py = v[PadY]*s.sy;
         const double r = v[Width]*min(s.sx,s.sy)+1;
-        double l = x-px, t = y-py, right = x+word.across+px, bottom = y+word.down+py;
-        if(v[Base] > 0)
+        double l = x-px, t = y-py, right = x+across+px, bottom = y+down+py;
+        double tx, ty;
+        if(v[Base] > 0 && Tip(v,s,plane,tx,ty))
         {
-            const double tx = v[TipX]*s.sx, ty = v[TipY]*s.sy;
             l = min(l,tx); t = min(t,ty);
             right = max(right,tx); bottom = max(bottom,ty);
         }
-        Bounds(box,l-r,t-r,right+r,bottom+r);
+        if(plane) Seen(box,*plane,s,l-r,t-r,right+r,bottom+r);
+        else Bounds(box,l-r,t-r,right+r,bottom+r);
     }
 
     bool Paint(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, Rows& out) const override
@@ -111,7 +198,13 @@ public:
         if(!(s.sx > 0 && s.sy > 0) || (double)w*h > kMostGlyphs) return false;
         const float* v = u.value;
         const float scale = (float)min(s.sx,s.sy), border = v[Width]*scale;
-        const float tx = (float)(v[TipX]*s.sx), ty = (float)(v[TipY]*s.sy);
+        const Word::Plane* const plane = word.plane;
+        if(plane && !plane->seen) return true;
+        double tipX, tipY;
+        const bool points = Tip(v,s,plane,tipX,tipY);
+        const float tx = (float)tipX, ty = (float)tipY;
+        const double whole[4] = {plane ? plane->box[0] : word.left, plane ? plane->box[1] : word.top,
+                                 plane ? plane->box[2]-plane->box[0] : word.across, plane ? plane->box[3]-plane->box[1] : word.down};
         const bool byLine = v[Lines] && word.lines && word.nlines && word.nlines <= 128;
         std::vector<Rect> rects;
         const size_t n = byLine ? word.nlines : 1;
@@ -121,8 +214,8 @@ public:
         for(size_t i=0; i<n; i++)
         {
             const double* b = byLine ? word.lines[i].bounds : NULL;
-            const double left = b ? b[0] : word.left, top = b ? b[1] : word.top;
-            const double width = b ? b[2]-left : word.across, height = b ? b[3]-top : word.down;
+            const double left = b ? b[0] : whole[0], top = b ? b[1] : whole[1];
+            const double width = b ? b[2]-left : whole[2], height = b ? b[3]-top : whole[3];
             Rect r;
             r.x = (float)(left + width*.5 + v[Dx]*s.sx);
             r.y = (float)(top + height*.5 + v[Dy]*s.sy);
@@ -140,7 +233,12 @@ public:
         }
         if(rects.empty()) return true;
         Pointer tail;
-        tail.Make(rects[nearest],tx,ty,v[Base]*scale);
+        if(points) tail.Make(rects[nearest],tx,ty,v[Base]*scale);
+        if(plane)
+        {
+            PaintTurned(v,plane->to,rects,tail,border,x,y,w,h,out);
+            return true;
+        }
         const float extent = border+1;
         // Precompute exactly what the edge formula gives for inner == 1.
         // Keep both float operations, even for a translucent solid colour.

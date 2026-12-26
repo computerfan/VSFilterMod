@@ -137,9 +137,17 @@ public:
     // \jitter: how far the word is moved at a time, in eighths of a pixel of the frame
     CPoint JitterAt(REFERENCE_TIME rt) { return m_style.mod_jitter.getOffset(rt, m_scalex, m_scaley); }
     double SceneDepth() const { return m_style.mod_z / 80 * (m_scalex + m_scaley) / 2; } // \z and \pos(x,y,z) keep it times 80
+    // whether the word is seen turned. Then: around its letters where they would be if they were not, painted at p; and
+    // the plane they lie in, from the frame to those places and back (pixels), by where the corners of `box` there are
+    // seen. False: it is seen from its edge
+    bool Turned() const;
+    void FlatBox(CPoint p, double box[4]) const { for(int i = 0; i < 4; i++) box[i] = (i & 1 ? p.y : p.x) / 8.0 + m_flat[i]; }
+    bool PlaneOf(CPoint p, CPoint org, const double box[4], double to[9], double from[9]) const;
 private:
     void Transform3D(CPoint org);
     bool SeenAt(double x, double y, CPoint org, double& u, double& v) const;
+    bool SeenFrom(double x, double y, CPoint org, double& u, double& v) const;
+    double m_flat[4]; // FlatBox from the word's anchor, with m_wantsFace
     void FindFace(CPoint org);
     void UseShapedPath(CPoint p);
 #endif

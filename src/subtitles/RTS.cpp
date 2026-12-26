@@ -864,6 +864,7 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     m_fShaped = false;
     m_wantsFace = false;
     m_layered = 0;
+    memset(m_flat, 0, sizeof(m_flat));
 #endif
 }
 
@@ -1496,14 +1497,26 @@ int CWord::Patterned() const
 bool CWord::SeenAt(double x, double y, CPoint org, double& u, double& v) const
 {
     const double scalex = isOpaqueBox ? 1 : m_style.fontScaleX / 100, scaley = isOpaqueBox ? 1 : m_style.fontScaleY / 100;
+    return SeenFrom(scalex * (x + m_style.fontShiftX * y), scaley * (y + m_style.fontShiftY * x), org, u, v);
+}
+
+bool CWord::Turned() const
+{
+    return (m_cam3d >= 0 && m_cam3d < (int)Scene().cams.size()) || m_style.fontAngleX != 0 || m_style.fontAngleY != 0
+           || m_style.fontAngleZ != 0 || m_style.mod_z != 0;
+}
+
+// the same from where the point would be if the word were not turned (64ths of a pixel from its anchor)
+bool CWord::SeenFrom(double x, double y, CPoint org, double& u, double& v) const
+{
     const double caz = cos(CAM_PI / 180 * m_style.fontAngleZ), saz = sin(CAM_PI / 180 * m_style.fontAngleZ);
     const double cax = cos(CAM_PI / 180 * m_style.fontAngleX), sax = sin(CAM_PI / 180 * m_style.fontAngleX);
     const double cay = cos(CAM_PI / 180 * m_style.fontAngleY), say = sin(CAM_PI / 180 * m_style.fontAngleY);
     const bool card = m_cam3d >= 0 && m_cam3d < (int)Scene().cams.size();
     const double ox = m_tp.x * 8.0 + org.x, oy = m_tp.y * 8.0 + org.y, ax = m_anchor.x * 8.0, ay = m_anchor.y * 8.0;
     const double z = card ? 0 : m_style.mod_z * (m_scalex + m_scaley) / 2;
-    const double px = (scalex * (x + m_style.fontShiftX * y) + (card ? ax - ox : -org.x)) / (card ? 1 : m_par);
-    const double py = scaley * (y + m_style.fontShiftY * x) + (card ? ay - oy : -org.y);
+    const double px = (x + (card ? ax - ox : -org.x)) / (card ? 1 : m_par);
+    const double py = y + (card ? ay - oy : -org.y);
     const double xx = px * caz + py * saz, yy = py * caz - px * saz;
     const double y2 = yy * cax + z * sax, z2 = yy * sax - z * cax;
     const double x3 = xx * cay + z2 * say, z3 = m_style.mod_ortho ? 0 : xx * say - z2 * cay;
@@ -1525,6 +1538,64 @@ bool CWord::SeenAt(double x, double y, CPoint org, double& u, double& v) const
     return true;
 }
 
+// the unit square to four points (top left, top right, bottom right, bottom left; Heckbert 1989), and back by its
+// adjugate, whose third row is more than 0 at the middle of the square. False: they lie on a line
+static bool SquareTo(const double q[4][2], double to[9], double back[9])
+{
+    const double dx1 = q[1][0] - q[2][0], dx2 = q[3][0] - q[2][0], sx = q[0][0] - q[1][0] + q[2][0] - q[3][0];
+    const double dy1 = q[1][1] - q[2][1], dy2 = q[3][1] - q[2][1], sy = q[0][1] - q[1][1] + q[2][1] - q[3][1];
+    const double den = dx1 * dy2 - dx2 * dy1;
+    if(!(fabs(den) > 1e-9 * (dx1 * dx1 + dy1 * dy1 + dx2 * dx2 + dy2 * dy2))) return false;
+    const double g = (sx * dy2 - dx2 * sy) / den, h = (dx1 * sy - sx * dy1) / den;
+    const double a = q[1][0] - q[0][0] + g * q[1][0], b = q[3][0] - q[0][0] + h * q[3][0], c = q[0][0];
+    const double d = q[1][1] - q[0][1] + g * q[1][1], e = q[3][1] - q[0][1] + h * q[3][1], f = q[0][1];
+    const double there[9] = {a, b, c, d, e, f, g, h, 1};
+    const double way[9] = {e - f * h, c * h - b, b * f - c * e, f * g - d, a - c * g, c * d - a * f, d * h - e * g, b * g - a * h, a * e - b * d};
+    const double w = g / 2 + h / 2 + 1, mx = (a / 2 + b / 2 + c) / w, my = (d / 2 + e / 2 + f) / w;
+    const double s = way[6] * mx + way[7] * my + way[8];
+    if(!(s != 0) || !(fabs(s) < 1e300)) return false;
+    for(int k = 0; k < 9; k++)
+    {
+        to[k] = there[k];
+        back[k] = way[k] / s;
+    }
+    return true;
+}
+
+bool CWord::PlaneOf(CPoint p, CPoint org, const double box[4], double to[9], double from[9]) const
+{
+    const CPoint morg((org.x - p.x) * 8, (org.y - p.y) * 8);
+    const double mid[2] = {(box[0] + box[2]) / 2, (box[1] + box[3]) / 2};
+    const double half[2] = {max((box[2] - box[0]) / 2, 0.5), max((box[3] - box[1]) / 2, 0.5)};
+    // (as in FindFace: a corner behind the camera takes a smaller box)
+    for(double part = 1; part > 0.01; part /= 2)
+    {
+        const double wide = 2 * part * half[0], high = 2 * part * half[1], x0 = mid[0] - wide / 2, y0 = mid[1] - high / 2;
+        double q[4][2], unit[9], back[9];
+        bool all = true;
+        for(int k = 0; k < 4 && all; k++)
+        {
+            const double x = x0 + (k == 1 || k == 2 ? wide : 0), y = y0 + (k >= 2 ? high : 0);
+            all = SeenFrom(x * 64 - p.x * 8.0, y * 64 - p.y * 8.0, morg, q[k][0], q[k][1]);
+            q[k][0] = (q[k][0] + p.x * 8.0) / 64;
+            q[k][1] = (q[k][1] + p.y * 8.0) / 64;
+        }
+        if(!all) continue;
+        if(!SquareTo(q, unit, back)) return false;
+        for(int k = 0; k < 3; k++)
+        {
+            to[k] = back[k] * wide + back[6 + k] * x0;
+            to[3 + k] = back[3 + k] * high + back[6 + k] * y0;
+            to[6 + k] = back[6 + k];
+            from[3 * k] = unit[3 * k] / wide;
+            from[3 * k + 1] = unit[3 * k + 1] / high;
+            from[3 * k + 2] = unit[3 * k + 2] - from[3 * k] * x0 - from[3 * k + 1] * y0;
+        }
+        return true;
+    }
+    return false;
+}
+
 // the way back from the picture to the glyphs, from where the four corners of their box are seen (before Transform
 // changes their points). Exact for a flat word and a card under a lens that keeps lines straight
 void CWord::FindFace(CPoint org)
@@ -1532,12 +1603,20 @@ void CWord::FindFace(CPoint org)
     mFaceOn = false;
     if(mPathPoints == 0) return;
     double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
+    const double flatx = (isOpaqueBox ? 1 : m_style.fontScaleX / 100) / 64, flaty = (isOpaqueBox ? 1 : m_style.fontScaleY / 100) / 64;
+    for(int k = 0; k < 4; k++) m_flat[k] = k < 2 ? 1e300 : -1e300;
     for(size_t i = 0; i < mPathPoints; i++)
     {
-        lo[0] = min(lo[0], (double)mpPathPoints[i].x);
-        lo[1] = min(lo[1], (double)mpPathPoints[i].y);
-        hi[0] = max(hi[0], (double)mpPathPoints[i].x);
-        hi[1] = max(hi[1], (double)mpPathPoints[i].y);
+        const double x = mpPathPoints[i].x, y = mpPathPoints[i].y;
+        lo[0] = min(lo[0], x);
+        lo[1] = min(lo[1], y);
+        hi[0] = max(hi[0], x);
+        hi[1] = max(hi[1], y);
+        const double fx = flatx * (x + m_style.fontShiftX * y), fy = flaty * (y + m_style.fontShiftY * x);
+        m_flat[0] = min(m_flat[0], fx);
+        m_flat[1] = min(m_flat[1], fy);
+        m_flat[2] = max(m_flat[2], fx);
+        m_flat[3] = max(m_flat[3], fy);
     }
     // the box behind text is drawn with the text's scale in it
     const double bx = isOpaqueBox && m_style.fontScaleX > 0 ? m_style.fontScaleX / 100 : 1;
@@ -1568,16 +1647,8 @@ void CWord::FindFace(CPoint org)
             q[k][1] /= 64;
         }
         if(!all) continue;
-        // the unit square to those four (Heckbert 1989), and back by its adjugate
-        const double dx1 = q[1][0] - q[2][0], dx2 = q[3][0] - q[2][0], sx = q[0][0] - q[1][0] + q[2][0] - q[3][0];
-        const double dy1 = q[1][1] - q[2][1], dy2 = q[3][1] - q[2][1], sy = q[0][1] - q[1][1] + q[2][1] - q[3][1];
-        const double den = dx1 * dy2 - dx2 * dy1;
-        // seen from its edge: no way back
-        if(!(fabs(den) > 1e-9 * (dx1 * dx1 + dy1 * dy1 + dx2 * dx2 + dy2 * dy2))) return;
-        const double g = (sx * dy2 - dx2 * sy) / den, h = (dx1 * sy - sx * dy1) / den;
-        const double a = q[1][0] - q[0][0] + g * q[1][0], b = q[3][0] - q[0][0] + h * q[3][0], c = q[0][0];
-        const double d = q[1][1] - q[0][1] + g * q[1][1], e = q[3][1] - q[0][1] + h * q[3][1], f = q[0][1];
-        const double back[9] = {e - f * h, c * h - b, b * f - c * e, f * g - d, a - c * g, c * d - a * f, d * h - e * g, b * g - a * h, a * e - b * d};
+        double unit[9], back[9];
+        if(!SquareTo(q, unit, back)) return; // seen from its edge: no way back
         // from the unit square to the glyphs, from the middle of their box, at 100 percent
         const double wide = 2 * part * half[0] / 64 / bx, high = 2 * part * half[1] / 64 / by;
         const double x0 = -wide / 2, y0 = -high / 2;
@@ -1587,11 +1658,6 @@ void CWord::FindFace(CPoint org)
             mFace[3 + k] = back[3 + k] * high + back[6 + k] * y0;
             mFace[6 + k] = back[6 + k];
         }
-        // more than 0 below the line where the word is: at the middle of the square
-        const double mx = (a / 2 + b / 2 + c) / (g / 2 + h / 2 + 1), my = (d / 2 + e / 2 + f) / (g / 2 + h / 2 + 1);
-        const double w = mFace[6] * mx + mFace[7] * my + mFace[8];
-        if(!(w != 0) || !(fabs(w) < 1e300)) return;
-        for(int k = 0; k < 9; k++) mFace[k] /= w;
         mFaceOn = true;
         return;
     }
@@ -7330,6 +7396,8 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
     }
     if((!boxes && !pixels) || spd.bpp != 32) return CRect(0, 0, 0, 0);
     std::vector<Word::LineBox> lines;
+    Word::Plane plane = {};
+    bool turned = false;
 
     // the glyphs, where PaintBody puts them: one picture of the whole line
     struct Part { const BYTE* b; int x, y, w, h; };
@@ -7373,10 +7441,18 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
             w->OutlineBox(at.x, at.y, q);
             if(boxes)
             {
+                // on a line that is turned, by its first word: where they are in the plane of the letters
+                if(pieces.empty()) turned = w->Turned();
+                double o[4];
+                if(turned) w->FlatBox(at, o);
+                else memcpy(o, q, sizeof(o));
                 if(before == pieces.size()) lines.push_back(Word::LineBox());
                 double* b = lines.back().bounds;
                 for(int k=0; k<4; k++)
-                    b[k] = before == pieces.size() ? q[k] : k < 2 ? min(b[k],q[k]) : max(b[k],q[k]);
+                {
+                    b[k] = before == pieces.size() ? o[k] : k < 2 ? min(b[k],o[k]) : max(b[k],o[k]);
+                    plane.box[k] = pieces.empty() ? o[k] : k < 2 ? min(plane.box[k], o[k]) : max(plane.box[k], o[k]);
+                }
             }
             for(int k = 0; k < 4; k++)
                 box[k] = pieces.empty() ? q[k] : k < 2 ? min(box[k], q[k]) : max(box[k], q[k]);
@@ -7391,6 +7467,11 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
                   box[2] - box[0], box[3] - box[1] };
     word.lines = lines.data();
     word.nlines = lines.size();
+    if(turned)
+    {
+        plane.seen = places[0].w->PlaneOf(places[0].at, org2, plane.box, plane.to, plane.from);
+        word.plane = &plane;
+    }
     if(!pixels) word.cover = NULL;
     // the place on the letters: that of the line's first word, and a box around all of them there
     word.letters = pixels && places[0].w->FrameFace(places[0].at.x, places[0].at.y, word.face, word.faceSize);
@@ -7900,7 +7981,8 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     bool letters = false, along = false;
     for(size_t k = 0; sub->m_layers && k < sub->m_layers->uses.size(); k++)
     {
-        letters = letters || sub->m_layers->uses[k].tag->OnLetters();
+        const vsfm::made::Tag& tag = *sub->m_layers->uses[k].tag;
+        letters = letters || tag.OnLetters() || (tag.native && tag.native->BoxesOnly());
         along = along || sub->m_layers->uses[k].tag->OnWord();
     }
     if(sub->m_layers)
