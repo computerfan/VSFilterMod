@@ -54,7 +54,7 @@ public:
             // agree, including unsampled rows and holes inside the glyph.
             if(!(h==e.hint) || in!=e.in) continue;
             try { out = e.out; }
-            catch(const std::bad_alloc&) { out.clear(); return false; }
+            catch(...) { out.clear(); return false; } // (MFC throws an exception of its own)
             for(size_t j=i; j>0; --j) std::swap(entries[j],entries[j-1]);
             return true;
         }
@@ -88,7 +88,7 @@ public:
             entries[0] = std::move(e);
             ++count;
         }
-        catch(const std::bad_alloc&) {} // The uncached output is complete.
+        catch(...) {} // The uncached output is complete.
     }
 };
 }

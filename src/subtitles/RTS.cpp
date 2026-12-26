@@ -37,8 +37,6 @@
 #include <unordered_map>
 #include <memory>
 #include <new>
-#include <psapi.h>
-#pragma comment(lib, "psapi.lib")
 
 #ifdef _VSMOD
 // \camera and \3d: the frame's cameras, in video pixels, made by Render from the \camera lines on screen
@@ -7513,22 +7511,6 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
     return hr;
 }
 
-// Under a hard process commit limit, even unwinding an allocation failure
-// on a pool thread can run out of stack. If there is less room left than
-// one scan buffer can keep (16 MiB), reuse the caller's scratch and widen
-// outlines a few rows at a time. The host can lift the limit between frames.
-static bool TightProcessLimit()
-{
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
-    if(!QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr) ||
-       !(limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY)) return false;
-
-    PROCESS_MEMORY_COUNTERS mem;
-    if(!GetProcessMemoryInfo(GetCurrentProcess(), &mem, sizeof(mem))) return false;
-    const SIZE_T limit = limits.ProcessMemoryLimit;
-    return mem.PagefileUsage >= limit || limit - mem.PagefileUsage < vsfm::kScanBufferKeep;
-}
-
 HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
 {
     // one render of this script at a time (what it parses and paints is kept in it); renders of other scripts run
@@ -7538,9 +7520,6 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     void*& sceneSlot = vsfm::CurrentScene();
     struct SceneAt { void*& slot; void* was; ~SceneAt() { slot = was; } } sceneAtEnd = { sceneSlot, sceneSlot };
     sceneSlot = m_scene;
-    bool& serial = vsfm::SerialFrame();
-    struct SerialAt { bool& slot; bool was; ~SerialAt() { slot = was; } } serialAtEnd = { serial, serial };
-    serial = serial || TightProcessLimit();
     InterlockedIncrement(&vsfm::ActiveRenders());
     struct Active { ~Active() { InterlockedDecrement(&vsfm::ActiveRenders()); } } activeAtEnd;
     CRect bbox2(0, 0, 0, 0);

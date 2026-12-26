@@ -16,6 +16,7 @@ vmoe formula my~drift: out = rgba(0.6, 0.8, 1, cloud(x, y).r * 0.8)
 SCRIPTS = {
     'letters, a border, a soft shadow': ('', [r'{\an5\pos(640,200)\fs190\bord6\shad8\blur6}Tall letters', r'{\an5\pos(640,480)\fs120\frz8\bord9\be3}turned ones']),
     'groups, glass, a matte': ('', [r'{\group(m,hide)\an5\pos(640,360)\fs260\blur4}MATTE', r'{\an5\pos(640,360)\fs200\bord5\blur5\mask(m)}Hidden half', r'{\group(g,add)\an5\pos(640,600)\fs110\blur9\1c&H4080FF&}added', r'{\an5\pos(640,120)\fs120\bord8\glass}glass']),
+    'cards, noise, a lamp, a lens': ('', [r'{\camera\dof(700,60)}', r'{\light\lpos(500,200,-300)\lint150}', r'{\3d\an5\pos(640,240)\fs200\bord5\fry30\mat(60,10,260,60,40,24)\1noise(40,1,3,4,0.5,1.5,0,&H2030FF&,&H20E0FF&)}Card', r'{\3d\an5\pos(640,520)\fs160\bord5\fry-30\1vc(&H0000FF&,&H00FF00&,&HFF0000&,&HFFFFFF&)}lens']),
     'tags of its own': (MADE, [r'{\an5\pos(640,220)\fs180\bord3\~my~halo()}Halo', r'{\an5\pos(640,500)\fs170\~my~drift()}Drift']),
 }
 def opened(k, tags=True):

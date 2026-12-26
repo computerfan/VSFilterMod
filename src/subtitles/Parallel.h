@@ -3,21 +3,12 @@
 #include <windows.h>
 #include <new>
 
-// ParallelFor(n, f): runs f(i) for every i in [0, n) on the Windows thread pool and the calling thread, and
+// ParallelFor(n, f): runs f(i) for every i in [0, n) on a Windows thread pool and the calling thread, and
 // returns when all are done. Each f(i) must only write what no other i writes.
 namespace vsfm
 {
-    // Only the render with too little memory runs its work on the caller.
-    // A new frame on the same thread can use the pool again.
-    inline bool& SerialFrame()
-    {
-        static thread_local bool serial = false;
-        return serial;
-    }
-
     inline int CpuCount()
     {
-        if (SerialFrame()) return 1;
         static const int n = [] { SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors; }();
         return n;
     }
@@ -36,6 +27,31 @@ namespace vsfm
     {
         static thread_local void* scene = nullptr;
         return scene;
+    }
+
+    // The pool of the helpers. Its threads start with memory for 256 KB of stack. A stack that has to grow while Windows
+    // refuses memory ends the program, and telling that a request was refused (a C++ exception) takes a good deal of
+    // stack. Where there is no memory for a thread, it does not start, and the others do its work
+    inline PTP_CALLBACK_ENVIRON Helpers()
+    {
+        static struct Pool
+        {
+            TP_CALLBACK_ENVIRON env;
+            PTP_CALLBACK_ENVIRON use = nullptr; // (none: Windows' own pool)
+            Pool()
+            {
+                typedef BOOL (WINAPI* Stack)(PTP_POOL, PTP_POOL_STACK_INFORMATION); // (Windows 7)
+                const Stack stack = (Stack)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadpoolStackInformation");
+                const PTP_POOL pool = stack ? CreateThreadpool(nullptr) : nullptr;
+                if (!pool) return;
+                TP_POOL_STACK_INFORMATION size = { 1 << 20, 256 << 10 };
+                if (!stack(pool, &size)) { CloseThreadpool(pool); return; }
+                InitializeThreadpoolEnvironment(&env);
+                SetThreadpoolCallbackPool(&env, pool);
+                use = &env;
+            }
+        } pool;
+        return pool.use;
     }
 
     template<class F> struct ParallelJob
@@ -74,7 +90,7 @@ namespace vsfm
         const int share = active > 1 ? (CpuCount() + active - 1) / active : CpuCount();
         const int helpers = (n < share ? n : share) - 1;
         ParallelJob<F> job = { &f, 0, n, CurrentScene(), 0, GetThreadPriority(GetCurrentThread()) };
-        PTP_WORK w = helpers > 0 ? CreateThreadpoolWork(ParallelWork<F>, &job, nullptr) : nullptr;
+        PTP_WORK w = helpers > 0 ? CreateThreadpoolWork(ParallelWork<F>, &job, Helpers()) : nullptr;
         if (!w)
         {
             for (int i = 0; i < n; i++) f(i);
