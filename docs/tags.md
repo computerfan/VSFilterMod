@@ -1546,6 +1546,25 @@ What each value does. The camera stands 444 in front of the middle card, 324 fro
 
 The first row: the `focus` on the middle card, on the near one and on the far one. The second row, with the focus on the near card: a small `aperture`, where everything is nearly sharp; then a large aperture with six `blades`, which give the blurred dots at the top six corners, and the same turned by 30 degrees with a `gain` of 2, which makes what is blurred shine.
 
+#### What is on the letters is blurred too
+
+> *Changed in r5.3.1-vmod.1* for `\dof` and `\shutter`. There is nothing to switch on.
+
+A lens does not know letters from what is printed on them. Everything that belongs to the card goes out of focus together: the letters, borders and shadows, and on them gradients, `\$noise`, `\$img`, the light of a [`\light`](#lights-light), the edge between the sung and the coming part of a `\kf`, and what [the script's own tags](made-tags.md) paint or put over and behind the line.
+
+<!-- shot: cells=dofin cols=4 w=240 h=130 -->
+```ass
+{\1vc(&H3030FF&,&H3030FF&,&HFFC040&,&HFFC040&)}
+{\1noise(26,0,2,3,0,1.8,0,&H2030FF&,&H20E0FF&,&HFFE0A0&,&HFF6020&)}
+{\~my~bars()}
+{\k0\kf200\1c&H40C0FF&\2c&H804020&}
+```
+![Four words, sharp in the first row and out of focus in the second: a gradient, a noise pattern, stripes and a half sung word. In the second row the patterns are as soft as the outlines](img/dof-inside.png)
+
+In r5.3.1-vmod only the outline of the letters was blurred, and a pattern inside them stayed sharp. If a pattern is now too soft, bring the card closer to the `focus`, or make the `aperture` smaller.
+
+These lie on the finished picture and not on the card, so they keep their edges: `\clip`, `\iclip` and [`\mask(name)`](#mattes-mask). `\blur` and `\be` soften edges alone, as ever: they are no lens.
+
 ### Motion blur: `\shutter`
 
 `\shutter(angle[,phase])`, line, on the `\camera` line
@@ -1564,6 +1583,8 @@ Blurs the cards as a film camera does when the camera moves. 180 is the usual an
 ![Three lines seen by three cameras that make the same quick move: without a shutter the line stays sharp, with one it is smeared along its way, twice as far at 360 as at 180](img/shutter.webp)
 
 Three cameras make the same quick move to the right and back, and each line is seen by one of them. The first camera has no `\shutter`: its line is sharp in every frame and jumps from place to place. The second has `\shutter(180)`: on the way its line is smeared along its path, over half the distance the picture moves in a frame. The third has `\shutter(360)` and smears over the whole distance. All three are sharp again where the cameras rest.
+
+What is on the letters and goes along with them is smeared too: gradients, pictures, light, the edge of a `\kf` and patterns, [as with `\dof`](#what-is-on-the-letters-is-blurred-too) (r5.3.1-vmod.1). A pattern that is pinned to the screen stands still while the letters pass over it, so it stays sharp inside them: `\$noise` and `\mask` with `screen` 1, and a tag of the script's own whose formulas use only `x` and `y`. With [`bx` or `lx`](made-tags.md#a-place-on-the-letters) in its formulas such a tag goes along.
 
 Aegisub does not tell the filter the frame rate. Write it in the script's header, `VideoFPS: 23.976`, or the blur is that of 25 frames a second.
 

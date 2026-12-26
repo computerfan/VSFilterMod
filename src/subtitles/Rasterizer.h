@@ -250,7 +250,7 @@ protected:
     bool mFaceOn;
     double mFace[9], mFaceSize[2];
     // the same from the bitmap's columns and rows (from the top); false: not known
-    bool BitmapFace(Face& f) const;
+    bool BitmapFace(Face& f, int left, int top, int width, int height) const; // of the part of it from (left, top) on
     double mPathBox[4]; // around the outline's points as the font has them: left, top, right, bottom; pixels from where the word is
     bool mPathChanged;  // the outline is one that a tag on shape made
 #endif
@@ -264,6 +264,14 @@ protected:
     // has made it soft; NULL: the overlay itself is exact
     unsigned short* mpFine[2];
 #ifdef _VSMOD
+    // \dof and \shutter: the coverage without them, where more than one colour may be on the card (mKeepSharp): what is on
+    // it is made for this and then goes through the lens as the card does. 1: the colours stand still on the frame while the
+    // card moves, and only the lens blurs them; the coverage has its moves then. 2: they go along with the card. mpSharp: as mpOverlayBuffer, mSharpW x mSharpH
+    // pixels that lie on the overlay from column mSharpX and row mSharpY on; mpSharpFine: as mpFine; NULL: there is none
+    int mKeepSharp;
+    byte* mpSharp;
+    unsigned short* mpSharpFine[2];
+    int mSharpX, mSharpY, mSharpW, mSharpH, mSharpInk;
     // lens blur, set by a \3d word's camera (\dof): radius in pixels (0: none), iris blades (0: round) turned by an
     // angle in degrees, and a gain on the blurred coverage
     float mLensR, mLensAngle, mLensGain;
@@ -278,6 +286,11 @@ protected:
     float mSh0, mSh1;
     double MotionReach(int reach[4]) const;
     void MotionBlur(byte* pixels, unsigned short* const precision[2]);
+    struct MotionSteps;
+    bool MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const;
+    template<class T, class Put>
+    void SpreadPlane(const MotionSteps& s, const T* src, const std::vector<int>& first, const std::vector<int>& last, int w, int h,
+                     int left, int top, const Put& put) const;
 #endif
 
 private:
@@ -339,6 +352,21 @@ public:
     // the coverage painted (kCovered: full; two bytes a pixel, the second with the border), its size, and where Draw
     // puts its top left pixel for the body drawn at (ax, ay) (1/8 pixels); NULL when nothing is painted
     const BYTE* Coverage(int ax, int ay, int& w, int& h, int& x, int& y) const;
+    // the same without the lens and the moves of its camera, where the word has it so (Softens)
+    const BYTE* CardCoverage(int ax, int ay, int& w, int& h, int& x, int& y) const;
+    // Whether what is on the word goes through a lens or moves while the shutter is open. Soften does that to n planes of
+    // w x h floats, in place: what is on the card, times how much of the pixel it covers. They lie on the word's bitmap
+    // from column x0, row y0 on (which may be outside it). False: there is no memory. SoftReach: how far that takes
+    // something, pixels, at most; and in what steps x0 and y0 have to be for a wide lens to do the same as to the bitmap
+    bool Softens() const { return mpSharp != NULL; }
+    int CardWidth(int& left) const // of the card without them, eighths of a pixel; left: where it begins on the bitmap, pixels
+    {
+        left = mpSharp ? mSharpX : 0;
+        return (mpSharp ? mSharpW : mOverlayWidth) * 8;
+    }
+    float SoftGain() const { return mLensR >= 0.5f ? mLensGain : 1.0f; }
+    bool Soften(float* const* planes, int n, int w, int h, int x0, int y0) const;
+    void SoftReach(int w, int h, int x0, int y0, int& across, int& down, int& part) const;
     // the box around its outline (no border, shadow or blur) there: left, top, right, bottom, pixels of the frame
     void OutlineBox(int ax, int ay, double box[4]) const;
     bool PathChanged() const { return mPathChanged; }
