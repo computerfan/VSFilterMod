@@ -212,6 +212,14 @@
     <ClInclude Include="GFN.h" />
     <ClInclude Include="HdmvSub.h" />
     <ClInclude Include="OverlayMix.h" />
+    <ClInclude Include="ExtrudePreset.h" />
+    <ClInclude Include="LayerPresets.h" />
+    <ClInclude Include="MarkerPreset.h" />
+    <ClInclude Include="PlatePreset.h" />
+    <ClInclude Include="ShapeMemo.h" />
+    <ClInclude Include="ShinePreset.h" />
+    <ClInclude Include="Stagger.h" />
+    <ClInclude Include="StickerPreset.h" />
     <ClInclude Include="Refused.h" />
     <ClInclude Include="Vertical.h" />
     <ClInclude Include="VerticalTable.h" />

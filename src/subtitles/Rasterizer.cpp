@@ -547,8 +547,7 @@ bool Rasterizer::ScanConvert()
 
     // Drop any outlines we may have.
 
-    mOutline.clear();
-    mWideOutline.clear();
+    DeleteOutlines();
     mWideBorder = 0;
 
     // Determine bounding box
@@ -1118,8 +1117,32 @@ bool Rasterizer::CreateWidenedRegion(int rx, int ry)
     return true;
 }
 
+#ifdef _VSMOD
+bool Rasterizer::CreateBorderRegions(const MOD_BORDERS& b, double x, double y, double scale)
+{
+    // Always widen the same glyph, not the previous ring. Rounded radii are cumulative.
+    mInnerOutlines.resize(b.count);
+    const double unit = max(b.scaleX,b.scaleY)*scale/8;
+    for(int i=0; i<b.count; ++i) mInnerSoft[i] = min(192.,b.softness[i]*unit);
+    double extra = b.total();
+    for(int i = 0; i < b.count; i++)
+    {
+        const int rx = vsfm::ToInt(x - extra * b.scaleX * scale + 0.5);
+        const int ry = vsfm::ToInt(y - extra * b.scaleY * scale + 0.5);
+        if(!CreateWidenedRegion(rx, ry)) return false;
+        if(!mWidth || !mHeight) return true;
+        mInnerOutlines[i].swap(mWideOutline);
+        extra -= b.rings[i].width;
+    }
+    return CreateWidenedRegion(vsfm::ToInt(x + 0.5), vsfm::ToInt(y + 0.5));
+}
+#endif
+
 void Rasterizer::DeleteOutlines()
 {
+#ifdef _VSMOD
+    mInnerOutlines.clear();
+#endif
     mWideOutline.clear();
     mOutline.clear();
 }
@@ -1421,7 +1444,7 @@ static void MotionWrite_AVX2(const MotionBand& b, byte* overlay, unsigned short*
 // \shutter: motion blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the
 // coverage that passes over it while the shutter is open (followed back along the move at the pixel), one sample per
 // pixel of the longest way
-void Rasterizer::MotionBlur()
+void Rasterizer::MotionBlur(byte* pixels, unsigned short* const precision[2])
 {
     const int w = mOverlayWidth, h = mOverlayHeight;
     if(w <= 0 || h <= 0 || !mMotionOn) return;
@@ -1495,12 +1518,12 @@ void Rasterizer::MotionBlur()
     for(int plane = 0; plane < 2; plane++)
     {
         if(plane == 1 && mWideOutline.empty()) break;
-        byte* buf = mpOverlayBuffer + plane;
+        byte* buf = pixels + plane;
         vsfm::ParallelRows(h, w / 4 + 1, [&](int r0, int r1)
         {
             for(int y = r0; y < r1; y++)
             {
-                const byte* row = mpOverlayBuffer + 2 * (size_t)y * w;
+                const byte* row = pixels + 2 * (size_t)y * w;
                 const int a = FirstCovered(row, plane, 0, w), b = a < w ? EndCovered(row, plane, a, w) : a;
                 first[y] = a;
                 last[y] = b;
@@ -1540,7 +1563,7 @@ void Rasterizer::MotionBlur()
                                        t * (m[0] + m[1] * cx + m[2] * Y), t * m[1], t * (m[3] + m[4] * cx + m[5] * Y), t * m[4], wk);
                     }
                 }
-                MotionWrite_AVX2(b, mpOverlayBuffer, mpFine[plane], w, plane, max(0, b.xb0), min(w, b.xb0 + b.cwp));
+                MotionWrite_AVX2(b, pixels, precision[plane], w, plane, max(0, b.xb0), min(w, b.xb0 + b.cwp));
             }, max(32, 2 * R));
             continue;
         }
@@ -1601,7 +1624,7 @@ void Rasterizer::MotionBlur()
                     const int v = (int)(a[x] + 0.5f);
                     o[2 * x] = (byte)(v > 255 ? 255 : v);
                 }
-                if(mpFine[plane]) FineRow(a, mpFine[plane] + (size_t)y * w + c0, cw);
+                if(precision[plane]) FineRow(a, precision[plane] + (size_t)y * w + c0, cw);
             }
         }, max(16, 2 * R));
     }
@@ -1628,7 +1651,7 @@ namespace
 // (a disc, or a polygon of mLensBlades blades turned by mLensAngle), mLensR pixels in radius, times mLensGain. Each row
 // of the iris covers a span of a row of the overlay, summed from running sums, its two end pixels in part. A wide iris
 // works on the overlay shrunk to keep its radius near 10 pixels, and what comes out is stretched back.
-void Rasterizer::LensBlur()
+void Rasterizer::LensBlur(byte* pixels, unsigned short* const precision[2])
 {
     const int w = mOverlayWidth, h = mOverlayHeight;
     if(w <= 0 || h <= 0 || mLensR < 0.5f) return;
@@ -1718,8 +1741,8 @@ void Rasterizer::LensBlur()
     for(int plane = 0; plane < 2; plane++)
     {
         if(plane == 1 && mWideOutline.empty()) break;
-        byte* buf = mpOverlayBuffer + plane;
-        unsigned short* const fine = mpFine[plane];
+        byte* buf = pixels + plane;
+        unsigned short* const fine = precision[plane];
         std::vector<float> soft(fine ? w : 0);
         // shrunk by f: each pixel the mean of its f x f block
         std::fill(src.begin(), src.begin() + (size_t)pw * lh, 0.0f);
@@ -1921,9 +1944,12 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     if((double)mOverlayWidth * mOverlayHeight <= vsfm::kMostPixels && mOverlayWidth > 0 && mOverlayHeight > 0)
     {
         mOverlayKept = 2LL * mOverlayWidth * mOverlayHeight;
+#ifdef _VSMOD
+        mOverlayKept *= 1 + (mInnerOutlines.size() + 1) / 2;
+#endif
         if(InterlockedExchangeAdd64(&s_overlaysKept, mOverlayKept) + mOverlayKept <= vsfm::kMostKept)
             // (and 32 bytes more: the blurs' vector loads may reach past the last row's end, whose bytes they let go of)
-            mpOverlayBuffer = (byte*)vsfm::BigAlloc(2 * mOverlayWidth * mOverlayHeight + 32);
+            mpOverlayBuffer = (byte*)vsfm::BigAlloc((size_t)mOverlayKept + 32);
     }
     if(!mpOverlayBuffer)
     {
@@ -1931,78 +1957,92 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
         mOverlayWidth = mOverlayHeight = 0;
         return true;
     }
-    memset(mpOverlayBuffer, 0, 2 * mOverlayWidth * mOverlayHeight);
+    memset(mpOverlayBuffer, 0, (size_t)mOverlayKept);
 
-    // Are we doing a border?
-
-    tSpanBuffer* pOutline[2] = {&mOutline, &mWideOutline};
     // the pixels of each row that are covered, from the first to the last: of the body, of the border
     std::vector<int> from[2], to[2];
-    for(int i = 0; i < 2; i++)
+    auto paintPair = [&](byte* pixels, tSpanBuffer& firstPlane, tSpanBuffer& secondPlane)
     {
-        from[i].assign(mOverlayHeight, mOverlayWidth); // (a row without any: from its end to its start)
-        to[i].assign(mOverlayHeight, 0);
-    }
-
-    for(ptrdiff_t i = countof(pOutline) - 1; i >= 0; i--)
-    {
-        tSpanBuffer::iterator it = pOutline[i]->begin();
-        tSpanBuffer::iterator itEnd = pOutline[i]->end();
-
-        for(; it != itEnd; ++it)
+        tSpanBuffer* pOutline[2] = {&firstPlane, &secondPlane};
+        for(int i = 0; i < 2; i++)
         {
-            size_t y = (((*it).first >> 32) - 0x40000000 + ysub);
-            size_t x1 = (((*it).first & 0xffffffff) - 0x40000000 + xsub);
-            size_t x2 = (((*it).second & 0xffffffff) - 0x40000000 + xsub);
+            from[i].assign(mOverlayHeight, mOverlayWidth); // (a row without any: from its end to its start)
+            to[i].assign(mOverlayHeight, 0);
+        }
 
-            if(x2 > x1)
+        for(ptrdiff_t i = countof(pOutline) - 1; i >= 0; i--)
+        {
+            tSpanBuffer::iterator it = pOutline[i]->begin();
+            tSpanBuffer::iterator itEnd = pOutline[i]->end();
+
+            for(; it != itEnd; ++it)
             {
-                size_t first = x1 >> 3;
-                size_t last = (x2 - 1) >> 3;
-                byte* dst = mpOverlayBuffer + 2 * (mOverlayWidth * (y >> 3) + first) + i;
-                from[i][y >> 3] = min(from[i][y >> 3], (int)first);
-                to[i][y >> 3] = max(to[i][y >> 3], (int)last + 1);
+                size_t y = (((*it).first >> 32) - 0x40000000 + ysub);
+                size_t x1 = (((*it).first & 0xffffffff) - 0x40000000 + xsub);
+                size_t x2 = (((*it).second & 0xffffffff) - 0x40000000 + xsub);
 
-                if(first == last)
-                    *dst += x2 - x1;
-                else
+                if(x2 > x1)
                 {
-                    *dst += ((first + 1) << 3) - x1;
-                    dst += 2;
+                    size_t first = x1 >> 3;
+                    size_t last = (x2 - 1) >> 3;
+                    byte* dst = pixels + 2 * (mOverlayWidth * (y >> 3) + first) + i;
+                    from[i][y >> 3] = min(from[i][y >> 3], (int)first);
+                    to[i][y >> 3] = max(to[i][y >> 3], (int)last + 1);
 
-                    while(++first < last)
+                    if(first == last)
+                        *dst += x2 - x1;
+                    else
                     {
-                        *dst += 0x08;
+                        *dst += ((first + 1) << 3) - x1;
                         dst += 2;
-                    }
 
-                    *dst += x2 - (last << 3);
+                        while(++first < last)
+                        {
+                            *dst += 0x08;
+                            dst += 2;
+                        }
+
+                        *dst += x2 - (last << 3);
+                    }
                 }
             }
         }
-    }
 
-    // from the 8 x 8 points of a pixel to 255ths
-    for(int y = 0; y < mOverlayHeight; y++)
+        // from the 8 x 8 points of a pixel to 255ths
+        for(int y = 0; y < mOverlayHeight; y++)
+        {
+            byte* const row = pixels + 2 * (size_t)mOverlayWidth * y;
+            const __m128i low = _mm_set1_epi16(0x00ff), half = _mm_set1_epi16(32);
+            int x = min(from[0][y], from[1][y]);
+            const int end = max(to[0][y], to[1][y]);
+            for(; x + 8 <= end; x += 8)
+            {
+                __m128i* const p = (__m128i*)(row + 2 * x);
+                const __m128i v = _mm_loadu_si128(p), u = _mm_and_si128(v, low), o = _mm_srli_epi16(v, 8);
+                const __m128i a = _mm_srli_epi16(_mm_add_epi16(_mm_sub_epi16(_mm_slli_epi16(u, 8), u), half), 6);
+                const __m128i b = _mm_srli_epi16(_mm_add_epi16(_mm_sub_epi16(_mm_slli_epi16(o, 8), o), half), 6);
+                _mm_storeu_si128(p, _mm_or_si128(a, _mm_slli_epi16(b, 8)));
+            }
+            for(; x < end; x++)
+            {
+                row[2 * x] = (byte)((row[2 * x] * kCovered + 32) >> 6);
+                row[2 * x + 1] = (byte)((row[2 * x + 1] * kCovered + 32) >> 6);
+            }
+        }
+    };
+#ifdef _VSMOD
+    // Camera effects act on every contour. Only the outermost is softened by the word's blur.
+    for(size_t i = 0; i < mInnerOutlines.size(); i += 2)
     {
-        byte* const row = mpOverlayBuffer + 2 * (size_t)mOverlayWidth * y;
-        const __m128i low = _mm_set1_epi16(0x00ff), half = _mm_set1_epi16(32);
-        int x = min(from[0][y], from[1][y]);
-        const int end = max(to[0][y], to[1][y]);
-        for(; x + 8 <= end; x += 8)
-        {
-            __m128i* const p = (__m128i*)(row + 2 * x);
-            const __m128i v = _mm_loadu_si128(p), u = _mm_and_si128(v, low), o = _mm_srli_epi16(v, 8);
-            const __m128i a = _mm_srli_epi16(_mm_add_epi16(_mm_sub_epi16(_mm_slli_epi16(u, 8), u), half), 6);
-            const __m128i b = _mm_srli_epi16(_mm_add_epi16(_mm_sub_epi16(_mm_slli_epi16(o, 8), o), half), 6);
-            _mm_storeu_si128(p, _mm_or_si128(a, _mm_slli_epi16(b, 8)));
-        }
-        for(; x < end; x++)
-        {
-            row[2 * x] = (byte)((row[2 * x] * kCovered + 32) >> 6);
-            row[2 * x + 1] = (byte)((row[2 * x + 1] * kCovered + 32) >> 6);
-        }
+        byte* pixels = mpOverlayBuffer + (i + 2) * mOverlayWidth * mOverlayHeight;
+        tSpanBuffer empty;
+        paintPair(pixels, mInnerOutlines[i], i + 1 < mInnerOutlines.size() ? mInnerOutlines[i + 1] : empty);
+        unsigned short* precision[2] = {};
+        if(moveR) MotionBlur(pixels, precision);
+        if(lens) LensBlur(pixels, precision);
     }
+#endif
+    paintPair(mpOverlayBuffer, mOutline, mWideOutline);
 
     const int blurred = !mWideOutline.empty() ? 1 : 0; // the plane that is: the border's, of a body without one its own
     // (without the room for a finer plane the edges are as they are without \dither)
@@ -2017,8 +2057,8 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
             mpFine[k][q] = (unsigned short)(mpOverlayBuffer[2 * q + k] * vsfm::kFineUnit);
     }
 #ifdef _VSMOD
-    if(moveR) MotionBlur();
-    if(lens) LensBlur();
+    if(moveR) MotionBlur(mpOverlayBuffer, mpFine);
+    if(lens) LensBlur(mpOverlayBuffer, mpFine);
     if((moveR || lens) && fGaussianBlur > 0 && !blurredAway)
         for(int y = 0; y < mOverlayHeight; y++)
         {
@@ -2058,6 +2098,51 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
                                     (int)min((double)fBlur, vsfm::kMostEdgeBlur / ((double)mOverlayWidth * mOverlayHeight) + 1), mpFine[blurred]))
         return(false);
 
+#ifdef _VSMOD
+    // The halo can shrink away under a crisp inner border. Keep that border intact,
+    // letting the blurred plane show through just the uncovered fraction of its rim.
+    if(!mInnerOutlines.empty() && (fGaussianBlur > 0 || fBlur > 0))
+    {
+        const size_t n = (size_t)mOverlayWidth * mOverlayHeight, i = mInnerOutlines.size() - 1;
+        const byte* inner = mpOverlayBuffer + (2 + (i & ~size_t(1))) * n + (i & 1);
+        for(size_t q = 0; q < n; q++)
+        {
+            const int u = inner[2 * q];
+            if(!u) continue;
+            byte& outer = mpOverlayBuffer[2 * q + 1];
+            outer = (byte)(u + Of255((255 - u) * outer));
+            if(mpFine[1]) mpFine[1][q] = (unsigned short)(u * vsfm::kFineUnit + ((255 - u) * mpFine[1][q] + 127) / 255);
+        }
+    }
+
+    // Soften only the boundaries between adjacent inks, after finalizing
+    // the outer silhouette and shadow. Keep the cumulative masks nested.
+    for(size_t i=0; i<mInnerOutlines.size(); ++i)
+    {
+        if(!(mInnerSoft[i]>0)) continue;
+        const GaussianKernel kernel(mInnerSoft[i]);
+        if(mOverlayWidth<kernel.width || mOverlayHeight<kernel.width || !kernel.divisor) continue;
+        const size_t area = (size_t)mOverlayWidth*mOverlayHeight;
+        auto plane = [&](size_t k) -> byte* {
+            return mpOverlayBuffer + (2 + (k & ~size_t(1)))*area + (k & 1);
+        };
+        const int slot = (int)(i&1);
+        byte* pair = plane(i)-slot;
+        for(int y=0; y<mOverlayHeight; ++y)
+        {
+            const byte* row = pair + 2*(size_t)y*mOverlayWidth;
+            const int a = FirstCovered(row,slot,0,mOverlayWidth);
+            from[slot][y] = a;
+            to[slot][y] = a<mOverlayWidth ? EndCovered(row,slot,a,mOverlayWidth) : a;
+        }
+        if(!vsfm::BlurPlane(pair,slot,mOverlayWidth,mOverlayHeight,kernel,0,from[slot],to[slot],nullptr))
+            return false;
+        const byte* inner = i ? plane(i-1) : mpOverlayBuffer;
+        const byte* outer = i+1<mInnerOutlines.size() ? plane(i+1) : mpOverlayBuffer+1;
+        byte* current = pair+slot;
+        for(size_t j=0; j<2*area; j+=2) current[j] = min(outer[j],max(inner[j],current[j]));
+    }
+#endif
     return true;
 }
 
@@ -2244,9 +2329,13 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     //bool fSSE2 = false;
 
 #ifdef _VSMOD // patch m006. moveable vector clip
-    mod_vc.hfull = h;
+    // Old hard clips keep their historical sample positions.
+    mod_vc.hfull = mod_vc.feather ? h - 1 : h;
     mod_vc.curpos = CPoint(x, y);
-    mod_vc.alphamask = pAlphaMask + spd.w * y + x;
+    mod_vc.alphamask = pAlphaMask ? pAlphaMask + (ptrdiff_t)spd.w * y + x : NULL;
+    const bool clipCoverage = pAlphaMask || mod_vc.feather;
+    bool joint = mod_vc.feather || mod_vc.tiles;
+    if(mod_vc.tiles) mod_vc.tiles->Save(bbox);
 #endif
 
     // fill rasterize info
@@ -2393,8 +2482,22 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             bare = new COverlayMade(Color, rnfo, s_madeScene->Over(dark), word, typ, madeFade, true);
         Color = made;
     }
+    if(typ == 2 && fBorder && mod_grad.borders && !mInnerOutlines.empty())
+    {
+        joint = true;
+        Color = new COverlayBorders(Color, rnfo, fBody);
+        if(bare) bare = new COverlayBorders(bare, rnfo, fBody);
+    }
     FindMatte(rnfo.mod_grad);
-    if (mod_grad.maskOn)
+    const bool underBody = typ == 2 && fBorder && fBody && mod_blendMode == BLEND_NORMAL
+                        && joint;
+    // An opacity matte and a feather act together on the joint under an opaque fill.
+    // RGB mattes still colour the rings in COverlayMasked.
+    const bool clipMatte = underBody && (mod_grad.maskOn == 1 ? !mod_grad.maskChan
+                                      : mod_grad.maskOn == 2 && mod_grad.matteChan != 5);
+    COverlayAlpha clip(rnfo, underBody, clipMatte);
+    COverlayGetter* const Alpha = clipCoverage || clipMatte ? &clip : NULL;
+    if (mod_grad.maskOn && !clipMatte)
     {
         Color = new COverlayMasked(Color, rnfo.mod_grad);
         if (bare) bare = new COverlayMasked(bare, rnfo.mod_grad);
@@ -2454,7 +2557,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         }
     }
     RECT raysGot = { 0, 0, 0, 0 };
-    auto drawRays = [&](COverlayGetter* Alpha)
+    auto drawRays = [&]()
     {
         if (!raysOn) return;
         rnfo.fbits = (DWORD*)spd.bits;
@@ -2472,10 +2575,8 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         rnfo.fh = spd.h;
         rnfo.fx = x;
         rnfo.fy = y;
-        COverlayGetter* Alpha = (pAlphaMask) ? new COverlayAlpha(mod_vc) : NULL;
         RECT lim = { r.left, r.top, r.right, r.bottom }, got;
         DrawBloom(&rnfo, Color, Alpha, fBody, lim, got);
-        if (Alpha) delete Alpha;
         delete Color;
 #ifndef _M_X64
         _mm_empty();
@@ -2489,11 +2590,9 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         rnfo.fh = spd.h;
         rnfo.fx = x;
         rnfo.fy = y;
-        COverlayGetter* Alpha = (pAlphaMask) ? new COverlayAlpha(mod_vc) : NULL;
         DrawGlass(&rnfo, Color, Alpha, fBody, glassLit);
-        drawRays(Alpha);
+        drawRays();
         bbox |= CRect(raysGot);
-        if (Alpha) delete Alpha;
         if (glassLit) delete glassLit; // and the getter it holds
         else delete Color;
 #ifndef _M_X64
@@ -2501,13 +2600,14 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #endif
         return bbox;
     }
+#else
+    COverlayAlpha clip(pAlphaMask, spd.w, spd.h);
+    COverlayGetter* const Alpha = pAlphaMask ? &clip : NULL;
 #endif
 
 #if defined (_VSMOD) && defined(_LUA)
     if (LuaRendererHandler.GetLength() > 0)
     {
-        COverlayGetter* Alpha = (pAlphaMask) ? new COverlayAlpha(mod_vc) : NULL;
-
         if (fSSE2)
         {
             COverlayLuaMixer<COverlayMixerSSE2> Mix(&rnfo, Color, Alpha);
@@ -2528,12 +2628,11 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             Mix.Draw(fBody);
         }
 
-        if (Alpha) delete Alpha;
     }
     else
     {
 #endif
-        if (!pAlphaMask)
+        if (!Alpha)
         {
             if (fSSE2)
             {
@@ -2548,13 +2647,6 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         }
         else
         {
-            COverlayGetter* Alpha;
-
-#ifdef _VSMOD
-            Alpha = new COverlayAlpha(mod_vc);
-#else
-            Alpha = new COverlayAlpha(pAlphaMask, spd.w, spd.h);
-#endif
             if (fSSE2)
             {
                 COverlayAlphaMixer<COverlayMixerSSE2> Mix(&rnfo, Color, Alpha);
@@ -2566,7 +2658,6 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
                 Mix.Draw(fBody);
             }
 
-            delete Alpha;
         }
 #if defined (_VSMOD) && defined(_LUA)
     }
@@ -2575,9 +2666,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #ifdef _VSMOD
     if (raysOn)
     {
-        COverlayGetter* Alpha = (pAlphaMask) ? new COverlayAlpha(mod_vc) : NULL;
-        drawRays(Alpha);
-        if (Alpha) delete Alpha;
+        drawRays();
         bbox |= CRect(raysGot);
     }
 #endif
@@ -2642,10 +2731,30 @@ void MOD_MOVEVC::clear()
     hfull = 0;
     alphamask = NULL;
     isInverse = false;
+    feather = NULL;
+    tiles = NULL;
 }
 
 byte MOD_MOVEVC::GetAlphaValue(int wx, int wy)
 {
+    if(feather)
+    {
+        const int x = curpos.x + wx, y = curpos.y + hfull - wy;
+        if((unsigned)x >= (unsigned)spd.cx || (unsigned)y >= (unsigned)spd.cy) return 0;
+        BYTE a = kCovered;
+        if(!feather->x.empty())
+        {
+            a = (BYTE)(kCovered * feather->x[x] * feather->y[y] + 0.5f);
+            if(feather->inverse) a = kCovered - a;
+        }
+        if(!a || !alphamask) return a;
+        // Only the vector mask moves with \movevc.
+        const int u = x - pos.x, v = y - pos.y;
+        if((unsigned)u >= (unsigned)size.cx || (unsigned)v >= (unsigned)size.cy)
+            return isInverse ? a : 0;
+        return (BYTE)Of255(a * alphamask[(ptrdiff_t)(v - curpos.y) * spd.cx + u - curpos.x]);
+    }
+    if(!alphamask) return kCovered; // a matte alone
     byte alpham;
     if(!enable)
     {

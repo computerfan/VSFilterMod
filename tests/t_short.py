@@ -16,6 +16,9 @@ vmoe formula my~drift: out = rgba(0.6, 0.8, 1, cloud(x, y).r * 0.8)
 SCRIPTS = {
     'letters, a border, a soft shadow': ('', [r'{\an5\pos(640,200)\fs190\bord6\shad8\blur6}Tall letters', r'{\an5\pos(640,480)\fs120\frz8\bord9\be3}turned ones']),
     'groups, glass, a matte': ('', [r'{\group(m,hide)\an5\pos(640,360)\fs260\blur4}MATTE', r'{\an5\pos(640,360)\fs200\bord5\blur5\mask(m)}Hidden half', r'{\group(g,add)\an5\pos(640,600)\fs110\blur9\1c&H4080FF&}added', r'{\an5\pos(640,120)\fs120\bord8\glass}glass']),
+    'lettering': ('', [
+        r'{\an5\pos(640,220)\fs155\bord7\mbord(6,&HFFFFFF&,9,&HBA599B&)\mbsoft(0,3)\stagger(pop,65,340,30)\shine(0,1200,140)}On air',
+        r'{\an5\pos(640,488)\fs157\bord5\sticker(14,20)\clip(160,340,820,630)\clipblur(24)}Next up']),
     'tags of its own': (MADE, [r'{\an5\pos(640,220)\fs180\bord3\~my~halo()}Halo', r'{\an5\pos(640,500)\fs170\~my~drift()}Drift']),
 }
 def opened(k, tags=True):

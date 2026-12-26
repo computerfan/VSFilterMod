@@ -157,6 +157,30 @@
     <ClInclude Include="OverlayMix.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ExtrudePreset.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LayerPresets.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="MarkerPreset.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="PlatePreset.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ShapeMemo.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ShinePreset.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Stagger.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="StickerPreset.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="Refused.h">
       <Filter>Header Files</Filter>
     </ClInclude>

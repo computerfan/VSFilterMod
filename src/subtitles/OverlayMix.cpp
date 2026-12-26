@@ -407,6 +407,112 @@ void COverlayMade::over(int x, int y, bool, float add[4], float takes[3])
     }
 }
 
+COverlayBorders::COverlayBorders(COverlayGetter* inner, const RasterizerNfo& info, bool withBody)
+    : in(inner), src(info.src), width(info.w), height(info.h), pitch(info.overlayp), body(withBody)
+{
+    const MOD_GRADIENT& g = info.mod_grad;
+    n = g.borders->count;
+    const size_t pixels = (size_t)pitch * g.height;
+    const int opacity = Of255((255 - g.borderAlpha) * (255 - g.fadalpha));
+    for(int i = 0; i < n; i++)
+    {
+        edge[i] = src + (2 + (i & ~1)) * pixels + (i & 1);
+        const DWORD c = g.borders->rings[i].color;
+        color[i] = (c & 0xffffff) | (Of255(opacity * (c >> 24)) << 24);
+    }
+}
+
+inline size_t COverlayBorders::offset(int x, int y) const
+{
+    // Glass can ask for the colour just past an edge.
+    return 2 * ((size_t)(height - 1 - max(0, min(y, height - 1))) * pitch + max(0, min(x, width - 1)));
+}
+
+DWORD COverlayBorders::getcolor1(int x, int y)
+{
+    const size_t at = offset(x, y);
+    const int start = body ? 0 : src[at], end = src[at + 1];
+    if(end <= start) return color[n - 1]; // \dither may still see a fraction of one level
+    int prev = start, a = 0, r = 0, g = 0, b = 0;
+    for(int i = 0; i <= n; i++)
+    {
+        const int cut = i == n ? end : min(end, (int)edge[i][at]);
+        if(cut <= prev) continue;
+        const DWORD c = i ? color[i - 1] : in->getcolor1(x, y);
+        if(cut == end && prev == start) return c;
+        const int w = (cut - prev) * (c >> 24);
+        a += w;
+        r += w * (c >> 16 & 255);
+        g += w * (c >> 8 & 255);
+        b += w * (c & 255);
+        if(cut == end) break;
+        prev = cut;
+    }
+    if(!a) return 0;
+    const DWORD opacity = (a + (end - start) / 2) / (end - start);
+    return (opacity << 24) | ((r + a / 2) / a << 16) | ((g + a / 2) / a << 8) | ((b + a / 2) / a);
+}
+
+// With \dither, keep the existing gradient's fractional colours even where
+// an antialiased edge puts two different rings in the same pixel.
+void COverlayBorders::fine1(int x, int y, float c[4])
+{
+    const size_t at = offset(x, y);
+    const int start = body ? 0 : src[at], end = src[at + 1];
+    if(end <= start) return spread(color[n - 1], c);
+    if(edge[0][at] >= end) return in->fine1(x, y, c);
+    int prev = start;
+    float sum[4] = {};
+    for(int i = 0; i <= n; i++)
+    {
+        const int cut = i == n ? end : min(end, (int)edge[i][at]);
+        if(cut <= prev) continue;
+        if(i) spread(color[i - 1], c);
+        else in->fine1(x, y, c);
+        if(cut == end && prev == start) return;
+        const float w = (cut - prev) * c[3];
+        sum[3] += w;
+        for(int k = 0; k < 3; k++) sum[k] += w * c[k];
+        if(cut == end) break;
+        prev = cut;
+    }
+    for(int k = 0; k < 3; k++) c[k] = sum[3] > 0 ? sum[k] / sum[3] : 0;
+    c[3] = sum[3] / (end - start);
+}
+
+// An on-fill formula that reads the video can be composed when that video becomes available.
+// Only the base border takes anything from the video. The extra rings contribute solid light.
+void COverlayBorders::over(int x, int y, bool second, float add[4], float takes[3])
+{
+    const size_t at = offset(x, y);
+    const int start = body ? 0 : src[at], end = src[at + 1];
+    const int first = min(end, (int)edge[0][at]);
+    int prev = start;
+    const float unit = 1.0f / max(1, end - start);
+    if(first > start)
+    {
+        in->over(x, y, second, add, takes);
+        for(int k = 0; k < 4; k++) add[k] *= (first - start) * unit;
+        for(int k = 0; k < 3; k++) takes[k] *= (first - start) * unit;
+        prev = first;
+    }
+    else
+    {
+        add[0] = add[1] = add[2] = add[3] = 0;
+        takes[0] = takes[1] = takes[2] = 0;
+    }
+    for(int i = 1; i <= n && prev < end; i++)
+    {
+        const int cut = i == n ? end : min(end, (int)edge[i][at]);
+        if(cut <= prev) continue;
+        const DWORD c = color[i - 1];
+        const float a = (cut - prev) * unit * (c >> 24) / 255;
+        add[3] += a;
+        for(int k = 0; k < 3; k++) add[k] += a * ((c >> (k * 8)) & 255) / 255;
+        prev = cut;
+    }
+}
+
 void COverlayMasked::over(int x, int y, bool second, float add[4], float takes[3])
 {
     in->over(x, y, second, add, takes);
@@ -538,6 +644,82 @@ static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, boo
 }
 
 #ifdef _VSMOD
+// A pixel covered by a single ring needs only that ring's colour. For
+// samples straddling two colours, retain the scalar, alpha-weighted mix.
+bool COverlayBorders::DrawSolid(COverlayMixer& mixer)
+{
+    RasterizerNfo* const info = mixer.Info;
+    if(!in->plain() || width < 24 || info->mod_blendMode!=BLEND_NORMAL || shares(info) ||
+        (body && info->s!=src+1) || !vsfm::HasAVX2()) return false;
+    const DWORD first = in->getcolor1(0,0);
+    const bool isolated = s_isolated;
+    vsfm::ParallelRows(height,width,[&](int a,int b)
+    {
+        s_isolated = isolated;
+        const __m128i low = _mm_set1_epi16(255), none = _mm_setzero_si128();
+        const __m256i zero = _mm256_setzero_si256(), one = _mm256_set1_epi16(1);
+        const __m256i rgb = _mm256_set1_epi32(0xffffff), whole = _mm256_set1_epi16(256);
+        const __m256i half = _mm256_set1_epi32(128);
+        for(int r=a; r<b; r++)
+        {
+            DWORD* dst = (DWORD*)((char*)info->dst + (ptrdiff_t)r * info->pitch);
+            const size_t row = (size_t)r * pitch*2;
+            const int y = height-1-r;
+            int x=0;
+            for(; x+8<=width; x+=8)
+            {
+                const size_t at = row+2*x;
+                const __m128i pair = _mm_loadu_si128((const __m128i*)(src+at));
+                const __m128i start = body ? none : _mm_and_si128(pair,low);
+                const __m128i end = _mm_srli_epi16(pair,8);
+                const __m128i coverage = _mm_subs_epu16(end,start);
+                if(_mm_movemask_epi8(_mm_cmpeq_epi16(coverage,none))==0xffff) continue;
+                __m128i mixed = none;
+                __m256i col = _mm256_set1_epi32((int)color[n-1]);
+                for(int i=n-1; i>=0; i--)
+                {
+                    const __m128i z = _mm_loadu_si128((const __m128i*)(edge[i]+at-(i&1)));
+                    const __m128i cut = (i&1) ? _mm_srli_epi16(z,8) : _mm_and_si128(z,low);
+                    const __m128i beyond = _mm_cmpgt_epi16(end,cut);
+                    mixed = _mm_or_si128(mixed,_mm_and_si128(beyond,_mm_cmpgt_epi16(cut,start)));
+                    const __m256i inner = _mm256_set1_epi32((int)(i ? color[i-1] : first));
+                    col = _mm256_blendv_epi8(inner,col,_mm256_cvtepi16_epi32(beyond));
+                }
+                const int bits = _mm_movemask_epi8(mixed);
+                if(bits)
+                {
+                    __declspec(align(32)) DWORD pixel[8];
+                    _mm256_store_si256((__m256i*)pixel,col);
+                    for(int k=0; k<8; k++)
+                        if(bits & (1<<(2*k))) pixel[k] = getcolor1(x+k,y);
+                    col = _mm256_load_si256((const __m256i*)pixel);
+                }
+                const __m256i t = _mm256_add_epi32(half,_mm256_mullo_epi32(
+                    _mm256_cvtepu16_epi32(coverage),_mm256_srli_epi32(col,24)));
+                const __m256i opacity = _mm256_srli_epi32(_mm256_add_epi32(t,_mm256_srli_epi32(t,8)),8);
+                const __m256i rep = _mm256_or_si256(opacity,_mm256_slli_epi32(opacity,16));
+                const __m256i lo = _mm256_unpacklo_epi32(rep,rep), hi = _mm256_unpackhi_epi32(rep,rep);
+                const __m256i d = _mm256_loadu_si256((const __m256i*)(dst+x));
+                col = _mm256_and_si256(col,rgb);
+                const __m256i u = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpacklo_epi8(d,zero),_mm256_sub_epi16(whole,lo)),
+                                                   _mm256_mullo_epi16(_mm256_unpacklo_epi8(col,zero),_mm256_add_epi16(lo,one)));
+                const __m256i v = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpackhi_epi8(d,zero),_mm256_sub_epi16(whole,hi)),
+                                                   _mm256_mullo_epi16(_mm256_unpackhi_epi8(col,zero),_mm256_add_epi16(hi,one)));
+                const __m256i out = _mm256_packus_epi16(_mm256_srli_epi16(u,8),_mm256_srli_epi16(v,8));
+                _mm256_storeu_si256((__m256i*)(dst+x),out);
+            }
+            _mm256_zeroupper();
+            for(; x<width; x++)
+            {
+                const size_t at = row+2*x;
+                const int cover = src[at+1] - (body ? 0 : src[at]);
+                if(cover>0) mixer.PixMix(dst+x,getcolor1(x,y),(BYTE)cover,BLEND_NORMAL);
+            }
+        }
+    },4,4096);
+    return true;
+}
+
 // an 8 x 8 ordered dither, thresholds in (0, 1): the pixel's place in the pattern, by the bits of x and of x ^ y, the
 // lowest first
 static inline float Threshold8(int x, int y)
@@ -664,6 +846,9 @@ void COverlayMixer::Draw(bool Body)
         DitherDraw(Info, Color, NULL, Body);
         return;
     }
+    if(Info->mod_grad.borders)
+        if(COverlayBorders* borders = dynamic_cast<COverlayBorders*>(Color))
+            if(borders->DrawSolid(*this)) return;
 #endif
     // a pixel with no coverage leaves dst as it is, so its colour (a noise field can be costly) is not asked for.
     // Rows are independent: with a costly colour they are drawn by several threads.
@@ -3274,7 +3459,7 @@ private:
             if (!(a > 0)) continue;
             a = (a < 1 ? a : 1) * opacity;
             int cover = kCovered;
-            if (mask)
+            if (mask || mod_vc.feather)
             {
                 cover = mod_vc.GetAlphaValue(X - at.left, at.bottom - y);
                 if (!cover) continue;
@@ -3386,7 +3571,7 @@ static void LateLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::m
                     const unsigned short* const l = &white.to[i];
                     if (!(d[3] | l[3])) continue;
                     float a = to.opacity, add[4], takes[3];
-                    if (to.mask) a *= vc.GetAlphaValue(x - r.left, r.bottom - y) * (1.0f / kCovered);
+                    if (to.mask || vc.feather) a *= vc.GetAlphaValue(x - r.left, r.bottom - y) * (1.0f / kCovered);
                     if (!(a > 0)) continue;
                     const int most = max(d[3], l[3]);
                     add[3] = most * unit;
@@ -3433,6 +3618,7 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     CRect r(box[0], box[1], box[2], box[3]);
     r &= seen;
     if (r.IsRectEmpty() || fade >= 255) return CRect(0, 0, 0, 0);
+    if (mod_vc.tiles) mod_vc.tiles->Save(r);
     if (mode != BLEND_NORMAL) NotePictureRead();
     LayerRows to(spd, mod_vc);
     std::vector<CRect> inside(nclips);

@@ -24,12 +24,17 @@
 #include <math.h>
 #include <time.h>
 #include "RTS.h"
+#include "Stagger.h"
 #include "OverlayMix.h"
 #include "Parallel.h"
+#include "SeparableFilter.h"
 #include "BigBlocks.h"
 #include "Limits.h"
 #include "LibassRenderer.h"
 #include "Refused.h"
+#ifdef _VSMOD
+#include "LayerPresets.h"
+#endif
 #include <vector>
 #include <algorithm>
 #include <string>
@@ -873,6 +878,15 @@ bool CWord::Append(CWord* w)
     return(true);
 }
 
+bool CWord::CreateBorders()
+{
+#ifdef _VSMOD
+    if(m_style.mod_grad.borders)
+        return CreateBorderRegions(*m_style.mod_grad.borders, m_style.outlineWidthX, m_style.outlineWidthY, m_sizes);
+#endif
+    return CreateWidenedRegion((int)(m_style.outlineWidthX + 0.5), (int)(m_style.outlineWidthY + 0.5));
+}
+
 #if defined (_VSMOD) && defined(_LUA)
 void CWord::Paint(CPoint p, CPoint org, int Layer)
 #else
@@ -922,7 +936,7 @@ void CWord::Paint(CPoint p, CPoint org)
 
         if(m_style.borderStyle == 0 && (m_style.outlineWidthX + m_style.outlineWidthY > 0))
         {
-            if(!CreateWidenedRegion((int)(m_style.outlineWidthX + 0.5), (int)(m_style.outlineWidthY + 0.5))) return;
+            if(!CreateBorders()) return;
         }
         else if(m_style.borderStyle == 1)
         {
@@ -989,7 +1003,7 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full)
 
         if(m_style.borderStyle == 0 && (m_style.outlineWidthX + m_style.outlineWidthY > 0))
         {
-            if(!CreateWidenedRegion((int)(m_style.outlineWidthX + 0.5), (int)(m_style.outlineWidthY + 0.5))) return;
+            if(!CreateBorders()) return;
         }
 
         m_fDrawn = true;
@@ -2173,6 +2187,22 @@ bool CText::CreatePath()
     CMyFont font(m_style);
 
 #ifdef _VSMOD
+    if(m_motion && m_motion->Custom())
+    {
+        DiscardCoverage();
+        if(!m_motion->Visible()) return false;
+        if(!m_motion->Ready())
+        {
+            struct Selected
+            {
+                HFONT old;
+                ~Selected() { SelectFont(TextDC(), old); }
+            } selected = {SelectFont(TextDC(),font)};
+            m_motion->Build(TextDC(),m_str,(int)m_style.fontSpacing);
+        }
+        if(m_motion->Custom())
+            return m_motion->Path(mpPathTypes,mpPathPoints,mPathPoints,m_scalex,m_scaley);
+    }
     const TextKey key = { font.m_lf, m_style.fontSpacing, std::wstring((LPCWSTR)m_str), m_style.mod_vert };
 #else
     const TextKey key = { font.m_lf, m_style.fontSpacing, std::wstring((LPCWSTR)m_str), 0 };
@@ -2631,20 +2661,28 @@ void CClipper::ParseLuaTable(STSStyle& style, CPoint & pos, CPoint & org)
 #endif
     : CPolygon(STSStyle(), str, 0, 0, 0, scalex, scaley, 0)
 {
-    m_size.cx = m_size.cy = 0;
+    m_size = size;
+    m_inverse = inverse;
     m_pAlphaMask = NULL;
-
-    if(size.cx < 0 || size.cy < 0 || !(m_pAlphaMask = DNew BYTE[size.cx*size.cy])) return;
-
 #if defined (_VSMOD) && defined(_LUA)
     this->L = L;
     this->LuaLog = LuaLog;
     this->LuaStyle = LuaStyle;
+    m_entry = entry;
+#endif
+}
 
+// Wait for the rest of the line: \clipblur may come after the path, or in a \t.
+void CClipper::MakeMask(double blur)
+{
+    const CSize size = m_size;
+    if(m_pAlphaMask || size.cx <= 0 || size.cy <= 0 || (double)size.cx * size.cy > vsfm::kMostPixels) return;
+    if(!(m_pAlphaMask = DNew BYTE[(size_t)size.cx * size.cy])) return;
+
+#if defined (_VSMOD) && defined(_LUA)
     CPoint org(0, 0);
     CPoint pos(0, 0);
 
-    m_entry = entry;
     if(LuaStyle.GetLength() > 0)
     {
         CStringA Func(LuaStyle);
@@ -2691,10 +2729,13 @@ void CClipper::ParseLuaTable(STSStyle& style, CPoint & pos, CPoint & org)
     }
 #endif
 
-    m_size = size;
-    m_inverse = inverse;
-
-    memset(m_pAlphaMask, 0, size.cx * size.cy);
+    if(blur > 0)
+    {
+        // Blur the path's coverage in its own padded bitmap, before cropping or inverting it.
+        m_style.outlineWidthX = m_style.outlineWidthY = 0;
+        m_style.fGaussianBlurX = m_style.fGaussianBlurY = blur;
+    }
+    memset(m_pAlphaMask, 0, (size_t)size.cx * size.cy);
 
 #if defined (_VSMOD) && defined(_LUA)
     Paint(pos, org, 6);
@@ -2721,7 +2762,11 @@ void CClipper::ParseLuaTable(STSStyle& style, CPoint & pos, CPoint & org)
     if(x + w > m_size.cx) w = m_size.cx - x;
     if(y + h > m_size.cy) h = m_size.cy - y;
 
-    if(w <= 0 || h <= 0) return;
+    if(w <= 0 || h <= 0)
+    {
+        if(blur > 0 && m_inverse) memset(m_pAlphaMask, kCovered, (size_t)size.cx * size.cy);
+        return;
+    }
 
     const BYTE* src = mpOverlayBuffer + 2 * (mOverlayWidth * yo + xo);
     BYTE* dst = m_pAlphaMask + m_size.cx * y + x;
@@ -2735,7 +2780,7 @@ void CClipper::ParseLuaTable(STSStyle& style, CPoint & pos, CPoint & org)
         dst += m_size.cx;
     }
 
-    if(inverse)
+    if(m_inverse)
     {
         BYTE* dst = m_pAlphaMask;
         for(ptrdiff_t i = size.cx * size.cy; i > 0; --i, ++dst)
@@ -2960,7 +3005,9 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
             if(w->m_style.borderStyle == 0)
             {
 #ifdef _VSMOD // patch m004. gradient colors
-                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha && !w->m_style.mod_grad.bodyIsGradAlpha && !w->m_style.mod_grad.madeHoles(), true, 2, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
+                const bool underBody = !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha
+                                    && !w->m_style.mod_grad.bodyIsGradAlpha && !w->m_style.mod_grad.madeHoles();
+                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, underBody, true, 2, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
 #else
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha, true);
 #endif
@@ -3118,6 +3165,39 @@ CSubtitle::CSubtitle()
     m_fMade = m_fMadeVideo = m_fMadeShape = false;
 #endif
 }
+
+#ifdef _VSMOD
+void CSubtitle::StaggerAt(int time)
+{
+    if(m_stagger->total < 0)
+    {
+        // Count after breaking lines and joining adjacent spans. The animated
+        // outline never changes the advances or the placement of other words.
+        int total = 0;
+        for(POSITION p = GetHeadPosition(); p; )
+        {
+            CLine* l = GetNext(p);
+            for(POSITION q = l->GetHeadPosition(); q; )
+            {
+                CText* t = dynamic_cast<CText*>(l->GetNext(q));
+                if(!t || t->m_fWhiteSpaceChar || t->m_fLineBreak || t->m_style.mod_vert ||
+                    t->m_style.mod_fontOrient || t->m_style.borderStyle == 1 || t->Text().GetLength()>4096) continue;
+                t->m_motion = std::make_shared<vsfm::LetterMotion>(t->Text(), total);
+            }
+        }
+        m_stagger->total = total;
+    }
+    for(POSITION p = GetHeadPosition(); p; )
+    {
+        CLine* l = GetNext(p);
+        for(POSITION q = l->GetHeadPosition(); q; )
+        {
+            CText* t = dynamic_cast<CText*>(l->GetNext(q));
+            if(t && t->m_motion && t->m_motion->Seek(*m_stagger, time)) t->Repath();
+        }
+    }
+}
+#endif
 
 CSubtitle::~CSubtitle()
 {
@@ -3289,10 +3369,158 @@ CLine* CSubtitle::GetNextLine(POSITION& pos, int maxwidth)
     return(ret);
 }
 
+#ifdef _VSMOD
+// Applying a fractional mask once per pass lets a shadow show through an
+// opaque fill. Where several passes overlap, save just the tiles they draw on
+// and apply the clip to the line's combined result. No video-sized scratch.
+class FeatherLine final : public ClipTiles
+{
+    enum { Side = 32, PerBlock = 64 };
+    typedef std::unique_ptr<DWORD, decltype(&vsfm::BigFree)> Block;
+    struct Tile { int x, y; DWORD* pixels; };
+    SubPicDesc& dst;
+    MOD_MOVEVC mask;
+    int cols;
+    std::vector<BYTE> taken;
+    std::vector<Tile> saved;
+    std::vector<Block> blocks;
+
+    DWORD* row(int y) const { return (DWORD*)((BYTE*)dst.bits + (ptrdiff_t)y * dst.pitch); }
+    static DWORD pair(DWORD a, DWORD b, DWORD f)
+    {
+        const DWORD lanes = 0x00ff00ff;
+        const DWORD q = (a & lanes) * (255 - f) + (b & lanes) * f + 0x00800080;
+        return ((q + ((q >> 8) & lanes)) >> 8) & lanes;
+    }
+
+public:
+    static bool Needed(CSubtitle* s, const SubPicDesc& dst, bool late)
+    {
+        if(dst.w <= 0 || dst.h <= 0 || (long long)dst.w * dst.h > vsfm::kMostLayers / 4) return false;
+        // Deferred video, rays and glows have separate output buffers. Their
+        // own coverage paths must clip the source of the effect as before.
+        if(late && (s->m_fMadeVideo || s->m_layers)) return false;
+        bool several = s->GetCount() > 1 || s->m_layers != NULL;
+        for(POSITION lp = s->GetHeadPosition(); lp; )
+        {
+            CLine* l = s->GetNext(lp);
+            several = several || l->GetCount() > 1;
+            for(POSITION wp = l->GetHeadPosition(); wp; )
+            {
+                const STSStyle& st = l->GetNext(wp)->m_style;
+                if(st.mod_blendMode != BLEND_NORMAL || st.mod_grad.raysK > 0) return false;
+                if(st.shadowDepthX || st.shadowDepthY || st.borderStyle == 1) several = true;
+            }
+        }
+        return several;
+    }
+    FeatherLine(SubPicDesc& spd, const MOD_MOVEVC& vc, BYTE* alpha)
+        : dst(spd), mask(vc), cols((dst.w - 1) / Side + 1),
+          taken((size_t)cols * ((dst.h - 1) / Side + 1), 0)
+    {
+        mask.curpos = CPoint(0, 0);
+        mask.hfull = dst.h - 1;
+        mask.alphamask = alpha;
+    }
+    void Save(const CRect& area) override
+    {
+        if(area.IsRectEmpty()) return;
+        for(int y = area.top / Side; y <= (area.bottom - 1) / Side; y++)
+            for(int x = area.left / Side; x <= (area.right - 1) / Side; x++)
+            {
+                BYTE& used = taken[(size_t)y * cols + x];
+                if(used) continue;
+                used = 1;
+                const int i = (int)(saved.size() % PerBlock);
+                if(!i)
+                {
+                    Block b((DWORD*)vsfm::BigAlloc(sizeof(DWORD) * Side * Side * PerBlock), &vsfm::BigFree);
+                    if(!b) throw std::bad_alloc();
+                    blocks.push_back(std::move(b));
+                }
+                Tile t = { x * Side, y * Side, blocks.back().get() + i * Side * Side };
+                const int w = min((int)Side, dst.w - t.x), h = min((int)Side, dst.h - t.y);
+                for(int r = 0; r < h; r++)
+                    memcpy(t.pixels + r * Side, row(t.y+r) + t.x, w * sizeof(DWORD));
+                saved.push_back(t);
+            }
+    }
+    void Finish()
+    {
+        vsfm::ParallelRows((int)saved.size(), Side * Side, [&](int a, int b)
+        {
+            for(int i = a; i < b; i++)
+            {
+                const Tile& t = saved[i];
+                const int w = min((int)Side, dst.w - t.x), h = min((int)Side, dst.h - t.y);
+                for(int r = 0; r < h; r++)
+                {
+                    DWORD* to = row(t.y+r) + t.x;
+                    const DWORD* from = t.pixels + r * Side;
+                    for(int x = 0; x < w; x++)
+                    {
+                        if(to[x] == from[x]) continue;
+                        const DWORD f = mask.GetAlphaValue(t.x+x, mask.hfull - t.y-r);
+                        if(!f) to[x] = from[x];
+                        else if(f < 255) to[x] = pair(from[x], to[x], f) | (pair(from[x] >> 8, to[x] >> 8, f) << 8);
+                    }
+                }
+            }
+        }, 4, 32768);
+        saved.clear();
+    }
+    ~FeatherLine()
+    {
+        // On allocation failure, never leave the line drawn without its clip.
+        for(const auto& t : saved)
+            for(int r = 0; r < Side && t.y+r < dst.h; r++)
+                memcpy(row(t.y+r) + t.x, t.pixels + r * Side, min((int)Side, dst.w - t.x) * sizeof(DWORD));
+    }
+};
+
+// Convolving an interval with the same kernel as a vector clip only needs two
+// lookups in its running sum. Edges outside the video still contribute.
+static void FeatherAxis(std::vector<float>& axis, int length, int first, int last, const GaussianKernel& f)
+{
+    axis.assign(length, 0);
+    if(first >= last) return;
+    std::vector<int> sum(f.width + 1, 0);
+    for(int i = 0; i < f.width; i++) sum[i + 1] = sum[i] + f.kernel[i];
+    auto at = [&](int edge, int i)
+    {
+        const long long t = (long long)edge - i + f.width / 2;
+        return sum[t < 0 ? 0 : t > f.width ? f.width : (int)t];
+    };
+    for(int i = 0; i < length; i++)
+        axis[i] = (float)(at(last, i) - at(first, i)) / f.divisor;
+}
+#endif
+
 void CSubtitle::CreateClippers(CSize size)
 {
     size.cx >>= 3;
     size.cy >>= 3;
+    double blur = 0;
+#ifdef _VSMOD
+    if(m_clipBlur > 0 && (m_rectClip || m_pClipper) && size.cx > 0 && size.cy > 0)
+    {
+        // Clip coordinates are in script pixels even with ScaledBorderAndShadow off.
+        // Stay where the centre of the filter's integer Gaussian has nonzero weight.
+        blur = max(0.25, min(100.0, m_clipBlur * max(m_scalex, m_scaley)));
+        m_feather.reset(new ClipFeather);
+        if(m_rectClip)
+        {
+            const GaussianKernel f(blur);
+            FeatherAxis(m_feather->x, size.cx, m_clip.left, m_clip.right, f);
+            FeatherAxis(m_feather->y, size.cy, m_clip.top, m_clip.bottom, f);
+            m_feather->inverse = m_clipInverse;
+            // A single soft mask replaces the hard rectangle (four rectangles for \iclip).
+            m_clip.SetRect(0, 0, size.cx, size.cy);
+            m_clipInverse = false;
+        }
+    }
+#endif
+    if(m_pClipper) m_pClipper->MakeMask(blur);
 
     if(m_effects[EF_BANNER] && m_effects[EF_BANNER]->param[2])
     {
@@ -3310,7 +3538,9 @@ void CSubtitle::CreateClippers(CSize size)
             m_pClipper = DNew CClipper(str, size, 1, 1, false);
 #endif
             if(!m_pClipper) return;
+            m_pClipper->MakeMask(0);
         }
+        if(!m_pClipper->m_pAlphaMask) return;
 
         int da = (64 << 8) / width;
         BYTE* am = m_pClipper->m_pAlphaMask;
@@ -3352,7 +3582,9 @@ void CSubtitle::CreateClippers(CSize size)
             m_pClipper = DNew CClipper(str, size, 1, 1, false);
 #endif
             if(!m_pClipper) return;
+            m_pClipper->MakeMask(0);
         }
+        if(!m_pClipper->m_pAlphaMask) return;
 
         int da = (64 << 8) / height;
         int a = 0;
@@ -3998,6 +4230,8 @@ struct SSATagSplit
     bool full;                    // written in full, \~vmoe~tag(...): a parameter left empty is there and not given
     bool tilde;                   // \t: a tag written \~name~tag(...) is among its tags, which may be its curve
     CStringA curve;               // \~vmoe~curve(formula): the formula; empty where it cannot be one
+    const vsfm::made::Preset* preset = nullptr;
+    bool tail = false;
 };
 
 const wchar_t kFullForm[] = L"~vmoe~";
@@ -4006,14 +4240,16 @@ const int kFullFormLen = _countof(kFullForm) - 1;
 // the tags that have a full form: this filter's own, and \pos and \org for what it adds to them
 bool HasFullForm(const CStringW& name)
 {
+    if(name == L"stagger") return true;
     static const wchar_t* const names[] =
     {
         L"3d", L"3dsbas", L"accept", L"blend", L"bloom", L"camera", L"cast", L"cpos", L"croll", L"ctarget", L"curve", L"distort", L"dither", L"dof",
         L"fov", L"frs", L"fsc", L"fshp", L"fsvp", L"glass", L"group", L"hdr", L"jitter", L"lcone", L"lens",
-        L"lfall", L"light", L"lint", L"lit", L"lpos", L"lshadow", L"ltarget", L"ltype", L"mask", L"mat",
+        L"lfall", L"light", L"lint", L"lit", L"lpos", L"lshadow", L"ltarget", L"ltype", L"mask", L"mat", L"mbord", L"mbsoft",
         L"mover", L"moves3", L"moves4", L"movevc", L"occl", L"org", L"ortho", L"pos", L"rays", L"rnd", L"rnds", L"rndx",
         L"rndy", L"rndz", L"shutter", L"vert", L"xblur", L"yblur", L"z",
     };
+    if(name == L"clipblur") return true;
     LPCWSTR s = name;
     if(s[0] >= L'1' && s[0] <= L'4' && (!wcscmp(s + 1, L"vc") || !wcscmp(s + 1, L"va") || !wcscmp(s + 1, L"img")
                                         || !wcscmp(s + 1, L"noise")))
@@ -4079,6 +4315,31 @@ public:
     }
 };
 
+#ifdef _VSMOD
+// Reject the whole list on a missing pair, so a typo cannot shift colours by a ring.
+static bool ReadBorders(const SSATagParams& p, MOD_BORDERS& b)
+{
+    if(p.GetCount() % 2 || p.GetCount() > 2 * MOD_BORDERS::Max) return false;
+    b.count = (int)p.GetCount() / 2;
+    for(int i = 0; i < b.count; i++)
+    {
+        wchar_t* end;
+        const wchar_t* w = p[2 * i];
+        const double width = wcstod(w, &end);
+        if(end == w || *end || !vsfm::IsNumber((float)width) || width < 0 || width > vsfm::kMostBorder) return false;
+        CStringW s = p[2 * i + 1];
+        if(s.Left(2).CompareNoCase(L"&H") == 0) s = s.Mid(2);
+        if(s.Right(1) == L"&") s.Truncate(s.GetLength() - 1);
+        const int n = s.GetLength();
+        if((n != 6 && n != 8) || wcsspn(s, L"0123456789abcdefABCDEF") != n) return false;
+        const DWORD c = wcstoul(s, NULL, 16);
+        b.rings[i].width = width;
+        b.rings[i].color = ((255 - (c >> 24)) << 24) | revcolor(c & 0xffffff);
+    }
+    return true;
+}
+#endif
+
 void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
 {
     LPCWSTR src = str;
@@ -4092,11 +4353,56 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
         cmd.Trim();
         if(cmd.IsEmpty()) continue;
 
+        // Presets have a fixed positional list and require brackets. Consume a
+        // whole name before the rules for short legacy prefixes such as \p.
+        if(const auto* preset = vsfm::made::FindPreset(cmd))
+        {
+            if(src[j] != '(') continue;
+            const int first = ++j;
+            while(src[j] && src[j] != ')' && src[j] != '\\') j++;
+            if(src[j] != ')') continue;
+            SSATagSplit t = {};
+            t.preset = preset;
+            t.cmd = t.name = cmd;
+            if(j != first)
+            {
+                for(int at = first; at <= j; )
+                {
+                    int next = at;
+                    while(next < j && src[next] != ',') next++;
+                    t.params.push_back(CStringW(src + at, next - at).Trim());
+                    if(t.params.size() > preset->tag.params.size()) break;
+                    at = next + 1;
+                }
+            }
+            if(cmd == L"tail" || cmd == L"~vmoe~tail")
+            {
+                // A shorthand that only updates the pointer on an existing plate.
+                t.tail = true;
+                if(t.params.empty())
+                {
+                    t.params.resize(3);
+                    t.params[2] = L"0";
+                }
+                else
+                {
+                    if(t.params.size() < 2 || t.params.size() > 3 || t.params[0].IsEmpty() || t.params[1].IsEmpty()) continue;
+                    if(t.params.size() == 2) t.params.push_back(L"24");
+                }
+                t.params.insert(t.params.begin(), 9, CStringW());
+            }
+            t.nBracket = t.params.size();
+            if(t.params.size() <= preset->tag.params.size()) out.push_back(t);
+            continue;
+        }
+
         // \~vmoe~tag(...), the full form of this filter's tags: other renderers pass over it, where they may read the
         // short names as other tags (\rays as \r). Its name is compared whole, and it always has its brackets
+        if(cmd == L"stagger") cmd = L"~vmoe~stagger"; // preserve optional empty arguments
         const bool full = StartsWith(cmd, kFullForm), brackets = src[j] == '(';
         // a tag of the script's own looks the same, with another name before the second tilde
         const bool made = !full && brackets && cmd[0] == L'~' && cmd.Find(L'~', 1) > 1;
+        if(!brackets && (cmd == L"mbord" || cmd == L"mbsoft")) continue;
 
         CAtlArray<CStringW> params;
 
@@ -4110,9 +4416,16 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
                 if(src[j] == ')') br--;
                 if(br == 0) break;
             }
+            if((cmd == L"clipblur" || (full && cmd.Mid(kFullFormLen).Trim() == L"clipblur")) &&
+                (src[j] != ')' || wmemchr(src + p0, ',', j - p0))) continue;
             CStringW param(src + p0, j - p0);
+            if(cmd == L"~vmoe~stagger" && src[j] != ')') continue;
             param.Trim();
 
+            // Keep missing widths/colours: only an empty list resets the extra borders.
+            const bool pairs = cmd == L"mbord" || cmd == L"mbsoft" ||
+                (full && (cmd.Mid(kFullFormLen).Trim() == L"mbord" || cmd.Mid(kFullFormLen).Trim() == L"mbsoft"));
+            if(pairs && src[j] != ')') continue;
             // split at commas until a backslash comes first: from there on it is one parameter (the tags of \t)
             const LPCWSTR e = (LPCWSTR)param + param.GetLength(), b = wmemchr((LPCWSTR)param, '\\', param.GetLength());
             for(LPCWSTR q = param; q < e; )
@@ -4121,11 +4434,12 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
                 const bool comma = c && (!b || c < b);
                 CStringW p(q, int((comma ? c : e) - q));
                 p.Trim();
-                if(!p.IsEmpty() || full || made) params.Add(p);
+                if(!p.IsEmpty() || full || made || pairs) params.Add(p);
                 q = comma ? c + 1 : e;
             }
+            if(pairs && param.Right(1) == L",") params.Add(CStringW());
             // empty ones at the end are as if left out
-            while(params.GetCount() > 0 && params[params.GetCount() - 1].IsEmpty()) params.RemoveAt(params.GetCount() - 1);
+            while(!pairs && params.GetCount() > 0 && params[params.GetCount() - 1].IsEmpty()) params.RemoveAt(params.GetCount() - 1);
         }
 
         SSATagSplit t;
@@ -4665,6 +4979,53 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
     for(size_t tagi = 0; tagi < block->tags.size(); tagi++)
     {
         const SSATagSplit& tag = block->tags[tagi];
+        if(tag.preset)
+        {
+            using namespace vsfm::made;
+            const Tag& spec = tag.preset->tag;
+            auto list = std::make_shared<MOD_MADE>();
+            if(sub->m_layers) *list = *sub->m_layers;
+            size_t k = 0;
+            while(k < list->uses.size() && list->uses[k].tag != &spec) k++;
+            if(tag.params.empty())
+            {
+                if(!fAnimate && k < list->uses.size())
+                {
+                    list->uses.erase(list->uses.begin() + k);
+                    if(list->uses.empty()) sub->m_layers.reset();
+                    else sub->m_layers = list;
+                }
+                continue;
+            }
+            if(k >= kMostUses || ((fAnimate || tag.tail) && k == list->uses.size())) continue;
+            Use u;
+            if(fAnimate || tag.tail) u = list->uses[k];
+            else Defaults(spec, u);
+            bool ok = true;
+            for(size_t i = 0; ok && i < tag.params.size(); i++)
+            {
+                if(tag.params[i].IsEmpty()) continue;
+                float v[4];
+                if(!(ok = tag.preset->Read(i, tag.params[i], v))) break;
+                const Param& rule = spec.params[i];
+                float* target = &u.value[i * 4];
+                if(fAnimate && rule.fixed)
+                {
+                    if(v[0] != target[0]) ok = false;
+                    continue;
+                }
+                for(int n = 0; n < 4; n++)
+                {
+                    const float q = (float)CalcAnimation(v[n], target[n], fAnimate);
+                    target[n] = max(rule.lo, min(q, rule.hi));
+                }
+            }
+            if(!ok) continue;
+            if(k == list->uses.size()) list->uses.push_back(u);
+            else list->uses[k] = u;
+            sub->m_layers = list;
+            continue;
+        }
 #ifdef _VSMOD
         // a curve right behind a move or a fade is the way that tag goes. The tag before this one has just made its
         // effect; one that did not count, because the line had one already, made none and takes its curve with it
@@ -4890,6 +5251,58 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     for(int j = 0; j < 4; j++) style.mod_grad.vhdr[i][j] = org.mod_grad.vhdr[i][j];
                 }
             }
+        }
+        else if(cmd == L"mbsoft")
+        {
+            // The settings may precede the rings. Discarded at layout time
+            // if no ordinary border stack ever follows.
+            const size_t n = params.GetCount();
+            if(n > MOD_BORDERS::Max || (!n && fAnimate)) continue;
+            MOD_BORDERS b = {};
+            if(style.mod_grad.borders) b = *style.mod_grad.borders;
+            bool valid = true;
+            for(size_t i=0; i<MOD_BORDERS::Max; ++i)
+            {
+                double radius = 0;
+                if(i<n)
+                {
+                    const wchar_t* s = params[i];
+                    wchar_t* end;
+                    radius = wcstod(s,&end);
+                    if(end == s || *end || !(radius>=0 && radius<=64)) { valid = false; break; }
+                }
+                const double r = CalcAnimation(radius,b.softness[i],fAnimate);
+                b.softness[i] = max(0.,min(64.,r));
+            }
+            if(valid) style.mod_grad.borders = std::make_shared<MOD_BORDERS>(b);
+        }
+        else if(cmd == L"mbord")
+        {
+            MOD_BORDERS b = {};
+            if(!ReadBorders(params, b)) continue;
+            const MOD_BORDERS* old = style.mod_grad.borders.get();
+            if(old) std::copy(old->softness,old->softness+MOD_BORDERS::Max,b.softness);
+            if(old && !old->count) old = nullptr;
+            if(fAnimate && old && old->count != b.count) continue;
+            if(!b.count)
+            {
+                if(!fAnimate) style.mod_grad.borders.reset();
+                continue;
+            }
+            b.scaleX = (m_fScaledBAS ? sub->m_scalex : 1) * 8;
+            b.scaleY = (m_fScaledBAS ? sub->m_scaley : 1) * 8;
+            for(int k = 0; fAnimate && k < b.count; k++)
+            {
+                MOD_BORDERS::Ring& r = b.rings[k];
+                const double width = CalcAnimation(r.width, old ? old->rings[k].width : 0, true);
+                r.width = max(0.0, min(width, (double)vsfm::kMostBorder));
+                if(!old) continue;
+                DWORD c = 0;
+                for(int sh = 0; sh < 32; sh += 8)
+                    c |= ((DWORD)CalcChannel((r.color >> sh) & 255, (old->rings[k].color >> sh) & 255, true) & 255) << sh;
+                r.color = c;
+            }
+            style.mod_grad.borders = std::make_shared<MOD_BORDERS>(b);
         }
         else if(cmd == L"glass")
         {
@@ -5393,6 +5806,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 #endif
         else if(cmd == L"alpha")
         {
+#ifdef _VSMOD
+            style.mod_grad.borderAlpha = p.IsEmpty() ? org.mod_grad.borderAlpha
+                : (BYTE)CalcChannel(wcstol(p, NULL, 16) & 255, style.mod_grad.borderAlpha, fAnimate);
+#endif
             for(ptrdiff_t i = 0; i < 4; i++)
             {
                 DWORD al = wcstol(p, NULL, 16) & 0xff;
@@ -5424,6 +5841,11 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
 #endif
             }
+#ifdef _VSMOD
+            if(sub->m_words.IsEmpty())
+                sub->m_layerAlpha = p.IsEmpty() ? 0 :
+                    (BYTE)CalcChannel(wcstol(p, NULL, 16) & 255, sub->m_layerAlpha, fAnimate);
+#endif
         }
         else if(cmd == L"an")
         {
@@ -5475,6 +5897,14 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                                ? (n == 0 ? FW_NORMAL : n == 1 ? FW_BOLD : n >= 100 ? n : org.fontWeight)
                                    : org.fontWeight;
         }
+        else if(cmd == L"clipblur")
+        {
+            if(params.GetCount() != 1 || p.IsEmpty()) continue;
+            wchar_t* end;
+            const double x = wcstod(p, &end);
+            if(*end || !vsfm::IsNumber((float)x) || x < 0) continue;
+            sub->m_clipBlur = max(0.0, CalcAnimation(vsfm::Bounded(x), sub->m_clipBlur, fAnimate));
+        }
         else if(cmd == L"clip" || cmd == L"iclip")
         {
             bool invert = (cmd == L"iclip");
@@ -5501,6 +5931,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 CRect r;
 
                 sub->m_clipInverse = invert;
+#ifdef _VSMOD
+                sub->m_rectClip = true;
+#endif
 
                 r.SetRect(
                     wcstol(params[0], NULL, 10),
@@ -6093,6 +6526,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         {
             STSStyle* val;
             style = (!p.IsEmpty() && m_styles.Lookup(CString(p), val) && val) ? *val : org;
+#ifdef _VSMOD
+            if(sub->m_words.IsEmpty()) sub->m_layerAlpha = 0;
+#endif
         }
         else if(cmd == L"shad")
         {
@@ -6206,6 +6642,20 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             : org.fGaussianBlurY;
         }
 #ifdef _VSMOD // patch m002. Z-coord
+        else if(cmd == L"stagger")
+        {
+            if(fAnimate) continue;
+            if(tag.params.empty()) sub->m_stagger.reset();
+            else
+            {
+                vsfm::StaggerStep step;
+                if(step.Parse(tag.params))
+                {
+                    if(!sub->m_stagger) sub->m_stagger = std::make_shared<vsfm::Stagger>();
+                    sub->m_stagger->Set(step);
+                }
+            }
+        }
         else if(cmd == L"vert")
         {
             // \vert1 (or \vert): the font's own vertical letters; \vert2: and Latin letters upright; \vert0: Windows' @
@@ -6674,9 +7124,15 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
 {
     using namespace vsfm::made;
     const Tag::On on = over ? Tag::Over : Tag::Behind;
-    bool any = false;
-    for(size_t k = 0; k < s->m_layers->uses.size(); k++) any = any || s->m_layers->uses[k].tag->on == on;
-    if(!any || spd.bpp != 32) return CRect(0, 0, 0, 0);
+    bool boxes = false, pixels = false;
+    for(const Use& u : s->m_layers->uses)
+    {
+        if(u.tag->on != on) continue;
+        if(u.tag->native && u.tag->native->BoxesOnly()) boxes = true;
+        else pixels = true;
+    }
+    if((!boxes && !pixels) || spd.bpp != 32) return CRect(0, 0, 0, 0);
+    std::vector<Word::LineBox> lines;
 
     // the glyphs, where PaintBody puts them: one picture of the whole line
     struct Part { const BYTE* b; int x, y, w, h; };
@@ -6691,6 +7147,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
     CPoint p = p2;
     for(POSITION lp = s->GetHeadPosition(); lp; )
     {
+        const size_t before = pieces.size();
         CLine* l = s->GetNext(lp);
         p.x = (s->m_scrAlignment % 3) == 1 ? org.x
               : (s->m_scrAlignment % 3) == 0 ? org.x - l->m_width
@@ -6717,6 +7174,13 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
             places.push_back(pl);
             double q[4];
             w->OutlineBox(at.x, at.y, q);
+            if(boxes)
+            {
+                if(before == pieces.size()) lines.push_back(Word::LineBox());
+                double* b = lines.back().bounds;
+                for(int k=0; k<4; k++)
+                    b[k] = before == pieces.size() ? q[k] : k < 2 ? min(b[k],q[k]) : max(b[k],q[k]);
+            }
             for(int k = 0; k < 4; k++)
                 box[k] = pieces.empty() ? q[k] : k < 2 ? min(box[k], q[k]) : max(box[k], q[k]);
             const CRect r(pc.x, pc.y, pc.x + pc.w, pc.y + pc.h);
@@ -6728,8 +7192,11 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
     if(pieces.empty()) return CRect(0, 0, 0, 0);
     Word word = { pieces[0].b, (ptrdiff_t)2 * pieces[0].w, all.left, all.top, all.Width(), all.Height(), box[0], box[1],
                   box[2] - box[0], box[3] - box[1] };
+    word.lines = lines.data();
+    word.nlines = lines.size();
+    if(!pixels) word.cover = NULL;
     // the place on the letters: that of the line's first word, and a box around all of them there
-    word.letters = places[0].w->FrameFace(places[0].at.x, places[0].at.y, word.face, word.faceSize);
+    word.letters = pixels && places[0].w->FrameFace(places[0].at.x, places[0].at.y, word.face, word.faceSize);
     if(word.letters && places.size() > 1)
     {
         double lo[2] = { 0, 0 }, hi[2] = { word.faceSize[0], word.faceSize[1] };
@@ -6765,7 +7232,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
         word.faceSize[1] = hi[1] - lo[1];
     }
     std::vector<BYTE> cover;
-    if(pieces.size() > 1)
+    if(pixels && pieces.size() > 1)
     {
         word.cover = NULL;
         word.pitch = (ptrdiff_t)2 * word.w;
@@ -6844,13 +7311,14 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
                     if(const BYTE* const b = places[i].w->Coverage(places[i].at.x, places[i].at.y, q, q, q, q)) word.cover = b;
             }
         }
+        const int layerAlpha = u.tag->native ? 255 - ((255 - alpha) * (255 - s->m_layerAlpha) + 127) / 255 : alpha;
         const bool reads = u.tag->Reads(pVideo);
         scene.video = NULL;
         scene.late = m_late && reads && BlendByName(CStringW(u.tag->blend.c_str()), BLEND_NORMAL) == BLEND_NORMAL
                      && CanBeLate(*u.tag, spd.bits != frame.bits);
         if(reads && !scene.late) CopyFrame(frame, video, scene); // as it is now: what the line has drawn so far is on it
         drawn |= DrawMadeLayer(spd, u, scene, word, clips, nclips, pAlphaMask, mod_vc, BlendByName(CStringW(u.tag->blend.c_str()), BLEND_NORMAL),
-                               alpha, light, matte.maskOn == 2 ? &matte : NULL);
+                               layerAlpha, light, matte.maskOn == 2 ? &matte : NULL);
     }
     return drawn;
 }
@@ -6895,6 +7363,9 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         {
 #if defined(_VSMOD) && defined(_LUA)
             if(sub->m_fAnimated) m_entry = entry; // as when it was made
+#endif
+#ifdef _VSMOD
+            if(sub->m_stagger) sub->StaggerAt(m_time);
 #endif
             return(sub);
         }
@@ -7036,6 +7507,27 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
         tmp.fontSize = sub->m_scaley * tmp.fontSize * 64;
         tmp.fontSpacing = sub->m_scalex * tmp.fontSpacing * 64;
+#ifdef _VSMOD
+        // Layout, the shadow and a card's silhouette all use the final outside edge. Preserve
+        // zero-width slots in stss for \t but ignore trailing empty ones when choosing the blurred edge.
+        if(const MOD_BORDERS* b = tmp.mod_grad.borders.get())
+        {
+            int n = tmp.borderStyle == 0 ? b->count : 0;
+            while(n && !b->rings[n - 1].width) n--;
+            if(!n) tmp.mod_grad.borders.reset();
+            else
+            {
+                tmp.outlineWidthX += b->total();
+                tmp.outlineWidthY += b->total();
+                if(n < b->count)
+                {
+                    auto used = std::make_shared<MOD_BORDERS>(*b);
+                    used->count = n;
+                    tmp.mod_grad.borders = used;
+                }
+            }
+        }
+#endif
         tmp.outlineWidthX *= (m_fScaledBAS ? sub->m_scalex : 1) * 8;
         tmp.outlineWidthY *= (m_fScaledBAS ? sub->m_scaley : 1) * 8;
         tmp.shadowDepthX *= (m_fScaledBAS ? sub->m_scalex : 1) * 8;
@@ -7121,6 +7613,9 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         }
 #endif
 
+#ifdef _VSMOD
+    if(sub->m_stagger) sub->StaggerAt(m_time);
+#endif
     m_subtitleCache[entry] = sub;
     made.release();
 
@@ -7768,7 +8263,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 #ifdef _VSMOD // patch m006. moveable vector clip
         MOD_MOVEVC mod_vc;
         mod_vc.spd = CSize(spd.w, spd.h);
-        //mod_vc.alphamask = pAlphaMask;
+        mod_vc.feather = s->m_feather.get();
         mod_vc.size = s->m_pClipper ? s->m_pClipper->m_size : CSize(0, 0);
 #endif
 
@@ -8186,6 +8681,14 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         }
         // the words' outlines as the script's own tags have them in this frame
         if(s->m_fMadeShape && !noting) ShapeMade(s, lspd, p2, org, org2);
+        std::unique_ptr<FeatherLine> featherLine;
+        if(!noting && mod_vc.feather && FeatherLine::Needed(s, lspd, m_late))
+        {
+            featherLine.reset(new FeatherLine(lspd, mod_vc, pAlphaMask));
+            mod_vc.tiles = featherLine.get();
+            mod_vc.feather = NULL;
+            pAlphaMask = NULL;
+        }
 #endif
 
         // Rectangles for inverse clip
@@ -8337,6 +8840,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         if(s->m_layers)
             lbox |= DrawLayers(s, true, lspd, spd, p2, org, org2, alpha, s->m_clipInverse ? iclipRect : &clipRect,
                                s->m_clipInverse ? 4 : 1, pAlphaMask, mod_vc);
+        if(featherLine) featherLine->Finish();
 #endif
 #if defined (_VSMOD) && defined(_LUA)
         // Remove user data

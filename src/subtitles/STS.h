@@ -217,10 +217,38 @@ struct MOD_MADE
     std::vector<vsfm::made::Use> uses;
 };
 
+// \mbord: widths are added outwards from the ordinary border. Colours are ARGB (opacity).
+struct MOD_BORDERS
+{
+    enum { Max = 4 };
+    struct Ring { double width; DWORD color; } rings[Max];
+    double softness[Max]; // Gaussian radius at each internal colour boundary
+    int count;
+    double scaleX, scaleY; // script units to eighths of a pixel, before the camera
+
+    double total() const
+    {
+        double w = 0;
+        for(int i = 0; i < count; i++) w += rings[i].width;
+        return w;
+    }
+
+    bool operator == (const MOD_BORDERS& b) const
+    {
+        if(count != b.count || scaleX != b.scaleX || scaleY != b.scaleY) return false;
+        for(int i = 0; i < Max; ++i) if(softness[i] != b.softness[i]) return false;
+        for(int i = 0; i < count; i++)
+            if(rings[i].width != b.rings[i].width || rings[i].color != b.rings[i].color) return false;
+        return true;
+    }
+};
+
 class MOD_GRADIENT
 {
 public:
     std::shared_ptr<const MOD_MADE> made; // NULL: none
+    std::shared_ptr<const MOD_BORDERS> borders;
+    BYTE borderAlpha; // \alpha independently of \3a, for the extra rings
     COLORREF	colors[4]; // c
     COLORREF	alphas[4]; // a
     COLORREF	color[4][4]; // vc (rgb is reverted to style.colors)

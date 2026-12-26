@@ -37,6 +37,19 @@ const int kCovered = 255;
 inline DWORD Of255(DWORD x) { return (x + 128 + ((x + 128) >> 8)) >> 8; }
 
 #ifdef _VSMOD // patch m006. moveable vector clip
+// A feathered rectangle is separable. A vector clip alone needs neither table.
+struct ClipFeather
+{
+    std::vector<float> x, y;
+    bool inverse = false;
+};
+
+// A multi-pass line needs the untouched picture under all its passes.
+struct ClipTiles
+{
+    virtual void Save(const CRect& area) = 0;
+};
+
 class MOD_MOVEVC
 {
 public:
@@ -51,6 +64,8 @@ public:
     int hfull;		// full height
     byte* alphamask;
     bool isInverse;
+    const ClipFeather* feather;
+    ClipTiles* tiles;
 
     MOD_MOVEVC();
 
@@ -192,6 +207,13 @@ protected:
     BYTE* mpPathTypes;
     POINT* mpPathPoints;
     size_t mPathPoints;
+#ifdef _VSMOD
+    void DiscardCoverage()
+    {
+        _TrashOverlay();
+        mOverlayWidth = mOverlayHeight = 0;
+    }
+#endif
 
 private:
     int mWidth, mHeight;
@@ -201,6 +223,12 @@ private:
 
     tSpanBuffer mOutline;
     tSpanBuffer mWideOutline;
+#ifdef _VSMOD
+    // \mbord: the intermediate outlines, innermost first. Their bitmaps follow the body's and
+    // the outermost border's in mpOverlayBuffer, in interleaved pairs of the same dimensions.
+    std::vector<tSpanBuffer> mInnerOutlines;
+    double mInnerSoft[MOD_BORDERS::Max] = {};
+#endif
     int mWideBorder;
 
     struct Edge
@@ -240,7 +268,7 @@ protected:
     // angle in degrees, and a gain on the blurred coverage
     float mLensR, mLensAngle, mLensGain;
     int mLensBlades;
-    void LensBlur();
+    void LensBlur(byte* pixels, unsigned short* const precision[2]);
     void SubdividePath(int step);
     // \shutter, set by a \3d word (CWord::Transform3D): its move on the frame towards the frame before [0] and after [1],
     // a + b x + c y for x then for y (pixels; x, y relative to its anchor), and when the shutter opens and closes, in
@@ -249,7 +277,7 @@ protected:
     float mMo[2][6];
     float mSh0, mSh1;
     double MotionReach(int reach[4]) const;
-    void MotionBlur();
+    void MotionBlur(byte* pixels, unsigned short* const precision[2]);
 #endif
 
 private:
@@ -276,6 +304,9 @@ public:
     bool PartialEndPath(HDC hdc, long dx, long dy);
     bool ScanConvert();
     bool CreateWidenedRegion(int borderX, int borderY);
+#ifdef _VSMOD
+    bool CreateBorderRegions(const MOD_BORDERS& borders, double x, double y, double scale);
+#endif
     void DeleteOutlines();
     // fine: soft edges are kept finer than the overlay's levels too (\dither)
     bool Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY, bool fine = false);

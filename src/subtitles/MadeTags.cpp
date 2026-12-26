@@ -1695,6 +1695,7 @@ void Tag::Read()
 
 bool Tag::Reads(int picture) const
 {
+    if(native) return false;
     for(size_t i = 0; i <= passes.size(); i++)
         if(Code(i) && Code(i)->Uses(picture)) return true;
     return false;
@@ -3238,6 +3239,7 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
 
 void LayerArea(const Use& u, const Scene& s, const Word& word, int box[4])
 {
+    if(u.tag && u.tag->native) return u.tag->native->Area(u, s, word, box);
     const float reach = u.tag ? u.tag->Reach(u.value) : 0;
     const int rx = (int)ceil(reach * s.sx), ry = (int)ceil(reach * s.sy);
     box[0] = word.x - rx;
@@ -3308,6 +3310,7 @@ static void Ask(const Tag& tag, const Made& made, float* m, const Scene& s, int 
 bool PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, Rows& to)
 {
     if(w <= 0 || h <= 0 || word.w <= 0 || word.h <= 0 || !u.tag || u.tag->on == Tag::None || u.tag->on == Tag::Fill) return false;
+    if(u.tag->native) return u.tag->native->Paint(u, s, word, x, y, w, h, to);
     int area[4];
     LayerArea(u, s, word, area);
     const Made made(u, s, word, area, word.x - area[0], word.y - area[1]);

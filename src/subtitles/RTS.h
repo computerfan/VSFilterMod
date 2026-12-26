@@ -31,6 +31,7 @@
 
 // a font for a style, borrowed from a cache of the fonts made so far (it is never deleted through this object)
 struct RenderScene;
+namespace vsfm { struct Stagger; class LetterMotion; }
 
 class CMyFont : public CFont
 {
@@ -57,6 +58,7 @@ class CWord : public Rasterizer
     void Transform(CPoint org);
 
     bool CreateOpaqueBox();
+    bool CreateBorders();
 
     // whether its soft edges are kept finer than the 255 levels of a pixel's coverage (\dither)
     bool FineEdges() const
@@ -136,6 +138,8 @@ private:
 class CText : public CWord
 {
 #ifdef _VSMOD
+    std::shared_ptr<vsfm::LetterMotion> m_motion;
+    friend class CSubtitle;
     // the outline of the letters of \vert, in the font selected into the text's context
     bool CreateVerticalPath(const std::vector<vert::Part>& parts);
 #endif
@@ -190,6 +194,7 @@ public:
     CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse);
 #endif
     virtual ~CClipper();
+    void MakeMask(double blur);
 
     CSize m_size;
     bool m_inverse;
@@ -323,6 +328,10 @@ class CSubtitle : public CAtlList<CLine*>
 public:
     int m_scrAlignment;
     int m_wrapStyle;
+#ifdef _VSMOD
+    std::shared_ptr<vsfm::Stagger> m_stagger;
+    void StaggerAt(int time);
+#endif
     bool m_fAnimated;
 #ifdef _VSMOD
     bool m_fShaken; // a word shaken by \jitter and turned: made anew for every frame, though it keeps its place among the lines
@@ -338,6 +347,11 @@ public:
     CRect m_rect, m_clip;
     int m_topborder, m_bottomborder;
     bool m_clipInverse;
+#ifdef _VSMOD
+    bool m_rectClip = false;
+    double m_clipBlur = 0;
+    std::unique_ptr<ClipFeather> m_feather;
+#endif
 
     double m_scalex, m_scaley;
 
@@ -363,6 +377,7 @@ public:
     bool m_fOccl;
     float m_occl[5];
     std::shared_ptr<const MOD_MADE> m_layers; // the script's own tags that draw a layer under or over the line; NULL: none
+    BYTE m_layerAlpha = 0; // first span's \alpha, distinct from \1a
     bool m_fMade;        // tags of the script's own on some of its words
     bool m_fMadeShape;   // ... that give words another outline
     bool m_fMadeVideo;   // ... that read the video
