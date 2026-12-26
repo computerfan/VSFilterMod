@@ -28,7 +28,6 @@
 #include "StillNoise.h"
 #include "Parallel.h"
 #include "BigBlocks.h"
-#include "NoiseClient.h"
 #include "Limits.h"
 #include "LibassRenderer.h"
 #include "Refused.h"
@@ -205,18 +204,7 @@ struct RenderScene
     std::vector<CamMotion> camMotion;
     std::vector<Light3D> lights;
     std::vector<Caster3D> casters;
-#if defined(_M_X64)
-    vsfm::gpu::Host gpu;
-#endif
 };
-
-#if defined(_M_X64)
-vsfm::gpu::Host* vsfm::gpu::CurrentHost()
-{
-    RenderScene* s = (RenderScene*)vsfm::CurrentScene();
-    return s ? &s->gpu : nullptr;
-}
-#endif
 
 static RenderScene& Scene()
 {

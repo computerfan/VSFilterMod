@@ -138,7 +138,6 @@ decoder threads. Check runs.csv for individual times, summary.csv for medians
 and checks.json for the arguments, versions and hashes. A raw frame mismatch,
 a no-op filter, or a changed MP4 within one scene fails the run. Small timing
 differences can be noise, particularly for short clips with simple dialogues.
-The optional noise worker is [documented separately](../docs/noise-backends.md).
 
 ## Other manual tests
 
