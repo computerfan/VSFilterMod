@@ -63,10 +63,11 @@ for tag, y in (('\\u1', 100), ('\\s1', -250)):
     say('%s is one line along the text' % tag, len(rows) >= 3 and not (a.astype(int) < b.astype(int) - 1).any(), rows)
 # a letter the font does not have takes one letter's place, and those after it stay where they are
 a = draw('国亜国', '\\vert1'); say('a letter the font does not have', off(a[:, X + 160:X + 240], draw('国', '\\vert1')[:, X:X + 80]) <= 1 and off(a[:, X:X + 80], draw('国', '\\vert1')[:, X:X + 80]) <= 1)
+one = draw('国', '\\vert1')[Y:Y + 100, X:X + 80]   # which has to be there, whatever stands beside it, and whether or not another font has that
 for name, text in (('a letter beyond 16 bits', '国\U00020000国'), ('a mark alone', '\u3099国'), ('a mark on a letter', '国\u0301国'), ('half a pair', '国\ud840国'), ('Arabic', '国\u0628\u0627国'), ('a zero-width joiner', '国\u200d国')):
     for mode in (1, 2):
         s = head(W, H, '') + 'Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\an7\\pos(40,40)\\fnVsfm Test ttf\\b0\\fs96\\vert%d}%s\n' % (mode, text)
-        q = d.open(s.encode('utf-8-sig', 'surrogatepass'), None, W, H); p = q.draw(1.0, (0, 0, 0))[..., 1].copy(); q.close(); say('%s, \\vert%d' % (name, mode), p[BASE - 72:, X:X + 80].any())
+        q = d.open(s.encode('utf-8-sig', 'surrogatepass'), None, W, H); p = q.draw(1.0, (0, 0, 0))[..., 1].copy(); q.close(); say('%s, \\vert%d' % (name, mode), any(off(p[Y:Y + 100, x:x + 80], one) <= 1 for x in range(X, X + 400)))
 # a font with no vertical letters: what lies is written as ever, and what stands takes one full letter
 same('Arial, \\vert1 leaves Latin letters as they are', draw('AVo1', '\\vert1', 'Arial'), draw('AVo1', '', 'Arial'))
 a = draw('HI', '\\vert2', 'Arial'); c = np.where(a[:, :].any(0))[0]
