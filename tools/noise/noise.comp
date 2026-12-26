@@ -1,0 +1,67 @@
+#version 430
+// noiseField + stopColor. Only non-perspective smooth and vein fills.
+// Keep the CPU's arithmetic order, including the two rounded alpha products.
+#define F double
+layout(local_size_x=16, local_size_y=8) in;
+layout(std430, binding=0) readonly buffer Params { uint p[40]; int perm[512]; };
+layout(std430, binding=1) writeonly buffer Image { uint pixels[]; };
+F fade(F t) { precise F r=t*t*t*(t*(t*6-15)+10); return r; }
+F lerp(F a,F b,F t) { precise F r=a+(b-a)*t; return r; }
+F grad(int h,F x,F y,F z) {
+    h &= 15;
+    F u=h<8?x:y, v=h<4?y:((h==12||h==14)?x:z);
+    return ((h&1)!=0?-u:u) + ((h&2)!=0?-v:v);
+}
+F pn(F x,F y,F z) {
+    F fx=floor(x),fy=floor(y),fz=floor(z);
+    int X=int(fx)&255,Y=int(fy)&255,Z=int(fz)&255;
+    x-=fx; y-=fy; z-=fz;
+    F u=fade(x),v=fade(y),w=fade(z);
+    int A=perm[X]+Y,AA=perm[A]+Z,AB=perm[A+1]+Z;
+    int B=perm[X+1]+Y,BA=perm[B]+Z,BB=perm[B+1]+Z;
+    return lerp(lerp(lerp(grad(perm[AA],x,y,z),grad(perm[BA],x-1,y,z),u),
+                     lerp(grad(perm[AB],x,y-1,z),grad(perm[BB],x-1,y-1,z),u),v),
+                lerp(lerp(grad(perm[AA+1],x,y,z-1),grad(perm[BA+1],x-1,y,z-1),u),
+                     lerp(grad(perm[AB+1],x,y-1,z-1),grad(perm[BB+1],x-1,y-1,z-1),u),v),w);
+}
+F field(F x,F y,F z,uint count) {
+    precise F sum=pn(x,y,z);
+    F amp=1, norm=1;
+    for (uint i=1; i<count; ++i) {
+        precise F nx=x*2.03lf+17.1lf, ny=y*2.03lf+3.7lf, nz=z*1.6lf+5.3lf;
+        x=nx; y=ny; z=nz;
+        amp*=0.5lf;
+        norm+=amp;
+        sum+=amp*pn(x,y,z);
+    }
+    return sum/norm;
+}
+F value(int i) { return packDouble2x32(uvec2(p[i],p[i+1])); }
+uint div255(uint a) { return (a+1u+((a+1u)>>8))>>8; }
+void main() {
+    uvec2 at=gl_GlobalInvocationID.xy;
+    if(at.x>=p[0] || at.y>=p[1]) return;
+    precise F dx=value(16)+F(at.x);
+    precise F dy=value(18)+(p[5]!=0u?F(at.y):-F(at.y));
+    precise F px=(dx*value(20)+dy*value(22))/value(24)-value(26);
+    precise F py=dy*value(20)-dx*value(22);
+    precise F x=px/value(28)+value(30);
+    precise F y=py/value(28)+value(32);
+    F z=value(34), warp=value(36);
+    if(warp!=0) {
+        precise F qx=field(x+1.7lf,y+9.2lf,z,2u);
+        precise F qy=field(x+8.3lf,y+2.8lf,z+1.9lf,2u);
+        x+=warp*qx;
+        y+=warp*qy;
+    }
+    precise F f=field(x,y,z,p[2]);
+    precise F t=p[3]==1u?1.0lf-abs(f)*2.4lf:f*0.9lf+0.5lf;
+    t=clamp((t-0.5lf)*value(38)+0.5lf,F(0),F(1));
+    precise F k=t*F(p[4]-1u);
+    uint i=min(uint(k),p[4]-2u);
+    uint w=uint((k-F(i))*256), iw=256u-w, a=p[8+i],b=p[9+i];
+    uint rb=(((a&0xff00ffu)*iw+(b&0xff00ffu)*w)>>8)&0xff00ffu;
+    uint ag=((((a>>8)&0xff00ffu)*iw+((b>>8)&0xff00ffu)*w)>>8)&0xff00ffu;
+    uint alpha=div255(div255((ag>>16)*p[6])*p[7]);
+    pixels[at.y*p[0]+at.x]=rb|((ag&255u)<<8)|(alpha<<24);
+}

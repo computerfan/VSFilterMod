@@ -18,6 +18,7 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | File | What it tries |
 |---|---|
 | `t_fill.py` | a tag `on fill`: every pixel against the reference interpreter, at 1, 2 and 3 times the script's size; the tags of ASS around it (`\t`, `\fad`, `\clip`, `\kf`, `\blend`, a `\3d` card); `video()`, `body()`, `edge()` |
+| `t_video.py` | successive `video()` reads by a layer behind, a fill, two layers over and the next line, with changing pictures, frame sizes, padded rows and negative strides |
 | `t_layer.py` | layers and passes against the reference, pixel by pixel; then clips, fades, groups and blend modes around them, and [`\mask(name)`](../docs/tags.md#the-layers-of-the-scripts-own-tags), under which a layer painted like the letters has to come out like the letters |
 | `t_sim.py` | sims against the same rules written in Python; frames played in any order give the same pictures; a line that moves |
 | `t_wrong.py` | a mistake turns off its own tag and no other; impossible values and broken uses are drawn without a fault |
@@ -38,6 +39,7 @@ Beside them:
 
 | File | What it is |
 |---|---|
+| `bench.py` | manual CSRI timings, with an optional second DLL for paired timings and byte comparisons |
 | `run.py` | runs the files one after another and counts |
 | `csri.py` | opens a script in the filter and draws frames of it, or hands it the lines one by one as a player does with a Matroska track |
 | `ref.py` | the formula language of [made tags](../docs/made-tags.md) once more, in Python: slow, and the measure for `t_fill.py`, `t_layer.py` and `t_sim.py` |
@@ -51,6 +53,22 @@ A file named `t_` and something, in this folder, is run with the others. For eac
 
 Keep a check free of things that differ between machines: compare two frames of the same filter, or a frame with numbers worked out in the test, never with a picture kept from before.
 
-## What is not here
+## Measuring performance on Windows
 
-Comparing with an older build, the 32-bit filter, speed, memory, and scripts made to break the filter take more than one build and a few minutes, and are run by hand before a release.
+Run these separately from the tests, on the same machine and with the same build settings. Save the old DLL before rebuilding. The comparison uses two different files. Both must match the Python process's architecture.
+
+```cmd
+python tests\bench.py --heights 1080 2160 --out bin\bench\baseline
+python tests\bench.py --compare old\VSFilterMod.dll --cases dialogue fill video video_layer video4 --heights 1080 2160 --rounds 6 --out bin\bench\paired
+python tests\bench.py --ass example.ass --start 3 --fps 24 --out bin\bench\example
+```
+
+Each case, size and round gets a fresh process. Use `--dll` or `VSFILTERMOD_DLL` for the build to test. The built-in cases use the VSFilterMod text renderer and a patterned RGB32 frame. The default run measures the first frame at 1.04 s separately, warms up for 11 more frames and times 64 frames at 25 fps. Use `--order seek` to shuffle the same measured times. Pick an active time range for your own ASS file.
+
+Only `csri_render` is timed per frame. `--compare` alternates the two builds at each timestamp and checks every output byte, including the first frame and warmup, outside that timer. A difference fails the run. The CSV lists the current build's times in ms and the old build's in `before_*`. P50 and P95 pool measured frames across rounds. `paired_saving_ms` is the median of old minus current per frame. `over60` and `over24` count calls above 1000/60 and 1000/24 ms. The JSON keeps individual samples, script and DLL hashes, and run settings.
+
+`other_cpu_pct` estimates competing CPU load. `peak_mib` covers the worker, its host buffers and all loaded DLLs together. Run each DLL separately for a memory comparison. Inspect per-round medians and the tail before attributing small differences to code. These timings are for local comparisons and have no fixed CI speed threshold.
+
+## Other manual tests
+
+The 32-bit filter and scripts made to break the filter are also tried by hand before a release.

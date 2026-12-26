@@ -764,11 +764,26 @@ void Mover::Save(State& to) const
     for(unsigned p = 0; p < size; p += kPage)
     {
         const __m128i* const d = (const __m128i*)(memory + p);
-        __m128i any = _mm_setzero_si128();
-        for(unsigned k = 0; k < kPage / 16; k++) any = _mm_or_si128(any, _mm_loadu_si128(d + k));
-        if(_mm_movemask_epi8(_mm_cmpeq_epi8(any, _mm_setzero_si128())) == 0xffff) continue;
-        to.pages.push_back(p);
-        to.data.insert(to.data.end(), memory + p, memory + p + kPage);
+        for(unsigned k = 0; k < kPage / 16; k += 8)
+        {
+            const __m128i a = _mm_or_si128(_mm_loadu_si128(d+k),   _mm_loadu_si128(d+k+1));
+            const __m128i b = _mm_or_si128(_mm_loadu_si128(d+k+2), _mm_loadu_si128(d+k+3));
+            const __m128i c = _mm_or_si128(_mm_loadu_si128(d+k+4), _mm_loadu_si128(d+k+5));
+            const __m128i e = _mm_or_si128(_mm_loadu_si128(d+k+6), _mm_loadu_si128(d+k+7));
+            const __m128i any = _mm_or_si128(_mm_or_si128(a,b), _mm_or_si128(c,e));
+            if(_mm_movemask_epi8(_mm_cmpeq_epi8(any, _mm_setzero_si128())) == 0xffff) continue;
+            to.pages.push_back(p);
+            break;
+        }
+    }
+    // One allocation of the exact size. Insert adjacent nonempty pages
+    // together rather than growing a copy of the entire heap as we scan.
+    to.data.reserve(to.pages.size() * kPage);
+    for(size_t i = 0; i < to.pages.size(); )
+    {
+        const unsigned start = to.pages[i++];
+        while(i < to.pages.size() && to.pages[i-1]+kPage == to.pages[i]) i++;
+        to.data.insert(to.data.end(), memory+start, memory+to.pages[i-1]+kPage);
     }
     to.globals.assign(globals, globals + globalSize);
     to.points = count;
@@ -777,8 +792,18 @@ void Mover::Save(State& to) const
 
 void Mover::Load(const State& from)
 {
-    memset(memory, 0, size);
-    for(size_t i = 0; i < from.pages.size(); i++) memcpy(memory + from.pages[i], &from.data[i * kPage], kPage);
+    // Every byte has to be restored, but none needs both a clear and a copy.
+    unsigned atByte = 0;
+    for(size_t i = 0; i < from.pages.size(); )
+    {
+        const size_t first = i;
+        const unsigned start = from.pages[i++];
+        if(start > atByte) memset(memory+atByte, 0, start-atByte);
+        while(i < from.pages.size() && from.pages[i-1]+kPage == from.pages[i]) i++;
+        atByte = from.pages[i-1]+kPage;
+        memcpy(memory+start, from.data.data()+first*kPage, atByte-start);
+    }
+    if(atByte < size) memset(memory+atByte, 0, size-atByte);
     if(globalSize) memcpy(globals, &from.globals[0], globalSize);
     count = from.points;
     at = from.at;

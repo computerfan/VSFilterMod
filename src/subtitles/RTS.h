@@ -326,6 +326,20 @@ public:
     bool m_fAnimated;
 #ifdef _VSMOD
     bool m_fShaken; // a word shaken by \jitter and turned: made anew for every frame, though it keeps its place among the lines
+#ifndef _LUA
+    // Plain colours can change without changing any of the cached outlines.
+    struct Repaint
+    {
+        struct Step { int start, end; double accel; CStringW tags; };
+        COLORREF colors[4];
+        BYTE alpha[4];
+        std::unique_ptr<MOD_GRADIENT> paint; // script units, before the first transform
+        std::vector<Step> steps;
+        CRect clip;
+        bool updateClip = false, invert = false;
+    };
+    std::unique_ptr<Repaint> m_repaint;
+#endif
 #endif
     int m_relativeTo;
 

@@ -288,6 +288,10 @@ public:
     // whether one paints the body so that something may show through it
     bool madeHoles() const;
     DWORD getmixcolor(int tx, int ty, int i);
+    // AVX2 version for a span of one noise colour. Uncovered outputs aren't read.
+    void noiseRow(int tx, int ty, int i, int count, const BYTE* coverage, DWORD* out);
+    bool packedGradient(int i, int w, int h) const;
+    void gradientRow(int tx, int ty, int i, int count, const BYTE* coverage, DWORD* out);
     // the same, and applymask, for \dither: blue, green, red and opacity, 0 to 255, with what lies between two levels
     void mixfine(int tx, int ty, int i, float c[4]);
     void maskfine(float c[4], int tx, int ty);

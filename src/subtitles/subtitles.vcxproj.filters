@@ -47,6 +47,9 @@
     <ClCompile Include="stdafx.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="NoiseRow.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="STS.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -128,6 +131,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="stdafx.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="NoiseShared.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="STS.h">

@@ -26,6 +26,7 @@
 #include <algorithm>
 #include "Parallel.h"
 #include "BigBlocks.h"
+#include "WidenMemo.h"
 #include "Limits.h"
 #include "Rasterizer.h"
 #include "Blur.h"
@@ -1026,6 +1027,55 @@ static bool WidenRows(std::vector<WidenSpan>& dst, const std::vector<WidenSpan>&
     long long work = 0;
     for(size_t i = 0; i < n; i++) work += 1 + (long long)k.reachDown[i] + k.reachUp[i];
     if(work > vsfm::kMostWidening) return false;
+    // Large animated outlines spend most of the frame inserting spans.
+    // Partition by destination row, so no two threads ever merge into the
+    // same vector. Each band also reads the radius-sized halo of input rows.
+    // The original work guard and reach tests above still apply. Keep the
+    // streaming ring below for small glyphs and unbounded scratch sizes.
+    const int count = nr + 2*ry;
+    if(work >= 65536 && work <= 8000000 && n <= 262144 && ry <= 512 &&
+       count >= 256 && count <= 16384 && vsfm::CpuCount() > 1)
+    {
+        if(k.rows.size() < (size_t)count) k.rows.resize(count);
+        // Capture the caller's storage, never a helper's thread_local k.
+        auto* rows = k.rows.data();
+        const size_t* at = k.at.data();
+        const int* up = k.reachUp.data();
+        const int* down = k.reachDown.data();
+        const int bands = min(count / 64, min(48, (int)(work / 16384)));
+        vsfm::ParallelFor(bands, [&](int b) {
+            const int lo = count*b/bands, hi = count*(b+1)/bands;
+            for(int y=lo; y<hi; y++) rows[y].clear();
+            const int last = min(nr, hi);
+            for(int r=max(0, lo-2*ry); r<last; r++)
+            {
+                const int y = r + ry;
+                const bool centre = y >= lo && y < hi;
+                const int d0 = max(1, lo-y), u0 = max(1, y-hi+1);
+                for(size_t i=at[r]; i<at[r+1]; i++)
+                {
+                    const WidenSpan& s = src[i];
+                    if(centre) WidenAdd(rows[y], WidenSpan(s.first-w[0], s.second+w[0]));
+                    const int dn = min(down[i], hi-y-1), un = min(up[i], y-lo);
+                    for(int d=d0; d<=dn; d++)
+                    {
+                        const unsigned __int64 o = (unsigned __int64)d << 32;
+                        WidenAdd(rows[y+d], WidenSpan(s.first+o-w[d], s.second+o+w[d]));
+                    }
+                    for(int d=u0; d<=un; d++)
+                    {
+                        const unsigned __int64 o = (unsigned __int64)d << 32;
+                        WidenAdd(rows[y-d], WidenSpan(s.first-o-w[d], s.second-o+w[d]));
+                    }
+                }
+            }
+        });
+        size_t extra = 0;
+        for(int y=0; y<count; y++) extra += rows[y].size();
+        dst.reserve(dst.size()+extra);
+        for(int y=0; y<count; y++) dst.insert(dst.end(), rows[y].begin(), rows[y].end());
+        return true;
+    }
     // row r (from r0) of the widened outline, r from -ry, is made in k.rows[(r + ry) % P]
     const int P = 2 * ry + 1;
     if(k.rows.size() < (size_t)P) k.rows.resize(P);
@@ -1082,6 +1132,10 @@ bool Rasterizer::CreateWidenedRegion(int rx, int ry)
 
     if(ry > 0)
     {
+        static thread_local vsfm::WidenMemo<tSpanBuffer> memo;
+        bool admit = false;
+        if(memo.Find(mOutline,rx,ry,mWideOutline,admit)) return true;
+
         // the pen's half width d rows from its middle, as the merges one row at a time had it
         static thread_local std::vector<int> w;
         w.resize(ry + 1);
@@ -1100,6 +1154,7 @@ bool Rasterizer::CreateWidenedRegion(int rx, int ry)
             mWidth = mHeight = 0;
             return true;
         }
+        if(admit) memo.Keep(mOutline,rx,ry,mWideOutline);
     }
     else if(ry == 0 && rx > 0)
     {

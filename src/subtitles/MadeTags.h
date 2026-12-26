@@ -101,6 +101,10 @@ namespace made
         int Channels(int picture) const { return picture < pPasses + kMostPasses ? reads[picture] : 0; }
         int steps;           // as counted for the limit
         bool opaque;         // an opaque paint stays opaque
+        // A recognised four-neighbour pressure update, if any. The dependencies
+        // retain the same pass and channel indices as the ordinary reads.
+        struct Jacobi { int field, rhs, gate; float threshold; };
+        Jacobi jacobi = {-1, -1, -1, 0};
 
     private:
         friend class Compiler;

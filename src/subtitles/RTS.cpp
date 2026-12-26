@@ -25,8 +25,10 @@
 #include <time.h>
 #include "RTS.h"
 #include "OverlayMix.h"
+#include "StillNoise.h"
 #include "Parallel.h"
 #include "BigBlocks.h"
+#include "NoiseClient.h"
 #include "Limits.h"
 #include "LibassRenderer.h"
 #include <vector>
@@ -34,6 +36,7 @@
 #include <string>
 #include <unordered_map>
 #include <memory>
+#include <new>
 
 #ifdef _VSMOD
 // \camera and \3d: the frame's cameras, in video pixels, made by Render from the \camera lines on screen
@@ -193,12 +196,24 @@ struct CamMotion { int prev, next; Cam3D p, n; };
 // it renders (vsfm::CurrentScene, which ParallelFor hands on to its helpers), so several scripts render at once.
 struct RenderScene
 {
+    vsfm::StillNoise stillNoise;
     std::vector<Cam3D> cams;
     std::vector<int> camHashes;
     std::vector<CamMotion> camMotion;
     std::vector<Light3D> lights;
     std::vector<Caster3D> casters;
+#if defined(_M_X64)
+    vsfm::gpu::Host gpu;
+#endif
 };
+
+#if defined(_M_X64)
+vsfm::gpu::Host* vsfm::gpu::CurrentHost()
+{
+    RenderScene* s = (RenderScene*)vsfm::CurrentScene();
+    return s ? &s->gpu : nullptr;
+}
+#endif
 
 static RenderScene& Scene()
 {
@@ -206,6 +221,12 @@ static RenderScene& Scene()
     if(s) return *s;
     static thread_local RenderScene none; // outside a render: empty
     return none;
+}
+
+vsfm::StillNoise* vsfm::CurrentStillNoise()
+{
+    RenderScene* s = (RenderScene*)vsfm::CurrentScene();
+    return s ? &s->stillNoise : nullptr;
 }
 
 std::vector<Light3D>& SceneLights() { return Scene().lights; }
@@ -4429,19 +4450,55 @@ static bool LineCanBeLate(CSubtitle* s, bool grouped)
     return true;
 }
 
-// a copy of the frame for video() to read. late: for what is drawn over it by what stays of it, whatever it is
-static void CopyFrame(const SubPicDesc& spd, std::vector<DWORD>& to, vsfm::made::Scene& scene, bool late = false)
+// A line and its layers may hold separate snapshots. Reuse the storage, taking a fresh copy at each read.
+struct VideoScratch
+{
+    std::unique_ptr<unsigned int, decltype(&vsfm::BigFree)> pixels{nullptr, &vsfm::BigFree};
+    size_t capacity = 0;
+};
+
+// COverlayMade evaluates the whole fill before the mixer writes any pixels. For a
+// single such call the original picture is its own snapshot. A second word, a
+// shadow, an outline or the four pieces of an inverse clip break that guarantee.
+static bool OneFill(CSubtitle* s)
+{
+    if(s->m_clipInverse || s->GetCount() != 1 || s->GetHead()->GetCount() != 1) return false;
+    const STSStyle& st = s->GetHead()->GetHead()->m_style;
+    return st.borderStyle == 0 && !st.outlineWidthX && !st.outlineWidthY
+        && !st.shadowDepthX && !st.shadowDepthY;
+}
+
+// Borrow only until the last read. A late colour may still need its original
+// pixel in the mixer. The SIMD sampler uses signed 32-bit offsets in pixels.
+static void ReadFrame(const SubPicDesc& spd, VideoScratch& to, vsfm::made::Scene& scene, bool borrow, bool late = false)
 {
     DrawGlows();
     if(!late) NotePictureRead(true);
     if(!spd.bits || spd.bpp != 32 || spd.w <= 0 || spd.h <= 0) return;
-    to.resize((size_t)spd.w * spd.h);
-    DWORD* const d = &to[0];
+    if(borrow && !late && !(spd.pitch & 3) && !((uintptr_t)spd.bits & 3)
+       && spd.pitch / 4 >= spd.w && (long long)(spd.pitch / 4) * spd.h <= INT_MAX)
+    {
+        scene.video = (const unsigned int*)spd.bits;
+        scene.videoPitch = spd.pitch / 4;
+        scene.videoW = spd.w;
+        scene.videoH = spd.h;
+        return;
+    }
+    if((size_t)spd.w > (size_t)-1 / sizeof(unsigned int) / spd.h) throw std::bad_alloc();
+    const size_t bytes = (size_t)spd.w * spd.h * sizeof(unsigned int);
+    if(to.capacity < bytes)
+    {
+        unsigned int* const p = static_cast<unsigned int*>(vsfm::BigAlloc(bytes));
+        if(!p) throw std::bad_alloc();
+        to.pixels.reset(p);
+        to.capacity = bytes;
+    }
+    unsigned int* const d = to.pixels.get();
     vsfm::ParallelRows(spd.h, spd.w, [&](int r0, int r1)
     {
         for(int r = r0; r < r1; r++) memcpy(d + (size_t)spd.w * r, (const BYTE*)spd.bits + (ptrdiff_t)spd.pitch * r, (size_t)spd.w * 4);
     }, 64, 262144);
-    scene.video = (const unsigned int*)d;
+    scene.video = d;
     scene.videoPitch = scene.videoW = spd.w;
     scene.videoH = spd.h;
 }
@@ -4594,6 +4651,71 @@ void CRenderedTextSubtitle::SetColourLight(STSStyle& style, const STSStyle& org,
     for(int j = 0; j < 4; j++)
         if(m.vhdr[i][j] > 0) m.vhdr[i][j] = fAnimate ? (float)CalcAnimation(g, m.vhdr[i][j], fAnimate) : 0;
     m.hdr[i] = (float)CalcAnimation(g, m.hdr[i], fAnimate);
+}
+#endif
+
+#if defined(_VSMOD) && !defined(_LUA)
+// A transform may change these values after its field was declared. None
+// affects glyph geometry. Keep all corner data, including gradient alpha.
+static unsigned PaintField(const CStringW& s)
+{
+    if(s == L"bloom") return 1u<<8;
+    if(s == L"rays") return 1u<<9;
+    if(s.IsEmpty() || s[0] < '1' || s[0] > '4') return 0;
+    if(s.GetLength() == 3 && s[1] == 'v' && (s[2] == 'a' || s[2] == 'c')) return 16u << (s[0]-'1');
+    return s.GetLength() == 6 && s.Mid(1) == L"noise" ? 1u << (s[0]-'1') : 0;
+}
+
+// Be conservative: one override block, one finished word and no per-frame
+// changes except to paint. A later static colour supersedes a
+// transform, so only allow those before the first transform.
+static bool Repaintable(const SSATagBlock& block)
+{
+    auto paint = [](const CStringW& s)
+    {
+        return s == L"c" || s == L"alpha" ||
+            (s.GetLength() == 2 && s[0] >= '1' && s[0] <= '4' && (s[1] == 'c' || s[1] == 'a'));
+    };
+    unsigned fields = 0;
+    bool vectorClip = false;
+    bool animated = false;
+    for(const SSATagSplit& tag : block.tags)
+    {
+        const CStringW& s = tag.cmd;
+        if(!animated && !tag.made && (s == L"clip" || s == L"iclip"))
+        {
+            if(tag.params.size() != 4) vectorClip = true;
+            continue;
+        }
+        // Built-in paint fields have the same normalized command name
+        // in both spellings. The original parameters are replayed below.
+        // A tilde on a transform can be just a long name. The inner
+        // allowlist below still rules out curves and user-defined effects.
+        if(tag.made || (tag.full && !PaintField(s))) return false;
+        if(s == L"t")
+        {
+            if(tag.params.empty() || tag.params.size() > 4) return false;
+            const auto inner = GetSSATagBlock(tag.params.back());
+            if(inner->tags.empty()) return false;
+            for(const SSATagSplit& t : inner->tags)
+            {
+                if(!vectorClip && !t.made &&
+                   (t.cmd == L"clip" || t.cmd == L"iclip") && t.params.size() == 4) continue;
+                if(t.made || t.tilde || (t.full && !PaintField(t.cmd))) return false;
+                if((fields & PaintField(t.cmd)) && !t.params.empty()) continue;
+                if(!paint(t.cmd) || t.params.size() != 1 ||
+                   t.params[0].IsEmpty() || t.params[0].Find(L'@') >= 0) return false;
+            }
+            animated = true;
+        }
+        else if(!animated && PaintField(s) && !tag.params.empty()) fields |= PaintField(s);
+        else if(!animated && paint(s)) continue;
+        else if(s != L"pos" && s != L"move" && s != L"p" && s != L"an" && s != L"fs" &&
+                s != L"fn" && s != L"b" && s != L"i" && s != L"fsp" && s != L"bord" &&
+                s != L"shad" && s != L"blur" && s != L"be" && s != L"fad" && s != L"fade")
+            return false;
+    }
+    return animated || fields != 0;
 }
 #endif
 
@@ -5266,7 +5388,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 if(has[9]) n.stretch = (float)CalcAnimation(num[9], n.stretch, fAnimate);
                 if(has[10]) n.offset = (float)CalcAnimation(num[10], n.offset, fAnimate);
                 n.z = (float)(m_absTime / 1000.0 * n.speed);
-                sub->m_fAnimated = true; // the field evolves every frame
+#ifndef _LUA
+                if(!nested && !sub->m_fAnimated && sub->m_words.IsEmpty() && Repaintable(*block))
+                    sub->m_repaint.reset(new CSubtitle::Repaint());
+#endif
+                // Preserve animation timing and collision policy. Only the
+                // need to reconstruct the glyphs is decided independently.
+                sub->m_fAnimated = true;
             }
         }
 #endif
@@ -6088,6 +6216,31 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 p = params[3];
             }
 
+#if defined(_VSMOD) && !defined(_LUA)
+            if(!nested && !sub->m_fAnimated && sub->m_words.IsEmpty() && Repaintable(*block))
+                sub->m_repaint.reset(new CSubtitle::Repaint());
+            if(!nested && sub->m_repaint)
+            {
+                CSubtitle::Repaint& r = *sub->m_repaint;
+                if(r.steps.empty())
+                {
+                    memcpy(r.colors, style.colors, sizeof(style.colors));
+                    memcpy(r.alpha, style.alpha, sizeof(style.alpha));
+                    r.clip = sub->m_clip;
+                    r.invert = sub->m_clipInverse;
+                    for(const SSATagSplit& field : block->tags)
+                        if(PaintField(field.cmd))
+                        {
+                            r.paint.reset(new MOD_GRADIENT(style.mod_grad));
+                            break;
+                        }
+                }
+                const auto inner = GetSSATagBlock(p);
+                for(const SSATagSplit& t : inner->tags)
+                    if(t.cmd == L"clip" || t.cmd == L"iclip") r.updateClip = true;
+                r.steps.push_back({m_animStart, m_animEnd, m_animAccel, p});
+            }
+#endif
             if(tag.tilde) ReadCurve(p);
             else m_animCurve.reset();
             if(nested < vsfm::kMostNested) ParseSSATag(sub, p, style, org, true, nested + 1);
@@ -6735,7 +6888,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
     MOD_GRADIENT matte = first->mod_grad;
     Rasterizer::FindMatte(matte);
     CRect drawn(0, 0, 0, 0);
-    std::vector<DWORD> video;
+    VideoScratch video;
     for(size_t k = 0; k < s->m_layers->uses.size(); k++)
     {
         const Use& u = s->m_layers->uses[k];
@@ -6793,7 +6946,16 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
         scene.video = NULL;
         scene.late = m_late && reads && BlendByName(CStringW(u.tag->blend.c_str()), BLEND_NORMAL) == BLEND_NORMAL
                      && CanBeLate(*u.tag, spd.bits != frame.bits);
-        if(reads && !scene.late) CopyFrame(frame, video, scene); // as it is now: what the line has drawn so far is on it
+        if(reads && !scene.late)
+        {
+            // In a group the destination is already separate. Otherwise stage a
+            // small layer instead of copying the usually much larger source.
+            int area[4];
+            LayerArea(u, scene, word, area);
+            const CRect r = CRect(area[0], area[1], area[2], area[3]) & CRect(0, 0, frame.w, frame.h);
+            const bool smallLayer = 4LL * r.Width() * r.Height() <= (long long)frame.w * frame.h;
+            ReadFrame(frame, video, scene, spd.bits != frame.bits || smallLayer);
+        }
         drawn |= DrawMadeLayer(spd, u, scene, word, clips, nclips, pAlphaMask, mod_vc, BlendByName(CStringW(u.tag->blend.c_str()), BLEND_NORMAL),
                                alpha, light, matte.maskOn == 2 ? &matte : NULL);
     }
@@ -6830,6 +6992,48 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     CSubtitle* sub;
     if(m_subtitleCache.Lookup(entry, sub))
     {
+#if defined(_VSMOD) && !defined(_LUA)
+        if(sub->m_repaint && sub->m_frame != m_frames)
+        {
+            // Re-evaluate from the original channels even on backward seeks.
+            // Every recorded target is explicit, so the parser never needs a
+            // style fallback. Keep using its channel rounding and time rules.
+            STSStyle& st = sub->GetHead()->GetHead()->m_style;
+            const CSubtitle::Repaint& base = *sub->m_repaint;
+            if(!base.steps.empty())
+            {
+                memcpy(st.colors, base.colors, sizeof(st.colors));
+                memcpy(st.alpha, base.alpha, sizeof(st.alpha));
+            }
+            if(base.updateClip)
+            {
+                sub->m_clip = base.clip;
+                sub->m_clipInverse = base.invert;
+            }
+            if(base.paint) st.mod_grad = *base.paint;
+            m_animCurve.reset();
+            for(const auto& step : base.steps)
+            {
+                m_animStart = step.start;
+                m_animEnd = step.end;
+                m_animAccel = step.accel;
+                ParseSSATag(sub, step.tags, st, st, true, 1);
+            }
+            for(int i=0; i<4; ++i)
+                if(st.mod_grad.mode[i] == 3)
+                {
+                    MOD_NOISE& n = st.mod_grad.noise[i];
+                    n.z = (float)(m_absTime / 1000.0 * n.speed);
+                }
+            if(base.paint)
+            {
+                ScaleEffectSizes(st.mod_grad,sub->m_scaley);
+                st.mod_grad.raysX = (float)(st.mod_grad.raysX * sub->m_scalex);
+                st.mod_grad.raysY = (float)(st.mod_grad.raysY * sub->m_scaley);
+            }
+            sub->m_frame = m_frames;
+        }
+#endif
         if((sub->m_fAnimated || sub->m_fShaken) && sub->m_frame != m_frames)
         {
             m_subtitleCache.RemoveKey(entry);
@@ -7032,8 +7236,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
     sub->m_scrAlignment = abs(sub->m_scrAlignment);
 
-    STSEntry stse = GetAt(entry);
-    CRect marginRect = stse.marginRect;
+    CRect marginRect = GetAt(entry).marginRect;
     if(marginRect.left == 0) marginRect.left = orgstss.marginRect.left;
     if(marginRect.top == 0) marginRect.top = orgstss.marginRect.top;
     if(marginRect.right == 0) marginRect.right = orgstss.marginRect.right;
@@ -7054,6 +7257,12 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     sub->CreateClippers(m_size);
 
     sub->MakeLines(m_size, marginRect);
+#if defined(_VSMOD) && !defined(_LUA)
+    if(sub->m_repaint && (sub->m_fShaken || sub->GetCount() != 1 || sub->GetHead()->GetCount() != 1 ||
+        sub->GetHead()->GetHead()->m_style.borderStyle != 0 || !GetAt(entry).effect.IsEmpty() ||
+        str.IsEmpty() || str[0] != '{' || str.Find(L'{', 1) >= 0 || str.Find(L'<') >= 0))
+        sub->m_repaint.reset();
+#endif
 #ifdef _VSMOD
     // a layer that reads the place on the letters asks its words for it
     bool letters = false;
@@ -7124,9 +7333,39 @@ STDMETHODIMP_(bool) CRenderedTextSubtitle::IsAnimated(POSITION pos)
     return(true);
 }
 
+enum SceneTag
+{
+    HasCamera = 1, HasLight = 2, HasCard = 4, HasGroup = 8, HasOcclusion = 16, HasCast = 32
+};
+
+// As in HasVmoeTag, these are hints. Leave parsing to the existing handlers.
+// Keep them with the entry through the depth sort and the hidden group pass.
+static unsigned SceneTags(const CStringW& str)
+{
+    unsigned tags = 0;
+    for(LPCWSTR p = str; (p = wcschr(p, L'\\')) != NULL; )
+    {
+        ++p;
+        if(*p == '~' && !wcsncmp(p, L"~vmoe~", 6)) p += 6;
+        switch(*p)
+        {
+        case 'c':
+            if(!wcsncmp(p, L"camera", 6)) tags |= HasCamera;
+            if(!wcsncmp(p, L"cast", 4)) tags |= HasCast;
+            break;
+        case 'l': if(!wcsncmp(p, L"light", 5)) tags |= HasLight; break;
+        case '3': if(p[1] == 'd') tags |= HasCard; break;
+        case 'g': if(!wcsncmp(p, L"group(", 6)) tags |= HasGroup; break;
+        case 'o': if(!wcsncmp(p, L"occl", 4)) tags |= HasOcclusion; break;
+        }
+    }
+    return tags;
+}
+
 struct LSub
 {
     int idx, layer, readorder;
+    unsigned tags;
 };
 
 static int lscomp(const void* ls1, const void* ls2)
@@ -7225,6 +7464,9 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 
     // clear any cached subs that current position is not in its bounds
     {
+        // Removing a key can rehash the map. Finish the walk before removing
+        // anything, rather than restarting for every expired entry on a seek.
+        std::vector<int> expired;
         POSITION pos = m_subtitleCache.GetStartPosition();
         while(pos)
         {
@@ -7232,30 +7474,35 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             CSubtitle* value;
             m_subtitleCache.GetNextAssoc(pos, key, value);
 
-            STSEntry& stse = GetAt(key);
-            if (stse.end <= (t) || stse.start > (t))
-            {
-                delete value;
-                m_subtitleCache.RemoveKey(key);
-                pos = m_subtitleCache.GetStartPosition();
-            }
+            const STSEntry& stse = GetAt(key);
+            if(stse.end <= t || stse.start > t) expired.push_back(key);
+        }
+        for(int key : expired)
+        {
+            delete m_subtitleCache.Lookup(key)->m_value;
+            m_subtitleCache.RemoveKey(key);
         }
     }
 
     m_sla.AdvanceToSegment(segment, stss->subs);
 
     CAtlArray<LSub> subs;
-
+    subs.SetCount(stss->subs.GetCount());
+    unsigned tags = 0;
+    bool ordered = true;
     for(ptrdiff_t i = 0, j = stss->subs.GetCount(); i < j; i++)
     {
-        LSub ls;
+        LSub& ls = subs[i];
         ls.idx = stss->subs[i];
-        ls.layer = GetAt(stss->subs[i]).layer;
-        ls.readorder = GetAt(stss->subs[i]).readorder;
-        subs.Add(ls);
+        const STSEntry& e = GetAt(ls.idx);
+        ls.layer = e.layer;
+        ls.readorder = e.readorder;
+        ls.tags = SceneTags(e.str);
+        tags |= ls.tags;
+        if(i && ordered && lscomp(&subs[i-1], &ls) > 0) ordered = false;
     }
 
-    qsort(subs.GetData(), subs.GetCount(), sizeof(LSub), lscomp);
+    if(!ordered) qsort(subs.GetData(), subs.GetCount(), sizeof(LSub), lscomp);
 
 #ifdef _VSMOD
     // \camera lines: the frame's cameras, from their tags as they are now (the lines draw nothing). \3d lines are seen
@@ -7263,10 +7510,10 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     Scene().cams.clear();
     Scene().camHashes.clear();
     std::vector<char> isCam(subs.GetCount(), 0);
-    for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
+    for(ptrdiff_t i = 0, j = subs.GetCount(); (tags & HasCamera) && i < j; i++)
     {
         const int entry = subs[i].idx;
-        if(!HasVmoeTag(GetAt(entry).str, L"camera"))
+        if(!(subs[i].tags & HasCamera))
             continue;
         const int start = TranslateStart(entry, fps);
         m_time = t - start;
@@ -7337,10 +7584,10 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     // \light lines: the frame's lights, from their tags as they are now (the lines draw nothing)
     SceneLights().clear();
     SceneCasters().clear();
-    for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
+    for(ptrdiff_t i = 0, j = subs.GetCount(); (tags & HasLight) && i < j; i++)
     {
         const int entry = subs[i].idx;
-        if(isCam[i] || !HasVmoeTag(GetAt(entry).str, L"light"))
+        if(isCam[i] || !(subs[i].tags & HasLight))
             continue;
         const int start = TranslateStart(entry, fps);
         m_time = t - start;
@@ -7371,7 +7618,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     };
     // the \3d lines of a layer are drawn from the farthest to the nearest, in the places among the layer's lines that
     // they hold; how far is told by where the line is placed (\pos, \move) and its depth
-    for(ptrdiff_t a = 0, n = subs.GetCount(); a < n; )
+    for(ptrdiff_t a = 0, n = subs.GetCount(); (tags & HasCard) && a < n; )
     {
         ptrdiff_t b = a;
         while(b < n && subs[b].layer == subs[a].layer) b++;
@@ -7380,7 +7627,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         for(ptrdiff_t i = a; i < b; i++)
         {
             const int entry = subs[i].idx;
-            if(isCam[i] || !HasVmoeTag(GetAt(entry).str, L"3d"))
+            if(isCam[i] || !(subs[i].tags & HasCard))
                 continue;
             const int start = TranslateStart(entry, fps);
             m_time = t - start;
@@ -7435,6 +7682,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     // \group(name,hide): a group that is not shown has no place among the lines. Its lines are drawn first, in their
     // order, so that its layer is whole when a line with \mask(name) reads it. The group's first line says whether
     // it is shown
+    if(tags & HasGroup)
     {
         std::vector<std::pair<CStringW, bool> > named;
         std::vector<int> of(subs.GetCount(), -1);
@@ -7444,7 +7692,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             CStringW name;
             MOD_BLEND mode;
             bool hide = false;
-            if(!FindGroupTag(GetAt(subs[i].idx).str, name, mode, hide))
+            if(!(subs[i].tags & HasGroup) || !FindGroupTag(GetAt(subs[i].idx).str, name, mode, hide))
                 continue;
             size_t g = 0;
             while(g < named.size() && named[g].first != name) g++;
@@ -7481,10 +7729,10 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     std::vector<int> subGroup(subs.GetCount(), -1);
     std::vector<char> noLayer(subs.GetCount(), 0); // a line of a hidden group that no layer is left for: not drawn
     std::vector<std::pair<CStringW, bool> > refused;
-    for(ptrdiff_t i = 0, j = subs.GetCount(); i < j; i++)
+    for(ptrdiff_t i = 0, j = subs.GetCount(); (tags & HasGroup) && i < j; i++)
     {
         RenderGroup rg;
-        if(!FindGroupTag(GetAt(subs[i].idx).str, rg.name, rg.mode, rg.hide))
+        if(!(subs[i].tags & HasGroup) || !FindGroupTag(GetAt(subs[i].idx).str, rg.name, rg.mode, rg.hide))
             continue;
         size_t g = 0;
         while(g < groups.size() && groups[g].name != rg.name) g++;
@@ -7562,17 +7810,13 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     std::vector<WordPaint> notes;
     const ptrdiff_t nsubs = subs.GetCount();
 #ifdef _VSMOD
-    std::vector<DWORD> madeVideo; // the frame as it was before a line whose tags read it
+    VideoScratch madeVideo; // the frame as it was before a line whose tags read it
     GlowsWait glowsWait;
 #endif
     // \cast needs the words painted before any is drawn, so the first walk is made for it on one core too
     // \occl reads the same cards, with or without lights
-    bool occluding = false;
-    for(ptrdiff_t k = 0; k < nsubs && !occluding; k++)
-        occluding = HasVmoeTag(GetAt(subs[k].idx).str, L"occl");
-    bool casting = false;
-    for(ptrdiff_t k = 0; k < nsubs && (!SceneLights().empty() || occluding) && !casting; k++)
-        casting = HasVmoeTag(GetAt(subs[k].idx).str, L"cast");
+    const bool occluding = (tags & HasOcclusion) != 0;
+    const bool casting = (!SceneLights().empty() || occluding) && (tags & HasCast);
     for(ptrdiff_t ii = vsfm::CpuCount() > 1 || casting ? 0 : nsubs; ii < 2 * nsubs; ii++)
     {
         const bool noting = ii < nsubs;
@@ -7593,9 +7837,9 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 #ifdef _VSMOD
             // \cast: the cards that cast shadows, painted by now, for lit cards to look through on the way to a light
             SceneCasters().clear();
-            for(ptrdiff_t k = 0; k < nsubs && (!SceneLights().empty() || occluding); k++)
+            for(ptrdiff_t k = 0; casting && k < nsubs; k++)
             {
-                if(isCam[k] || !HasVmoeTag(GetAt(subs[k].idx).str, L"cast"))
+                if(isCam[k] || !(subs[k].tags & HasCast))
                     continue;
                 const int start = TranslateStart(subs[k].idx, fps);
                 m_time = t - start;
@@ -7639,8 +7883,6 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 #ifdef _VSMOD
         if(isCam[i] || noLayer[i]) continue;
 #endif
-
-        STSEntry stse = GetAt(entry);
 
         {
             int start = TranslateStart(entry, fps);
@@ -8023,7 +8265,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         const bool hidden = false;
 #endif
         if(!fPosOverride && !fOrgOverride && !s->m_fAnimated && !hidden)
-            r = m_sla.AllocRect(s, segment, entry, stse.layer, m_collisions, m_size.cy);
+            r = m_sla.AllocRect(s, segment, entry, subs[i].layer, m_collisions, m_size.cy);
 
         CPoint org;
         org.x = (s->m_scrAlignment % 3) == 1 ? r.left : (s->m_scrAlignment % 3) == 2 ? r.CenterPoint().x : r.right;
@@ -8132,7 +8374,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         vsfm::made::Scene madeScene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time,
                                         (float)m_absTime, (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
         madeScene.late = late;
-        if(s->m_fMadeVideo && !noting) CopyFrame(spd, madeVideo, madeScene, late);
+        if(s->m_fMadeVideo && !noting) ReadFrame(spd, madeVideo, madeScene, grouped || OneFill(s), late);
         struct MadeScene // until the line is drawn, however that ends
         {
             MadeScene(const vsfm::made::Scene* m) { Rasterizer::s_madeScene = m; }
