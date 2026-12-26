@@ -836,7 +836,7 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     : m_style(style), m_str(str)
     , m_width(0), m_ascent(0), m_descent(0)
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
-    , m_scalex(scalex), m_scaley(scaley)
+    , m_scalex(scalex), m_scaley(scaley), m_layout(0), m_par(1)
     , m_fDrawn(false), m_p(INT_MAX, INT_MAX), m_fNoted(false)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
     , m_pOpaqueBox(NULL), isOpaqueBox(false)
@@ -1488,7 +1488,7 @@ bool CWord::SeenAt(double x, double y, CPoint org, double& u, double& v) const
     const bool card = m_cam3d >= 0 && m_cam3d < (int)Scene().cams.size();
     const double ox = m_tp.x * 8.0 + org.x, oy = m_tp.y * 8.0 + org.y, ax = m_anchor.x * 8.0, ay = m_anchor.y * 8.0;
     const double z = card ? 0 : m_style.mod_z * (m_scalex + m_scaley) / 2;
-    const double px = scalex * (x + m_style.fontShiftX * y) + (card ? ax - ox : -org.x);
+    const double px = (scalex * (x + m_style.fontShiftX * y) + (card ? ax - ox : -org.x)) / (card ? 1 : m_par);
     const double py = scaley * (y + m_style.fontShiftY * x) + (card ? ay - oy : -org.y);
     const double xx = px * caz + py * saz, yy = py * caz - px * saz;
     const double y2 = yy * cax + z * sax, z2 = yy * sax - z * cax;
@@ -1504,9 +1504,9 @@ bool CWord::SeenAt(double x, double y, CPoint org, double& u, double& v) const
         v = v * 64 - ay;
         return true;
     }
-    const double zoomx = m_scalex * 20000.0, zoomy = m_scaley * 20000.0;
+    const double zoomx = EyeX(), zoomy = EyeY();
     if(z3 + zoomx < 1000 || z3 + zoomy < 1000) return false;
-    u = x3 * zoomx / (z3 + zoomx) + org.x;
+    u = x3 * zoomx / (z3 + zoomx) * m_par + org.x;
     v = y2 * zoomy / (z3 + zoomy) + org.y;
     return true;
 }
@@ -1597,8 +1597,8 @@ void CWord::Transform(CPoint org)
 #endif
     double scalex = isOpaqueBox ? 1 : m_style.fontScaleX / 100;
     double scaley = isOpaqueBox ? 1 : m_style.fontScaleY / 100;
-    const double xzoomf = m_scalex * 20000.0;
-    const double yzoomf = m_scaley * 20000.0;
+    const double xzoomf = EyeX();
+    const double yzoomf = EyeY();
 
     double caz = cos((3.1415 / 180) * m_style.fontAngleZ);
     double saz = sin((3.1415 / 180) * m_style.fontAngleZ);
@@ -1633,10 +1633,11 @@ void CWord::Transform(CPoint org)
         __m128 __xorg = _mm_set_ps1(org.x);
         __m128 __yorg = _mm_set_ps1(org.y);
 
+        const __m128 __par = _mm_set_ps1((float)m_par), __unpar = _mm_set_ps1((float)(1 / m_par));
         __m128 __xscale = _mm_set_ps1(scalex);
         __m128 __yscale = _mm_set_ps1(scaley);
-        const __m128 __xzoomf = _mm_set_ps1((float)(m_scalex * 20000.0));
-        const __m128 __yzoomf = _mm_set_ps1((float)(m_scaley * 20000.0));
+        const __m128 __xzoomf = _mm_set_ps1((float)xzoomf);
+        const __m128 __yzoomf = _mm_set_ps1((float)yzoomf);
         const __m128 __1000 = _mm_set_ps1(1000.0f);
 
         __m128 __xsz = _mm_setzero_ps();
@@ -1801,7 +1802,7 @@ void CWord::Transform(CPoint org)
                 __tmpx = __pointx;
             }
             __tmpx = _mm_mul_ps(__tmpx, __xscale);
-            __tmpx = _mm_sub_ps(__tmpx, __xorg);
+            __tmpx = _mm_mul_ps(_mm_sub_ps(__tmpx, __xorg), __unpar);
 
             __m128 __tmpy;
             if(m_style.fontShiftY!=0)
@@ -1857,7 +1858,7 @@ void CWord::Transform(CPoint org)
             __yy = _mm_mul_ps(__pointy, __yzoomf);       // yy * yzoomf
             __pointy = _mm_div_ps(__yy, _mm_max_ps(__tmpzz, __1000)); // y = yy * yzoomf / std::max((zz + yzoomf), 1000.0);
 
-            __pointx = _mm_add_ps(__pointx, __xorg);
+            __pointx = _mm_add_ps(_mm_mul_ps(__pointx, __par), __xorg);
             __pointy = _mm_add_ps(__pointy, __yorg);
 
             __m128 __05 = _mm_set_ps1(0.5);
@@ -1943,7 +1944,7 @@ void CWord::Transform(CPoint org)
             z = 0;
 #endif
             double _x = x;
-            x = scalex * (x + m_style.fontShiftX * y) - org.x;
+            x = (scalex * (x + m_style.fontShiftX * y) - org.x) / m_par;
             y = scaley * (y + m_style.fontShiftY * _x) - org.y;
 
             xx = x * caz + y * saz;
@@ -1963,7 +1964,7 @@ void CWord::Transform(CPoint org)
                 zz = x * say - z * cay;
             }
 
-            x = xx * xzoomf / max(zz + xzoomf, 1000.0);
+            x = xx * xzoomf / max(zz + xzoomf, 1000.0) * m_par;
             y = yy * yzoomf / max(zz + yzoomf, 1000.0);
 
             mpPathPoints[i].x = (LONG)(x + org.x + 0.5);
@@ -1998,6 +1999,7 @@ bool CWord::CreateOpaqueBox()
     // the drawing above is in eighths of a pixel; seen in perspective, the box goes by the scale of the word it backs
     static_cast<CWord*>(m_pOpaqueBox)->m_scalex = m_scalex;
     static_cast<CWord*>(m_pOpaqueBox)->m_scaley = m_scaley;
+    m_pOpaqueBox->SetLayout(m_layout, m_par);
 
     return(!!m_pOpaqueBox);
 }
@@ -2304,6 +2306,7 @@ CPolygon::~CPolygon()
 CWord* CPolygon::Copy()
 {
     CWord* T = DNew CPolygon(m_style, m_str, m_ktype, m_kstart, m_kend, m_scalex, m_scaley, m_baseline);
+    T->SetLayout(m_layout, m_par);
 #if defined(_VSMOD) && defined(_LUA)
     T->L = L;
     T->LuaLog = LuaLog;
@@ -3130,6 +3133,7 @@ CSubtitle::CSubtitle()
     m_pClipper = NULL;
     m_clipInverse = false;
     m_scalex = m_scaley = 1;
+    m_layoutx = m_layouty = 0;
     m_frame = -1;
 #ifdef _VSMOD
     m_f3d = m_fCamera = false;
@@ -3688,6 +3692,20 @@ void CRenderedTextSubtitle::Deinit()
     m_vidrect.SetRectEmpty();
 }
 
+// the milliseconds a pixel of the picture takes in a line that scrolls: at least one for a pixel of the video, or of
+// LayoutRes where the script names it, and whole ones
+static double ScrollPace(int delay, double scale, double layout)
+{
+    if(!(layout > 0)) return (int)(max(1.0 * delay / scale, 1));
+    return (int)(max(1.0 * delay * layout / scale, 1)) / layout;
+}
+
+// how far it has come, in eighths of a pixel of the picture; far beyond any picture is far enough
+static int Scrolled(int time, double pace)
+{
+    return (int)min(time * 8.0 / pace, 268435456.0);
+}
+
 void CRenderedTextSubtitle::ParseEffect(CSubtitle* sub, CString str)
 {
     str.Trim();
@@ -3711,7 +3729,7 @@ void CRenderedTextSubtitle::ParseEffect(CSubtitle* sub, CString str)
         if(!e) return;
 
         sub->m_effects[e->type = EF_BANNER] = e;
-        e->param[0] = (int)(max(1.0 * delay / sub->m_scalex, 1));
+        e->pace = ScrollPace(delay, sub->m_scalex, sub->m_layoutx);
         e->param[1] = lefttoright;
         e->param[2] = (int)(sub->m_scalex * fadeawaywidth);
 
@@ -3735,7 +3753,7 @@ void CRenderedTextSubtitle::ParseEffect(CSubtitle* sub, CString str)
         sub->m_effects[e->type = EF_SCROLL] = e;
         e->param[0] = (int)(sub->m_scaley * top * 8);
         e->param[1] = (int)(sub->m_scaley * bottom * 8);
-        e->param[2] = (int)(max(1.0 * delay / sub->m_scaley, 1));
+        e->pace = ScrollPace(delay, sub->m_scaley, sub->m_layouty);
         e->param[3] = (effect.GetLength() == 12);
         e->param[4] = (int)(sub->m_scaley * fadeawayheight);
     }
@@ -7132,7 +7150,10 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         // find the appropriate embedded style
         GetStyle(entry, stss);
     }
-    if(m_ePARCompensationType == EPCTUpscale)
+    // (a script that names its LayoutRes has said how wide its letters are)
+    const bool layout = m_layoutRes.cx > 0 && m_layoutRes.cy > 0;
+    if(layout) {}
+    else if(m_ePARCompensationType == EPCTUpscale)
     {
         if(stss.fontScaleX / stss.fontScaleY == 1.0 && m_dPARCompensation != 1.0)
         {
@@ -7185,6 +7206,18 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         sub->m_scalex = m_dstScreenSize.cx > 0 ? 1.0 * (stss.relativeTo == 1 ? m_vidrect.Width() : m_size.cx) / (m_dstScreenSize.cx * 8.0) : 1.0;
         sub->m_scaley = m_dstScreenSize.cy > 0 ? 1.0 * (stss.relativeTo == 1 ? m_vidrect.Height() : m_size.cy) / (m_dstScreenSize.cy * 8.0) : 1.0;
     }
+    if(layout)
+    {
+        sub->m_layoutx = (stss.relativeTo == 1 ? m_vidrect.Width() : m_size.cx) / (m_layoutRes.cx * 8.0);
+        sub->m_layouty = (stss.relativeTo == 1 ? m_vidrect.Height() : m_size.cy) / (m_layoutRes.cy * 8.0);
+    }
+    double par = sub->m_layouty > 0 ? sub->m_layoutx / sub->m_layouty : 1;
+    const bool named = sub->m_layouty > 0 && par > 0.01 && par < 100; // (no picture is of such a shape)
+    if(!named) par = 1, sub->m_layoutx = sub->m_layouty = 0;
+    // what a border or a shadow counts in, and a blur
+    const double borderx = m_fScaledBAS ? sub->m_scalex : named ? sub->m_layoutx : 1;
+    const double bordery = m_fScaledBAS ? sub->m_scaley : named ? sub->m_layouty : 1;
+    const double blurx = named ? sub->m_layoutx : borderx, blury = named ? sub->m_layouty : bordery;
 
 #if defined(_VSMOD) && defined(_LUA)
     m_entry = entry;
@@ -7245,15 +7278,19 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
         tmp.fontSize = sub->m_scaley * tmp.fontSize * 64;
         tmp.fontSpacing = sub->m_scalex * tmp.fontSpacing * 64;
-        tmp.outlineWidthX *= (m_fScaledBAS ? sub->m_scalex : 1) * 8;
-        tmp.outlineWidthY *= (m_fScaledBAS ? sub->m_scaley : 1) * 8;
-        tmp.shadowDepthX *= (m_fScaledBAS ? sub->m_scalex : 1) * 8;
-        tmp.shadowDepthY *= (m_fScaledBAS ? sub->m_scaley : 1) * 8;
-        // blur follows ScaledBorderAndShadow as the border does
-        if(m_fScaledBAS)
+        tmp.outlineWidthX *= borderx * 8;
+        tmp.outlineWidthY *= bordery * 8;
+        tmp.shadowDepthX *= borderx * 8;
+        tmp.shadowDepthY *= bordery * 8;
+        // blur follows ScaledBorderAndShadow as the border does, unless the script names its LayoutRes
+        tmp.fGaussianBlurX *= blurx;
+        tmp.fGaussianBlurY *= blury;
+        if(par != 1 && !m_nPolygon)
         {
-            tmp.fGaussianBlurX *= sub->m_scalex;
-            tmp.fGaussianBlurY *= sub->m_scaley;
+            // letters have the height the script gives them, and the width that goes with it on the video it was made
+            // for. Their spacing is a width of the script, as every place is
+            tmp.fontScaleX *= par;
+            tmp.fontSpacing /= par;
         }
 #ifdef _VSMOD
         ScaleEffectSizes(tmp.mod_grad, sub->m_scaley);
@@ -7277,6 +7314,9 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
             ParseString(sub, str.Mid(at, i - at), tmp);
         }
     }
+
+    if(named)
+        for(POSITION wp = sub->m_words.GetHeadPosition(); wp; ) sub->m_words.GetNext(wp)->SetLayout(sub->m_layouty, par);
 
 #ifdef _VSMOD
     if(sub->m_fLight) sub->m_light.color = stss.colors[0];
@@ -8267,14 +8307,14 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                 else if(m_time >= t4) alpha = s->m_effects[k]->param[2];
             }
             break;
-            case EF_BANNER: // Banner;delay=param[0][;leftoright=param[1];fadeawaywidth=param[2]]
+            case EF_BANNER: // Banner;delay=pace[;leftoright=param[1];fadeawaywidth=param[2]]
             {
                 int left = s->m_relativeTo == 1 ? m_vidrect.left : 0,
                     right = s->m_relativeTo == 1 ? m_vidrect.right : m_size.cx;
 
                 r.left = !!s->m_effects[k]->param[1]
-                         ? (left/*marginRect.left*/ - spaceNeeded.cx) + (int)(m_time * 8.0 / s->m_effects[k]->param[0])
-                         : (right /*- marginRect.right*/) - (int)(m_time * 8.0 / s->m_effects[k]->param[0]);
+                         ? (left/*marginRect.left*/ - spaceNeeded.cx) + Scrolled(m_time, s->m_effects[k]->pace)
+                         : (right /*- marginRect.right*/) - Scrolled(m_time, s->m_effects[k]->pace);
 
                 r.right = r.left + spaceNeeded.cx;
 
@@ -8283,11 +8323,11 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                 fPosOverride = true;
             }
             break;
-            case EF_SCROLL: // Scroll up/down(toptobottom=param[3]);top=param[0];bottom=param[1];delay=param[2][;fadeawayheight=param[4]]
+            case EF_SCROLL: // Scroll up/down(toptobottom=param[3]);top=param[0];bottom=param[1];delay=pace[;fadeawayheight=param[4]]
             {
                 r.top = !!s->m_effects[k]->param[3]
-                        ? s->m_effects[k]->param[0] + (int)(m_time * 8.0 / s->m_effects[k]->param[2]) - spaceNeeded.cy
-                        : s->m_effects[k]->param[1] - (int)(m_time * 8.0 / s->m_effects[k]->param[2]);
+                        ? s->m_effects[k]->param[0] + Scrolled(m_time, s->m_effects[k]->pace) - spaceNeeded.cy
+                        : s->m_effects[k]->param[1] - Scrolled(m_time, s->m_effects[k]->pace);
 
                 r.bottom = r.top + spaceNeeded.cy;
 

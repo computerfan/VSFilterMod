@@ -70,7 +70,13 @@ class CWord : public Rasterizer
 
 protected:
     double m_scalex, m_scaley;
+    double m_layout; // how high a pixel of LayoutRes is on the picture; 0 where the script does not name it
+    double m_par;    // how wide such a pixel is against its height: letters are that much wider, and turn as if they were not
     CStringW m_str;
+
+    // how far away the eye is for \frx and \fry, in 64ths of a pixel of the picture
+    double EyeX() const { return (m_layout > 0 ? m_layout : m_scalex) * 20000.0; }
+    double EyeY() const { return (m_layout > 0 ? m_layout : m_scaley) * 20000.0; }
 
     virtual bool CreatePath() = 0;
 
@@ -87,6 +93,8 @@ public:
     int m_ktype, m_kstart, m_kend;
 
     int m_width, m_ascent, m_descent;
+
+    void SetLayout(double layout, double par) { m_layout = layout; m_par = par; }
 
     CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley); // str[0] = 0 -> m_fLineBreak = true (in this case we only need and use the height of m_font from the whole class)
     virtual ~CWord();
@@ -223,8 +231,8 @@ enum eftype
     EF_MOVE = 0,	// {\move(x1=param[0], y1=param[1], x2=param[2], y2=param[3], t1=t[0], t2=t[1])} or {\pos(x=param[0], y=param[1])}
     EF_ORG,			// {\org(x=param[0], y=param[1])}
     EF_FADE,		// {\fade(a1=param[0], a2=param[1], a3=param[2], t1=t[0], t2=t[1], t3=t[2], t4=t[3])} or {\fad(t1=t[1], t2=t[2])
-    EF_BANNER,		// Banner;delay=param[0][;lefttoright=param[1];fadeawaywidth=param[2]]
-    EF_SCROLL,		// Scroll up/down=param[3];top=param[0];bottom=param[1];delay=param[2][;fadeawayheight=param[4]]
+    EF_BANNER,		// Banner;delay=pace[;lefttoright=param[1];fadeawaywidth=param[2]]
+    EF_SCROLL,		// Scroll up/down=param[3];top=param[0];bottom=param[1];delay=pace[;fadeawayheight=param[4]]
 #ifdef _VSMOD // patch m006. moveable vector clip
     EF_VECTCLP
 #endif
@@ -242,6 +250,7 @@ public:
     enum eftype type;
     int param[9];
     int t[4];
+    double pace; // EF_BANNER, EF_SCROLL: the milliseconds a pixel of the picture takes
 #ifdef _VSMOD
     // \~vmoe~curve(...) or a curve of the script's own right behind the tag: the way it goes (none: evenly)
     std::shared_ptr<const vsfm::made::Tag> curve;
@@ -356,6 +365,7 @@ public:
     bool m_clipInverse;
 
     double m_scalex, m_scaley;
+    double m_layoutx, m_layouty; // the size of a pixel of LayoutRes on the picture; 0 where the script does not name it
 
     int m_frame; // the Render call it was made in
 

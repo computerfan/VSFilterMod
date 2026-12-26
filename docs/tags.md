@@ -130,6 +130,47 @@ Keys for `[Script Info]`, new in r5.3.1-vmod:
 | `VmoeASS: 1.1` | the version of these tags the script was made with. 1.1 has the tags a script brings itself. The filter draws scripts without it too. If a script asks for a newer version than the filter knows, it says so. |
 | `VideoFPS: 59.94` | the video's frame rate, for `\shutter` in Aegisub |
 | `vmoe tag …`, `vmoe formula …`, `vmoe code …` | the code of [tags the script brings itself](made-tags.md) |
+| `LayoutResX: 1920`, `LayoutResY: 1080` | [the size of the video the script was made for](#the-size-a-script-was-made-for-layoutresx-layoutresy). New in r5.3.1-vmod.1, and not of this filter alone. |
+
+### The size a script was made for: `LayoutResX`, `LayoutResY`
+
+> Since r5.3.1-vmod.1.
+
+```
+PlayResX: 1920
+PlayResY: 1080
+LayoutResX: 1920
+LayoutResY: 1080
+```
+
+`PlayResX` and `PlayResY` are the script's ruler: `\pos`, `\fs` and drawings are measured with it, so they fit a video of any size. A few things in ASS were never measured with it. They count in pixels of the video. On a video of another size, or in a program that draws the subtitles at the size of its window, they come out thinner, sharper or more slanted than the author saw them.
+
+`LayoutResX` and `LayoutResY` name the size of the video the script was made for. The filter then draws those things as they were on that video, on every other one too. Only both keys together count, each above 0. Without them nothing changes.
+
+| What | Without the two keys | With them |
+|---|---|---|
+| border and shadow, in a script without `ScaledBorderAndShadow: yes` | pixels of the video | pixels of `LayoutRes` |
+| border and shadow, with `ScaledBorderAndShadow: yes` | script pixels | script pixels |
+| `\blur`, `\xblur`, `\yblur` | script pixels with `ScaledBorderAndShadow: yes`, or else pixels of the video | pixels of `LayoutRes`, with or without it |
+| perspective of `\frx`, `\fry` and `\z` on a flat line: how far away the eye is | 20 000 / 64 = 312.5 script pixels | 312.5 pixels of `LayoutRes` |
+| letters, where the video is stored narrower than it is shown (a DVD of 720x480, shown at 16:9) | as wide as if it were not | as wide as on the video the script was made for |
+| speed of `Banner;` and `Scroll up;` with a small delay | at most one pixel of the video in a millisecond | at most one pixel of `LayoutRes` in a millisecond |
+
+`\be` counts passes over the pixels of the picture and stays so. The tags of this filter that have a length, such as `\bloom`, `\rays`, `\glass` and `\dof`, are in script pixels already, and a `\3d` card has the camera of its scene.
+
+*Example*
+
+One script with `PlayResX: 640`, `PlayResY: 360` and without `ScaledBorderAndShadow: yes`, made on a video of 640x360:
+
+`{\bord5\blur2\frx40}Layout` with a border of 5 pixels of the video
+
+![The same line on a video of 640x360 and on one of 1920x1080. Without the keys the border on the large video is a third as wide; with them it is as on the small one.](img/layoutres.png)
+
+**What to write.** In a new script, the same size as `PlayRes`. Every length is then in one unit. For an old script, the size of the video it was made on, as stored in the file. Leave the keys alone in a script that has them: they say what its numbers mean. Aegisub 3.5 offers to add them when you open a video.
+
+**When it doesn't hold.** `LayoutRes` stands for the whole picture. If bars were cut off the video, or added, the picture has another shape, and the letters would be drawn too wide or too narrow. Such a script needs its places moved anyway; change `PlayRes` and `LayoutRes` together then.
+
+**Who else reads them.** libass (since 0.17, so mpv and VLC too where they are built with it), pinterf's xy-VSFilter (since 3.2.0.809) and MPC-HC. The libass developers [proposed the keys](https://github.com/libass/libass/pull/641), because a script could not say which video its borders and blurs were meant for, and no program could work it out afterwards.
 
 ## Letters: size, place and outline
 
@@ -336,7 +377,7 @@ Another seed gives another shape. The number is hexadecimal. Since r1.
 
 ### Directional blur
 
-> Since r5.2.7b. *Changed in r5.3.1-vmod:* scales with the video when the script has `ScaledBorderAndShadow: yes`, as `\blur` does.
+> Since r5.2.7b. *Changed in r5.3.1-vmod:* scales with the video when the script has `ScaledBorderAndShadow: yes`, as `\blur` does. *Changed in r5.3.1-vmod.1:* counts in pixels of [`LayoutRes`](#the-size-a-script-was-made-for-layoutresx-layoutresy) where the script names it.
 
 `\xblur<arg>`
 
@@ -1778,6 +1819,7 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | `\clip`, `\iclip` with a drawing | one pixel of the video too high | where the drawing is ([more](#where-a-vector-clip-cuts)) | move the drawing up by one pixel |
 | `\kf` on letters with a border or a blur | too fast, and through early | at one speed over the letters ([more](#the-edge-of-a-sung-syllable-kf)) | – |
 | `\moves3`, `\moves4` whose first two points are the same | stood still, then jumped | follows the path ([more](#spline-move)) | `\pos` |
+| borders, blurs, `\frx`, `\fry` in a script with `LayoutResX` and `LayoutResY` | the two keys were passed over | drawn as on a video of that size ([more](#the-size-a-script-was-made-for-layoutresx-layoutresy)) | take the two keys out |
 | `\$a` or `\alpha` before `\$img`, and a see-through colour in the style | did not count for the image | counts ([more](#the-opacity-of-an-image)) | `\$a&H00&` behind the image |
 
 What r5.3.1-vmod draws differently than r5.2.7b, and how to keep the old look:

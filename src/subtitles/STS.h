@@ -486,6 +486,7 @@ public:
     CString m_path;
 
     CSize m_dstScreenSize;
+    CSize m_layoutRes; // LayoutResX, LayoutResY: the size of the video the script was made for; counts where both are above 0
     int m_defaultWrapStyle;
     int m_collisions;
     bool m_fScaledBAS;

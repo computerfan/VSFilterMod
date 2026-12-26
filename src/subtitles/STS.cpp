@@ -1792,6 +1792,13 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
                                          : ret.m_dstScreenSize.cy * 4 / 3;
             }
         }
+        // from libass/libass#641; a value that is no number is as good as none
+        else if(entry == L"layoutresx" || entry == L"layoutresy")
+        {
+            int n = 0;
+            if(swscanf(buff, L"%d", &n) != 1 || n < 0) n = 0;
+            (entry == L"layoutresx" ? ret.m_layoutRes.cx : ret.m_layoutRes.cy) = n;
+        }
 #ifdef _VSMOD
 #ifdef _LUA
         // path m012. Lua animation
@@ -2342,6 +2349,7 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
 {
     m_mode = TIME;
     m_dstScreenSize = CSize(0, 0);
+    m_layoutRes = CSize(0, 0);
     m_defaultWrapStyle = 0;
     m_collisions = 0;
     m_fScaledBAS = false;
@@ -2409,6 +2417,7 @@ CSimpleTextSubtitle& CSimpleTextSubtitle::operator = (CSimpleTextSubtitle& sts)
     m_name = sts.m_name;
     m_mode = sts.m_mode;
     m_dstScreenSize = sts.m_dstScreenSize;
+    m_layoutRes = sts.m_layoutRes;
     m_defaultWrapStyle = sts.m_defaultWrapStyle;
     m_collisions = sts.m_collisions;
     m_fScaledBAS = sts.m_fScaledBAS;
@@ -2439,6 +2448,7 @@ void CSimpleTextSubtitle::Copy(CSimpleTextSubtitle& sts)
     m_path = sts.m_path;
     m_exttype = sts.m_exttype;
     m_dstScreenSize = sts.m_dstScreenSize;
+    m_layoutRes = sts.m_layoutRes;
     m_defaultWrapStyle = sts.m_defaultWrapStyle;
     m_collisions = sts.m_collisions;
     m_fScaledBAS = sts.m_fScaledBAS;
@@ -2541,6 +2551,7 @@ void CSimpleTextSubtitle::Empty()
     m_packTold = 0;
     m_packNotice.Empty();
     m_dstScreenSize = CSize(0, 0);
+    m_layoutRes = CSize(0, 0);
     m_styles.Free();
     m_renamed.RemoveAll();
     m_segments.RemoveAll();
@@ -3634,6 +3645,12 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
 
         CString str2;
         str2.Format(str, m_dstScreenSize.cx, m_dstScreenSize.cy);
+        if(m_layoutRes.cx > 0 && m_layoutRes.cy > 0)
+        {
+            CString layout;
+            layout.Format(_T("LayoutResX: %d\nLayoutResY: %d\n"), m_layoutRes.cx, m_layoutRes.cy);
+            str2.Replace(_T("Timer: 100.0000\n"), layout + _T("Timer: 100.0000\n"));
+        }
         f.WriteString(str2);
 
         str  = (et == EXTSSA)
