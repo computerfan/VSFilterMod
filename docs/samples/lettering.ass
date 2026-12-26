@@ -1,0 +1,41 @@
+﻿[Script Info]
+Title: Lettering
+; Each example lasts four seconds. Hide the Back and Label styles to leave just the lettering.
+ScriptType: v4.00+
+VmoeASS: 1.1
+PlayResX: 1280
+PlayResY: 720
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,104,&H00FAFAFF,&H000000FF,&H00452327,&H0023160F,-1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: Back,Arial,32,&H0034251D,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+Style: Label,Arial,36,&H00F2DEBA,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,1,0,1,0,0,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:20.00,Back,,0,0,0,,{\pos(0,0)\p1}m 0 0 l 1280 0 1280 720 0 720
+Dialogue: 1,0:00:00.00,0:00:04.00,Label,,0,0,0,,{\pos(640,116)}Extra outlines and a double highlight
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\pos(640,344)\fs159\frz5\1c&H6EDBFF&\bord7\~vmoe~mbord(9,&HFFFFFF&,13,&H9255FE&,9,&HBA3989&)\~vmoe~mbsoft(0,2,4)\~vmoe~shine(120,1600,169,-18,&H45FFFFFF&,outline,.68,2,280,twin)}ON AIR
+Dialogue: 1,0:00:00.00,0:00:04.00,Label,,0,0,0,,{\pos(640,605)}mbord   /   mbsoft   /   shine
+Dialogue: 1,0:00:04.00,0:00:08.00,Label,,0,0,0,,{\pos(640,116)}A speech bubble and a plate for each line
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\pos(320,316)\fs86\1c&H34251D&\~vmoe~plate(40,24,60,&H7DDAFF&,5,&HC0F4FF&,0,0,block)\~vmoe~tail(134,488,64)\t(200,1760,\~vmoe~tail(505,488,64))\t(2300,3800,\~vmoe~tail(134,488,64))}Ready?
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\pos(927,359)\fs85\~vmoe~plate(30,11,24,&HCC693C&,4,&HFFE7A8&,0,0,lines)}Let's\Nfind out!
+Dialogue: 1,0:00:04.00,0:00:08.00,Label,,0,0,0,,{\pos(640,605)}plate (block) + tail                         plate (lines)
+Dialogue: 1,0:00:08.00,0:00:12.00,Label,,0,0,0,,{\pos(640,116)}A cutout and a solid side
+Dialogue: 2,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\pos(316,355)\fs138\frz8\fsp11\1c&H9C55FB&\bord6\~vmoe~sticker(13,28,&HFFFFFF&,6,&HA87AFF&,outline,1)}POP
+Dialogue: 2,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\pos(935,338)\fs138\frz-6\1c&HADFBD5&\bord6\3c&H693322&\~vmoe~extrude(-36,38,&HD9AD3C&,.36,outline)\t(180,1670,\~vmoe~extrude(36,38))\t(2270,3760,\~vmoe~extrude(-36,38))}WOW
+Dialogue: 1,0:00:08.00,0:00:12.00,Label,,0,0,0,,{\pos(316,605)}sticker
+Dialogue: 1,0:00:08.00,0:00:12.00,Label,,0,0,0,,{\pos(935,605)}extrude
+Dialogue: 1,0:00:12.00,0:00:16.00,Label,,0,0,0,,{\pos(640,116)}The same moving clip with two edges
+Dialogue: 2,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\pos(728,265)\fs116\1c&HEFFFC4&\clip(210,170,243,360)\t(100,3300,\clip(210,170,1190,360))}MAKE A WISH
+Dialogue: 2,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\pos(728,448)\fs116\1c&HEFFFC4&\clip(210,353,243,543)\~vmoe~clipblur(29)\t(100,3300,\clip(210,353,1190,543))}MAKE A WISH
+Dialogue: 1,0:00:12.00,0:00:16.00,Label,,0,0,0,,{\pos(160,265)}Hard
+Dialogue: 1,0:00:12.00,0:00:16.00,Label,,0,0,0,,{\pos(160,448)}Soft
+Dialogue: 1,0:00:12.00,0:00:16.00,Label,,0,0,0,,{\pos(640,605)}clip   /   clip + clipblur
+Dialogue: 1,0:00:16.00,0:00:20.00,Label,,0,0,0,,{\pos(640,116)}Letters in and out, with a stroke under each line
+Dialogue: 2,0:00:16.00,0:00:20.00,Default,,0,0,0,,{\pos(640,354)\fs118\bord5\~vmoe~stagger(pop,52,355,42,70,center,in)\~vmoe~marker(54,.83,22,&H8460F7&,7,19,4,840,590,right,line,600,.22)\~vmoe~stagger(left,66,360,92,2810,reverse,out)}One more\Nround!
+Dialogue: 1,0:00:16.00,0:00:20.00,Label,,0,0,0,,{\pos(640,605)}stagger   /   marker
