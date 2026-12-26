@@ -2004,6 +2004,13 @@ bool CWord::CreateOpaqueBox()
 
 // CText
 
+// how wide a text is at the scale of its style, in eighths of a pixel, from its width at 100 percent. A function of its
+// own, so that a width that is remembered and one that is measured are rounded by the same code
+static __declspec(noinline) int ScaledWidth(const STSStyle& style, int width)
+{
+    return (int)(style.fontScaleX / 100 * width + 4) >> 3;
+}
+
 CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley)
     : CWord(style, str, ktype, kstart, kend, scalex, scaley)
 {
@@ -2022,7 +2029,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     int cachedWidth;
     if(TextCacheWidth(key, cachedWidth))
     {
-        m_width = (int)(m_style.fontScaleX / 100 * cachedWidth + 4) >> 3;
+        m_width = ScaledWidth(m_style, cachedWidth);
         return;
     }
 
@@ -2038,7 +2045,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
             SelectFont(TextDC(), hOldFont);
             cachedWidth = (int)(width + 0.5);
             TextCachePut(key, cachedWidth, NULL, NULL, 0);
-            m_width = (int)(m_style.fontScaleX / 100 * cachedWidth + 4) >> 3;
+            m_width = ScaledWidth(m_style, cachedWidth);
             return;
         }
     }
@@ -2086,7 +2093,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     }
 
     TextCachePut(key, m_width, NULL, NULL, 0);
-    m_width = (int)(m_style.fontScaleX / 100 * m_width + 4) >> 3;
+    m_width = ScaledWidth(m_style, m_width);
 
     SelectFont(TextDC(), hOldFont);
 }
