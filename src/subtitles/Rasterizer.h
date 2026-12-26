@@ -202,11 +202,7 @@ struct Caster3D
 std::vector<Caster3D>& SceneCasters();
 #endif
 
-#if defined (_VSMOD) && defined(_LUA)
-class Rasterizer : public CMyLua
-#else
 class Rasterizer
-#endif
 {
     bool fFirstSet;
     CPoint firstp, lastp;
@@ -310,11 +306,6 @@ private:
     void _EvaluateLine(int x0, int y0, int x1, int y1);
     static void _OverlapRegion(tSpanBuffer& dst, tSpanBuffer& src, int dx, int dy);
 public:
-#if defined (_VSMOD) && defined(_LUA)
-    int     m_entry; // id
-    int     m_layer;
-    CString LuaRendererHandler;
-#endif
 
     Rasterizer();
     virtual ~Rasterizer();

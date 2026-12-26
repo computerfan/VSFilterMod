@@ -3,10 +3,9 @@ the tests hold the filter's values against, pixel by pixel. Slow; it is there to
 
 ref.py <script.ass> <out.png> <ms> [ms ...]     draws the script's lines at these times, side by side
 """
-import re, sys, os, json, subprocess, tempfile, numpy as np
+import re, sys, json, numpy as np
 try: from PIL import Image, ImageDraw, ImageFont   # only to draw a script with the reference alone
 except ImportError: Image = None
-HERE = os.path.dirname(os.path.abspath(__file__)); LUA = os.environ.get('LUAJIT', 'luajit')   # only for the logic lines of the proposal
 class Bad(Exception): pass
 
 # ---- the noise field of appendix A
@@ -152,7 +151,7 @@ def run(e, env):
 FIXED = {'x','y','bx','by','w','h','px','t','now','dur','dt','width','height'}
 LIMIT = 4000
 class Tag:
-    def __init__(s, name): s.name = name; s.on = None; s.par = []; s.passes = []; s.code = {}; s.logic = []; s.behind = False; s.reach = ('num', 0.0); s.blend = 'normal'; s.err = None
+    def __init__(s, name): s.name = name; s.on = None; s.par = []; s.passes = []; s.code = {}; s.behind = False; s.reach = ('num', 0.0); s.blend = 'normal'; s.err = None
 def ms(t): h, m, s = t.split(':'); return round((int(h)*3600 + int(m)*60 + float(s))*1000)
 def value(v): return Col([int(v[6:8],16)/255, int(v[4:6],16)/255, int(v[2:4],16)/255, 1.0]) if v.startswith('&') else float(v)
 def load(path):
@@ -164,7 +163,6 @@ def load(path):
             k, v = l.split(':', 1); e = k.split(); T = tags.setdefault(e[2], Tag(e[2])); v = v.lstrip()
             if e[1] == 'tag': T.decl = v
             elif e[1] == 'formula': T.code.setdefault(e[3] if len(e) > 3 else '', []).append(v)
-            elif e[1] == 'logic': T.logic.append(v)
             continue
         if not l.startswith(('Comment:', 'Dialogue:')): continue
         kind, f = l.split(':', 1); f = f.strip().split(',', 9)
@@ -174,7 +172,6 @@ def load(path):
         T = tags.setdefault(e[2], Tag(e[2]))
         if e[1] == 'tag': T.decl = f[9]
         elif e[1] == 'formula': T.code.setdefault(e[3] if len(e) > 3 else '', []).append(f[9])
-        elif e[1] == 'logic': T.logic.append(f[9])
     for T in tags.values():
         try: prepare(T)
         except Bad as b: T.err = str(b)
@@ -240,20 +237,8 @@ def tagvalues(T, args, tm):
     for i, (n, d, lo, hi, fx) in enumerate(T.par):
         v = args[i].strip() if i < len(args) else ''; v = value(v) if v else d; r[n] = v if isinstance(v, Col) else min(max(v, lo), hi)
     return r
-def logic(T, vals, tm, box):
-    num = lambda v: repr(float(v)); L = 'line' ; par = ','.join(f'{k}={num(v) if not isinstance(v, Col) else "{r=%r,g=%r,b=%r}" % tuple(v.c[:3])}' for k, v in vals.items())
-    pre = '''local bit=bit; local function mul(a,b) local ah,al=math.floor(a/65536),a%65536; return ((ah*b%65536)*65536+al*b)%4294967296 end
-local function xs(v,k) return bit.bxor(v,bit.rshift(v,k))%4294967296 end
-function rand(a,b,c) local h=(mul(math.floor(a)%4294967296,0x9E3779B1)+mul(math.floor(b or 0)%4294967296,0x85EBCA77)+mul(math.floor(c or 0)%4294967296,0xC2B2AE3D))%4294967296; h=xs(mul(xs(mul(xs(h,15),0x2C1B3C6D),12),0x297A2D39),15); return h/4294967296 end
-io_w=io.write; local keep={math=math,table=table,rand=rand,pairs=pairs,ipairs=ipairs,tostring=tostring,type=type}; math.random=nil; math.randomseed=nil
-'''
-    code = pre + 'local f=assert(loadstring([==[' + '\n'.join(T.logic) + '\n]==])); setfenv(f,keep); f()\nlocal r=keep.draw({t=%s,now=%s,dur=%s,x=%s,y=%s,w=%s,h=%s},{%s}); if r==nil then r={} end; if #r==0 and next(r) then r={r} end; for _,q in ipairs(r) do for k,v in pairs(q) do io_w(k,"=",string.format("%%.9g",v)," ") end io_w("\\n") end' % (tm['t'], tm['now'], tm['dur'], box[0], box[1], box[2]-box[0], box[3]-box[1], par)
-    f = tempfile.mktemp('.lua', dir=HERE); open(f, 'w', encoding='utf-8').write(code); r = subprocess.run([LUA, f], capture_output=True, text=True); os.remove(f)
-    if r.returncode: raise Bad('logic: ' + r.stderr.strip()[-200:])
-    return [{k: float(v) for k, v in (q.split('=') for q in l.split())} for l in r.stdout.splitlines()]
-def draw(T, vals, W, frame, tm, own=None):
-    H0, W0 = frame.shape[1:]; x0, y0, x1, y1 = W.box; base = dict(W=W0); rc = 0 if own or T.on != 'layer' else int(np.ceil(np.clip(run(T.reach, dict(vals, pics={})), 0, 1000)))
-    if own: x0, y0, x1, y1 = own
+def draw(T, vals, W, frame, tm):
+    H0, W0 = frame.shape[1:]; x0, y0, x1, y1 = W.box; base = dict(W=W0); rc = 0 if T.on != 'layer' else int(np.ceil(np.clip(run(T.reach, dict(vals, pics={})), 0, 1000)))
     bw, bh = x1 - x0, y1 - y0; X0, Y0, X1, Y1 = [int(np.floor(v)) for v in (max(x0-rc, 0), max(y0-rc, 0))] + [int(np.ceil(v)) for v in (min(x1+rc, W0), min(y1+rc, H0))]
     if X1 <= X0 or Y1 <= Y0: return frame
     pics = {'body': reader(W.cov[None], .5, .5, 1, False), 'edge': reader(W.edge[None], .5, .5, 1, False), 'video': reader(np.concatenate([frame, np.ones((1, H0, W0))]), .5, .5, 1, True)}
@@ -291,9 +276,7 @@ def render(path, now):
         def layers(behind, fr):
             for T, v in use:
                 if T.on != 'layer' or T.behind != behind: continue
-                try: sets = logic(T, v, tm, W.box) if T.logic else [{}]
-                except Bad as e: msg.append(f'{T.name}: {e}'); continue
-                for s in sets[:64]: fr = draw(T, dict(v, **{k: q for k, q in s.items() if k in v}), W, fr, tm, (s['x'], s['y'], s['x'] + s['w'], s['y'] + s['h']) if 'w' in s else None)
+                fr = draw(T, v, W, fr, tm)
             return fr
         fr = layers(True, fr); fills = [u for u in use if u[0].on == 'fill']
         if fills: 

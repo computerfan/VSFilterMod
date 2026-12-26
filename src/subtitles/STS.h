@@ -30,56 +30,6 @@
 #include "MadeTags.h"
 #include "Limits.h"
 
-#ifdef _VSMOD // path m012. Lua animation
-#ifdef _LUA
-extern "C"
-{
-#include <lua.h>
-#include <lualib.h>
-#include <lauxlib.h>
-}
-#endif
-
-#include <iostream>
-#include <fstream>
-
-#ifdef _LUA
-class CMyLua
-{
-public:
-    lua_State * L;
-    std::wofstream * LuaLog;
-
-    CMyLua();
-
-    void LuaAddIntegerField(lua_State * L, CStringA Field, int Value);
-    void LuaAddNumberField(lua_State * L, CStringA Field, double Value);
-    void LuaAddBoolField(lua_State* L, CStringA Field, bool Value);
-    void LuaAddFunctionField(lua_State* L, CStringA Field, lua_CFunction Value);
-    void LuaAddUserField(lua_State* L, CStringA Field, void* Value);
-
-    bool LuaHasFunction(lua_State * L, CString funcname);
-    CString CheckLuaHandler(CString func);
-
-    bool LuaIsFunction(lua_State * L, CString fieldname);
-    bool LuaIsNumber(lua_State * L, CString fieldname);
-    bool LuaIsString(lua_State * L, CString fieldname);
-    bool LuaIsTable(lua_State * L, CString fieldname);
-    bool LuaIsBool(lua_State * L, CString fieldname);
-
-    int LuaGetInt(lua_State * L, CString fieldname);
-    double LuaGetFloat(lua_State * L, CString fieldname);
-    CString LuaGetString(lua_State * L, CString fieldname);
-    bool LuaGetBool(lua_State * L, CString fieldname);
-
-    void CreateLuaState();
-    void LoadLuaFile(CString File);
-
-    void LuaError(CString Text);
-};
-#endif
-#endif
-
 #define div_255_fast(x) (((x) + 1 + (((x) + 1) >> 8)) >> 8)
 
 typedef enum {TIME, FRAME} tmode; // the meaning of STSEntry::start/end
@@ -412,13 +362,6 @@ public:
     // vpatch v003. blending mode
     MOD_BLEND mod_blendMode;
 
-#ifdef _LUA
-    CString        LuaBeforeTransformHandler;
-    CString        LuaAfterTransformHandler;
-    CString        LuaCustomTransformHandler;
-    CString        LuaClipStyleHandler;
-    CString        LuaRendererHandler;
-#endif
 #endif
 
     STSStyle();
@@ -493,11 +436,7 @@ public:
 // the version of the tags' description (VmoeASS) this filter follows
 const int kVmoeMajor = 1, kVmoeMinor = 1;
 
-#if defined(_VSMOD) && defined(_LUA)
-class CSimpleTextSubtitle : public CAtlArray<STSEntry>, public CMyLua
-#else
 class CSimpleTextSubtitle : public CAtlArray<STSEntry>
-#endif
 {
     friend class CSubtitleEditorDlg;
 

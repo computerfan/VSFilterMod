@@ -409,39 +409,6 @@ public:
     void Draw(bool Body);
 };
 
-#if defined(_VSMOD) && defined(_LUA)
-// Error
-int lua_Error(lua_State* L, CStringA Text);
-
-// Check binding
-void* l_CheckMix(lua_State* L);
-
-template<class T> int lua_RendererGet(lua_State* L);
-template<class T> int lua_RendererMix(lua_State* L);
-
-// Mix with clip
-template<class T> class COverlayLuaMixer : public T, public CMyLua
-{
-public:
-    // Custom function name
-    CString Function;
-    int     m_entry;
-    int     m_layer;
-
-    // Alpha of layers
-    COverlayGetter* Alpha;
-    bool    m_body;
-
-    COverlayLuaMixer(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha)
-        : T(Info, Color) {
-        this->Alpha = Alpha;
-    }
-
-    void Draw(bool Body);
-};
-
-#endif
-
 #ifdef _VSMOD
 // The colours of (which it takes over) of a card without its lens and its moves, for the piece `card` of it, as they come
 // through both, for the piece `shown` of the word's bitmap. through: the part of the bitmap that takes; sharp: where on it

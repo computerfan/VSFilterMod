@@ -389,10 +389,6 @@ static Cam3D MakeCam3D(const Cam3DParams& p, double sx, double sy, CSize playRes
 }
 #endif
 
-#if defined (_VSMOD) && defined(_LUA)
-// path m012. Lua animation
-#endif
-
 // WARNING: this isn't very thread safe, use only one RTS a time.
 #ifdef _VSMOD
 // \blend and \group: a blend mode by name or by number; def for unknown names, the normal mode for a number
@@ -898,11 +894,7 @@ bool CWord::CreateBorders()
     return CreateWidenedRegion((int)(m_style.outlineWidthX + 0.5), (int)(m_style.outlineWidthY + 0.5));
 }
 
-#if defined (_VSMOD) && defined(_LUA)
-void CWord::Paint(CPoint p, CPoint org, int Layer)
-#else
 void CWord::Paint(CPoint p, CPoint org)
-#endif
 {
     if(s_paintNotes)
     {
@@ -915,9 +907,6 @@ void CWord::Paint(CPoint p, CPoint org)
         return;
     }
 
-#if defined (_VSMOD) && defined(_LUA)
-    m_layer = Layer;
-#endif
     if(!m_str) return;
 
     if(!m_fDrawn)
@@ -927,17 +916,7 @@ void CWord::Paint(CPoint p, CPoint org)
 #ifdef _VSMOD
         m_tp = p;
 #endif
-        CPoint morg = CPoint((org.x - p.x) * 8, (org.y - p.y) * 8);
-#if defined (_VSMOD) && defined(_LUA)
-        if(m_style.LuaBeforeTransformHandler.GetLength() > 0) CustomTransform(morg, m_style.LuaBeforeTransformHandler, Layer);
-        if(m_style.LuaCustomTransformHandler.GetLength() > 0)
-            CustomTransform(morg, m_style.LuaCustomTransformHandler, Layer);
-        else
-            Transform(morg);
-        if(m_style.LuaAfterTransformHandler.GetLength() > 0) CustomTransform(morg, m_style.LuaAfterTransformHandler, Layer);
-#else
         Transform(CPoint((org.x - p.x) * 8, (org.y - p.y) * 8));
-#endif
 #ifdef _VSMOD
         mPathChanged = false;
         if(m_fShaped) UseShapedPath(p);
@@ -976,23 +955,14 @@ void CWord::Paint(CPoint p, CPoint org)
     }
 #endif
     if(m_pOpaqueBox)
-#if defined (_VSMOD) && defined(_LUA)
-        m_pOpaqueBox->Paint(p, org, 5);
-#else
         m_pOpaqueBox->Paint(p, org);
-#endif
 }
 
 bool CWord::PaintPath(bool full)
 {
     if(!m_str) return false;
-    // a box behind the text is left to Paint, and so are transforms in Lua (there is one Lua state)
+    // a box behind the text is left to Paint
     if(m_style.borderStyle == 1) return false;
-#if defined (_VSMOD) && defined(_LUA)
-    if(m_style.LuaBeforeTransformHandler.GetLength() > 0 || m_style.LuaCustomTransformHandler.GetLength() > 0
-       || m_style.LuaAfterTransformHandler.GetLength() > 0)
-        return false;
-#endif
     return !full || CreatePath();
 }
 
@@ -1099,113 +1069,6 @@ static void PaintNoted(std::vector<WordPaint>& notes)
 
 #ifdef _VSMOD
 #include <emmintrin.h>
-
-#ifdef _LUA
-void CWord::CustomTransform(CPoint org, CString F, int Layer)
-{
-    CStringA Func(F);
-    // Calculate size:
-    int minx = INT_MAX, miny = INT_MAX, maxx = -INT_MAX, maxy = -INT_MAX;
-
-    for(int i = 0; i < mPathPoints; i++)
-    {
-        if(minx > mpPathPoints[i].x) minx = mpPathPoints[i].x;
-        if(miny > mpPathPoints[i].y) miny = mpPathPoints[i].y;
-        if(maxx < mpPathPoints[i].x) maxx = mpPathPoints[i].x;
-        if(maxy < mpPathPoints[i].y) maxy = mpPathPoints[i].y;
-    }
-
-    int xsz = max(maxx - minx, 0);
-    int ysz = max(maxy - miny, 0);
-
-    for(ptrdiff_t i = 0; i < mPathPoints; i++)
-    {
-        double x, y, z, xx, yy, zz;
-
-        x = mpPathPoints[i].x;
-        y = mpPathPoints[i].y;
-
-        // Find function =D
-        lua_getglobal(L, Func);
-
-        // Create line table
-        lua_newtable(L);
-
-        // 1 - text, 3 - outline, 4 - shadow, 5 - opaque box, 6 - clip
-        LuaAddNumberField(L, "layer", Layer);
-        // ID
-        LuaAddNumberField(L, "id", m_entry);
-
-        // Geometry
-        LuaAddNumberField(L, "minx", minx);
-        LuaAddNumberField(L, "maxx", maxx);
-        LuaAddNumberField(L, "miny", miny);
-        LuaAddNumberField(L, "maxy", maxy);
-
-        // Style
-        LuaAddNumberField(L, "frx", m_style.fontAngleX);
-        LuaAddNumberField(L, "fry", m_style.fontAngleY);
-        LuaAddNumberField(L, "frz", m_style.fontAngleZ);
-
-        LuaAddNumberField(L, "fscx", m_style.fontScaleX);
-        LuaAddNumberField(L, "fscy", m_style.fontScaleY);
-
-        LuaAddNumberField(L, "fax", m_style.fontShiftX);
-        LuaAddNumberField(L, "fay", m_style.fontShiftY);
-
-        // Size
-        lua_newtable(L);
-        LuaAddNumberField(L, "w", xsz);
-        LuaAddNumberField(L, "h", ysz);
-        lua_setfield(L, -2, "size");
-
-        // Pos
-        lua_newtable(L);
-        LuaAddNumberField(L, "x", x);
-        LuaAddNumberField(L, "y", y);
-        LuaAddNumberField(L, "z", m_style.mod_z);
-        lua_setfield(L, -2, "pos");
-
-        // Org table
-        lua_newtable(L);
-        LuaAddNumberField(L, "x", org.x);
-        LuaAddNumberField(L, "y", org.y);
-        lua_setfield(L, -2, "org");
-
-        // User table
-        {
-            CStringA index;
-            index.Format("sub_%d", m_entry);
-            lua_getglobal(L, index);
-            if(lua_istable(L, -1))
-                lua_setfield(L, -2, "user");
-            else
-                lua_pop(L, 1);
-        }
-
-        if (lua_pcall(L, 1, 1, 0) != 0)
-        {
-	        // error
-	        CString ErrorText = L"Error: ";
-	        CString LuaErrorText(lua_tostring(L, -1));
-            lua_pop(L, 1);
-	        LuaError(ErrorText + LuaErrorText);
-        }
-        else
-        {
-	        // Retrieve result
-	        if (!lua_istable(L, -1))
-		        LuaError(L"Line function must return a table");
-	        else
-	        {
-                if(LuaIsNumber(L, L"x")) mpPathPoints[i].x = LuaGetFloat(L, L"x");
-                if(LuaIsNumber(L, L"y")) mpPathPoints[i].y = LuaGetFloat(L, L"y");
-	        }
-            lua_pop(L, 1);
-        }
-    }
-}
-#endif
 #endif
 
 #ifdef _VSMOD
@@ -2183,12 +2046,6 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
 CWord* CText::Copy()
 {
     CWord* T = DNew CText(*this);
-#if defined(_VSMOD) && defined(_LUA)
-    T->L = L;
-    T->LuaLog = LuaLog;
-    T->m_entry = m_entry;
-    T->LuaRendererHandler = LuaRendererHandler;
-#endif
     return T;
 }
 
@@ -2403,13 +2260,6 @@ CWord* CPolygon::Copy()
 {
     CWord* T = DNew CPolygon(m_style, m_str, m_ktype, m_kstart, m_kend, m_scalex, m_scaley, m_baseline);
     T->SetLayout(m_layout, m_par);
-#if defined(_VSMOD) && defined(_LUA)
-    T->L = L;
-    T->LuaLog = LuaLog;
-    T->m_entry = m_entry;
-    T->m_layer = m_layer;
-    T->LuaRendererHandler = LuaRendererHandler;
-#endif
     return T;
 }
 
@@ -2655,119 +2505,13 @@ bool CPolygon::CreatePath()
 }
 
 // CClipper
-#ifdef _LUA
-void CClipper::ParseLuaTable(STSStyle& style, CPoint & pos, CPoint & org)
-{
-    // Check "style" table:
-    if(LuaIsTable(L, L"style"))
-    {
-        // Push table on top
-        lua_getfield(L, -1, "style");
-        
-        // Blur
-        if(LuaIsNumber(L, L"blur")) style.fGaussianBlurX = style.fGaussianBlurY = LuaGetFloat(L, L"blur");
-        if(LuaIsNumber(L, L"be")) style.fBlur = LuaGetFloat(L, L"be");
 
-        // Transformation
-        if(LuaIsNumber(L, L"frx")) style.fontAngleX = LuaGetFloat(L, L"frx");
-        if(LuaIsNumber(L, L"fry")) style.fontAngleY = LuaGetFloat(L, L"fry");
-        if(LuaIsNumber(L, L"frz")) style.fontAngleZ = LuaGetFloat(L, L"frz");
-        if(LuaIsNumber(L, L"fax")) style.fontShiftX = LuaGetFloat(L, L"fax");
-        if(LuaIsNumber(L, L"fay")) style.fontShiftY = LuaGetFloat(L, L"fay");
-        if(LuaIsNumber(L, L"fscx")) style.fontScaleX = LuaGetFloat(L, L"fscx");
-        if(LuaIsNumber(L, L"fscy")) style.fontScaleY = LuaGetFloat(L, L"fscy");
-        if(LuaIsNumber(L, L"fsc")) style.fontScaleX = style.fontScaleY = LuaGetFloat(L, L"fsc");
-
-        // Alphas
-        if(LuaIsNumber(L, L"a1")) style.alpha[0] = LuaGetInt(L, L"a1") & 0xFF;
-        if(LuaIsNumber(L, L"a2")) style.alpha[1] = LuaGetInt(L, L"a2") & 0xFF;
-        if(LuaIsNumber(L, L"a3")) style.alpha[2] = LuaGetInt(L, L"a3") & 0xFF;
-        if(LuaIsNumber(L, L"a4")) style.alpha[3] = LuaGetInt(L, L"a4") & 0xFF;
-
-        // Other
-        if(LuaIsNumber(L, L"rndx")) style.mod_rand.X = LuaGetFloat(L, L"rndx");
-        if(LuaIsNumber(L, L"rndy")) style.mod_rand.Y = LuaGetFloat(L, L"rndy");
-        if(LuaIsNumber(L, L"rndz")) style.mod_rand.Z = LuaGetFloat(L, L"rndz");
-        if(LuaIsNumber(L, L"rnds")) style.mod_rand.Seed = LuaGetFloat(L, L"rnds");
-        if(LuaIsNumber(L, L"rnd"))
-            style.mod_rand.X = style.mod_rand.Y = style.mod_rand.Z = LuaGetFloat(L, L"rnd");
-
-        // Pop table
-        lua_pop(L, 1);
-    }
-
-    //  User data
-    // Check "user" table:
-    if(LuaIsTable(L, L"user"))
-    {
-        CStringA index;
-        index.Format("sub_%d", m_entry);
-
-        // Push table on top
-        lua_getfield(L, -1, "user");
-        lua_setglobal(L, index);
-    }
-
-    // Check "pos" table:
-    if(LuaIsTable(L, L"pos"))
-    {
-        // Push table on top
-        lua_getfield(L, -1, "pos");
-        if(LuaIsNumber(L, L"x") && LuaIsNumber(L, L"y"))
-        {
-            pos.x = LuaGetFloat(L, L"x") * 8;
-            pos.y = LuaGetFloat(L, L"y") * 8;
-        }
-        // Pop table
-        lua_pop(L, 1);
-    }
-
-    // Check "org" table:
-    if(LuaIsTable(L, L"org"))
-    {
-        // Push table on top
-        lua_getfield(L, -1, "org");
-        if(LuaIsNumber(L, L"x") && LuaIsNumber(L, L"y"))
-        {
-            org.x = LuaGetFloat(L, L"x") * 8;
-            org.y = LuaGetFloat(L, L"y") * 8;
-        }
-        // Pop table
-        lua_pop(L, 1);
-    }
-
-    // Custom modify points before transform
-    {
-        CString LuaBeforeTransformHandler = CheckLuaHandler(L"beforetransform");
-        CString LuaAfterTransformHandler = CheckLuaHandler(L"aftertransform");
-        CString LuaCustomTransformHandler = CheckLuaHandler(L"customtransform");
-
-        if(LuaBeforeTransformHandler.GetLength() > 0)
-            style.LuaBeforeTransformHandler = LuaBeforeTransformHandler;
-        if(LuaAfterTransformHandler.GetLength() > 0)
-            style.LuaAfterTransformHandler = LuaAfterTransformHandler;
-        if(LuaCustomTransformHandler.GetLength() > 0)
-            style.LuaCustomTransformHandler = LuaCustomTransformHandler;
-    }
-}
-#endif
-
-#if defined (_VSMOD) && defined(_LUA)
-    CClipper::CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse, CString LuaStyle, lua_State * L, std::wofstream * LuaLog, int entry)
-#else
-    CClipper::CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse)
-#endif
+CClipper::CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse)
     : CPolygon(STSStyle(), str, 0, 0, 0, scalex, scaley, 0)
 {
     m_size = size;
     m_inverse = inverse;
     m_pAlphaMask = NULL;
-#if defined (_VSMOD) && defined(_LUA)
-    this->L = L;
-    this->LuaLog = LuaLog;
-    this->LuaStyle = LuaStyle;
-    m_entry = entry;
-#endif
 }
 
 // Wait for the rest of the line: \clipblur may come after the path, or in a \t.
@@ -2777,56 +2521,6 @@ void CClipper::MakeMask(double blur)
     if(m_pAlphaMask || size.cx <= 0 || size.cy <= 0 || (double)size.cx * size.cy > vsfm::kMostPixels) return;
     if(!(m_pAlphaMask = DNew BYTE[(size_t)size.cx * size.cy])) return;
 
-#if defined (_VSMOD) && defined(_LUA)
-    CPoint org(0, 0);
-    CPoint pos(0, 0);
-
-    if(LuaStyle.GetLength() > 0)
-    {
-        CStringA Func(LuaStyle);
-        if(LuaHasFunction(L, LuaStyle))
-        {
-            // Find function =D
-            lua_getglobal(L, Func);
-
-            // Create line table
-            lua_newtable(L);
-            LuaAddIntegerField(L, "id", m_entry);
-
-            // Saved user data
-            {
-                CStringA index;
-                index.Format("sub_%d", m_entry);
-                lua_getglobal(L, index);
-                if(lua_istable(L, -1))
-                    lua_setfield(L, -2, "user");
-                else
-                    lua_pop(L, 1);
-            }
-            if (lua_pcall(L, 1, 1, 0) != 0)
-            {
-                // error
-                CString ErrorText = L"Error: ";
-                CString LuaErrorText(lua_tostring(L, -1));
-
-                LuaError(ErrorText + LuaErrorText);
-                lua_pop(L, 1);
-            }
-            else
-            {
-                // Retrieve result
-                if (!lua_istable(L, -1))
-                    LuaError(L"Clip function must return a table");
-                else
-                {
-                    ParseLuaTable(m_style, pos, org);
-                }
-                lua_pop(L, 1);
-            }
-        }
-    }
-#endif
-
     if(blur > 0)
     {
         // Blur the path's coverage in its own padded bitmap, before cropping or inverting it.
@@ -2835,11 +2529,7 @@ void CClipper::MakeMask(double blur)
     }
     memset(m_pAlphaMask, 0, (size_t)size.cx * size.cy);
 
-#if defined (_VSMOD) && defined(_LUA)
-    Paint(pos, org, 6);
-#else
     Paint(CPoint(0, 0), CPoint(0, 0));
-#endif
     int w = mOverlayWidth, h = mOverlayHeight;
 
     int x = (mOffsetX + 4) >> 3, y = (mOffsetY + 4) >> 3;
@@ -2894,11 +2584,7 @@ CClipper::~CClipper()
 
 CWord* CClipper::Copy()
 {
-#if defined (_VSMOD) && defined(_LUA)
-    return(DNew CClipper(m_str, m_size, m_scalex, m_scaley, m_inverse, LuaStyle, L, LuaLog, m_entry));
-#else
     return(DNew CClipper(m_str, m_size, m_scalex, m_scaley, m_inverse));
-#endif
 }
 
 bool CClipper::Append(CWord* w)
@@ -3017,11 +2703,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
             w->m_style.mod_grad.subpixy = y & 7;
             w->m_style.mod_grad.fadalpha = alpha;
 #endif
-#if defined (_VSMOD) && defined(_LUA)
-            w->Paint(CPoint(x, y), org, 4);
-#else
             w->Paint(CPoint(x, y), org);
-#endif
             if(w->m_style.borderStyle == 0)
             {
 #ifdef _VSMOD // patch m004. gradient colors
@@ -3094,11 +2776,7 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
             w->m_style.mod_grad.fadalpha = alpha;
 #endif
 
-#if defined (_VSMOD) && defined(_LUA)
-            w->Paint(CPoint(x, y), org, 3);
-#else
             w->Paint(CPoint(x, y), org);
-#endif
 
             if(w->m_style.borderStyle == 0)
             {
@@ -3210,11 +2888,7 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
         w->m_style.mod_grad.fadalpha = alpha;
 #endif
 
-#if defined (_VSMOD) && defined(_LUA)
-            w->Paint(CPoint(x, y), org, 1);
-#else
             w->Paint(CPoint(x, y), org);
-#endif
 
         // where the first colour ends and the second begins
         if(w->m_ktype == 1 && time >= w->m_kstart)
@@ -3387,10 +3061,6 @@ CLine* CSubtitle::GetNextLine(POSITION& pos, int maxwidth)
 
     CLine* ret = DNew CLine();
     if(!ret) return(NULL);
-
-#if defined(_VSMOD) && defined(_LUA)
-
-#endif
 
     ret->m_width = ret->m_ascent = ret->m_descent = ret->m_borderX = ret->m_borderY = 0;
 
@@ -3631,11 +3301,7 @@ void CSubtitle::CreateClippers(CSize size)
         {
             CStringW str;
             str.Format(L"m %d %d l %d %d %d %d %d %d", 0, 0, w, 0, w, h, 0, h);
-#if defined (_VSMOD) && defined(_LUA)
-            m_pClipper = DNew CClipper(str, size, 1, 1, false, L"", L, LuaLog, 0);
-#else
             m_pClipper = DNew CClipper(str, size, 1, 1, false);
-#endif
             if(!m_pClipper) return;
             m_pClipper->MakeMask(0);
         }
@@ -3675,11 +3341,7 @@ void CSubtitle::CreateClippers(CSize size)
         {
             CStringW str;
             str.Format(L"m %d %d l %d %d %d %d %d %d", 0, 0, w, 0, w, h, 0, h);
-#if defined (_VSMOD) && defined(_LUA)
-            m_pClipper = DNew CClipper(str, size, 1, 1, false, L"", L, LuaLog, 0);
-#else
             m_pClipper = DNew CClipper(str, size, 1, 1, false);
-#endif
             if(!m_pClipper) return;
             m_pClipper->MakeMask(0);
         }
@@ -4076,12 +3738,6 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& 
         {
             if(CWord* w = DNew CText(style, str.Mid(i, j - i), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
             {
-#if defined (_VSMOD) && defined(_LUA)
-                w->L = L;
-                w->LuaLog = LuaLog;
-                w->m_entry = m_entry;
-                w->LuaRendererHandler = style.LuaRendererHandler;
-#endif
                 sub->m_words.AddTail(w);
                 m_kstart = m_kend;
             }
@@ -4091,12 +3747,6 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& 
         {
             if(CWord* w = DNew CText(style, CStringW(), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
             {
-#if defined (_VSMOD) && defined(_LUA)
-                w->L = L;
-                w->LuaLog = LuaLog;
-                w->m_entry = m_entry;
-                w->LuaRendererHandler = style.LuaRendererHandler;
-#endif
                 sub->m_words.AddTail(w);
                 m_kstart = m_kend;
             }
@@ -4105,12 +3755,6 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& 
         {
             if(CWord* w = DNew CText(style, CStringW(c), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
             {
-#if defined (_VSMOD) && defined(_LUA)
-                w->L = L;
-                w->LuaLog = LuaLog;
-                w->m_entry = m_entry;
-                w->LuaRendererHandler = style.LuaRendererHandler;
-#endif
                 sub->m_words.AddTail(w);
                 m_kstart = m_kend;
             }
@@ -4134,187 +3778,10 @@ void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, CStringW str, STSStyle&
 
     if(CWord* w = DNew CPolygon(style, str, m_ktype, m_kstart, m_kend, sub->m_scalex / DrawingScale(m_nPolygon), sub->m_scaley / DrawingScale(m_nPolygon), m_polygonBaselineOffset))
     {
-#if defined (_VSMOD) && defined(_LUA)
-        w->L = L;
-        w->LuaLog = LuaLog;
-        w->m_entry = m_entry;
-        w->LuaRendererHandler = style.LuaRendererHandler;
-#endif
         sub->m_words.AddTail(w);
         m_kstart = m_kend;
     }
 }
-
-#ifdef _LUA
-void CRenderedTextSubtitle::ParseLuaTable(CSubtitle* sub, STSStyle& style)
-{
-    // Check "style" table:
-    if(LuaIsTable(L, L"style"))
-    {
-        // Push table on top
-        lua_getfield(L, -1, "style");
-        
-        // Font style
-        if(LuaIsNumber(L, L"fs")) style.fontSize = LuaGetFloat(L, L"fs");
-        if(LuaIsBool(L, L"bold")) style.fontWeight = (LuaGetBool(L, L"bold") ? FW_BOLD : FW_NORMAL);
-        if(LuaIsBool(L, L"italic")) style.fItalic = LuaGetBool(L, L"italic");
-        if(LuaIsBool(L, L"underline")) style.fUnderline = LuaGetBool(L, L"underline");
-        if(LuaIsBool(L, L"strikeout")) style.fStrikeOut = LuaGetBool(L, L"strikeout");
-
-        // Blur
-        if(LuaIsNumber(L, L"blur")) style.fGaussianBlurX = style.fGaussianBlurY = LuaGetFloat(L, L"blur");
-        if(LuaIsNumber(L, L"be")) style.fBlur = LuaGetFloat(L, L"be");
-
-        // Transformation
-        if(LuaIsNumber(L, L"frx")) style.fontAngleX = LuaGetFloat(L, L"frx");
-        if(LuaIsNumber(L, L"fry")) style.fontAngleY = LuaGetFloat(L, L"fry");
-        if(LuaIsNumber(L, L"frz")) style.fontAngleZ = LuaGetFloat(L, L"frz");
-        if(LuaIsNumber(L, L"fax")) style.fontShiftX = LuaGetFloat(L, L"fax");
-        if(LuaIsNumber(L, L"fay")) style.fontShiftY = LuaGetFloat(L, L"fay");
-        if(LuaIsNumber(L, L"fscx")) style.fontScaleX = LuaGetFloat(L, L"fscx");
-        if(LuaIsNumber(L, L"fscy")) style.fontScaleY = LuaGetFloat(L, L"fscy");
-        if(LuaIsNumber(L, L"fsc")) style.fontScaleX = style.fontScaleY = LuaGetFloat(L, L"fsc");
-
-        // Shadow and border
-        if(LuaIsNumber(L, L"shadx")) style.shadowDepthX = LuaGetFloat(L, L"shadx");
-        if(LuaIsNumber(L, L"shady")) style.shadowDepthY = LuaGetFloat(L, L"shady");
-        if(LuaIsNumber(L, L"shad")) style.shadowDepthX = style.shadowDepthY = LuaGetFloat(L, L"shad");
-        if(LuaIsNumber(L, L"bordx")) style.outlineWidthX = LuaGetFloat(L, L"bordx");
-        if(LuaIsNumber(L, L"bordy")) style.outlineWidthY = LuaGetFloat(L, L"bordy");
-        if(LuaIsNumber(L, L"bord")) style.outlineWidthX = style.outlineWidthY = LuaGetFloat(L, L"bord");
-
-        // Alphas
-        if(LuaIsNumber(L, L"a1")) style.alpha[0] = LuaGetInt(L, L"a1") & 0xFF;
-        if(LuaIsNumber(L, L"a2")) style.alpha[1] = LuaGetInt(L, L"a2") & 0xFF;
-        if(LuaIsNumber(L, L"a3")) style.alpha[2] = LuaGetInt(L, L"a3") & 0xFF;
-        if(LuaIsNumber(L, L"a4")) style.alpha[3] = LuaGetInt(L, L"a4") & 0xFF;
-
-        // Colors
-        if(LuaIsNumber(L, L"c1")) style.colors[0] = LuaGetInt(L, L"c1") & 0xFFFFFF;
-        if(LuaIsNumber(L, L"c2")) style.colors[1] = LuaGetInt(L, L"c2") & 0xFFFFFF;
-        if(LuaIsNumber(L, L"c3")) style.colors[2] = LuaGetInt(L, L"c3") & 0xFFFFFF;
-        if(LuaIsNumber(L, L"c4")) style.colors[3] = LuaGetInt(L, L"c4") & 0xFFFFFF;
-
-        // Other
-        if(LuaIsNumber(L, L"rndx")) style.mod_rand.X = LuaGetFloat(L, L"rndx");
-        if(LuaIsNumber(L, L"rndy")) style.mod_rand.Y = LuaGetFloat(L, L"rndy");
-        if(LuaIsNumber(L, L"rndz")) style.mod_rand.Z = LuaGetFloat(L, L"rndz");
-        if(LuaIsNumber(L, L"rnds")) style.mod_rand.Seed = LuaGetFloat(L, L"rnds");
-        if(LuaIsNumber(L, L"rnd"))
-            style.mod_rand.X = style.mod_rand.Y = style.mod_rand.Z = LuaGetFloat(L, L"rnd");
-        if(LuaIsNumber(L, L"fsp")) style.fontSpacing = LuaGetFloat(L, L"fsp");
-        if(LuaIsNumber(L, L"fvsp")) style.mod_verticalSpace = LuaGetFloat(L, L"fvsp");
-        if(LuaIsNumber(L, L"frs")) style.mod_fontOrient = LuaGetFloat(L, L"frs");
-
-        // Pop table
-        lua_pop(L, 1);
-    }
-
-    // Position
-    // Check "pos" table:
-    if(LuaIsTable(L, L"pos"))
-    {
-        // Push table on top
-        lua_getfield(L, -1, "pos");
-        if(LuaIsNumber(L, L"x") && LuaIsNumber(L, L"y"))
-        {
-            int X = LuaGetFloat(L, L"x") * sub->m_scalex * 8;
-            int Y = LuaGetFloat(L, L"y") * sub->m_scaley * 8;
-
-            if(Effect* e = DNew Effect)
-            {
-                e->param[0] = 0; // usual move
-                e->param[1] = e->param[3] = X;
-                e->param[2] = e->param[4] = Y;
-                e->t[0] = e->t[1] = 0;
-
-                sub->m_effects[EF_MOVE] = e;
-            }
-        }
-        // Pop table
-        lua_pop(L, 1);
-    }
-    // Check "org" table:
-    if(LuaIsTable(L, L"org"))
-    {
-        // Push table on top
-        lua_getfield(L, -1, "org");
-        if(LuaIsNumber(L, L"x") && LuaIsNumber(L, L"y"))
-        {
-            int X = LuaGetFloat(L, L"x") * sub->m_scalex * 8;
-            int Y = LuaGetFloat(L, L"y") * sub->m_scaley * 8;
-
-            if(Effect* e = DNew Effect)
-            {
-                e->param[0] = 0; // usual move
-                e->param[1] = e->param[3] = X;
-                e->param[2] = e->param[4] = Y;
-                e->t[0] = e->t[1] = 0;
-
-                sub->m_effects[EF_ORG] = e;
-            }
-        }
-        // Pop table
-        lua_pop(L, 1);
-    }
-    // Vector clip position
-    // Check "vcpos" table:
-    if(LuaIsTable(L, L"vcpos"))
-    {
-        // Push table on top
-        lua_getfield(L, -1, "vcpos");
-        if(LuaIsNumber(L, L"x") && LuaIsNumber(L, L"y"))
-        {
-            int X = LuaGetFloat(L, L"x") * sub->m_scalex;
-            int Y = LuaGetFloat(L, L"y") * sub->m_scaley;
-
-            if(Effect* e = DNew Effect)
-            {
-                e->param[0] = 0; // usual move
-                e->param[1] = e->param[3] = X;
-                e->param[2] = e->param[4] = Y;
-                e->t[0] = e->t[1] = 0;
-
-                sub->m_effects[EF_VECTCLP] = e;
-            }
-        }
-        // Pop table
-        lua_pop(L, 1);
-    }
-
-    //  User data
-    // Check "user" table:
-    if(LuaIsTable(L, L"user"))
-    {
-        CStringA index;
-        index.Format("sub_%d", m_entry);
-
-        // Push table on top
-        lua_getfield(L, -1, "user");
-        lua_setglobal(L, index);
-    }
-
-    // Custom modify points before transform
-    {
-        CString LuaBeforeTransformHandler = CheckLuaHandler(L"beforetransform");
-        CString LuaAfterTransformHandler = CheckLuaHandler(L"aftertransform");
-        CString LuaCustomTransformHandler = CheckLuaHandler(L"customtransform");
-        CString LuaClipStyleHandler = CheckLuaHandler(L"clipstyle");
-        CString LuaRendererHandler = CheckLuaHandler(L"renderer");
-
-        if(LuaBeforeTransformHandler.GetLength() > 0)
-            style.LuaBeforeTransformHandler = LuaBeforeTransformHandler;
-        if(LuaAfterTransformHandler.GetLength() > 0)
-            style.LuaAfterTransformHandler = LuaAfterTransformHandler;
-        if(LuaCustomTransformHandler.GetLength() > 0)
-            style.LuaCustomTransformHandler = LuaCustomTransformHandler;
-        if(LuaClipStyleHandler.GetLength() > 0)
-            style.LuaClipStyleHandler = LuaClipStyleHandler;
-        if(LuaRendererHandler.GetLength() > 0)
-            style.LuaRendererHandler = LuaRendererHandler;
-    }
-}
-#endif
 
 // whether s begins with p: what !s.Find(p) asks, without searching the rest of s
 static inline bool StartsWith(LPCWSTR s, LPCWSTR p)
@@ -4327,13 +3794,13 @@ static inline bool StartsWith(LPCWSTR s, LPCWSTR p)
 // ---- an override block's tags, split once. ParseSSATag used to split the block's text into its tags (names and
 // parameters, as strings) every time a line was made, and an animated line is made again for every frame; the split
 // depends on the text alone, so it is kept, looked up by the text itself: a line edited (as in Aegisub, which opens
-// the script again) is another text and is split afresh. What the tags do (their values, \t, Lua) is worked out
+// the script again) is another text and is split afresh. What the tags do (their values, \t) is worked out
 // each time as before. (The idea is from the parse caching in bLightZP's fork of xy-VSFilter.)
 namespace
 {
 struct SSATagSplit
 {
-    CStringW name;                // as written, up to its bracket: a Lua function of this name is called instead
+    CStringW name;                // as written, up to its bracket
     CStringA nameA;               // ... in single bytes, when it is all ASCII
     bool ascii;
     CStringW cmd;                 // the tag it is read as
@@ -4708,10 +4175,6 @@ void SplitSSATags(const CStringW& str, std::vector<SSATagSplit>& out)
             params.Add(cmd.Mid(2)), cmd = cmd.Left(2);
         else if(StartsWith(cmd, L"k") || StartsWith(cmd, L"K"))
             params.Add(cmd.Mid(1)), cmd = cmd.Left(1);
-#ifdef _VSMOD // patch m012. add lua animation
-        else if(StartsWith(cmd, L"lua"))
-            ;
-#endif
 #ifdef _VSMOD // patch m005. add some move types
         else if(StartsWith(cmd, L"mover"))	// radial move
             ;
@@ -5132,7 +4595,7 @@ void CRenderedTextSubtitle::SetColourLight(STSStyle& style, const STSStyle& org,
 }
 #endif
 
-#if defined(_VSMOD) && !defined(_LUA)
+#ifdef _VSMOD
 // A transform may change these values after its field was declared. None
 // affects glyph geometry. Keep all corner data, including gradient alpha.
 static unsigned PaintField(const CStringW& s)
@@ -5279,75 +4742,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     memcpy(fresh->curveValue, values, sizeof(values));
                 }
             }
-        }
-#endif
-#ifdef _LUA
-        // Direct function call!
-        bool luaFunction;
-        if(tag.ascii)
-        {
-            // as LuaHasFunction, without making the narrow name again
-            lua_getglobal(L, tag.nameA);
-            luaFunction = lua_isfunction(L, -1);
-            lua_pop(L, 1);
-        }
-        else
-            luaFunction = LuaHasFunction(L, tag.name);
-        if(luaFunction)
-        {
-            const CStringW& cmd = tag.name;
-            const SSATagParams params(tag.params, tag.nBracket);
-            CStringA Func(cmd);
-            // Find function =D
-            lua_getglobal(L, Func);
-
-            // Create line table
-            lua_newtable(L);
-            LuaAddIntegerField(L, "time", m_time);
-            LuaAddIntegerField(L, "start", m_start);
-            LuaAddIntegerField(L, "end", m_end);
-            LuaAddIntegerField(L, "length", m_delay);
-            LuaAddIntegerField(L, "id", m_entry);
-            if(fAnimate)
-                LuaAddNumberField(L, "animate", CalcAnimation(1.0, 0.0, true));
-
-            // Saved user data
-            {
-                CStringA index;
-                index.Format("sub_%d", m_entry);
-                lua_getglobal(L, index);
-                if(lua_istable(L, -1))
-                    lua_setfield(L, -2, "user");
-                else
-                    lua_pop(L, 1);
-            }
-            // Push arguments
-            for(int arg = 0; arg < params.GetCount(); arg++)
-            {
-                CStringA Param(params[arg]);
-                lua_pushstring(L, Param); 
-            }
-            if (lua_pcall(L, params.GetCount() + 1, 1, 0) != 0)
-            {
-                // error
-                CString ErrorText = L"Error: ";
-                CString LuaErrorText(lua_tostring(L, -1));
-                lua_pop(L, 1);
-                LuaError(ErrorText + LuaErrorText);
-            }
-            else
-            {
-                // Retrieve result
-                if (!lua_istable(L, -1))
-                    LuaError(L"Line function must return a table");
-                else
-                {
-                    sub->m_fAnimated = true;
-                    ParseLuaTable(sub, style);
-                }
-                lua_pop(L, 1);
-            }
-            continue;
         }
 #endif
         const CStringW& cmd = tag.cmd;
@@ -5968,10 +5362,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 if(has[9]) n.stretch = (float)CalcAnimation(num[9], n.stretch, fAnimate);
                 if(has[10]) n.offset = (float)CalcAnimation(num[10], n.offset, fAnimate);
                 n.z = (float)(m_absTime / 1000.0 * n.speed);
-#ifndef _LUA
                 if(!nested && !sub->m_fAnimated && sub->m_words.IsEmpty() && Repaintable(*block))
                     sub->m_repaint.reset(new CSubtitle::Repaint());
-#endif
                 // Preserve animation timing and collision policy. Only the
                 // need to reconstruct the glyphs is decided independently.
                 sub->m_fAnimated = true;
@@ -6149,20 +5541,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 
             if(params.GetCount() == 1 && !sub->m_pClipper)
             {
-#if defined (_VSMOD) && defined(_LUA)
-                sub->m_pClipper = DNew CClipper(params[0], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex, sub->m_scaley, invert, style.LuaClipStyleHandler, L, LuaLog, m_entry);
-#else
                 sub->m_pClipper = DNew CClipper(params[0], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex, sub->m_scaley, invert);
-#endif           
             }
             else if(params.GetCount() == 2 && !sub->m_pClipper)
             {
                 int scale = max(wcstol(p, NULL, 10), 1);
-#if defined (_VSMOD) && defined(_LUA)
-                sub->m_pClipper = DNew CClipper(params[1], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex / DrawingScale(scale), sub->m_scaley / DrawingScale(scale), invert, style.LuaClipStyleHandler, L, LuaLog, m_entry);
-#else
                 sub->m_pClipper = DNew CClipper(params[1], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex / DrawingScale(scale), sub->m_scaley / DrawingScale(scale), invert);
-#endif       
             }
             else if(params.GetCount() == 4)
             {
@@ -6459,67 +5843,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                       ? wcstol(p, NULL, 10) * 10
                       : 1000;
         }
-#ifdef _VSMOD // patch m012. add lua animation
-#ifdef _LUA
-        else if(cmd == L"lua")
-        {
-            if(params.GetCount() > 0)
-            {
-                CStringA Func(params[0]);
-                if(LuaHasFunction(L, params[0]))
-                {
-                    CStringA Func(params[0]);
-                    lua_getglobal(L, Func);
-                    // Create line table
-                    lua_newtable(L);
-                    LuaAddIntegerField(L, "time", m_time);
-                    LuaAddIntegerField(L, "start", m_start);
-                    LuaAddIntegerField(L, "end", m_end);
-                    LuaAddIntegerField(L, "length", m_delay);
-                    LuaAddIntegerField(L, "id", m_entry);
-                    if(fAnimate)
-                        LuaAddNumberField(L, "animate", CalcAnimation(1.0, 0.0, true));
-                    // Saved user data
-                    {
-                        CStringA index;
-                        index.Format("sub_%d", m_entry);
-                        lua_getglobal(L, index);
-                        if(lua_istable(L, -1))
-                            lua_setfield(L, -2, "user");
-                        else
-                            lua_pop(L, 1);
-                    }
-                    // Push arguments
-                    for(int arg = 1; arg < params.GetCount(); arg++)
-                    {
-                        CStringA Param(params[arg]);
-                        lua_pushstring(L, Param); 
-                    }
-                    if (lua_pcall(L, params.GetCount(), 1, 0) != 0)
-                    {
-                        // error
-                        CString ErrorText = L"Error: ";
-                        CString LuaErrorText(lua_tostring(L, -1));
-                        lua_pop(L, 1);
-                        LuaError(ErrorText + LuaErrorText);
-                    }
-                    else
-                    {
-                        // Retrieve result
-                        if (!lua_istable(L, -1))
-                            LuaError(L"Line function must return a table");
-                        else
-                        {
-                            sub->m_fAnimated = true;
-                            ParseLuaTable(sub, style);
-                        }
-                        lua_pop(L, 1);
-                    }
-                }
-            }
-        }
-#endif
-#endif
 #ifdef _VSMOD // patch m005. add some move types
         else if(cmd == L"mover") // {\mover(x1,x2,x2,y2,alp1,alp2,r1,r2,t1,t2)}
         {
@@ -6817,7 +6140,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 p = params[3];
             }
 
-#if defined(_VSMOD) && !defined(_LUA)
+#ifdef _VSMOD
             if(!nested && !sub->m_fAnimated && sub->m_words.IsEmpty() && Repaintable(*block))
                 sub->m_repaint.reset(new CSubtitle::Repaint());
             if(!nested && sub->m_repaint)
@@ -7261,11 +6584,7 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
     scene.move.At(0, atX, atY);
     auto paint = [&](CWord* w, CPoint at)
     {
-#ifdef _LUA
-        w->Paint(at, org2, 1);
-#else
         w->Paint(at, org2);
-#endif
     };
     std::vector<BYTE> copy;
     std::vector<float> field;
@@ -7426,11 +6745,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
                             (int)(p.y - w->m_style.mod_verticalSpace + l->m_ascent - w->m_ascent));
             x += w->m_width;
             if(w->m_fWhiteSpaceChar) continue;
-#ifdef _LUA
-            w->Paint(at, org2, 1);
-#else
             w->Paint(at, org2);
-#endif
             if(!first) first = &w->m_style;
             Part pc;
             pc.b = w->CardCoverage(at.x, at.y, pc.w, pc.h, pc.x, pc.y);
@@ -7556,11 +6871,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
                 const CPoint at = scene.move.moving ? CPoint(places[i].at.x & ~7, places[i].at.y & ~7) : places[i].at;
                 const bool shaped = w->PathChanged();
                 if(shaped) w->Repath();
-#ifdef _LUA
-                w->Paint(at, org2, 1);
-#else
                 w->Paint(at, org2);
-#endif
                 int bw = 0, bh = 0, bx = 0, by = 0;
                 const BYTE* const b = w->CardCoverage(at.x, at.y, bw, bh, bx, by);
                 if(b) copies[i].assign(b, b + (size_t)2 * bw * bh);
@@ -7573,11 +6884,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
                     w->m_fShaped = true;
                     w->Repath();
                 }
-#ifdef _LUA
-                if(shaped || at != places[i].at) w->Paint(places[i].at, org2, 1);
-#else
                 if(shaped || at != places[i].at) w->Paint(places[i].at, org2);
-#endif
             }
             word.pieces = &still[0];
             word.npieces = (int)still.size();
@@ -7660,7 +6967,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     CSubtitle* sub;
     if(m_subtitleCache.Lookup(entry, sub))
     {
-#if defined(_VSMOD) && !defined(_LUA)
+#ifdef _VSMOD
         if(sub->m_repaint && sub->m_frame != m_frames)
         {
             // Re-evaluate from the original channels even on backward seeks.
@@ -7710,9 +7017,6 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         }
         else
         {
-#if defined(_VSMOD) && defined(_LUA)
-            if(sub->m_fAnimated) m_entry = entry; // as when it was made
-#endif
 #ifdef _VSMOD
             if(sub->m_stagger) sub->StaggerAt(m_time);
 #endif
@@ -7724,11 +7028,6 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     if(!sub) return(NULL);
     std::unique_ptr<CSubtitle> made(sub); // until it is in the cache
     sub->m_frame = m_frames;
-
-#if defined (_VSMOD) && defined(_LUA)
-    sub->L = L;
-    sub->LuaLog = LuaLog;
-#endif
 
     CStringW str = GetStrW(entry, true);
 
@@ -7812,9 +7111,6 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     const double bordery = m_fScaledBAS ? sub->m_scaley : named ? sub->m_layouty : 1;
     const double blurx = named ? sub->m_layoutx : borderx, blury = named ? sub->m_layouty : bordery;
 
-#if defined(_VSMOD) && defined(_LUA)
-    m_entry = entry;
-#endif
     m_animStart = m_animEnd = 0;
     m_animAccel = 1;
     m_animCurve.reset();
@@ -7970,7 +7266,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     sub->CreateClippers(m_size);
 
     sub->MakeLines(m_size, marginRect);
-#if defined(_VSMOD) && !defined(_LUA)
+#ifdef _VSMOD
     if(sub->m_repaint && (sub->m_fShaken || sub->GetCount() != 1 || sub->GetHead()->GetCount() != 1 ||
         sub->GetHead()->GetHead()->m_style.borderStyle != 0 || !GetAt(entry).effect.IsEmpty() ||
         str.IsEmpty() || str[0] != '{' || str.Find(L'{', 1) >= 0 || str.Find(L'<') >= 0))
@@ -8266,10 +7562,6 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         m_time = t - start;
         m_absTime = t;
         m_delay = TranslateEnd(entry, fps) - start;
-#ifdef _LUA
-        m_start = start;
-        m_end = start + m_delay;
-#endif
         CSubtitle* s = GetSubtitle(entry);
         if(!s || !s->m_fCamera)
             continue;
@@ -8303,10 +7595,6 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
                 m_time = t2 - start;
                 m_absTime = t2;
                 m_delay = TranslateEnd(entry, fps) - start;
-#ifdef _LUA
-                m_start = start;
-                m_end = start + m_delay;
-#endif
                 CSubtitle* s = GetSubtitle(entry);
                 if(s && s->m_fCamera)
                 {
@@ -8340,10 +7628,6 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
         m_time = t - start;
         m_absTime = t;
         m_delay = TranslateEnd(entry, fps) - start;
-#ifdef _LUA
-        m_start = start;
-        m_end = start + m_delay;
-#endif
         CSubtitle* s = GetSubtitle(entry);
         if(!s || !s->m_fLight)
             continue;
@@ -8380,10 +7664,6 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             m_time = t - start;
             m_absTime = t;
             m_delay = TranslateEnd(entry, fps) - start;
-#ifdef _LUA
-            m_start = start;
-            m_end = start + m_delay;
-#endif
             CSubtitle* s = GetSubtitle(entry);
             if(!s || !s->m_f3d || s->IsEmpty() || s->GetHead()->IsEmpty())
                 continue;
@@ -8637,10 +7917,6 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             m_absTime = t;
             m_delay = TranslateEnd(entry, fps) - start;
 
-#if defined(_VSMOD) && defined(_LUA)
-            m_start = start;
-            m_end = start + m_delay;
-#endif
         }
 
         CSubtitle* s = GetSubtitle(entry);
@@ -9258,15 +8534,6 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             lbox |= DrawLayers(s, true, lspd, spd, p2, org, org2, alpha, s->m_clipInverse ? iclipRect : &clipRect,
                                s->m_clipInverse ? 4 : 1, pAlphaMask, mod_vc);
         if(featherLine) featherLine->Finish();
-#endif
-#if defined (_VSMOD) && defined(_LUA)
-        // Remove user data
-        {
-            CStringA index;
-            index.Format("sub_%d", m_entry);
-            lua_pushnil(L);
-            lua_setglobal(L, index);
-        }
 #endif
     }
 

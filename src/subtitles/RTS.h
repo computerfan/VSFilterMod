@@ -51,10 +51,6 @@ class CWord : public Rasterizer
     bool m_fDrawn;
     CPoint m_p;
     
-#if defined (_VSMOD) && defined(_LUA)
-    void CustomTransform(CPoint org, CString F, int Layer);
-#endif
-
     void Transform(CPoint org);
 
     bool CreateOpaqueBox();
@@ -104,11 +100,7 @@ public:
     virtual CWord* Copy() = 0;
     virtual bool Append(CWord* w);
 
-#if defined (_VSMOD) && defined(_LUA)
-    void Paint(CPoint p, CPoint org, int Layer);
-#else
     void Paint(CPoint p, CPoint org);
-#endif
 
     // Painting many words at once (see CRenderedTextSubtitle::Render): while a frame is only walked, Paint notes
     // where a word is first painted. PaintPath then makes the outlines one at a time (they come from the one GDI
@@ -203,14 +195,7 @@ private:
     virtual bool Append(CWord* w);
 
 public:
-#if defined (_VSMOD) && defined(_LUA)
-    CString LuaStyle;
-    CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse, CString LuaStyle, lua_State * L, std::wofstream * LuaLog, int entry);
-
-    void ParseLuaTable(STSStyle& style, CPoint & pos, CPoint & org);
-#else
     CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse);
-#endif
     virtual ~CClipper();
     void MakeMask(double blur);
 
@@ -333,11 +318,7 @@ struct Light3DParams
 };
 #endif
 
-#if defined (_VSMOD) && defined(_LUA)
-class CSubtitle : public CAtlList<CLine*>, public CMyLua
-#else
 class CSubtitle : public CAtlList<CLine*>
-#endif
 {
     int GetFullWidth();
     int GetFullLineWidth(POSITION pos);
@@ -354,7 +335,6 @@ public:
     bool m_fAnimated;
 #ifdef _VSMOD
     bool m_fShaken; // a word shaken by \jitter and turned: made anew for every frame, though it keeps its place among the lines
-#ifndef _LUA
     // Plain colours can change without changing any of the cached outlines.
     struct Repaint
     {
@@ -367,7 +347,6 @@ public:
         bool updateClip = false, invert = false;
     };
     std::unique_ptr<Repaint> m_repaint;
-#endif
 #endif
     int m_relativeTo;
 
@@ -459,13 +438,6 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
 
     CScreenLayoutAllocator m_sla;
 
-#if defined(_VSMOD) && defined(_LUA)
-    int   m_entry; // Id of line
-
-    int   m_start; // Start time
-    int   m_end;   // End time
-#endif
-
     CSize m_size;
     CRect m_vidrect;
 
@@ -502,10 +474,6 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
                      int alpha, const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc);
 #endif
     bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org);
-
-#if defined(_VSMOD) && defined(_LUA)
-    void ParseLuaTable(CSubtitle* sub, STSStyle& style);
-#endif
 
     double CalcAnimation(double dst, double src, bool fAnimate);
     // a colour's channel or an alpha on its way: where a curve takes a \t beyond its ends, kept from 0 to top

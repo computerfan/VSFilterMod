@@ -1383,221 +1383,6 @@ static bool LoadUUEFont(CTextFile* file)
 }
 
 #ifdef _VSMOD
-#ifdef _LUA
-//////////////////////////////////////////////////////////////////////////////////////////////
-
-// CMyLua
-CMyLua::CMyLua()
-{
-
-}
-
-void CMyLua::CreateLuaState()
-{
-    L = luaL_newstate ();
-    // load the libs
-    luaL_openlibs(L);
-}
-
-void CMyLua::LoadLuaFile(CString Filename)
-{
-    CStringA aFilename(Filename);
-    LPSTR pszFilename = aFilename.GetBuffer(Filename.GetLength());
-
-    if(luaL_dofile(L, pszFilename) != 0)
-    {
-        LuaError(CString("Could not load lua: ") + Filename);
-        LuaError(CString(lua_tostring(L, -1)));
-        return;
-    }
-
-    LuaError(CString("Lua script loaded: ") + Filename);
-    if(LuaHasFunction(L, L"init"))
-    {
-        if (lua_pcall(L, 0, 0, 0) != 0)
-        {
-            // error
-            CString ErrorText = L"Error: ";
-            CString LuaErrorText(lua_tostring(L, -1));
-            lua_pop(L, 1);
-            LuaError(ErrorText + LuaErrorText);
-        }
-    }
-
-    aFilename.ReleaseBuffer();
-}
-
-void CMyLua::LuaError(CString Text)
-{
-    if(!LuaLog) return;
-
-    LPTSTR pszText = Text.GetBuffer(Text.GetLength());
-    try
-    {
-        *LuaLog << pszText << endl;
-    }
-    catch(...) { }
-    Text.ReleaseBuffer();
-}
-
-void CMyLua::LuaAddBoolField(lua_State * L, CStringA Field, bool Value)
-{
-    lua_pushboolean(L, Value);
-    lua_setfield(L, -2, Field);
-}
-
-void CMyLua::LuaAddIntegerField(lua_State * L, CStringA Field, int Value)
-{
-    lua_pushinteger(L, Value);
-    lua_setfield(L, -2, Field);
-}
-
-void CMyLua::LuaAddNumberField(lua_State * L, CStringA Field, double Value)
-{
-    lua_pushnumber(L, Value);
-    lua_setfield(L, -2, Field);
-}
-
-void CMyLua::LuaAddFunctionField(lua_State * L, CStringA Field, lua_CFunction Value)
-{
-    lua_pushcfunction(L, Value);
-    lua_setfield(L, -2, Field);
-}
-
-void CMyLua::LuaAddUserField(lua_State * L, CStringA Field, void * Value)
-{
-    lua_pushlightuserdata(L, Value);
-    lua_setfield(L, -2, Field);
-}
-
-bool CMyLua::LuaIsNumber(lua_State * L, CString fieldname)
-{
-    CStringA fieldnameA(fieldname);
-    lua_getfield(L, -1, fieldnameA);
-    bool Result = lua_isnumber(L, -1);
-    lua_pop(L, 1);
-    return Result;
-}
-
-bool CMyLua::LuaIsTable(lua_State * L, CString fieldname)
-{
-    CStringA fieldnameA(fieldname);
-    lua_getfield(L, -1, fieldnameA);
-    bool Result = lua_istable(L, -1);
-    lua_pop(L, 1);
-    return Result;
-}
-
-bool CMyLua::LuaIsBool(lua_State * L, CString fieldname)
-{
-    CStringA fieldnameA(fieldname);
-    lua_getfield(L, -1, fieldnameA);
-    bool Result = lua_isboolean(L, -1);
-    lua_pop(L, 1);
-    return Result;
-}
-
-bool CMyLua::LuaIsString(lua_State * L, CString fieldname)
-{
-    CStringA fieldnameA(fieldname);
-    lua_getfield(L, -1, fieldnameA);
-    bool Result = lua_isstring(L, -1);
-    lua_pop(L, 1);
-    return Result;
-}
-
-
-bool CMyLua::LuaIsFunction(lua_State * L, CString fieldname)
-{
-    CStringA fieldnameA(fieldname);
-    lua_getfield(L, -1, fieldnameA);
-    bool Result = lua_isfunction(L, -1);
-    lua_pop(L, 1);
-    return Result;
-}
-
-bool CMyLua::LuaHasFunction(lua_State * L, CString funcname)
-{
-    CStringA funcnameA(funcname);
-    lua_getglobal(L, funcnameA);
-    bool Result = lua_isfunction(L, -1);
-    lua_pop(L, 1);
-    return Result;
-}
-
-int CMyLua::LuaGetInt(lua_State * L, CString fieldname)
-{
-    CStringA fieldnameA(fieldname);
-    lua_getfield(L, -1, fieldnameA);
-    if(!lua_isnumber(L, -1))
-    {
-        lua_pop(L, 1);
-        LuaError(CString(L"Invalid number '") + fieldname + L"' field in style");
-        return 0;
-    }
-    int res = (int)lua_tointeger(L, -1);
-    lua_pop(L, 1);
-    return res;
-}
-
-double CMyLua::LuaGetFloat(lua_State * L, CString fieldname)
-{
-    CStringA fieldnameA(fieldname);
-    lua_getfield(L, -1, fieldnameA);
-    if(!lua_isnumber(L, -1))
-    {
-        LuaError(CString(L"Invalid number '") + fieldname + L"' field in style");
-        lua_pop(L, 1);
-        return 0;
-    }
-    double res = lua_tonumber(L, -1);
-    lua_pop(L, 1);
-    return res;
-}
-
-CString CMyLua::LuaGetString(lua_State * L, CString fieldname)
-{
-    CStringA fieldnameA(fieldname);
-    lua_getfield(L, -1, fieldnameA);
-    if(!lua_isstring(L, -1))
-    {
-        LuaError(CString(L"Invalid string '") + fieldname + L"' field in style");
-        lua_pop(L, 1);
-        return L"";
-    }
-    CString res(lua_tostring(L, -1));
-    lua_pop(L, 1);
-    return res;
-}
-
-bool CMyLua::LuaGetBool(lua_State * L, CString fieldname)
-{
-    CStringA fieldnameA(fieldname);
-    lua_getfield(L, -1, fieldnameA);
-    if(!lua_isboolean(L, -1))
-    {
-        lua_pop(L, 1);
-        LuaError(CString(L"Invalid boolean '") + fieldname + L"' field in style");
-        return false;
-    }
-    bool res = !!lua_toboolean(L, -1);
-    lua_pop(L, 1);
-    return res;
-}
-
-CString CMyLua::CheckLuaHandler(CString func)
-{
-    // Custom functions
-    if(LuaIsString(L, func))
-    {
-        CString fname(LuaGetString(L, func));
-
-        if(LuaHasFunction(L, fname)) return fname;
-    }
-
-    return L"";
-}
-#endif
 
 bool CSimpleTextSubtitle::LoadEfile(CString& img, CString m_fn)
 {
@@ -1800,32 +1585,6 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
             (entry == L"layoutresx" ? ret.m_layoutRes.cx : ret.m_layoutRes.cy) = n;
         }
 #ifdef _VSMOD
-#ifdef _LUA
-        // path m012. Lua animation
-        else if(entry == L"lua")
-        {
-            // ������
-            CString Filename = buff.Trim();
-
-            ret.LoadLuaFile(Filename);
-        }
-        else if(entry == L"lualog")
-        {
-            // ��� ������
-            CString LuaLogName = buff.Trim();
-            try
-            {
-                std::wofstream * LuaLog = new std::wofstream();
-                LuaLog->open(LuaLogName);
-
-                ret.LuaLog = LuaLog;
-            }
-            catch(...)
-            {
-
-            }
-        }
-#endif
 #endif
         else if(entry == L"wrapstyle")
         {
@@ -2370,11 +2129,6 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_opening = false;
 
 #ifdef _VSMOD
-#ifdef _LUA
-    CreateLuaState();
-
-    LuaLog = NULL;
-#endif
 #ifdef INDEXING
     ind_size = 0;
 #endif
@@ -2383,25 +2137,6 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
 
 CSimpleTextSubtitle::~CSimpleTextSubtitle()
 {
-    #ifdef _VSMOD // patch m012. lua
-    #ifdef _LUA
-    try
-    {
-        if(L) lua_close(L);
-    } catch(...) {}
-
-    try
-    {
-        if(LuaLog)
-        {
-            (*LuaLog).close();
-            
-            delete LuaLog;
-        }
-
-    } catch(...) {}
-    #endif
-    #endif
     Empty();
 }
 /*
@@ -2436,10 +2171,6 @@ void CSimpleTextSubtitle::Copy(CSimpleTextSubtitle& sts)
     Empty();
 
 #ifdef _VSMOD
-#ifdef _LUA
-    L = sts.L;
-   LuaLog = sts.LuaLog;
-#endif
 #endif
 
     m_name = sts.m_name;
@@ -3905,13 +3636,6 @@ void STSStyle::SetDefault()
     // vpatch v003. blending mode
     mod_blendMode = BLEND_NORMAL;
 
-#ifdef _LUA
-    LuaBeforeTransformHandler = L"";
-    LuaAfterTransformHandler = L"";
-    LuaCustomTransformHandler = L"";
-    LuaClipStyleHandler = L"";
-    LuaRendererHandler = L"";
-#endif
 #endif
 }
 
@@ -3959,13 +3683,6 @@ bool STSStyle::operator == (STSStyle& s)
             // vpatch v003. blending mode
            && mod_blendMode == s.mod_blendMode
 
-#ifdef _LUA
-           && LuaAfterTransformHandler == s.LuaAfterTransformHandler
-           && LuaBeforeTransformHandler == s.LuaBeforeTransformHandler
-           && LuaCustomTransformHandler == s.LuaCustomTransformHandler
-           && LuaClipStyleHandler == s.LuaClipStyleHandler
-           && LuaRendererHandler == s.LuaRendererHandler
-#endif
 #endif
            && IsFontStyleEqual(s));
 }
@@ -4035,13 +3752,6 @@ void STSStyle::mod_CopyStyleFrom(STSStyle& s)
     mod_ortho = s.mod_ortho;
     // vpatch v003. blending mode
     mod_blendMode = s.mod_blendMode;
-#ifdef _LUA
-    LuaBeforeTransformHandler = s.LuaBeforeTransformHandler;
-    LuaAfterTransformHandler = s.LuaAfterTransformHandler;
-    LuaCustomTransformHandler = s.LuaCustomTransformHandler;
-    LuaClipStyleHandler = s.LuaClipStyleHandler;
-    LuaRendererHandler = s.LuaRendererHandler;
-#endif
     // font
     charSet = s.charSet;
     fontName = s.fontName;

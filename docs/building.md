@@ -81,7 +81,6 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | `src/libass` | libass and the libraries it needs |
 | `src/wamr` | WebAssembly Micro Runtime, which runs the programs of [points](made-tags.md#points-tags-with-a-program) |
 | `src/zlib`, `src/zstd`, `src/xz` | the three decoders that open [packed lines](packed-lines.md); zlib reads PNG pictures as well |
-| `src/luajit` | LuaJIT, no longer built |
 | `docs` | these pages |
 
 ## Libraries
@@ -110,7 +109,3 @@ zlib is the C files of its release, unchanged. `ZLIB.RC` and `ZLIB.DEF` are `zli
 Zstandard and XZ Embedded are their decoders alone, unchanged: of Zstandard the folders `lib/common` and `lib/decompress` of the release, built without the formats from before 1.0; of XZ Embedded the files for LZMA2 with CRC32 and CRC64, built to open a whole stream in one call. The switches are in `zstd.vcxproj` and `xz.vcxproj`.
 
 WebAssembly Micro Runtime is cut down to what running a module needs: no threads, no files, no sockets, no WASI. The 64-bit filter uses its Fast JIT with AsmJit, the 32-bit one its fast interpreter. Its Fast JIT is made for Linux; the changes that make it work on Windows, and those that keep its machine code from being writable while it runs, are marked `VSFilterMod` or `_WIN32` in the code. `src/wamr/vsfm` holds the few functions the filter calls. What a module may contain is decided before that, in `src/subtitles/MadeCode.cpp`.
-
-## Lua
-
-The Lua extension of r5.2.7b is still in the code, under `_LUA`. To build it in, define `_LUA` in the projects `subtitles` and `VSFilter`, add `src/luajit/luajit-2.0/src` to their include folders, build the project `luajit`, and link `lua51.lib` in `VSFilter`. The commit *Build without Lua* shows the lines to put back.

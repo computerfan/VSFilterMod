@@ -3034,33 +3034,6 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     COverlayGetter* const Alpha = pAlphaMask ? &clip : NULL;
 #endif
 
-#if defined (_VSMOD) && defined(_LUA)
-    if (LuaRendererHandler.GetLength() > 0)
-    {
-        if (fSSE2)
-        {
-            COverlayLuaMixer<COverlayMixerSSE2> Mix(&rnfo, Color, Alpha);
-            Mix.L = L;
-            Mix.LuaLog = LuaLog;
-            Mix.m_entry = m_entry;
-            Mix.m_layer = m_layer;
-            Mix.Function = LuaRendererHandler;
-            Mix.Draw(fBody);
-        }
-        else
-        {
-            COverlayLuaMixer<COverlayMixer> Mix(&rnfo, Color, Alpha);
-            Mix.L = L;
-            Mix.LuaLog = LuaLog;
-            Mix.m_entry = m_entry;
-            Mix.Function = LuaRendererHandler;
-            Mix.Draw(fBody);
-        }
-
-    }
-    else
-    {
-#endif
         if (!Alpha)
         {
             if (fSSE2)
@@ -3088,9 +3061,6 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
             }
 
         }
-#if defined (_VSMOD) && defined(_LUA)
-    }
-#endif
 
 #ifdef _VSMOD
     if (raysOn)
