@@ -19,6 +19,13 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 |---|---|
 | `t_fill.py` | a tag `on fill`: every pixel against the reference interpreter, at 1, 2 and 3 times the script's size; the tags of ASS around it (`\t`, `\fad`, `\clip`, `\kf`, `\blend`, a `\3d` card); `video()`, `body()`, `edge()` |
 | `t_video.py` | successive `video()` reads by a layer behind, a fill, two layers over and the next line, with changing pictures, frame sizes, padded rows and negative strides |
+| `t_video_view.py`, `t_plane_io.py` | reads at row boundaries, overlapping reads and writes, and requests for a single plane |
+| `t_repaint.py`, `t_clip_paint.py`, `t_paint_fields.py` | reused layout against fresh renders of animated clips and colours, including out-of-order frames |
+| `t_clip_rows.py`, `t_gradient_row.py`, `t_layer_rows.py`, `t_mask_rows.py` | wide rows against independent scalar strips or single pixels |
+| `t_noise_row.py`, `t_noise_paint.py`, `t_still_noise.py` | wide noise fills compared with narrow strips, colour changes and reuse of static patterns |
+| `t_widen_memo.py` | outline reuse with the same dimensions but different shapes, and busy rows compared with smaller batches |
+| `t_scene_batch.py`, `t_seek.py`, `t_jacobi.py` | changes between plain and grouped lines, simulation checkpoints and repeated pressure passes |
+| `t_rays_rim.py`, `t_rays_scale.py` | the edge of `\rays` and reduced grids at odd dimensions and on seeks |
 | `t_layer.py` | layers and passes against the reference, pixel by pixel; then clips, fades, groups and blend modes around them, and [`\mask(name)`](../docs/tags.md#the-layers-of-the-scripts-own-tags), under which a layer painted like the letters has to come out like the letters |
 | `t_sim.py` | sims against the same rules written in Python; frames played in any order give the same pictures; a line that moves |
 | `t_wrong.py` | a mistake turns off its own tag and no other; impossible values and broken uses are drawn without a fault |
@@ -70,6 +77,14 @@ Only `csri_render` is timed per frame. `--compare` alternates the two builds at 
 
 `other_cpu_pct` estimates competing CPU load. `peak_mib` covers the worker, its host buffers and all loaded DLLs together. Run each DLL separately for a memory comparison. Inspect per-round medians and the tail before attributing small differences to code. These timings are for local comparisons and have no fixed CI speed threshold.
 
+For additional pixel comparisons, run the following commands with two x64 builds. The outline check compares changing pen sizes, rotations, clips and shapes at different frame sizes. The other two scripts exercise glass and lighting.
+
+```cmd
+python tests\check_outlines.py old.dll new.dll --cases 120 --threads 4
+python tests\check_glass.py old.dll new.dll
+python tests\check_light.py old.dll new.dll
+```
+
 ## Measuring the host and the complete encode
 
 AviSynth+ host timings and the FFMS2 encode are separate measurements. On
@@ -109,7 +124,7 @@ decoder threads. Check runs.csv for individual times, summary.csv for medians
 and checks.json for the arguments, versions and hashes. A raw frame mismatch,
 a no-op filter, or a changed MP4 within one scene fails the run. Small timing
 differences can be noise, particularly for short clips with simple dialogues.
-The optional noise worker is [documented separately](../docs/noise-backends.zh-CN.md).
+The optional noise worker is [documented separately](../docs/noise-backends.md).
 
 ## Other manual tests
 
