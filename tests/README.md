@@ -69,6 +69,47 @@ Only `csri_render` is timed per frame. `--compare` alternates the two builds at 
 
 `other_cpu_pct` estimates competing CPU load. `peak_mib` covers the worker, its host buffers and all loaded DLLs together. Run each DLL separately for a memory comparison. Inspect per-round medians and the tail before attributing small differences to code. These timings are for local comparisons and have no fixed CI speed threshold.
 
+## Measuring the host and the complete encode
+
+AviSynth+ host timings and the FFMS2 encode are separate measurements. On
+Windows, match the AviSynth+, FFMS2, Python, FFmpeg, helper and filter bitness.
+Use Python 3.11 or newer for the file hashes. The CSRI tests still work without
+these two additional hosts. No filter registration is required.
+
+Build the helper in an x64 VS developer shell at the repository root. The first
+host command checks every visible byte from 8, 10 and 16 bit 4:2:0, 4:2:2 and
+4:4:4 frames, including a crop. The timed version runs a synthetic source and
+measures GetFrame after three warm-up calls. The helpers and filters open the
+files through narrow paths, so use directories representable in the local code page.
+
+```cmd
+cl /nologo /O2 /EHsc /std:c++17 /Iinclude\avisynth tests\avs_frames.cpp /Febin\avs_frames.exe /Fobin\avs_frames.obj
+python tests\bench_avisynth.py bin\avs_frames.exe new.dll --before old.dll --cases plain motion idle --frames 8 --out bin\pixels.csv
+python tests\bench_avisynth.py bin\avs_frames.exe new.dll --before old.dll --cases plain motion idle --bench --frames 32 --rounds 4 --out bin\host.csv
+```
+
+Install FFmpeg with AviSynth input and 8/10-bit libx264, and put ffmpeg and
+ffprobe on PATH. Pass a build of FFMS2 that exports FFVideoSource. The next
+commands use separate new output directories and generate their own H.264
+sources. The RGB run converts both the reference and the control to RGB32 and
+back to YUV420P8, as required by blend_video. Leave other workloads idle.
+
+```cmd
+python tests\bench_pipeline.py old.dll new.dll ffms2.dll --out bin\encode-yuv
+python tests\bench_pipeline.py old.dll new.dll ffms2.dll --rgb --targets 1080p8 2160p8 --cases video4 --out bin\encode-rgb
+```
+
+Each sample measures a fresh FFmpeg process from launch through closing its
+output MP4. It includes DLL load, source opening, H.264 decoding, subtitle work,
+encoding and muxing. Source generation, the initial FFMS2 index, uncompressed
+frame hashes and output verification are outside the timed interval. The
+default is four rounds of 100 frames at 25 fps with six x264 threads and three
+decoder threads. Check runs.csv for individual times, summary.csv for medians
+and checks.json for the arguments, versions and hashes. A raw frame mismatch,
+a no-op filter, or a changed MP4 within one scene fails the run. Small timing
+differences can be noise, particularly for short clips with simple dialogues.
+The optional noise worker is [documented separately](../docs/noise-backends.zh-CN.md).
+
 ## Other manual tests
 
 The 32-bit filter and scripts made to break the filter are also tried by hand before a release.
