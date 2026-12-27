@@ -97,7 +97,7 @@ Most of these need an older build as well, and all are run by hand. Keep its DLL
 | `check_glass.py`, `check_light.py`, `check_outlines.py` | random glass, lit cards and borders on two builds: every byte has to be the same |
 | `check_random.py` | random scripts, drawn forwards and back: every byte has to be the same on both builds. With one build it holds the frames after jumps against the same script opened anew |
 | `check_docs.py` | every example of the docs and every script in `docs/samples` on two builds |
-| `check_vapoursynth.py` | random scripts on YUV clips with 8, 10 and 16 bits and on RGB clips, drawn by both builds in VapourSynth |
+| `check_vapoursynth.py` | random scripts on YUV clips with 8, 10 and 16 bits and on RGB clips, drawn by both builds in VapourSynth, each as an ordinary picture and as the two passes of an HDR render |
 | `check_low_commit.py` | the scenes of `t_short.py` again and again with little memory, on one build: here a try that ends the program counts as a fault as well |
 | `plane_bits.cpp` | taking 10-bit and 16-bit rows apart and putting them together again, a program of its own |
 | `bench_avisynth.py`, `avs_frames.cpp` | frames as AviSynth+ gets them, in 4:2:0, 4:2:2 and 4:4:4 with 8, 10 and 16 bits: whether both builds give the same bytes, and with `--bench` the time of a frame |

@@ -49,7 +49,7 @@ class Maker:
         return r.choice([
             lambda: r'\%dc%s' % (i, self.lit()), lambda: r'\%dc' % i, lambda: r'\c' + self.lit(),
             lambda: r'\%da%s' % (i, self.alpha()), lambda: r'\alpha' + self.alpha(),
-            lambda: r'\%dvc(%s)' % (i, ','.join(self.colour() for _ in range(4))),
+            lambda: r'\%dvc(%s)' % (i, ','.join(self.lit() for _ in range(4))),
             lambda: r'\%dva(%s)' % (i, ','.join(self.alpha() for _ in range(4))),
             lambda: self.noise(i),
             lambda: r'\clip(%d,%d,%d,%d)' % (r.randrange(150), r.randrange(90), r.randrange(200, W), r.randrange(110, H)),
@@ -116,6 +116,28 @@ class Maker:
             lambda: r'\r', lambda: r'\q2', lambda: r'\b0', lambda: r'\i1', lambda: r'\u1', lambda: r'\s1',
         ])()
 
+    def lettering(self):
+        r, n = self.r, self.number
+        what = lambda *names: r.choice(names)
+        return r.choice([
+            lambda: r'\mbord(%s)' % ','.join('%s,%s' % (n(1, 9), self.lit()) for _ in range(r.randrange(1, 5)))
+                    + what('', r'\mbsoft(%s,%s)' % (n(0, 6), n(0, 6))),
+            lambda: r'\mbord(%s,%s)\blend(%s)' % (n(1, 9), self.colour(), what('add', 'screen', 'multiply')),
+            lambda: r'\clip(90,50,290,160)\clipblur' + n(.3, 20), lambda: r'\iclip(m 99 40 l 369 16 199 215)\clipblur' + n(.3, 20),
+            lambda: r'\plate(%s,%s,%s,%s,%s,%s)' % (n(0, 30), n(0, 20), n(0, 30), self.colour(), n(0, 6), self.colour())
+                    + what('', r'\tail(%d,%d,24)' % (r.randrange(W), r.randrange(H))),
+            lambda: r'\sticker(%s,%s,%s,%s,%s,%s,%s)' % (n(1, 12), n(0, 20), self.colour(), n(0, 5), self.colour(), what('outline', 'body'),
+                                                        n(0, 4)),
+            lambda: r'\extrude(%s,%s,%s,%s,%s)' % (n(-20, 20), n(-20, 20), self.colour(), n(0, 2), what('outline', 'body')),
+            lambda: r'\shine(%d,%d,%s,%s,&H45FFFFFF&,%s,%s,2,280,%s)' % (
+                r.randrange(2000), r.randrange(300, 3000), n(20, 160), n(-30, 30), what('body', 'rim', 'outline'), n(0, 1), what('single', 'twin')),
+            lambda: r'\marker(%s,%s,%s,%s,%s,%s,%s,0,%d,%s,%s)' % (n(8, 40), n(.2, .9, 2), n(0, 20), self.colour(), n(0, 9), n(0, 15), n(0, 4),
+                                                                   r.choice([0, 1500]), what('right', 'left', 'center'), what('line', 'block')),
+            lambda: r'\stagger(%s,%d,%d,%d,%d,%s,in)' % (what('pop', 'rise', 'drop', 'left', 'right', 'type', 'wave'), r.randrange(300),
+                                                         r.randrange(100, 900), r.randrange(60), r.randrange(1500),
+                                                         what('forward', 'reverse', 'center', 'edges')),
+        ])()
+
     def times(self, count):
         return ','.join(str(t) for t in sorted(self.time() for _ in range(count)))
 
@@ -138,6 +160,8 @@ class Maker:
         tags += [self.paint() for _ in range(r.randrange(4))]
         tags += [self.transform() for _ in range(r.randrange(3))]
         tags += [self.special() for _ in range(r.choice([0, 0, 1, 1, 2]))]
+        if r.random() < .25:
+            tags.append(self.lettering())
         if r.random() < .4:
             tags.append(self.shape())
         if self.lens and r.random() < .85:

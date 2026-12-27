@@ -3,7 +3,8 @@
     python tests/check_vapoursynth.py old.dll new.dll --vspipe C:/VapourSynth/vspipe.exe
 
 4:2:0, 4:2:2 and 4:4:4 with 8, 10 and 16 bits, and RGB24, in even and odd sizes, with and without the arguments
-accurate and blend_video of TextSubMod. The clips are tiles of random colours. VapourSynth has to be of the same kind
+accurate and blend_video of TextSubMod, each as an ordinary picture and as the two passes of an HDR render (argument hdr:
+the light beyond SDR white, and what covers it). The clips are tiles of random colours. VapourSynth has to be of the same kind
 (64-bit) as the two builds. The exit code is 1 when anything differs."""
 import argparse
 import json
@@ -19,6 +20,7 @@ import numpy as np
 from random_script import Maker
 
 FORMATS = ['YUV%sP%d' % (s, bits) for bits in (8, 10, 16) for s in ('420', '422', '444')] + ['RGB24']
+HDR = [0, 800, -1]  # TextSubMod's hdr: an ordinary picture, the light pass and the occluder pass
 # run by VapourSynth's own Python, once for each build
 CLIPS = r'''
 import json, random
@@ -43,12 +45,13 @@ def tiles(name, w, h, seed):
 
 with open(job['out'], 'wb') as out:
     for c in job['cases']:
-        clip = core.vsfm.TextSubMod(tiles(c['format'], c['w'], c['h'], c['seed']), file=c['file'], accurate=c['accurate'],
-                                    blend_video=c['blend_video'])
-        for n in c['frames']:
-            f = clip.get_frame(n)
-            for i in range(3):
-                out.write(memoryview(f.get_read_array(i) if hasattr(f, 'get_read_array') else f[i]).tobytes())
+        for hdr in job['hdr']:
+            clip = core.vsfm.TextSubMod(tiles(c['format'], c['w'], c['h'], c['seed']), file=c['file'], accurate=c['accurate'],
+                                        blend_video=c['blend_video'], hdr=hdr)
+            for n in c['frames']:
+                f = clip.get_frame(n)
+                for i in range(3):
+                    out.write(memoryview(f.get_read_array(i) if hasattr(f, 'get_read_array') else f[i]).tobytes())
 core.std.BlankClip(width=16, height=16, length=1).set_output()
 '''
 
@@ -87,11 +90,11 @@ def main():
         todo = list(cases(a.cases, a.seed, folder))
         for name, dll in (('before', a.before), ('after', a.after)):
             job, script = folder / (name + '.json'), folder / (name + '.vpy')
-            job.write_text(json.dumps(dict(dll=str(dll.resolve()), out=str(folder / name), cases=todo)), encoding='utf-8')
+            job.write_text(json.dumps(dict(dll=str(dll.resolve()), out=str(folder / name), cases=todo, hdr=HDR)), encoding='utf-8')
             script.write_text(CLIPS % str(job), encoding='utf-8')
             runs.append(subprocess.Popen([a.vspipe, str(script), '-'], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE))
         said = [r.communicate()[1].decode('utf-8', 'replace') for r in runs]
-        need = sum(len(c['frames']) * sum(planes(c)[0]) * planes(c)[1] for c in todo)
+        need = len(HDR) * sum(len(c['frames']) * sum(planes(c)[0]) * planes(c)[1] for c in todo)
         for name, r, text in zip(('before', 'after'), runs, said):
             path = folder / name
             if r.returncode or not path.is_file() or path.stat().st_size != need:
@@ -100,17 +103,18 @@ def main():
     at = differ = 0
     for i, c in enumerate(todo):
         counts, size = planes(c)
-        for n in c['frames']:
-            for k, count in enumerate(counts):
-                x, y = (np.frombuffer(b, np.uint16 if size == 2 else np.uint8, count, at) for b in (old, new))
-                at += count * size
-                if not np.array_equal(x, y):
-                    off = np.abs(x.astype(int) - y)
-                    differ += 1
-                    print('case %d (%s, %dx%d, accurate %d, blend_video %d), frame %d, plane %d: %d samples, by %d at most'
-                          % (i, c['format'], c['w'], c['h'], c['accurate'], c['blend_video'], n, k, (off > 0).sum(), off.max()))
+        for hdr in HDR:
+            for n in c['frames']:
+                for k, count in enumerate(counts):
+                    x, y = (np.frombuffer(b, np.uint16 if size == 2 else np.uint8, count, at) for b in (old, new))
+                    at += count * size
+                    if not np.array_equal(x, y):
+                        off = np.abs(x.astype(int) - y)
+                        differ += 1
+                        print('case %d (%s, %dx%d, accurate %d, blend_video %d, hdr %d), frame %d, plane %d: %d samples, by %d at most'
+                              % (i, c['format'], c['w'], c['h'], c['accurate'], c['blend_video'], hdr, n, k, (off > 0).sum(), off.max()))
     print('cases,frames,bytes_compared,planes_that_differ')
-    print(len(todo), sum(len(c['frames']) for c in todo), at, differ, sep=',')
+    print(len(todo), len(HDR) * sum(len(c['frames']) for c in todo), at, differ, sep=',')
     return bool(differ)
 
 
