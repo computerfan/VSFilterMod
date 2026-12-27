@@ -889,7 +889,7 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     : m_style(style), m_str(str)
     , m_width(0), m_ascent(0), m_descent(0)
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
-    , m_scalex(scalex), m_scaley(scaley), m_depth((scalex + scaley) / 2), m_layout(0), m_par(1)
+    , m_scalex(scalex), m_scaley(scaley), m_layout(0), m_par(1)
     , m_fDrawn(false), m_p(INT_MAX, INT_MAX), m_fNoted(false)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
     , m_pOpaqueBox(NULL), isOpaqueBox(false)
@@ -2020,7 +2020,6 @@ bool CWord::CreateOpaqueBox()
     // the drawing above is in eighths of a pixel; seen in perspective, the box goes by the scale of the word it backs
     m_pOpaqueBox->m_scalex = m_scalex;
     m_pOpaqueBox->m_scaley = m_scaley;
-    m_pOpaqueBox->m_depth = m_depth;
     m_pOpaqueBox->SetLayout(m_layout, m_par);
 
     return(!!m_pOpaqueBox);
@@ -2353,7 +2352,6 @@ CPolygon::CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int ken
     : CWord(style, str, ktype, kstart, kend, scalex, scaley)
     , m_unitx(scalex / divide), m_unity(scaley / divide), m_divide(divide), m_baseline(baseline)
 {
-    m_depth /= divide;
     // A valid polygon gets its metrics from the drawing, never from a
     // font. Preserve the old fallback height for an invalid path.
     if(!ParseStr())

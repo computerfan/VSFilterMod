@@ -506,7 +506,17 @@ With `\frx` and `\fry` it did not stay the same in earlier builds. How strong a 
 
 `\rnd` and `\jitter` were divided as well. They count in script pixels now at every `\p`, as they do on letters.
 
-On a `\3d` card, one thing goes by the scale of the drawing as before: its depth, from `\z` or the third value of `\pos`. At `\p4`, `\z800` puts a drawing 100 script pixels away.
+#### Depth of a drawing on a card
+
+On a [`\3d` card](#cards-and-the-camera-3d-camera), `\z` and the third value of `\pos` count in script pixels at every `\p`, as they do for letters. `\z800` puts a drawing 800 script pixels into the scene, whether it is written at `\p1` or at `\p4`.
+
+Up to r5.3.1-vmod the depth was divided by the scale of the drawing: at `\p4`, `\z800` put it only 100 pixels away. The order of the cards went by the full 800 all the same. A drawing could so be painted behind a card that it stood in front of.
+
+![Six squares with z800 at p1 to p6, on a floor with a line every 200 pixels. Above, r5.3.1-vmod: only the first one stands on the line at 800, the others are nearer and larger. Below, r5.3.1-vmod.1: all six stand on it](img/drawing-depth.png)
+
+The floor has a line every 200 pixels, the one at 800 is orange. Every square has `\z800`.
+
+A script that made up for this by a larger `\z` needs the plain depth from r5.3.1-vmod.1 on: divide it by 2 at `\p2`, by 4 at `\p3`, by 8 at `\p4`, and so on.
 
 ### Distortion
 
@@ -1708,7 +1718,7 @@ The same `\fry` three times. The flat line shows the most perspective, the card 
 
 **`\ortho1` or `\lens(4)`.** `\ortho1` takes the depth out of one card's turn. The camera still makes the card smaller when it stands deeper. `\lens(4)` is the parallel lens for the whole scene: depth changes no size at all. With the default camera, a card at z 0 with `\ortho1` is the flat line with `\ortho1`.
 
-**Depth.** On a card one unit of `\z` is one script pixel into the scene. On a flat line it is 1.25 pixels, as it always was, and it goes back along the line's own turned axis.
+**Depth.** On a card one unit of `\z` is one script pixel into the scene. *Changed in r5.3.1-vmod.1:* this holds for [drawings at `\p2` and up](#depth-of-a-drawing-on-a-card) too. On a flat line it is 1.25 pixels, as it always was, and it goes back along the line's own turned axis.
 
 **Borders and blur do not shrink.** A card twice as far away is drawn as the flat line with `\fscx50\fscy50`: the letters are half as large, a `\bord8` is still 8 pixels wide. For a border that follows the distance there is [`\3dsbas1`](#sizes-in-the-scene-3dsbas). For a blur that grows with depth there is [`\dof`](#depth-of-field-dof), and for shadows that fall on other cards [`\lshadow`](#shadows-lshadow-cast-accept).
 
@@ -2314,6 +2324,7 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | `\frx`, `\fry` on a drawing at `\p2` to `\p5` | a perspective that is far too strong | as at `\p1` ([more](#drawings-in-perspective-p2-and-up)) | – |
 | drawings at `\p6` and up, `\clip(6,...)` and up | too small: 62 percent at 6, half of that with every step | as large as written ([more](#drawings-in-perspective-p2-and-up)) | write the drawing smaller |
 | `\rnd`, `\jitter` on a drawing at `\p2` and up | divided by the scale of the drawing | script pixels | divide the value by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |
+| `\z` and `\pos(x,y,z)` on a drawing at `\p2` and up with `\3d` | divided by the scale of the drawing | script pixels ([more](#depth-of-a-drawing-on-a-card)) | divide the depth by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |
 | `\kf` on letters with a border or a blur | too fast, and through early | at one speed over the letters ([more](#the-edge-of-a-sung-syllable-kf)) | – |
 | `\moves3`, `\moves4` whose first two points are the same | stood still, then jumped | follows the path ([more](#spline-move)) | `\pos` |
 | `\mover`, `\moves3`, `\moves4` on cards that pass one another | the first place said which card is in front | the place of the moment says it ([more](#cards-and-the-camera-3d-camera)) | give the cards layers |
