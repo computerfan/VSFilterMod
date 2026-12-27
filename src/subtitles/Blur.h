@@ -188,6 +188,104 @@ namespace vsfm
         }
     }
 
+    // A narrow Gaussian whose whole horizontal span fits a single AVX2
+    // register. Keep the same 16-bit intermediate and rounding in both
+    // passes. Outside of the 16 lanes all input and output are zero.
+    inline void Blur16_AVX2(unsigned char* buf, int plane, int w, const GaussianKernel& f,
+                            int x, int top, int bottom, int h)
+    {
+        const int r = f.width/2;
+        const __m256i zero = _mm256_setzero_si256(), mask = _mm256_set1_epi16(255);
+        const __m256i k01 = _mm256_set1_epi32(WeightPair(f.kernel[r],f.kernel[r+1]));
+        const __m256i k23 = _mm256_set1_epi32(WeightPair(r >= 2 ? f.kernel[r+2] : 0,r >= 3 ? f.kernel[r+3] : 0));
+        auto sum = [&](__m256i a, __m256i b, __m256i c, __m256i d, __m256 scale)
+        {
+            const __m256i lo = _mm256_add_epi32(_mm256_madd_epi16(_mm256_unpacklo_epi16(a,b),k01),
+                                                 _mm256_madd_epi16(_mm256_unpacklo_epi16(c,d),k23));
+            const __m256i hi = _mm256_add_epi32(_mm256_madd_epi16(_mm256_unpackhi_epi16(a,b),k01),
+                                                 _mm256_madd_epi16(_mm256_unpackhi_epi16(c,d),k23));
+            return _mm256_packs_epi32(_mm256_cvtps_epi32(_mm256_mul_ps(_mm256_cvtepi32_ps(lo),scale)),
+                                      _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_cvtepi32_ps(hi),scale)));
+        };
+        const __m256 first = _mm256_set1_ps((float)kBlurUnit/f.divisor);
+        const __m256 last = _mm256_set1_ps(1.f/((float)kBlurUnit*f.divisor));
+        __m256i rows[32+12];
+        __m256i* mid = rows+6;
+        for(int y = 0; y < 6; ++y) mid[top-y-1] = mid[bottom+y] = zero;
+        for(int y = top; y < bottom; ++y)
+        {
+            const __m256i p = _mm256_loadu_si256((const __m256i*)(buf+2*(y*w+x)));
+            const __m256i a = plane ? _mm256_srli_epi16(p,8) : _mm256_and_si256(p,mask);
+            const __m256i l = _mm256_permute2x128_si256(zero,a,0x20);
+            const __m256i u = _mm256_permute2x128_si256(a,zero,0x21);
+            const __m256i b = _mm256_add_epi16(_mm256_alignr_epi8(a,l,14),_mm256_alignr_epi8(u,a,2));
+            const __m256i c = _mm256_add_epi16(_mm256_alignr_epi8(a,l,12),_mm256_alignr_epi8(u,a,4));
+            const __m256i d = _mm256_add_epi16(_mm256_alignr_epi8(a,l,10),_mm256_alignr_epi8(u,a,6));
+            mid[y] = sum(a,b,c,d,first);
+        }
+        const __m256i keep = plane ? mask : _mm256_slli_epi16(mask,8);
+        for(int y = (std::max)(0,top-r); y < (std::min)(h,bottom+r); ++y)
+        {
+            const __m256i b = _mm256_add_epi16(mid[y-1],mid[y+1]);
+            const __m256i c = _mm256_add_epi16(mid[y-2],mid[y+2]);
+            const __m256i d = _mm256_add_epi16(mid[y-3],mid[y+3]);
+            const __m256i v = _mm256_min_epi16(mask,sum(mid[y],b,c,d,last));
+            __m256i* p = (__m256i*)(buf+2*(y*w+x));
+            _mm256_storeu_si256(p,_mm256_or_si256(_mm256_and_si256(_mm256_loadu_si256(p),keep),
+                                                  plane ? _mm256_slli_epi16(v,8) : v));
+        }
+    }
+
+    // Small two-pass Gaussian for stamps up to 128x128. Same weights,
+    // paired sums, intermediate rounding and byte writes as BlurPlane.
+    // No nested workers or per-row vector allocations for these tiny masks.
+    inline bool BlurStamp(unsigned char* buf, int plane, int w, int h, const GaussianKernel& f,
+                          const std::vector<int>& from, const std::vector<int>& to)
+    {
+        const int r = f.width/2, nt = (r+2)&~1;
+        const int pitch = w+16; // SumPairs can read 15 more samples
+        const size_t bytes = pitch*h*sizeof(short);
+        short* mid = (short*)BigAlloc(bytes);
+        if(!mid) return false;
+        const BigHeld held = { mid };
+        memset(mid,0,bytes);
+
+        int weights[kBlurTaps/2+1], sums[128+16];
+        short empty[128+16] = {}, line[128+16+2*kBlurTaps] = {};
+        short* in = line+kBlurTaps;
+        RowPair pairs[kBlurTaps+2];
+        for(int t = 0; t < nt; t += 2)
+            weights[t/2] = WeightPair(f.kernel[r+t],t < r ? f.kernel[r+t+1] : 0);
+        for(int t = 0; t < nt; ++t)
+            pairs[t] = { t <= r ? in-t : empty, t && t <= r ? in+t : empty };
+
+        int left = w, right = 0, top = h, bottom = 0;
+        for(int y = 0; y < h; ++y)
+        {
+            const int a = from[y], b = to[y];
+            if(a >= b) continue;
+            const unsigned char* row = buf+2*w*y+plane;
+            for(int x = a; x < b; ++x) in[x] = row[2*x];
+            const int lo = (std::max)(0,a-r), hi = (std::min)(w,b+r);
+            SumPairs<false>(pairs,weights,nt,false,sums,lo,hi);
+            ScaleRow(sums,(float)kBlurUnit/f.divisor,mid+y*pitch,lo,hi);
+            memset(in+a,0,(b-a)*sizeof(short));
+            left = (std::min)(left,lo);
+            right = (std::max)(right,hi);
+            top = (std::min)(top,y); bottom = y+1;
+        }
+        if(left >= right) return true;
+        for(int y = (std::max)(0,top-r); y < (std::min)(h,bottom+r); ++y)
+        {
+            for(int t = 0; t < nt; ++t)
+                pairs[t] = { t <= r && y >= t ? mid+(y-t)*pitch : empty,
+                             t && t <= r && y+t < h ? mid+(y+t)*pitch : empty };
+            SumPairs<false>(pairs,weights,nt,false,sums,left,right);
+            PutRow(sums,1.0f/((float)kBlurUnit*f.divisor),buf+2*w*y,plane,left,right);
+        }
+        return true;
+    }
+
     // One plane of the overlay blurred by f, across (unless direction is 2) and down (unless it is 1). from[y] <= x < to[y]
     // are the pixels of row y that are covered (from >= to: none). What lies outside the overlay counts as not covered.
     // fine: the finer plane, or NULL. False when there is no memory

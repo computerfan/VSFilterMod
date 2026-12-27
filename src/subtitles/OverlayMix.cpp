@@ -869,11 +869,11 @@ bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot)
 // One row of one colour, not blended in any other way than by its opacity, eight pixels at a time: every pixel as PixMix
 // makes it. s: the row's coverage (two bytes a pixel), of the body, or of the border without the body. True when the row
 // is done; without AVX2 it is left to PixMix
-template<bool Masked = false>
+template<bool Masked = false, bool Padded = false>
 static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, bool body,
                      const DWORD* matte = nullptr, const int* table = nullptr, int shift = 0)
 {
-    if (!vsfm::HasAVX2()) return false;
+    if (!Padded && !vsfm::HasAVX2()) return false;
     const __m256i low = _mm256_set1_epi16(0x00ff), half = _mm256_set1_epi16(128), one = _mm256_set1_epi16(1), whole = _mm256_set1_epi16(256);
     const __m256i opacity = _mm256_set1_epi16((short)(color >> 24)), zero = _mm256_setzero_si256();
     const __m256i c = _mm256_unpacklo_epi8(_mm256_set1_epi32((int)(color & 0xffffff)), zero);
@@ -883,7 +883,9 @@ static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, boo
         const int n = x1 - x;
         const __m256i mask = _mm256_cmpgt_epi32(_mm256_set1_epi32(n), lanes); // the row's own pixels
         __m128i v;
-        if (n >= 8) v = _mm_loadu_si128((const __m128i*)(s + 2 * x));
+        // Rasterize allocates 32 spare bytes. Only use this for its own
+        // overlay, and still mask both destination accesses on the tail.
+        if (Padded || n >= 8) v = _mm_loadu_si128((const __m128i*)(s + 2 * x));
         else
         {
             __declspec(align(16)) byte rest[16] = {0};
@@ -915,9 +917,134 @@ static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, boo
         if (n >= 8) _mm256_storeu_si256((__m256i*)(dst + x), r);
         else _mm256_maskstore_epi32((int*)(dst + x), mask, r);
     }
-    _mm256_zeroupper();
+    if(!Padded) _mm256_zeroupper();
     return true;
 }
+
+#if defined(_VSMOD) && !defined(_LUA)
+// A run of flat single-colour bodies has no inter-line dependencies except
+// the order in which they reach the same pixel. Split by destination rows,
+// retaining script order within each band. Coverage is owned by the word
+// until the next render, and is read only after PaintNoted has joined.
+static const BYTE* BodyPixels(const SolidBody& b, const CRect&, CRect& clip, int& w, int& h, int& x, int& y)
+{
+    clip = b.clip;
+    return b.word->Coverage(b.at.x, b.at.y, w, h, x, y);
+}
+
+static const BYTE* BodyPixels(const ParticleImage& b, const CRect& screen, CRect& clip, int& w, int& h, int& x, int& y)
+{
+    clip = screen;
+    w = b.w; h = b.h; x = b.x; y = b.y;
+    return b.src;
+}
+
+static DWORD OutlinePaint(const SolidBody&) { return 0; }
+static DWORD OutlinePaint(const ParticleImage& b) { return b.outline; }
+static bool FullBorder(const SolidBody&) { return false; }
+static bool FullBorder(const ParticleImage& b) { return b.fillOutline; }
+
+static void TrimInk(const SolidBody&, int&, int&, int&, int, CRect&) {}
+static void TrimInk(const ParticleImage& b, int& x, int& y, int& w, int h, CRect& rc)
+{
+    const auto& c = b.trim;
+    rc &= CRect(x+c.left,y+c.top,x+w-c.right,y+h-c.bottom);
+    x += c.left; y += c.top;
+    w -= c.left+c.right;
+}
+
+template<bool trimmed = false, class Body>
+static void DrawBodies(SubPicDesc& spd, CRect& bbox, const Body* bodies, size_t count)
+{
+    struct Blit
+    {
+        const BYTE* src;
+        int stride, x, y, w, h;
+        DWORD color, outline;
+        bool full;
+    };
+    const int band = trimmed ? 12 : 32;
+    const bool parallel = count >= 512 && spd.h >= 2*band && spd.h <= 16384;
+    // Build independent lists for consecutive chunks. Each destination
+    // band consumes them in script order, even for translucent shadows.
+    const int rows = parallel ? (spd.h + band - 1) / band : 1;
+    const int parts = trimmed && parallel ? min(16,1+(int)(count/6144)) : 1;
+    std::vector<std::vector<Blit>> bins(rows*parts);
+    CRect areas[16];
+    auto collect = [&](int part)
+    {
+        CRect bounds(0,0,0,0);
+        const size_t end = count*(part+1)/parts;
+        auto* local = &bins[rows*part];
+        for(int j = 0; j < rows; ++j) local[j].reserve(count/bins.size());
+        for(size_t i = count*part/parts; i < end; ++i)
+        {
+            const Body& b = bodies[i];
+            int x, y, w, h;
+            CRect clip;
+            const BYTE* src = BodyPixels(b, CRect(0, 0, spd.w, spd.h), clip, w, h, x, y);
+            if(!src) continue;
+            CRect visible = clip & CRect(x, y, x+w, y+h);
+            if(visible.IsRectEmpty()) continue;
+            bounds |= visible;
+            if(!((b.color | OutlinePaint(b)) >> 24)) continue;
+            // Keep the full reported bounds, even when the padded rows are empty.
+            if(trimmed)
+            {
+                TrimInk(b,x,y,w,h,visible);
+                if(visible.IsRectEmpty()) continue;
+            }
+            const int first = parallel ? visible.top / band : 0;
+            const int last = parallel ? (visible.bottom - 1) / band : 0;
+            for(int j = first; j <= last; ++j)
+            {
+                const int top = parallel ? max(visible.top, j*band) : visible.top;
+                const int bottom = parallel ? min(visible.bottom, (j+1)*band) : visible.bottom;
+                local[j].push_back({src + 2*((size_t)(top-y)*w + visible.left-x), 2*w,
+                                   visible.left, top, visible.Width(), bottom-top, b.color, OutlinePaint(b), FullBorder(b)});
+            }
+        }
+        areas[part] = bounds;
+    };
+    if(parts > 1) vsfm::ParallelFor(parts,collect);
+    else collect(0);
+    CRect visible(0,0,0,0);
+    for(int i = 0; i < parts; ++i) visible |= areas[i];
+    if(visible.IsRectEmpty()) return;
+    DrawGlows();
+    bbox |= visible;
+
+    vsfm::ParallelFor(rows, [&](int index)
+    {
+        for(int part = 0; part < parts; ++part)
+        for(const Blit& b : bins[part*rows+index])
+        {
+            for(int r = 0; r < b.h; ++r)
+            {
+                DWORD* dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)(b.y+r)*spd.pitch) + b.x;
+                const BYTE* src = b.src + (ptrdiff_t)r*b.stride;
+                // As in PaintOutline: a fully opaque body covers the centre,
+                // otherwise use widened coverage minus the body.
+                if(b.outline >> 24) PlainRow<false,true>(dst, src + b.full, 0, b.w, b.outline, b.full);
+                if(b.color >> 24) PlainRow<false,true>(dst, src, 0, b.w, b.color, true);
+            }
+        }
+        _mm256_zeroupper();
+    });
+}
+
+void DrawParticles(SubPicDesc& spd, CRect& bbox, const ParticleImage* images, size_t count, bool dynamic)
+{
+    // Small animated drawings can be packed into a very narrow strip.
+    if(dynamic) DrawBodies<true>(spd, bbox, images, count);
+    else DrawBodies(spd, bbox, images, count);
+}
+
+void DrawSolidRun(SubPicDesc& spd, CRect& bbox, const SolidBody* bodies, size_t count)
+{
+    DrawBodies(spd, bbox, bodies, count);
+}
+#endif
 
 #ifdef _VSMOD
 // A pixel covered by a single ring needs only that ring's colour. For

@@ -60,6 +60,8 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_paint_fields.py` | the same for gradients, noise, `\bloom` and `\rays` |
 | `t_clip_paint.py` | the same for a rectangular `\clip` and `\iclip` |
 | `t_scene_batch.py` | plain lines, then groups and masks among as many lines, in one script |
+| `t_particle_batch.py`, `t_mixed_particles.py`, `t_solid_batch.py` | overlapping drawings and text in script order, with and without batching, across move boundaries, fades and seeks |
+| `t_dynamic_drawings.py`, `t_vector_overrides.py` | animated shapes against the regular parser and painter, including fractional scales, subpixel positions, outlines, shadows and fallback |
 | `t_widen_memo.py` | widened outlines are kept: only for the very same outline and pen |
 | `t_rays_rim.py` | the rim that `\rays` start from, for every radius |
 | `t_rays_scale.py` | `\rays` on odd frame sizes, and after a jump back |

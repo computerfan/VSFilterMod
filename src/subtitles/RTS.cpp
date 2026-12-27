@@ -848,10 +848,6 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
         m_fWhiteSpaceChar = m_fLineBreak = true;
     }
 
-    CMyFont font(m_style);
-    m_ascent = (int)(m_style.fontScaleY / 100 * font.m_ascent);
-    m_descent = (int)(m_style.fontScaleY / 100 * font.m_descent);
-    m_width = 0;
 #ifdef _VSMOD
     m_cam3d = -1;
     m_sizes = 1;
@@ -1069,7 +1065,7 @@ static void PaintNoted(std::vector<WordPaint>& notes)
 }
 
 #ifdef _VSMOD
-#include <emmintrin.h>
+#include <immintrin.h>
 #endif
 
 #ifdef _VSMOD
@@ -1966,6 +1962,8 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     }
 
     CMyFont font(m_style);
+    m_ascent = (int)(m_style.fontScaleY / 100 * font.m_ascent);
+    m_descent = (int)(m_style.fontScaleY / 100 * font.m_descent);
 
 #ifdef _VSMOD
     const TextKey key = { font.m_lf, m_style.fontSpacing, std::wstring((LPCWSTR)m_str), m_style.mod_vert };
@@ -2250,7 +2248,14 @@ CPolygon::CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int ken
     : CWord(style, str, ktype, kstart, kend, scalex, scaley)
     , m_scalex(scalex), m_scaley(scaley), m_baseline(baseline)
 {
-    ParseStr();
+    // A valid polygon gets its metrics from the drawing, never from a
+    // font. Preserve the old fallback height for an invalid path.
+    if(!ParseStr())
+    {
+        CMyFont font(m_style);
+        m_ascent = (int)(m_style.fontScaleY / 100 * font.m_ascent);
+        m_descent = (int)(m_style.fontScaleY / 100 * font.m_descent);
+    }
 }
 
 CPolygon::~CPolygon()
@@ -3556,6 +3561,10 @@ void CRenderedTextSubtitle::OnChanged()
     }
 
     m_subtitleCache.RemoveAll();
+#ifdef _VSMOD
+    m_particles.reset();
+    m_dynamic.reset();
+#endif
 
     m_sla.Empty();
 }
@@ -3584,6 +3593,10 @@ void CRenderedTextSubtitle::Deinit()
     }
 
     m_subtitleCache.RemoveAll();
+#ifdef _VSMOD
+    m_particles.reset();
+    m_dynamic.reset();
+#endif
 
     m_sla.Empty();
 
@@ -4472,6 +4485,16 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
 #endif
         const SSATagParams params(tag.params, tag.params.size(), tag.full);
+#ifdef _VSMOD
+        const TagId key = tag.id;
+        if(sub->stableUntil >= 0 && (tag.made || tag.tilde || tag.full ||
+           !(key == Tag_p || key == Tag_an || key == Tag_move || key == Tag_pos ||
+             key == Tag_fad || key == Tag_fade || key == Tag_blur || key == Tag_bord ||
+             key == Tag_shad || key == Tag_fscx || key == Tag_fscy || key == Tag_alpha ||
+             key == Tag_frz || key == Tag_c || (key == Tag_t && !nested) ||
+             (key >= Tag_1c && key <= Tag_4c) || (key >= Tag_1a && key <= Tag_4a))))
+            sub->stableUntil = -1;
+#endif
 
         CStringW p = params.GetCount() > 0 ? params[0] : L"";
 
@@ -5977,8 +6000,22 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 const auto inner = GetSSATagBlock(p);
                 for(const SSATagSplit& t : inner->tags)
                     if(t.id == Tag_clip || t.id == Tag_iclip) r.updateClip = true;
-                r.steps.push_back({m_animStart, m_animEnd, m_animAccel, p});
+                int channel = -1;
+                DWORD target = 0;
+                if(!r.paint && inner->tags.size() == 1 && inner->tags.front().params.size() == 1)
+                {
+                    const SSATagSplit& field = inner->tags.front();
+                    if(field.id == Tag_c) channel = 0;
+                    else if(field.id >= Tag_1c && field.id <= Tag_4c) channel = field.id - Tag_1c;
+                    else if(field.id >= Tag_1a && field.id <= Tag_4a) channel = 4 + field.id - Tag_1a;
+                    if(field.params[0].IsEmpty()) channel = -1;
+                    if(channel >= 0) target = wcstol(field.params[0], NULL, 16);
+                }
+                r.steps.push_back({m_animStart, m_animEnd, m_animAccel, p, channel, target});
             }
+#endif
+#ifdef _VSMOD
+            sub->NoteTransform(m_time,m_animStart,m_animEnd ? m_animEnd : m_delay);
 #endif
             if(tag.tilde) ReadCurve(p);
             else m_animCurve.reset();
@@ -6734,12 +6771,59 @@ static void ScaleEffectSizes(MOD_GRADIENT& g, double s)
 }
 #endif
 
+#ifdef _VSMOD
+// Only accept shutter overrides when the line renderer provides that effect.
+#ifndef VSFM_LINE_MOTION
+#define VSFM_LINE_MOTION 0
+#endif
+#include "VectorOverrides.inl"
+#endif
+
+void CRenderedTextSubtitle::ApplyPAR(STSStyle& stss) const
+{
+    if(m_ePARCompensationType == EPCTUpscale)
+    {
+        if(stss.fontScaleX / stss.fontScaleY == 1.0 && m_dPARCompensation != 1.0)
+        {
+            if(m_dPARCompensation < 1.0)
+                stss.fontScaleY /= m_dPARCompensation;
+            else
+                stss.fontScaleX *= m_dPARCompensation;
+        }
+    }
+    else if(m_ePARCompensationType == EPCTDownscale)
+    {
+        if(stss.fontScaleX / stss.fontScaleY == 1.0 && m_dPARCompensation != 1.0)
+        {
+            if(m_dPARCompensation < 1.0)
+                stss.fontScaleX *= m_dPARCompensation;
+            else
+                stss.fontScaleY /= m_dPARCompensation;
+        }
+    }
+    else if(m_ePARCompensationType == EPCTAccurateSize)
+    {
+        if(stss.fontScaleX / stss.fontScaleY == 1.0 && m_dPARCompensation != 1.0)
+        {
+            stss.fontScaleX *= m_dPARCompensation;
+        }
+    }
+}
+
+void CRenderedTextSubtitle::DrawingScaleFor(int relativeTo, double& sx, double& sy) const
+{
+    sx = m_dstScreenSize.cx > 0 ? 1.0 * (relativeTo == 1 ? m_vidrect.Width() : m_size.cx) / (m_dstScreenSize.cx * 8.0) : 1.0;
+    sy = m_dstScreenSize.cy > 0 ? 1.0 * (relativeTo == 1 ? m_vidrect.Height() : m_size.cy) / (m_dstScreenSize.cy * 8.0) : 1.0;
+}
+
 CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 {
     CSubtitle* sub;
     if(m_subtitleCache.Lookup(entry, sub))
     {
 #ifdef _VSMOD
+        if(sub->m_fAnimated && !sub->m_repaint && m_time >= sub->stableFrom && m_time <= sub->stableUntil)
+            sub->m_frame = m_frames;
         if(sub->m_repaint && sub->m_frame != m_frames)
         {
             // Re-evaluate from the original channels even on backward seeks.
@@ -6816,34 +6900,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     }
     // (a script that names its LayoutRes has said how wide its letters are)
     const bool layout = m_layoutRes.cx > 0 && m_layoutRes.cy > 0;
-    if(layout) {}
-    else if(m_ePARCompensationType == EPCTUpscale)
-    {
-        if(stss.fontScaleX / stss.fontScaleY == 1.0 && m_dPARCompensation != 1.0)
-        {
-            if(m_dPARCompensation < 1.0)
-                stss.fontScaleY /= m_dPARCompensation;
-            else
-                stss.fontScaleX *= m_dPARCompensation;
-        }
-    }
-    else if(m_ePARCompensationType == EPCTDownscale)
-    {
-        if(stss.fontScaleX / stss.fontScaleY == 1.0 && m_dPARCompensation != 1.0)
-        {
-            if(m_dPARCompensation < 1.0)
-                stss.fontScaleX *= m_dPARCompensation;
-            else
-                stss.fontScaleY /= m_dPARCompensation;
-        }
-    }
-    else if(m_ePARCompensationType == EPCTAccurateSize)
-    {
-        if(stss.fontScaleX / stss.fontScaleY == 1.0 && m_dPARCompensation != 1.0)
-        {
-            stss.fontScaleX *= m_dPARCompensation;
-        }
-    }
+    if(!layout) ApplyPAR(stss);
 
     orgstss = stss;
 
@@ -6867,8 +6924,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     }
     else
     {
-        sub->m_scalex = m_dstScreenSize.cx > 0 ? 1.0 * (stss.relativeTo == 1 ? m_vidrect.Width() : m_size.cx) / (m_dstScreenSize.cx * 8.0) : 1.0;
-        sub->m_scaley = m_dstScreenSize.cy > 0 ? 1.0 * (stss.relativeTo == 1 ? m_vidrect.Height() : m_size.cy) / (m_dstScreenSize.cy * 8.0) : 1.0;
+        DrawingScaleFor(stss.relativeTo,sub->m_scalex,sub->m_scaley);
     }
     if(layout)
     {
@@ -6911,7 +6967,12 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     const int kMostHtml = 4096; // letters: the longest <font face=...> there may be
     auto next = [&](int from, wchar_t c) { const wchar_t* p = wcschr(text + from, c); return p ? int(p - text) : INT_MAX; };
     int brace = -1, angle = -1;
-    for(int at = 0, i; at < length; at = i)
+    int first = 0;
+#ifdef _VSMOD
+    if(!layout && (GetAt(entry).effect.IsEmpty() || GetAt(entry).effect == _T("fx")))
+        first = ReadMovingDrawing(sub,str,stss);
+#endif
+    for(int at = first, i; at < length; at = i)
     {
         bool fParsed = false;
 
@@ -7039,6 +7100,11 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
     sub->MakeLines(m_size, marginRect);
 #ifdef _VSMOD
+    if(!sub->m_fAnimated || sub->m_fShaken || sub->m_fMade || sub->m_f3d ||
+       sub->GetCount() != 1 || sub->GetHead()->GetCount() != 1 ||
+       (!GetAt(entry).effect.IsEmpty() && GetAt(entry).effect != _T("fx")) ||
+       str.Find(L"\\p1") < 0 || str.Find(L"\\t(") < 0 || str.Find(L'<') >= 0)
+        sub->stableUntil = -1;
     if(sub->m_repaint && (sub->m_fShaken || sub->GetCount() != 1 || sub->GetHead()->GetCount() != 1 ||
         sub->GetHead()->GetHead()->m_style.borderStyle != 0 || !GetAt(entry).effect.IsEmpty() ||
         str.IsEmpty() || str[0] != '{' || str.Find(L'{', 1) >= 0 || str.Find(L'<') >= 0))
@@ -7129,7 +7195,7 @@ STDMETHODIMP_(bool) CRenderedTextSubtitle::IsAnimated(POSITION pos)
 
 // As in HasVmoeTag, these are hints. Leave parsing to the existing handlers.
 // Keep them with the entry through the depth sort and the hidden group pass.
-static unsigned SceneTags(const CStringW& str)
+static unsigned SceneTags(const CStringW& str, int* drawing = nullptr)
 {
     static const std::vector<const TagRow*> scene = []
     {
@@ -7139,12 +7205,24 @@ static unsigned SceneTags(const CStringW& str)
         return v;
     }();
     unsigned found = 0;
+    bool vector = false, transform = false;
     for(LPCWSTR p = str; (p = wcschr(p, L'\\')) != NULL; )
     {
         ++p;
+        if(*p == 'p' && p[1] == '1') vector = true;
+        if(*p == 't' && p[1] == '(') transform = true;
         if(*p == '~' && !wcsncmp(p, L"~vmoe~", 6)) p += 6;
         for(const TagRow* r : scene)
             if(r->Begins(p)) found |= r->flags & SceneFlags;
+    }
+    if(drawing)
+    {
+        *drawing = 0;
+        if(!found && vector && transform && str.GetLength() <= 1024)
+        {
+            LPCWSTR q = wcsrchr(str, '}');
+            if(q && q[1] == 'm' && q[2] == ' ') *drawing = int(q + 1 - (LPCWSTR)str);
+        }
     }
     return found;
 }
@@ -7153,6 +7231,7 @@ struct LSub
 {
     int idx, layer, readorder;
     unsigned tags;
+    int drawing;
 };
 
 static int lscomp(const void* ls1, const void* ls2)
@@ -7220,6 +7299,10 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         }
         m_subtitleCache.RemoveAll();
 #ifdef _VSMOD
+        m_particles.reset();
+        m_dynamic.reset();
+#endif
+#ifdef _VSMOD
         m_groupBufs.clear();
 #endif
     }
@@ -7286,9 +7369,153 @@ struct LineDraw
     CRect* got;         // ... and the box there that takes in what is drawn
 };
 
+static int FadeAt(const Effect& e, int time, int t1, int t2, int t3, int t4)
+{
+    int alpha = 0;
+    if(time < t1) alpha = e.param[0];
+    else if(time >= t1 && time < t2)
+    {
+        double t = 1.0 * (time - t1) / (t2 - t1);
+        alpha = (int)(e.param[0] * (1 - t) + e.param[1] * t);
+    }
+    else if(time >= t2 && time < t3) alpha = e.param[1];
+    else if(time >= t3 && time < t4)
+    {
+        double t = 1.0 * (time - t3) / (t4 - t3);
+        alpha = (int)(e.param[1] * (1 - t) + e.param[2] * t);
+    }
+    else if(time >= t4) alpha = e.param[2];
+    return alpha;
+}
+
+// Move::At rounds positions that are within one millionth of an integer.
+static int ParticleAxis(int a, int b, double u)
+{
+    const double p = (1-u)*a + u*b;
+    return vsfm::ToInt(p + (p < 0 ? -1e-6 : 1e-6));
+}
+
+static CPoint MovePoint(const Effect& e, int time, int delay)
+{
+    int a = min(e.t[0], e.t[1]), z = max(e.t[0], e.t[1]);
+    if(a <= 0 && z <= 0) a = 0, z = delay;
+    const double u = time <= a ? 0. : time < z ? (time - (double)a) / (z - a) : 1.;
+    return CPoint(ParticleAxis(e.param[1],e.param[3],u), ParticleAxis(e.param[2],e.param[4],u));
+}
+
+static DWORD BodyColor(DWORD rgb, DWORD transparency, int fade)
+{
+    if(fade > 0) transparency += MulDiv(fade, 255 - transparency, 255);
+    return revcolor(rgb) | ((255 - transparency) << 24);
+}
+
+// Only the first walk uses the parser. Subsequent frames with a constant
+// motion field can prepare the cached words independently on pool threads.
+struct SolidMove
+{
+    CSubtitle* sub;
+    SolidBody* body;
+    int time, delay;
+
+    void Paint(const CRect& screen) const
+    {
+        CWord* word = sub->GetHead()->GetHead();
+        DWORD rgb = word->m_style.colors[0], transparency = word->m_style.alpha[0];
+        const auto* r = sub->m_repaint.get();
+        if(r && !r->steps.empty())
+        {
+            rgb = r->colors[0];
+            transparency = r->alpha[0];
+            for(const auto& step : r->steps)
+            {
+                if(step.channel != 0 && step.channel != 4) continue;
+                const int end = step.end ? step.end : delay;
+                if(time < step.start) continue;
+                const double fraction = time < end ? (time - (double)step.start) / (end - (double)step.start) : 1.;
+                const double t = step.accel == 1 ? fraction : pow(fraction, step.accel);
+                auto interpolate = [&](DWORD base, int mask)
+                {
+                    const int src = base & mask, dst = step.target & mask;
+                    if(src == dst || time >= end) return dst;
+                    return (int)vsfm::Bounded((1 - t) * src + t * dst) & mask;
+                };
+                if(step.channel == 4) transparency = interpolate(transparency, 255);
+                else rgb = interpolate(rgb, 255) | interpolate(rgb, 0xff00) | interpolate(rgb, 0xff0000);
+            }
+        }
+        int fade = 0;
+        if(const Effect* f = sub->m_effects[EF_FADE])
+        {
+            const bool simple = f->t[0] == -1 && f->t[3] == -1;
+            fade = FadeAt(*f, time, simple ? 0 : f->t[0], f->t[1],
+                          simple ? delay - f->t[2] : f->t[2], simple ? delay : f->t[3]);
+        }
+        body->color = BodyColor(rgb, transparency, fade);
+        body->at = MovePoint(*sub->m_effects[EF_MOVE], time, delay) + sub->m_bodyOffset;
+        body->clip = sub->m_clip & screen;
+        body->word = word;
+        word->PaintApart(body->at, CPoint(0,0), false);
+    }
+};
+
+// Schedule exactly the body PaintBody would paint. Shadow, outline, masks,
+// karaoke, made layers and non-normal blends stay on the ordinary path.
+static bool NoteSolidBody(CSubtitle* s, int time, int delay, int alpha, CPoint org, CPoint org2,
+                          const CRect& r, const CRect& clip, SolidBody& body)
+{
+    if(!s->m_effects[EF_MOVE] || s->m_clipInverse || s->m_pClipper ||
+       s->m_layers || s->m_fMade || s->m_f3d ||
+       s->m_fOccl || s->GetCount() != 1 || s->GetHead()->GetCount() != 1) return false;
+    CLine* line = s->GetHead();
+    CWord* w = line->GetHead();
+    const STSStyle& st = w->m_style;
+    const MOD_GRADIENT& g = st.mod_grad;
+    if(w->m_fLineBreak || w->m_fNoted || w->m_ktype || time < w->m_kstart ||
+       st.shadowDepthX || st.shadowDepthY || st.outlineWidthX || st.outlineWidthY || st.borderStyle ||
+       st.mod_blendMode != BLEND_NORMAL || st.mod_jitter.enabled || g.dither || g.maskOn || g.borders ||
+       g.mode[0] || g.mode[1] || g.raysK || g.made || w->mLit.on || w->mLit.castOnly) return false;
+
+    const int align = s->m_scrAlignment % 3;
+    const CPoint at = line->PlaceOf(w, CPoint(s->LeftOf(line,org),r.top));
+    body.color = BodyColor(st.colors[0], st.alpha[0], alpha);
+    body.at = w->m_anchor = at;
+    body.clip = clip;
+    body.word = w;
+    w->Paint(at, org2);
+
+    const Effect* move = s->m_effects[EF_MOVE];
+    const Effect* fade = s->m_effects[EF_FADE];
+    // An odd centred width can round differently when crossing x = 0.
+    s->m_solidMove = (align != 2 || !(r.Width() & 1)) && !move->curve && !move->param[0] && (!fade || !fade->curve) &&
+                     !s->m_effects[EF_ORG] && !s->m_effects[EF_SCROLL] && !s->m_effects[EF_BANNER] &&
+                     !s->m_effects[EF_VECTCLP] && !w->m_kstart && !s->m_fShaken && (!s->m_fAnimated || s->m_repaint);
+    if(s->m_solidMove && s->m_repaint)
+    {
+        const auto& replay = *s->m_repaint;
+        if(replay.paint || replay.updateClip) s->m_solidMove = false;
+        for(const auto& step : replay.steps)
+            if(step.channel < 0 || !(step.accel > 0) || step.start < 0 || (step.end && step.end <= step.start))
+                s->m_solidMove = false;
+    }
+    if(s->m_solidMove) s->m_bodyOffset = CPoint(at - MovePoint(*move, time, delay));
+    return true;
+}
+
+#include "ParticleBatch.inl"
+#include "DynamicDrawings.inl"
+
 // One frame of a script. RenderFrame takes the steps below in this order; what one of them finds is kept here for the rest
 struct FrameDraw
 {
+    using ParticleBatch = CRenderedTextSubtitle::ParticleBatch;
+    using DynamicDrawings = CRenderedTextSubtitle::DynamicDrawings;
+    ParticleBatch* mixed = nullptr;
+    DynamicDrawings* dynamic = nullptr;
+    bool particlesOnly = false;
+    int drawings = 0;
+    std::vector<SolidBody> bodies;
+    std::vector<SolidMove> moves;
+
     CRenderedTextSubtitle& rts;
     SubPicDesc& spd;
     const REFERENCE_TIME rt;
@@ -7397,20 +7624,53 @@ bool FrameDraw::TakeLines()
 
     rts.m_sla.AdvanceToSegment(segment, now->subs);
 
-    subs.resize(now->subs.GetCount());
-    bool ordered = true;
-    for(size_t i = 0; i < subs.size(); i++)
+    if(rts.m_mode == TIME && !rts.m_hdrPass && !rts.m_share && !rts.m_doOverrideStyle &&
+       !rts.m_layoutRes.cx && spd.bpp == 32 && now->subs.GetCount() >= 512 &&
+       now->subs.GetCount() <= 131072 && vsfm::CpuCount() > 1 && vsfm::HasAVX2())
     {
-        LSub& ls = subs[i];
-        ls.idx = now->subs[i];
-        const STSEntry& e = rts.GetAt(ls.idx);
-        ls.layer = e.layer;
-        ls.readorder = e.readorder;
-        ls.tags = SceneTags(e.str);
-        tags |= ls.tags;
-        if(i && ordered && lscomp(&subs[i - 1], &ls) > 0) ordered = false;
+        if(rts.TryParticles(*now, segment, t, fps, spd, box))
+        {
+            particlesOnly = true;
+            return true;
+        }
+        if(rts.m_particles && rts.m_particles->ready && rts.m_particles->mixed) mixed = rts.m_particles.get();
+    }
+    subs.resize(now->subs.GetCount());
+    // Inspect the text just once, before sorting. Workers only touch
+    // their own slots, never the subtitle cache or shared parser state.
+    const int count = (int)subs.size();
+    auto inspect = [&](int first,int end)
+    {
+        for(int i = first; i < end; ++i)
+        {
+            LSub& ls = subs[i];
+            ls.idx = now->subs[i];
+            const STSEntry& e = rts.GetAt(ls.idx);
+            ls.layer = e.layer;
+            ls.readorder = e.readorder;
+#ifdef _VSMOD
+            if(rts.m_dynamic && (ls.drawing = rts.m_dynamic->Drawing(ls.idx,e.str)) != 0)
+            {
+                ls.tags = 0;
+                if(ls.drawing < 0) ls.drawing = 0;
+                continue;
+            }
+#endif
+            ls.tags = SceneTags(e.str,&ls.drawing);
+        }
+    };
+    if(count >= 512) vsfm::ParallelRows(count,1,inspect,128,512);
+    else inspect(0,count);
+
+    bool ordered = true;
+    for(int i = 0; i < count; ++i)
+    {
+        tags |= subs[i].tags;
+        drawings += subs[i].drawing != 0;
+        if(i && ordered && lscomp(&subs[i - 1], &subs[i]) > 0) ordered = false;
     }
     if(!ordered) qsort(subs.data(), subs.size(), sizeof(LSub), lscomp);
+    if(tags) mixed = nullptr;
 
     unseen.assign(subs.size(), 0);
     return true;
@@ -7712,12 +7972,50 @@ void FrameDraw::Draw()
 
     std::vector<WordPaint> notes;
     GlowsWait glowsWait;
-    for(size_t i = 0; (vsfm::CpuCount() > 1 || casting) && i < subs.size(); i++) DrawLine(i, &notes);
+    if(subs.size() >= 128 && vsfm::CpuCount() > 1 && !tags && !rts.m_hdrPass && !rts.m_share &&
+       !rts.m_layoutRes.cx && spd.bpp == 32 && vsfm::HasAVX2())
+    {
+        if(drawings >= 128 && (!mixed || mixed->ordinary >= 128) && rts.m_mode == TIME &&
+           !rts.m_doOverrideStyle && subs.size() <= 131072)
+        {
+            if(!rts.m_dynamic) rts.m_dynamic = std::make_shared<DynamicDrawings>();
+            if(rts.m_dynamic->Prepare(rts,subs.data(),(int)subs.size(),t,fps,mixed))
+                dynamic = rts.m_dynamic.get();
+        }
+        bodies.resize(subs.size());
+        notes.reserve(subs.size());
+        moves.reserve(subs.size());
+    }
+    for(size_t i = 0; (vsfm::CpuCount() > 1 || casting) && i < subs.size(); i++)
+    {
+        if((dynamic && dynamic->images[2*i+1].src) || (mixed && mixed->images[i].src)) continue;
+        if(!bodies.empty())
+        {
+            const int entry = subs[i].idx, start = rts.TranslateStart(entry, fps), time = t - start;
+            CSubtitle* old;
+            if(time >= 0 && rts.m_subtitleCache.Lookup(entry, old) && old->m_solidMove &&
+#if VSFM_LINE_MOTION
+               (old->blur.mode == CSubtitle::LineBlur::Off ||
+                (old->blur.cachedFps == fps && time >= old->blur.from && time <= old->blur.until)) &&
+#endif
+               old->GetHead()->GetHead()->HasPaintedPath())
+            {
+                moves.push_back({old, &bodies[i], time, rts.TranslateEnd(entry,fps)-start});
+                continue;
+            }
+        }
+        DrawLine(i, &notes);
+    }
     if(stopped())
         for(const WordPaint& n : notes) n.w->m_fNoted = false; // not painted after all
     else
     {
         PaintNoted(notes);
+        const CRect screen(0,0,spd.w,spd.h);
+        vsfm::ParallelRows((int)moves.size(), 1, [&](int first, int last)
+        {
+            for(int k = first; k < last; ++k) moves[k].Paint(screen);
+        }, 16, 128);
         if(casting) TakeCasters();
     }
     for(size_t i = 0; i < subs.size(); i++)
@@ -7728,6 +8026,30 @@ void FrameDraw::Draw()
             break;
         }
         FlushGroups(i);
+        if(dynamic && dynamic->images[2*i+1].src)
+        {
+            size_t end = i + 1;
+            while(end < subs.size() && dynamic->images[2*end+1].src) ++end;
+            DrawParticles(spd, box, &dynamic->images[2*i], 2*(end-i), true);
+            i = end - 1;
+            continue;
+        }
+        if(mixed && mixed->images[i].src)
+        {
+            size_t end = i + 1;
+            while(end < subs.size() && mixed->images[end].src) ++end;
+            DrawParticles(spd, box, &mixed->images[i], end-i);
+            i = end - 1;
+            continue;
+        }
+        if(!bodies.empty() && bodies[i].word)
+        {
+            size_t end = i + 1;
+            while(end < subs.size() && bodies[end].word) ++end;
+            DrawSolidRun(spd, box, &bodies[i], end - i);
+            i = end - 1;
+            continue;
+        }
         DrawLine(i, NULL);
     }
 
@@ -7767,6 +8089,9 @@ void FrameDraw::DrawLine(size_t i, std::vector<WordPaint>* notes)
     if(notes)
     {
         const Noting noting(*notes);
+        if(!bodies.empty() && d.nclips == 1 && !d.mask && !d.maskAt.enable && !d.maskAt.feather &&
+           NoteSolidBody(s,rts.m_time,rts.m_delay,d.alpha,d.org,d.turn,CRect(d.top,s->m_rect.Size()),
+                         d.clips[0] & CRect(0,0,spd.w,spd.h),bodies[i])) return;
         PaintWords(d);
         return;
     }
@@ -8024,6 +8349,11 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 
     FrameDraw frame(*this, spd, rt, fps);
     if(!frame.TakeLines()) return S_FALSE;
+    if(frame.particlesOnly)
+    {
+        bbox = frame.box;
+        return frame.box.IsRectEmpty() ? S_FALSE : S_OK;
+    }
     frame.TakeCameras();
     frame.TakeCameraMoves();
     frame.TakeLights();
