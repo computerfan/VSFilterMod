@@ -18,7 +18,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\ortho` | [Turns without perspective](#orthogonal-projection) | r5.2.7b |  |
 | `\distort` | [Moves the corners](#distortion) | r1 |  |
 | `\rnd` `\rndx` `\rndy` `\rndz` `\rnds` | [Roughens the outline](#boundaries-deforming) | r1 | r5.3.1-vmod |
-| `\motionblur` `\dblur` | [Flat line motion blur](#flat-line-motion-blur) | Unreleased |  |
+| `\motionblur` `\dblur` | [Flat line motion blur](#flat-line-motion-blur) | r5.3.1-vmod.1 |  |
 | `\xblur` `\yblur` | [Blurs in one direction](#directional-blur) | r5.2.7b | r5.3.1-vmod |
 | `\blur` `\be` | [Soft edges without steps](#soft-edges-without-steps) | VSFilter | r5.3.1-vmod.1 |
 | `\dither` | [Fine noise in place of the last steps](#fine-noise-instead-of-steps-dither), for glows, gradients and fades | r5.3.1-vmod.1 |  |
@@ -405,6 +405,8 @@ Similar to \blur but only blurs in x or y direction. Animatable by \t.
 
 ### Flat line motion blur
 
+> New in r5.3.1-vmod.1.
+
 Both tags affect a whole 2D dialogue line. The last one on the line wins. Use [the example](samples/motion/example.ass) at 1920 × 1080 and 25 fps with the VSFilterMod TextSub renderer. For a 3D camera, use [`\shutter`](#motion-blur-shutter).
 
 **`\motionblur(angle[,phase])`** follows the motion of a line. The angle in degrees specifies the exposure duration as a fraction of a frame. Zero disables it, 180 exposes half a frame and 360 exposes a full frame. The maximum is 720. The optional phase specifies when the shutter opens in the same units, relative to the current frame, from −720 to 720. It defaults to minus half the angle. With a 180° exposure, phase −180 gives a trailing blur and phase 0 gives a leading blur. Set `VideoFPS: 23.976` in Script Info for a 23.976 fps video in Aegisub. CSRI defaults to 25 fps if the script omits it.
@@ -423,6 +425,8 @@ The renderer evaluates motion at the requested timestamp, including when seeking
 {\an5\pos(480,270)\dblur(45,32)}Diagonal
 {\an5\pos(480,270)\dblur(0,48)\t(0,400,\dblur(0,0))}Focus
 ```
+
+Borders, shadows, `\$vc`, `\$noise`, `\$img` and the layers of [the script's own tags](made-tags.md) are smeared with the line. `\clip`, `\iclip` and [`\mask(name)`](#mattes-mask) lie on the finished picture and keep their edges. `\3d` cards are not changed by the two tags.
 
 The full forms are `\~vmoe~motionblur(180)` and `\~vmoe~dblur(45,32)`. Other renderers may ignore these extensions.
 
