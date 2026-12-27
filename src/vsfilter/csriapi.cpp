@@ -90,14 +90,19 @@ CSRIAPI csri_inst *csri_open_file(csri_rend *renderer, const char *filename, str
 
 CSRIAPI csri_inst *csri_open_mem(csri_rend *renderer, const void *data, size_t length, struct csri_openflag *flags)
 {
-    // This is actually less effecient than opening a file, since this first writes the memory data to a temp file,
-    // then opens that file and parses from that.
+    if(!data || !length || length > INT_MAX) return nullptr;
     csri_inst *inst = new csri_inst();
     inst->cs = new CCritSec();
     inst->rts = new CRenderedTextSubtitle(inst->cs);
     inst->libass = renderer == &csri_libass;
     inst->rts->UseLibass(inst->libass);
-    if(inst->rts->Open((BYTE*)data, (int)length, DEFAULT_CHARSET, _T("CSRI memory subtitles")))
+    // libass reads the original file in OnOpened. Native ASS parsing
+    // can consume the caller's buffer directly until Open returns.
+    CTextFile input;
+    const CString name = _T("CSRI memory subtitles");
+    if(!inst->libass && input.OpenMemory((const BYTE*)data, (int)length)
+        ? inst->rts->Open(&input, DEFAULT_CHARSET, name)
+        : inst->rts->Open((BYTE*)data, (int)length, DEFAULT_CHARSET, name))
     {
         inst->readorder = 0;
         return inst;

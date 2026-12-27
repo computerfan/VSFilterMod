@@ -32,10 +32,26 @@ CTextFile::CTextFile(enc e)
     m_rpos = m_rlen = 0;
 }
 
+bool CTextFile::OpenMemory(const BYTE* data, int length)
+{
+    // Native CSRI supplies an ASS buffer. Other formats still use file
+    // detection, including the readers that need an actual file path.
+    if(!data || length < 16) return false;
+    const bool bom = !memcmp(data, "\xef\xbb\xbf", 3);
+    const int skip = bom ? 3 : 0;
+    if(_strnicmp((const char*)data + skip, "[Script Info]", 13)) return false;
+    m_memory = data + skip;
+    m_bytes = m_rlen = length - skip;
+    m_encoding = bom || HoldsUtf8() ? UTF8 : m_defaultencoding;
+    m_offset = m_rpos = 0;
+    return true;
+}
+
 bool CTextFile::ReadByte(BYTE& b)
 {
     if(m_rpos == m_rlen)
     {
+        if(m_memory) return false;
         if(m_rbuf.empty()) m_rbuf.resize(65536);
         m_rpos = 0;
         m_rlen = (int)__super::Read(m_rbuf.data(), (UINT)m_rbuf.size());
@@ -45,7 +61,7 @@ bool CTextFile::ReadByte(BYTE& b)
             return false;
         }
     }
-    b = m_rbuf[m_rpos++];
+    b = (m_memory ? m_memory : m_rbuf.data())[m_rpos++];
     return true;
 }
 
@@ -61,12 +77,15 @@ bool CTextFile::ReadWord(WORD& w)
 // are some. Text of a code page hardly ever is that by chance. (A character cut off by the file's end is let pass)
 bool CTextFile::HoldsUtf8()
 {
-    std::vector<BYTE> part(65536);
+    std::vector<BYTE> buffer(m_memory ? 0 : 65536);
+    const BYTE* part = m_memory ? m_memory : buffer.data();
     bool any = false;
     int left = 0;                 // how many bytes of a character are still to come
     BYTE lowest = 0, highest = 0; // what the next of them may be
-    for(int n; (n = (int)__super::Read(part.data(), (UINT)part.size())) > 0;)
+    do
     {
+        const int n = m_memory ? m_bytes : (int)__super::Read(buffer.data(), (UINT)buffer.size());
+        if(!n) break;
         for(int i = 0; i < n; i++)
         {
             const BYTE b = part[i];
@@ -80,7 +99,7 @@ bool CTextFile::HoldsUtf8()
             else if(b < 0x80)
             {
                 // most of a script is this: eight bytes at a time
-                for(unsigned __int64 eight; i + 8 < n; i += 8)
+                for(unsigned __int64 eight; n - i > 8; i += 8)
                 {
                     memcpy(&eight, &part[i + 1], 8);
                     if(eight & 0x8080808080808080ull) break;
@@ -95,7 +114,7 @@ bool CTextFile::HoldsUtf8()
                 highest = b == 0xed ? 0x9f : b == 0xf4 ? 0x8f : 0xbf;
             }
         }
-    }
+    } while(!m_memory);
     return any;
 }
 
@@ -104,6 +123,7 @@ bool CTextFile::Open(LPCTSTR lpszFileName)
     if(!__super::Open(lpszFileName, modeRead | typeBinary | shareDenyNone))
         return(false);
 
+    m_memory = nullptr;
     m_encoding = m_defaultencoding;
     m_offset = 0;
     m_rpos = m_rlen = 0;
@@ -219,11 +239,13 @@ CString CTextFile::GetFilePath() const
 
 ULONGLONG CTextFile::GetPosition() const
 {
+    if(m_memory) return m_rpos;
     return(CStdioFile::GetPosition() - (m_rlen - m_rpos) - m_offset);
 }
 
 ULONGLONG CTextFile::GetLength() const
 {
+    if(m_memory) return m_bytes;
     return(CStdioFile::GetLength() - m_offset);
 }
 
@@ -248,6 +270,7 @@ ULONGLONG CTextFile::Seek(LONGLONG lOff, UINT nFrom)
 
     lOff = max(min(lOff, len), 0) + m_offset;
 
+    if(m_memory) return m_rpos = (int)lOff;
     m_rpos = m_rlen = 0;
     pos = CStdioFile::Seek(lOff, begin) - m_offset;
 
@@ -436,6 +459,31 @@ BOOL CTextFile::ReadString(CStringA& str)
 
 BOOL CTextFile::ReadString(CStringW& str)
 {
+    // Convert a whole, contiguous UTF-8 line at a time. On invalid UTF-8,
+    // embedded CRs or split lines leave the cursor to the original decoder.
+    if(m_encoding == UTF8 && m_rpos < m_rlen)
+    {
+        const BYTE* p = (m_memory ? m_memory : m_rbuf.data()) + m_rpos;
+        const int avail = m_rlen - m_rpos;
+        const BYTE* nl = (const BYTE*)memchr(p, '\n', avail);
+        if(nl || m_memory)
+        {
+            const int bytes = nl ? (int)(nl-p) : avail;
+            const int len = bytes - (bytes && p[bytes-1] == '\r');
+            if(!memchr(p, '\r', len))
+            {
+                const int n = len ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (LPCSTR)p,
+                                                        len, str.GetBuffer(len), len) : 0;
+                if(len) str.ReleaseBufferSetLength(n);
+                else str.Empty();
+                if(!len || n)
+                {
+                    m_rpos += bytes + (nl != nullptr);
+                    return TRUE;
+                }
+            }
+        }
+    }
     bool fEOF = true;
 
     str.Empty();

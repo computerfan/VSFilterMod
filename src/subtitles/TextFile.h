@@ -32,6 +32,8 @@ public:
 private:
     enc m_encoding, m_defaultencoding;
     int m_offset;
+    const BYTE* m_memory = nullptr; // borrowed only for a synchronous memory open
+    int m_bytes = 0;
 
     // what ReadString reads a byte or a word at a time comes from here, filled 64 KB at a time
     std::vector<BYTE> m_rbuf;
@@ -43,6 +45,8 @@ private:
 
 public:
     CTextFile(enc e = ASCII);
+    bool OpenMemory(const BYTE* data, int length);
+    bool IsMemory() const { return m_memory != nullptr; }
 
     virtual bool Open(LPCTSTR lpszFileName);
     virtual bool Save(LPCTSTR lpszFileName, enc e /*= ASCII*/);
