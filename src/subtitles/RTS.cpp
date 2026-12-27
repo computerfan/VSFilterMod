@@ -1958,14 +1958,14 @@ bool CWord::CreateOpaqueBox()
     return(!!m_pOpaqueBox);
 }
 
-// CText
-
-// how wide a text is at the scale of its style, in eighths of a pixel, from its width at 100 percent. A function of its
-// own, so that a width that is remembered and one that is measured are rounded by the same code
-static __declspec(noinline) int ScaledWidth(const STSStyle& style, int width)
+// a size in eighths of a pixel, from the size at 100 percent. A function of its own, so that a width that is remembered, one
+// that is measured and the size of a drawing are rounded by the same code wherever they are worked out
+static __declspec(noinline) int ScaledSize(double percent, int size)
 {
-    return (int)(style.fontScaleX / 100 * width + 4) >> 3;
+    return (int)(percent / 100 * size + 4) >> 3;
 }
+
+// CText
 
 CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley)
     : CWord(style, str, ktype, kstart, kend, scalex, scaley)
@@ -1987,7 +1987,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     int cachedWidth;
     if(TextCacheWidth(key, cachedWidth))
     {
-        m_width = ScaledWidth(m_style, cachedWidth);
+        m_width = ScaledSize(m_style.fontScaleX, cachedWidth);
         return;
     }
 
@@ -2003,7 +2003,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
             SelectFont(TextDC(), hOldFont);
             cachedWidth = (int)(width + 0.5);
             TextCachePut(key, cachedWidth, NULL, NULL, 0);
-            m_width = ScaledWidth(m_style, cachedWidth);
+            m_width = ScaledSize(m_style.fontScaleX, cachedWidth);
             return;
         }
     }
@@ -2051,7 +2051,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     }
 
     TextCachePut(key, m_width, NULL, NULL, 0);
-    m_width = ScaledWidth(m_style, m_width);
+    m_width = ScaledSize(m_style.fontScaleX, m_width);
 
     SelectFont(TextDC(), hOldFont);
 }
@@ -2498,9 +2498,9 @@ bool CPolygon::ParseStr()
     m_descent = baseline;
     m_ascent -= baseline;
 
-    m_width = ((int)(m_style.fontScaleX / 100 * m_width) + 4) >> 3;
-    m_ascent = ((int)(m_style.fontScaleY / 100 * m_ascent) + 4) >> 3;
-    m_descent = ((int)(m_style.fontScaleY / 100 * m_descent) + 4) >> 3;
+    m_width = ScaledSize(m_style.fontScaleX, m_width);
+    m_ascent = ScaledSize(m_style.fontScaleY, m_ascent);
+    m_descent = ScaledSize(m_style.fontScaleY, m_descent);
 
     return(true);
 }

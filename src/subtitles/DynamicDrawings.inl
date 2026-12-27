@@ -226,8 +226,8 @@ struct CRenderedTextSubtitle::DynamicDrawings
             path.outline = bx + by > 0;
             // ParseStr, Compact and MakeLines for a single \p1 word with
             // zero baseline. The border contributes to width, not height.
-            const int w = ((int)(st.fontScaleX/100*width)+4) >> 3;
-            const int h = ((int)(st.fontScaleY/100*height)+4) >> 3;
+            const int w = ScaledSize(st.fontScaleX,width);
+            const int h = ScaledSize(st.fontScaleY,height);
             // Avoid a second scan conversion for drawings that already
             // exceed the stamp size with just their Gaussian padding.
             if(w > 768 || h > 768 ||
