@@ -4,7 +4,7 @@
 
 A script can bring tags of its own, such as a new kind of glow, smoke or ink. Their code is in the script's header and goes wherever the script goes. It is made of formulas, which can only calculate a picture, and, for things that move freely, of a small [program that moves points](#points-tags-with-a-program). Neither can open files or reach a network.
 
-A renderer that does not know this passes over the code and the tags, and draws the line without the effect.
+This is an addition of this filter and [not part of the ASS specification](tags.md#not-part-of-the-ass-specification). A renderer that does not know it passes over the code and the tags, and draws the line without the effect.
 
 To use one that is there already, copy it from the [samples](samples/README.md): smoke, ink, sand, water, melting and dissolving letters. This page is about writing one. If you had an effect in Lua, see [Moving from Lua](lua-extension.md#moving-a-lua-effect-to-the-new-tags).
 

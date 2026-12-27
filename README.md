@@ -19,6 +19,8 @@ A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra overr
 
 The picture at the top is drawn by the filter itself, from the script [docs/samples/banner.ass](docs/samples/banner.ass).
 
+**About the format:** these tags are additions of this filter and [not part of the ASS specification](docs/tags.md#not-part-of-the-ass-specification). A script that uses them keeps `ScriptType: v4.00+`.
+
 **About softsubs:** only this filter draws all of these tags. Other players leave them out or misread them. Give a softsub with such tags only to people who play it with this filter, and offer everyone else a plain script or a hardsub. Heavy effects may also be too slow to play in real time.
 
 These pages describe r5.3.1-vmod. What came with it is marked, and is not in r5.2.7b.

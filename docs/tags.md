@@ -104,6 +104,34 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 
 The parts on tags older than r5.3.1-vmod are the text of the [wiki page](https://github.com/computerfan/VSFilterMod/wiki/New-Tags) as it stands, with a note under each heading that says since which version the tag is there and what has changed. Only `\org` and `\rnds` are not in the wiki.
 
+## Not part of the ASS specification
+
+**The tags this filter adds are not part of the ASS specification, and `vmoe` is not a version of ASS.** In the list above, "VSFilter" under *Since* marks tags of ASS itself that this filter draws in another way. [Tags a script brings itself](made-tags.md), [packed lines](packed-lines.md) and [the light behind a colour](hdr.md#on-a-colour-), as in `&HFFFFFF&@400`, are additions too.
+
+ASS is the format as VSFilter draws it, and it has no complete official specification. The document from 2003 that often goes by that name is an early sketch. The best description today is the [guide](https://github.com/libass/libass/wiki/ASS-File-Format-Guide) by the libass developers. Neither has the tags of this filter. Other builds of VSFilterMod draw the older ones.
+
+A script with these tags is still an ASS file: any program that reads ASS can open it. It draws the plain ASS in it and leaves the tags out, or misreads some of them. The [full form](#the-full-form-vmoetag) keeps it from misreading them.
+
+### `ScriptType`: keep `v4.00+`
+
+```
+[Script Info]
+ScriptType: v4.00+
+VmoeASS: 1.1
+```
+
+`ScriptType` says which format the file has. These tags don't change it, so a script that uses them says `v4.00+`, like every other ASS script.
+
+| `ScriptType` | Section with the styles | Format |
+|---|---|---|
+| `v4.00` | `[V4 Styles]` | SSA, the older format that ASS comes from |
+| `v4.00+` | `[V4+ Styles]` | ASS |
+| `v4.00++` | `[V4++ Styles]` | "ASS2", which is rarely used. Styles and lines have a bottom margin of their own there. |
+
+**There is no `v5.00+`.** Don't write a higher number to mark a script that uses new tags. Aegisub doesn't open a script with a `ScriptType` it doesn't know. This filter passes over such a value, but styles under a heading like `[V5+ Styles]` come out wrong. "ASSv5" is an [idea for a future format](https://github.com/libass/libass/wiki/ASS-v5.0) by the libass developers. Work on it has stalled, and it has nothing to do with this filter.
+
+To say that a script was made with these tags, use [`VmoeASS`](#in-the-scripts-header). It is a line of its own, and other programs pass over it.
+
 ## Where the new tags work
 
 Blend modes, `\glass`, `\bloom` and `\rays` need the picture under the line:
@@ -135,7 +163,7 @@ Keys for `[Script Info]`, new in r5.3.1-vmod:
 
 | Key | Meaning |
 |---|---|
-| `VmoeASS: 1.1` | the version of these tags the script was made with. 1.1 has the tags a script brings itself. The filter draws scripts without it too. If a script asks for a newer version than the filter knows, it says so. |
+| `VmoeASS: 1.1` | the version of these tags the script was made with, not a version of ASS. 1.1 has the tags a script brings itself. The filter draws scripts without it too. If a script asks for a newer version than the filter knows, it says so. |
 | `VideoFPS: 59.94` | the video's frame rate, for `\shutter` and `\motionblur` in Aegisub |
 | `vmoe tag …`, `vmoe formula …`, `vmoe code …` | the code of [tags the script brings itself](made-tags.md) |
 | `LayoutResX: 1920`, `LayoutResY: 1080` | [the size of the video the script was made for](#the-size-a-script-was-made-for-layoutresx-layoutresy). New in r5.3.1-vmod.1, and not of this filter alone. |
