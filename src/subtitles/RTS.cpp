@@ -47,6 +47,7 @@
 #ifdef _VSMOD
 // \camera and \3d: the frame's cameras, in video pixels, made by Render from the \camera lines on screen
 static const double CAM_PI = 3.14159265358979323846;
+#include "LineMotion.inl"
 
 // how far from the centre a ray th radians off the axis lands, in units of the zoom, by lens: 0 perspective,
 // 1 fisheye (equidistant), 2 equisolid fisheye, 3 stereographic; 4 (parallel) takes perspective's for its angle of view
@@ -897,6 +898,15 @@ bool CWord::CreateBorders()
 
 void CWord::Paint(CPoint p, CPoint org)
 {
+#ifdef _VSMOD
+    // Convert the line's affine displacement about \org into word-local
+    // coordinates exactly once, at the first paint (possibly the shadow).
+    if(mMotionOn == AboutOrigin)
+    {
+        CenterMotion(mMo,p,org);
+        mMotionOn = FlatMotion;
+    }
+#endif
     if(s_paintNotes)
     {
         if(!m_fNoted)
@@ -938,17 +948,20 @@ void CWord::Paint(CPoint p, CPoint org)
 
         if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges())) return;
     }
-    else if((m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
+    else if(m_motionDirty || (m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
     {
         Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges());
     }
 
+    m_motionDirty = false;
     m_p = p;
 
 #ifdef _VSMOD
     if(m_pOpaqueBox)
     {
         // on a \3d card the box is in the scene with its text, and takes light as it does
+        if(mMotionOn == FlatMotion || m_pOpaqueBox->mMotionOn == FlatMotion)
+            m_pOpaqueBox->SetLineBlur(mMo, mSh0, mSh1);
         m_pOpaqueBox->m_cam3d = m_cam3d;
         m_pOpaqueBox->m_anchor = m_anchor;
         m_pOpaqueBox->m_mat = m_mat;
@@ -992,11 +1005,12 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full)
 
         if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges())) return;
     }
-    else if((m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
+    else if(m_motionDirty || (m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
     {
         Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges());
     }
 
+    m_motionDirty = false;
     m_p = p;
 }
 
@@ -1193,7 +1207,7 @@ void CWord::Transform3D(CPoint org)
         mz += q[2];
     }
     mLensR = 0;
-    mMotionOn = 0;
+    mMotionOn = Still;
     mKeepSharp = 0;
     mLit.on = mLit.geo = 0;
     mLit.castOnly = m_mat.cast == 2;
@@ -1293,7 +1307,7 @@ void CWord::Transform3D(CPoint org)
             for(int s2 = 0; s2 < 2; s2++) for(int k = 0; k < 6; k++) mMo[s2][k] = (float)fit[s2][k];
             mSh0 = (float)cam.sh0;
             mSh1 = (float)cam.sh1;
-            mMotionOn = 1;
+            mMotionOn = CameraMotion;
         }
     }
 
@@ -4907,6 +4921,28 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             if(!p.IsEmpty()) sub->m_cam.fov = (float)CalcAnimation(TagNumber(p), sub->m_cam.fov, fAnimate);
             break;
         }
+        case Tag_motionblur: case Tag_dblur:
+        {
+            CSubtitle::LineBlur& b = sub->blur;
+            const bool automatic = tag.id == Tag_motionblur;
+            if(params.Given(0) && (automatic || params.Given(1)))
+            {
+                const auto mode = automatic ? CSubtitle::LineBlur::Shutter : CSubtitle::LineBlur::Direction;
+                const bool same = b.mode == mode;
+                const double a = CalcAnimation(TagNumber(params[0]), same ? b.angle : 0, fAnimate);
+                b.angle = (float)(automatic ? max(0., min(720., a)) : fmod(a, 360.));
+                if(!automatic)
+                    b.length = (float)max(0., min(2000., CalcAnimation(TagNumber(params[1]), same ? b.length : 0, fAnimate)));
+                else if(params.Given(1))
+                {
+                    b.phase = (float)max(-720., min(720., CalcAnimation(TagNumber(params[1]), same && b.phased ? b.phase : -b.angle / 2, fAnimate)));
+                    b.phased = true;
+                }
+                else if(!same || !fAnimate) b.phased = false;
+                b.mode = mode;
+            }
+            break;
+        }
         case Tag_shutter:
         {
             // \shutter(angle[,phase]): motion blur of the \3d cards this camera sees, as After Effects' shutter: open
@@ -5490,6 +5526,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         case Tag_frz: case Tag_fr:
         {
+#ifdef _VSMOD
+            sub->blur.rate[0] = fAnimate && sub->blur.track && !p.IsEmpty() ? AnimationRate(style.fontAngleZ, TagNumber(p), sub->blur.rate[0]) : 0;
+#endif
             style.fontAngleZ = !p.IsEmpty()
                                ? CalcAnimation(TagNumber(p), style.fontAngleZ, fAnimate)
                                : org.fontAngleZ;
@@ -5497,6 +5536,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         case Tag_fscx:
         {
+#ifdef _VSMOD
+            sub->blur.rate[1] = fAnimate && sub->blur.track && !p.IsEmpty() ? AnimationRate(style.fontScaleX, TagNumber(p), sub->blur.rate[1]) : 0;
+#endif
             double n = CalcAnimation(TagNumber(p), style.fontScaleX, fAnimate);
             style.fontScaleX = !p.IsEmpty()
                                ? ((n < 0) ? 0 : n)
@@ -5505,6 +5547,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         case Tag_fscy:
         {
+#ifdef _VSMOD
+            sub->blur.rate[2] = fAnimate && sub->blur.track && !p.IsEmpty() ? AnimationRate(style.fontScaleY, TagNumber(p), sub->blur.rate[2]) : 0;
+#endif
             double n = CalcAnimation(TagNumber(p), style.fontScaleY, fAnimate);
             style.fontScaleY = !p.IsEmpty()
                                ? ((n < 0) ? 0 : n)
@@ -5515,6 +5560,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         {
 #ifdef _VSMOD // patch f004. \fsc(%f) is working
             double dst = TagNumber(p);
+            sub->blur.rate[1] = fAnimate && sub->blur.track && !p.IsEmpty() ? AnimationRate(style.fontScaleX, dst, sub->blur.rate[1]) : 0;
+            sub->blur.rate[2] = fAnimate && sub->blur.track && !p.IsEmpty() ? AnimationRate(style.fontScaleY, dst, sub->blur.rate[2]) : 0;
             double nx = CalcAnimation(dst, style.fontScaleX, fAnimate);
             style.fontScaleX = !p.IsEmpty()
                                ? (nx < 0 ? 0 : nx)
@@ -5897,6 +5944,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 #endif
         case Tag_r:
         {
+#ifdef _VSMOD
+            for(double& r : sub->blur.rate) r = 0;
+#endif
             STSStyle* val;
             style = (!p.IsEmpty() && m_styles.Lookup(CString(p), val) && val) ? *val : org;
 #ifdef _VSMOD
@@ -6315,6 +6365,156 @@ CPoint CRenderedTextSubtitle::PlaceOf(CSubtitle* s, int effect)
     way.At(m_time, x, y, card ? &s->m_deeper : NULL);
     return CPoint(x, y);
 }
+
+#ifdef _VSMOD
+// Product rule for nested/sequential transforms. Keep only the local velocity,
+// measured in script units per millisecond. No previous frame or extra glyphs.
+double CRenderedTextSubtitle::AnimationRate(double src, double dst, double previous)
+{
+    const int a = m_animStart, b = m_animEnd ? m_animEnd : m_delay;
+    if(m_time < a) return previous;
+    if(m_time >= b || b <= a) return 0;
+    const double span = (double)b - a, t = (m_time - (double)a) / span;
+    if(!m_animCurve && m_animAccel == 1)
+        return (1 - t) * previous + (dst - src) / span;
+    auto progress = [&](int off)
+    {
+        const double p = (m_time + (double)off - a) / span;
+        return m_animCurve ? vsfm::Bounded(m_animCurve->Eased(m_animCurveValue, p, b - a, m_time + off,
+                    vsfm::ToInt((double)m_absTime + off), m_delay)) : vsfm::Bounded(pow(p, m_animAccel));
+    };
+    const int before = m_time > a ? -1 : 0;
+    const double step = (progress(1) - progress(before)) / (1 - before);
+    return (1 - progress(0)) * previous + (dst - src) * step;
+}
+
+void CWord::SetLineBlur(const float motion[2][6], float open, float close)
+{
+    if(mMotionOn == FlatMotion && mSh0 == open && mSh1 == close && !memcmp(mMo, motion, sizeof(mMo))) return;
+    const bool affine = motion[1][1] || motion[1][2] || motion[1][4] || motion[1][5];
+    const double span = max(fabs(open), fabs(close));
+    const bool on = close > open && (affine || span * max(max(fabs(motion[0][0]), fabs(motion[0][3])),
+                                                           max(fabs(motion[1][0]), fabs(motion[1][3]))) >= 0.0625);
+    if(!on && !mMotionOn) return;
+    memcpy(mMo, motion, sizeof(mMo));
+    mSh0 = open;
+    mSh1 = close;
+    mMotionOn = on ? (affine ? AboutOrigin : FlatMotion) : Still;
+    mKeepSharp = on ? Patterned() : 0;
+    m_motionDirty = true;
+}
+
+// The same motion field as a camera shutter, in frame pixels. Its two halves
+// are offsets toward the past and future. For a constant velocity they are
+// exact opposites, independent of position and of subpixel rounding.
+void CRenderedTextSubtitle::PrepareLineBlur(CSubtitle* s, double fps, REFERENCE_TIME rt)
+{
+    auto& b = s->blur;
+    if(m_time >= b.from && m_time <= b.until && fps == b.cachedFps) return;
+    b.cachedFps = fps;
+    b.from = 1;
+    b.until = 0;
+    const bool automatic = b.mode == CSubtitle::LineBlur::Shutter;
+    const double frame = fps >= 1 && fps <= 1000 ? 1000. / fps : 40.;
+    const double open = automatic ? (b.phased ? b.phase : -b.angle * .5) / 360. : -.5;
+    const double close = open + (automatic ? b.angle / 360. : 1.);
+    double dx[2] = {}, dy[2] = {};
+    if(!automatic)
+    {
+        b.from = 0;
+        b.until = m_delay;
+        const double a = b.angle * CAM_PI / 180;
+        dx[1] = cos(a) * b.length * s->m_scalex;
+        dy[1] = sin(a) * b.length * s->m_scaley;
+        if(fabs(dx[1]) < 1e-6) dx[1] = 0;
+        if(fabs(dy[1]) < 1e-6) dy[1] = 0;
+        dx[0] = -dx[1]; dy[0] = -dy[1];
+    }
+    else if(const Effect* e = s->m_effects[EF_MOVE])
+    {
+        int a = min(e->t[0], e->t[1]), z = max(e->t[0], e->t[1]);
+        if(a <= 0 && z <= 0) a = 0, z = m_delay;
+        if(e->param[0] == 0 && !e->curve)
+        {
+            if(z > a)
+            {
+                // Reuse the vector while the whole shutter stays in the same
+                // linear segment. A seek outside it re-evaluates both ends.
+                const double first = a - min(0., open) * frame;
+                const double last = z - max(0., close) * frame;
+                if(m_time >= first && m_time <= last)
+                {
+                    b.from = (int)ceil(first);
+                    b.until = (int)floor(last);
+                }
+                // The whole exposure can also fall before or after the move.
+                // Keep those stationary intervals separate from the moving one.
+                else if(m_time + max(0., close) * frame <= a)
+                {
+                    b.from = 0;
+                    b.until = (int)floor(a - max(0., close) * frame);
+                }
+                else if(m_time + min(0., open) * frame >= z)
+                {
+                    b.from = (int)ceil(z - min(0., open) * frame);
+                    b.until = m_delay;
+                }
+                LinearDisplacement(e,a,z,m_time,frame,open,close,dx,dy);
+            }
+        }
+        else
+        {
+            // Use the same path, clock and endpoint rounding as PlaceOf,
+            // including a curve which supplies its own coordinates.
+            const auto way = WayOf(s, EF_MOVE, m_delay, (double)m_absTime - m_time);
+            int x, y;
+            way.At(m_time, x, y);
+            for(int i = 0; i < 2; ++i)
+            {
+                const double dt = (i ? max(0., close) : min(0., open)) * frame;
+                if(dt == 0) continue;
+                int px, py;
+                way.At(m_time + dt, px, py);
+                dx[i] = (px - (double)x) * frame / (8. * fabs(dt));
+                dy[i] = (py - (double)y) * frame / (8. * fabs(dt));
+            }
+        }
+    }
+
+    const bool turning = automatic && (b.rate[0] || b.rate[1] || b.rate[2]);
+    for(POSITION lp = s->GetHeadPosition(); lp; )
+    {
+        CLine* line = s->GetNext(lp);
+        for(POSITION wp = line->GetHeadPosition(); wp; )
+        {
+            CWord* w = line->GetNext(wp);
+            const STSStyle& st = w->m_style;
+            const bool shake = automatic && st.mod_jitter.enabled;
+            if(shake || turning) { b.from = 1; b.until = 0; }
+            const CPoint jit = shake ? w->JitterAt(rt) : CPoint(0, 0);
+            float mo[2][6] = {};
+            for(int i = 0; i < 2; ++i)
+            {
+                double x = dx[i], y = dy[i];
+                const double side = i ? max(0., close) : min(0., open);
+                if(shake && side != 0)
+                {
+                    CPoint q = w->JitterAt(rt + (REFERENCE_TIME)round(side * frame * 10000));
+                    x += (q.x - (double)jit.x) / (8 * fabs(side));
+                    y += (q.y - (double)jit.y) / (8 * fabs(side));
+                }
+                if(turning || (automatic && s->m_effects[EF_ORG] && st.fontAngleZ))
+                {
+                    ApplyMotionRates(st,b.rate,s->m_effects[EF_ORG] != nullptr,frame,i,x,y,mo[i]);
+                }
+                mo[i][0] = (float)max(-4000., min(4000., x));
+                mo[i][3] = (float)max(-4000., min(4000., y));
+            }
+            w->SetLineBlur(mo, (float)open, (float)close);
+        }
+    }
+}
+#endif
 
 void CRenderedTextSubtitle::ReadCurve(const CStringW& tags)
 {
@@ -6802,6 +7002,10 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     sub->m_frame = m_frames;
 
     CStringW str = GetStrW(entry, true);
+#ifdef _VSMOD
+    // A transform can come before the shutter in the override block.
+    sub->blur.track = str.Find(L"motionblur") >= 0;
+#endif
 
     STSStyle stss, orgstss;
     if(m_doOverrideStyle && m_pStyleOverride != NULL)
@@ -7749,6 +7953,11 @@ void FrameDraw::DrawLine(size_t i, std::vector<WordPaint>* notes)
     if(s->m_f3d) PutInScene(s);
     PlaceLine(d, i);
     if(s->m_f3d) PlaceCard(d);
+    else if(s->blur.mode != CSubtitle::LineBlur::Off && s->blur.frame != rts.m_frames)
+    {
+        s->blur.frame = rts.m_frames;
+        rts.PrepareLineBlur(s, fps, rt);
+    }
     AimLine(d, groupOf[i]);
 
     // the script's own tags: those on a fill or on the outline that read the video, and the layers that do or have

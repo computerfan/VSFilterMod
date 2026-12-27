@@ -49,6 +49,7 @@ class CPolygon;
 class CWord : public Rasterizer
 {
     bool m_fDrawn;
+    bool m_motionDirty = false; // re-use the outline even when the trail changes
     CPoint m_p;
     
     void Transform(CPoint org);
@@ -125,6 +126,7 @@ public:
     void Repath() { m_fDrawn = false; }
     bool m_wantsFace; // a layer of the line reads the place on its glyphs (Rasterizer::mFace)
     int m_layered;    // the line has layers of the script's own tags; 2: that go along with the word
+    void SetLineBlur(const float motion[2][6], float open, float close);
     int Patterned() const; // whether more than one colour may be on its card, in this frame or another; 2: that go along with it
     // \jitter: how far the word is moved at a time, in eighths of a pixel of the frame
     CPoint JitterAt(REFERENCE_TIME rt) { return m_style.mod_jitter.getOffset(rt, m_scalex, m_scaley); }
@@ -370,6 +372,18 @@ public:
     bool m_f3d, m_fCamera;
     int m_camHash;
     Cam3DParams m_cam;
+    // Flat line, in script units. A shutter follows the line; a directional blur
+    // has a fixed angle and length. Only the last of the two applies.
+    struct LineBlur
+    {
+        enum Mode { Off, Shutter, Direction } mode = Off;
+        float angle = 0, length = 0, phase = 0;
+        bool phased = false, track = false;
+        double cachedFps = 0;
+        int from = 1, until = 0; // inclusive range with a constant motion field
+        int frame = -1;
+        double rate[3] = {}; // frz, fscx, fscy per ms
+    } blur;
     MOD_JITTER m_camJitter; // the line's \jitter, which shakes the camera where the line is one
     int m_size3d;           // \3dsbas on the line: 0, 1, or -1 where it has none
     bool m_fSized;          // the card's lengths have been brought to its distance for this frame
@@ -483,6 +497,10 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     bool Bent(const Effect* e, int t1, int t2, int part, double& out);
     // where a tag that goes from one place to another has the line, its \org or its clip at the frame's time
     CPoint PlaceOf(CSubtitle* s, int effect);
+#ifdef _VSMOD
+    double AnimationRate(double src, double dst, double previous);
+    void PrepareLineBlur(CSubtitle* s, double fps, REFERENCE_TIME rt);
+#endif
 
     CSubtitle* GetSubtitle(int entry);
 

@@ -160,6 +160,8 @@ enum TagFlags
     T(fov,      Behind,   Full) \
     T(lens,     Brackets, Full) \
     T(dof,      Brackets, Full) \
+    T(motionblur, Brackets, Full | Still) \
+    T(dblur,    Brackets, Full | Still) \
     T(shutter,  Given,    Full) \
     T(light,    Brackets, Full | HasLight) \
     T(ltype,    Brackets, Full) \

@@ -1,0 +1,301 @@
+﻿[Script Info]
+Title: Afterimage / VSFilterMod 2D motion study
+; Preview with VSFilterMod TextSub, 1920x1080 at 25 fps.
+; 0 - shutter, 4 - phase, 8 - direction, 12 - curves and rotation.
+ScriptType: v4.00+
+VmoeASS: 1.1
+VideoFPS: 25
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[Aegisub Project Garbage]
+Video File: ?dummy:25.000000:400:1920:1080:12:17:29:
+Video Position: 12
+Video Zoom Percent: 0.5
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(0,0)\1c&H21110B&\p1}m 0 0 l 1920 0 1920 1080 0 1080
+Dialogue: 1,0:00:00.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(108,68)\1c&HFF9D9C&\p1}m 0 0 l 12 0 1 28 -11 28
+Dialogue: 1,0:00:00.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(128,68)\1c&HC5E253&\p1}m 0 0 l 12 0 1 28 -11 28
+Dialogue: 1,0:00:00.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(148,68)\1c&H85F7F4&\p1}m 0 0 l 12 0 1 28 -11 28
+Dialogue: 8,0:00:00.00,0:00:16.00,Default,,0,0,0,,{\an4\fnConsolas\fs28\pos(189,83)\1c&HF0F4F3&\fsp2}VSFILTERMOD   /   MOTION STUDIES
+Dialogue: 8,0:00:00.00,0:00:16.00,Default,,0,0,0,,{\an6\fnConsolas\fs27\pos(1824,83)\1c&HBFA896&}1920 x 1080    /    25 FPS
+Dialogue: 2,0:00:00.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(96,129)\1c&H51382A&\p1}m 0 0 l 1728 0 1728 2 0 2
+Dialogue: 2,0:00:00.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(96,974)\1c&H51382A&\p1}m 0 0 l 1728 0 1728 2 0 2
+Dialogue: 8,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an4\fnSegoe UI Black\fs78\pos(96,200)\1c&HF0F4F3&}Shutter angle
+Dialogue: 8,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an6\fnConsolas\fs32\pos(1824,206)\1c&HBFA896&}Same path   /   1,040 px per second
+Dialogue: 8,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an4\fnConsolas\fs27\pos(96,1020)\1c&HC5E253&\fsp2}MOTIONBLUR  ( angle )
+Dialogue: 8,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an6\fnConsolas\fs28\pos(1824,1020)\1c&HF0F4F3&}01   /   04
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1360,1016)\1c&HC5E253&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1440,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1520,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1600,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(96,262)\1c&H51382A&\p1}m 0 0 l 1728 0 1728 2 0 2
+Dialogue: 8,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an4\fnSegoe UI Black\fs61\pos(96,365)\1c&HF0F4F3&}OFF
+Dialogue: 8,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an4\fnConsolas\fs24\pos(99,424)\1c&HBFA896&\fsp2}REFERENCE
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(360,303)\1c&H51382A&\p1}m 0 0 l 2 0 2 162 0 162
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(548,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(600,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(652,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(704,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(756,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(808,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(860,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(912,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(964,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1016,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1068,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1120,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1172,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1224,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1276,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1328,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1380,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1432,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1484,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1536,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1588,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 5,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,384,1588,384)\1c&HF0F4F3&}RUSH
+Dialogue: 7,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\an5\move(548,457,1588,457)\1c&HF0F4F3&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,384,548,384)\1c&HF0F4F3&}RUSH
+Dialogue: 7,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\an5\move(1588,457,548,457)\1c&HF0F4F3&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,384,1588,384)\1c&HF0F4F3&}RUSH
+Dialogue: 7,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\an5\move(548,457,1588,457)\1c&HF0F4F3&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,384,548,384)\1c&HF0F4F3&}RUSH
+Dialogue: 7,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\an5\move(1588,457,548,457)\1c&HF0F4F3&\p1}m 0 0 l 12 0 6 10
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(96,502)\1c&H51382A&\p1}m 0 0 l 1728 0 1728 2 0 2
+Dialogue: 8,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an4\fnSegoe UI Black\fs61\pos(96,600)\1c&HC5E253&}180°
+Dialogue: 8,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an4\fnConsolas\fs24\pos(99,659)\1c&HBFA896&\fsp2}HALF FRAME
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(360,538)\1c&H51382A&\p1}m 0 0 l 2 0 2 162 0 162
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(548,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(600,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(652,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(704,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(756,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(808,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(860,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(912,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(964,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1016,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1068,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1120,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1172,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1224,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1276,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1328,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1380,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1432,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1484,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1536,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1588,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 5,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,619,1588,619)\1c&HC5E253&\motionblur(180)}RUSH
+Dialogue: 7,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\an5\move(548,692,1588,692)\1c&HC5E253&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,619,548,619)\1c&HC5E253&\motionblur(180)}RUSH
+Dialogue: 7,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\an5\move(1588,692,548,692)\1c&HC5E253&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,619,1588,619)\1c&HC5E253&\motionblur(180)}RUSH
+Dialogue: 7,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\an5\move(548,692,1588,692)\1c&HC5E253&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,619,548,619)\1c&HC5E253&\motionblur(180)}RUSH
+Dialogue: 7,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\an5\move(1588,692,548,692)\1c&HC5E253&\p1}m 0 0 l 12 0 6 10
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(96,737)\1c&H51382A&\p1}m 0 0 l 1728 0 1728 2 0 2
+Dialogue: 8,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an4\fnSegoe UI Black\fs61\pos(96,835)\1c&H5D83FF&}360°
+Dialogue: 8,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an4\fnConsolas\fs24\pos(99,894)\1c&HBFA896&\fsp2}FULL FRAME
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(360,773)\1c&H51382A&\p1}m 0 0 l 2 0 2 162 0 162
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(548,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(600,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(652,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(704,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(756,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(808,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(860,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(912,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(964,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1016,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1068,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1120,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1172,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1224,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1276,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1328,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1380,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1432,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1484,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1536,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(1588,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 5,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,854,1588,854)\1c&H5D83FF&\motionblur(360)}RUSH
+Dialogue: 7,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\an5\move(548,927,1588,927)\1c&H5D83FF&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,854,548,854)\1c&H5D83FF&\motionblur(360)}RUSH
+Dialogue: 7,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\an5\move(1588,927,548,927)\1c&H5D83FF&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,854,1588,854)\1c&H5D83FF&\motionblur(360)}RUSH
+Dialogue: 7,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\an5\move(548,927,1588,927)\1c&H5D83FF&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,854,548,854)\1c&H5D83FF&\motionblur(360)}RUSH
+Dialogue: 7,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\an5\move(1588,927,548,927)\1c&H5D83FF&\p1}m 0 0 l 12 0 6 10
+Dialogue: 8,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an4\fnSegoe UI Black\fs78\pos(96,200)\1c&HF0F4F3&}Shutter phase
+Dialogue: 8,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an6\fnConsolas\fs32\pos(1824,206)\1c&HBFA896&}Three exposures   /   same anchor
+Dialogue: 8,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an4\fnConsolas\fs27\pos(96,1020)\1c&HC5E253&\fsp2}MOTIONBLUR  ( angle, phase )
+Dialogue: 8,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an6\fnConsolas\fs28\pos(1824,1020)\1c&HF0F4F3&}02   /   04
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1360,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1440,1016)\1c&HC5E253&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1520,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1600,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(96,262)\1c&H51382A&\p1}m 0 0 l 1728 0 1728 2 0 2
+Dialogue: 8,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an4\fnSegoe UI Black\fs61\pos(96,365)\1c&HF0F4F3&}-360°
+Dialogue: 8,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an4\fnConsolas\fs24\pos(99,424)\1c&HBFA896&\fsp2}TRAILING
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(360,303)\1c&H51382A&\p1}m 0 0 l 2 0 2 162 0 162
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(548,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(600,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(652,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(704,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(756,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(808,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(860,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(912,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(964,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1016,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1068,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1120,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1172,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1224,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1276,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1328,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1380,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1432,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1484,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1536,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1588,457)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 5,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,384,1588,384)\1c&HF0F4F3&\motionblur(360,-360)}SHIFT
+Dialogue: 7,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\an5\move(548,457,1588,457)\1c&HF0F4F3&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,384,548,384)\1c&HF0F4F3&\motionblur(360,-360)}SHIFT
+Dialogue: 7,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\an5\move(1588,457,548,457)\1c&HF0F4F3&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:06.00,0:00:07.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,384,1588,384)\1c&HF0F4F3&\motionblur(360,-360)}SHIFT
+Dialogue: 7,0:00:06.00,0:00:07.00,Default,,0,0,0,,{\an5\move(548,457,1588,457)\1c&HF0F4F3&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:07.00,0:00:08.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,384,548,384)\1c&HF0F4F3&\motionblur(360,-360)}SHIFT
+Dialogue: 7,0:00:07.00,0:00:08.00,Default,,0,0,0,,{\an5\move(1588,457,548,457)\1c&HF0F4F3&\p1}m 0 0 l 12 0 6 10
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(96,502)\1c&H51382A&\p1}m 0 0 l 1728 0 1728 2 0 2
+Dialogue: 8,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an4\fnSegoe UI Black\fs61\pos(96,600)\1c&HC5E253&}-180°
+Dialogue: 8,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an4\fnConsolas\fs24\pos(99,659)\1c&HBFA896&\fsp2}CENTERED
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(360,538)\1c&H51382A&\p1}m 0 0 l 2 0 2 162 0 162
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(548,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(600,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(652,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(704,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(756,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(808,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(860,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(912,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(964,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1016,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1068,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1120,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1172,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1224,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1276,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1328,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1380,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1432,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1484,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1536,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1588,692)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 5,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,619,1588,619)\1c&HC5E253&\motionblur(360)}SHIFT
+Dialogue: 7,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\an5\move(548,692,1588,692)\1c&HC5E253&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,619,548,619)\1c&HC5E253&\motionblur(360)}SHIFT
+Dialogue: 7,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\an5\move(1588,692,548,692)\1c&HC5E253&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:06.00,0:00:07.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,619,1588,619)\1c&HC5E253&\motionblur(360)}SHIFT
+Dialogue: 7,0:00:06.00,0:00:07.00,Default,,0,0,0,,{\an5\move(548,692,1588,692)\1c&HC5E253&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:07.00,0:00:08.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,619,548,619)\1c&HC5E253&\motionblur(360)}SHIFT
+Dialogue: 7,0:00:07.00,0:00:08.00,Default,,0,0,0,,{\an5\move(1588,692,548,692)\1c&HC5E253&\p1}m 0 0 l 12 0 6 10
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(96,737)\1c&H51382A&\p1}m 0 0 l 1728 0 1728 2 0 2
+Dialogue: 8,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an4\fnSegoe UI Black\fs61\pos(96,835)\1c&H5D83FF&}0°
+Dialogue: 8,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an4\fnConsolas\fs24\pos(99,894)\1c&HBFA896&\fsp2}LEADING
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(360,773)\1c&H51382A&\p1}m 0 0 l 2 0 2 162 0 162
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(548,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(600,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(652,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(704,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(756,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(808,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(860,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(912,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(964,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1016,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1068,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1120,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1172,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1224,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1276,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1328,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1380,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1432,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1484,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1536,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 7 0 7
+Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\an7\pos(1588,927)\1c&H7C6552&\p1}m 0 0 l 2 0 2 16 0 16
+Dialogue: 5,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,854,1588,854)\1c&H5D83FF&\motionblur(360,0)}SHIFT
+Dialogue: 7,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\an5\move(548,927,1588,927)\1c&H5D83FF&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,854,548,854)\1c&H5D83FF&\motionblur(360,0)}SHIFT
+Dialogue: 7,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\an5\move(1588,927,548,927)\1c&H5D83FF&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:06.00,0:00:07.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(548,854,1588,854)\1c&H5D83FF&\motionblur(360,0)}SHIFT
+Dialogue: 7,0:00:06.00,0:00:07.00,Default,,0,0,0,,{\an5\move(548,927,1588,927)\1c&H5D83FF&\p1}m 0 0 l 12 0 6 10
+Dialogue: 5,0:00:07.00,0:00:08.00,Default,,0,0,0,,{\an5\fnArial Black\fs116\move(1588,854,548,854)\1c&H5D83FF&\motionblur(360,0)}SHIFT
+Dialogue: 7,0:00:07.00,0:00:08.00,Default,,0,0,0,,{\an5\move(1588,927,548,927)\1c&H5D83FF&\p1}m 0 0 l 12 0 6 10
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an4\fnSegoe UI Black\fs78\pos(96,200)\1c&HF0F4F3&}Directional blur
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an6\fnConsolas\fs32\pos(1824,206)\1c&HBFA896&}Fixed position   /   42 px
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an4\fnConsolas\fs27\pos(96,1020)\1c&HC5E253&\fsp2}DBLUR  ( angle, length )
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an6\fnConsolas\fs28\pos(1824,1020)\1c&HF0F4F3&}03   /   04
+Dialogue: 2,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an7\pos(1360,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an7\pos(1440,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an7\pos(1520,1016)\1c&HC5E253&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an7\pos(1600,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an7\pos(96,262)\1c&H51382A&\p1}m 0 0 l 1728 0 1728 2 0 2
+Dialogue: 2,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an7\pos(96,290)\1c&H341F14&\p1}m 0 0 l 848 0 848 306 0 306
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an4\fnConsolas\fs26\pos(135,338)\1c&HF0F4F3&\fsp2}SHARP
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an6\fnConsolas\fs27\pos(906,338)\1c&HBFA896&}OFF
+Dialogue: 5,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an5\fnArial Black\fs145\pos(520,465)\1c&HF0F4F3&}FOCUS
+Dialogue: 2,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an7\pos(976,290)\1c&H341F14&\p1}m 0 0 l 848 0 848 306 0 306
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an4\fnConsolas\fs26\pos(1015,338)\1c&HC5E253&\fsp2}HORIZONTAL
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an6\fnConsolas\fs27\pos(1786,338)\1c&HBFA896&}0°
+Dialogue: 5,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an5\fnArial Black\fs145\pos(1400,465)\1c&HC5E253&\dblur(0,42)\t(2100,2900,\dblur(0,0))\t(3100,3900,\dblur(0,42))}FOCUS
+Dialogue: 2,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an7\pos(96,632)\1c&H341F14&\p1}m 0 0 l 848 0 848 306 0 306
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an4\fnConsolas\fs26\pos(135,680)\1c&H5D83FF&\fsp2}DIAGONAL
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an6\fnConsolas\fs27\pos(906,680)\1c&HBFA896&}45°
+Dialogue: 5,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an5\fnArial Black\fs145\pos(520,807)\1c&H5D83FF&\dblur(45,42)\t(2100,2900,\dblur(45,0))\t(3100,3900,\dblur(45,42))}FOCUS
+Dialogue: 2,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an7\pos(976,632)\1c&H341F14&\p1}m 0 0 l 848 0 848 306 0 306
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an4\fnConsolas\fs26\pos(1015,680)\1c&HFF9D9C&\fsp2}VERTICAL
+Dialogue: 8,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an6\fnConsolas\fs27\pos(1786,680)\1c&HBFA896&}90°
+Dialogue: 5,0:00:08.00,0:00:12.00,Default,,0,0,0,,{\an5\fnArial Black\fs145\pos(1400,807)\1c&HFF9D9C&\dblur(90,42)\t(2100,2900,\dblur(90,0))\t(3100,3900,\dblur(90,42))}FOCUS
+Dialogue: 8,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an4\fnSegoe UI Black\fs78\pos(96,200)\1c&HF0F4F3&}Beyond translation
+Dialogue: 8,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an6\fnConsolas\fs32\pos(1824,206)\1c&HBFA896&}Motion from the current timestamp
+Dialogue: 8,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an4\fnConsolas\fs27\pos(96,1020)\1c&HC5E253&\fsp2}MOTIONBLUR  +  TRANSFORMS
+Dialogue: 8,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an6\fnConsolas\fs28\pos(1824,1020)\1c&HF0F4F3&}04   /   04
+Dialogue: 2,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(1360,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(1440,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(1520,1016)\1c&H51382A&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(1600,1016)\1c&HC5E253&\p1}m 0 0 l 66 0 66 7 0 7
+Dialogue: 2,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(96,262)\1c&H51382A&\p1}m 0 0 l 1728 0 1728 2 0 2
+Dialogue: 2,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(96,294)\1c&H341F14&\p1}m 0 0 l 555 0 555 613 0 613
+Dialogue: 8,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an4\fnConsolas\fs28\pos(130,346)\1c&HC5E253&}01   /   ARC
+Dialogue: 8,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an5\fnConsolas\fs26\pos(373,858)\1c&HBFA896&}MOVES3
+Dialogue: 5,0:00:12.00,0:00:13.00,Default,,0,0,0,,{\an5\fnArial Black\fs94\moves3(208,705,373,245,539,705)\1c&HC5E253&\motionblur(540)}GO
+Dialogue: 5,0:00:13.00,0:00:14.00,Default,,0,0,0,,{\an5\fnArial Black\fs94\moves3(539,705,373,245,208,705)\1c&HC5E253&\motionblur(540)}GO
+Dialogue: 5,0:00:14.00,0:00:15.00,Default,,0,0,0,,{\an5\fnArial Black\fs94\moves3(208,705,373,245,539,705)\1c&HC5E253&\motionblur(540)}GO
+Dialogue: 5,0:00:15.00,0:00:16.00,Default,,0,0,0,,{\an5\fnArial Black\fs94\moves3(539,705,373,245,208,705)\1c&HC5E253&\motionblur(540)}GO
+Dialogue: 2,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(682,294)\1c&H341F14&\p1}m 0 0 l 555 0 555 613 0 613
+Dialogue: 8,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an4\fnConsolas\fs28\pos(716,346)\1c&H5D83FF&}02   /   SPIN
+Dialogue: 8,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an5\fnConsolas\fs26\pos(959,858)\1c&HBFA896&}FRZ
+Dialogue: 5,0:00:12.00,0:00:13.00,Default,,0,0,0,,{\an5\fnArial Black\fs103\pos(959,604)\1c&H5D83FF&\motionblur(240)\t(0,1000,\frz360)}SPIN
+Dialogue: 5,0:00:13.00,0:00:14.00,Default,,0,0,0,,{\an5\fnArial Black\fs103\pos(959,604)\1c&H5D83FF&\motionblur(240)\t(0,1000,\frz360)}SPIN
+Dialogue: 5,0:00:14.00,0:00:15.00,Default,,0,0,0,,{\an5\fnArial Black\fs103\pos(959,604)\1c&H5D83FF&\motionblur(240)\t(0,1000,\frz360)}SPIN
+Dialogue: 5,0:00:15.00,0:00:16.00,Default,,0,0,0,,{\an5\fnArial Black\fs103\pos(959,604)\1c&H5D83FF&\motionblur(240)\t(0,1000,\frz360)}SPIN
+Dialogue: 2,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an7\pos(1268,294)\1c&H341F14&\p1}m 0 0 l 555 0 555 613 0 613
+Dialogue: 8,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an4\fnConsolas\fs28\pos(1302,346)\1c&HFF9D9C&}03   /   SCALE
+Dialogue: 8,0:00:12.00,0:00:16.00,Default,,0,0,0,,{\an5\fnConsolas\fs26\pos(1545,858)\1c&HBFA896&}FSCX + FSCY
+Dialogue: 5,0:00:12.00,0:00:13.00,Default,,0,0,0,,{\an5\fnArial Black\fs117\pos(1545,604)\1c&HFF9D9C&\fscx45\fscy45\motionblur(540)\t(0,1000,\fscx162\fscy162)}POP
+Dialogue: 5,0:00:13.00,0:00:14.00,Default,,0,0,0,,{\an5\fnArial Black\fs117\pos(1545,604)\1c&HFF9D9C&\fscx162\fscy162\motionblur(540)\t(0,1000,\fscx45\fscy45)}POP
+Dialogue: 5,0:00:14.00,0:00:15.00,Default,,0,0,0,,{\an5\fnArial Black\fs117\pos(1545,604)\1c&HFF9D9C&\fscx45\fscy45\motionblur(540)\t(0,1000,\fscx162\fscy162)}POP
+Dialogue: 5,0:00:15.00,0:00:16.00,Default,,0,0,0,,{\an5\fnArial Black\fs117\pos(1545,604)\1c&HFF9D9C&\fscx162\fscy162\motionblur(540)\t(0,1000,\fscx45\fscy45)}POP
+Dialogue: 9,0:00:00.00,0:00:16.00,Default,,0,0,0,,{\an7\move(-1920,1073,0,1073)\1c&HC5E253&\p1}m 0 0 l 1920 0 1920 7 0 7
