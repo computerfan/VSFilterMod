@@ -67,7 +67,8 @@ class CWord : public Rasterizer
     }
 
 protected:
-    double m_scalex, m_scaley;
+    double m_scalex, m_scaley; // how large a script pixel is on the picture, for a drawing too
+    double m_depth;  // the same for a depth in the scene of \3d. For a drawing it has the scale of \p in it: scripts reckon with that
     double m_layout; // how high a pixel of LayoutRes is on the picture; 0 where the script does not name it
     double m_par;    // how wide such a pixel is against its height: letters are that much wider, and turn as if they were not
     CStringW m_str;
@@ -131,7 +132,7 @@ public:
     int Patterned() const; // whether more than one colour may be on its card, in this frame or another; 2: that go along with it
     // \jitter: how far the word is moved at a time, in eighths of a pixel of the frame
     CPoint JitterAt(REFERENCE_TIME rt) { return m_style.mod_jitter.getOffset(rt, m_scalex, m_scaley); }
-    double SceneDepth() const { return m_style.mod_z / 80 * (m_scalex + m_scaley) / 2; } // \z and \pos(x,y,z) keep it times 80
+    double SceneDepth() const { return m_style.mod_z / 80 * m_depth; } // \z and \pos(x,y,z) keep it times 80
     // whether the word is seen turned. Then: around its letters where they would be if they were not, painted at p; and
     // the plane they lie in, from the frame to those places and back (pixels), by where the corners of `box` there are
     // seen. False: it is seen from its edge
@@ -175,8 +176,8 @@ class CPolygon : public CWord
     bool ParseStr();
 
 protected:
-    double m_scalex, m_scaley;
-    int m_baseline;
+    double m_unitx, m_unity; // how large a unit of the drawing is on the picture: a script pixel over the scale of \p
+    int m_divide, m_baseline;
 
     CAtlArray<BYTE> m_pathTypesOrg;
     CAtlArray<CPoint> m_pathPointsOrg;
@@ -184,7 +185,8 @@ protected:
     virtual bool CreatePath();
 
 public:
-    CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, int baseline);
+    // divide: how many units of the drawing make a script pixel
+    CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, int baseline, int divide = 1);
     virtual ~CPolygon();
 
     virtual CWord* Copy();
@@ -198,7 +200,7 @@ private:
     virtual bool Append(CWord* w);
 
 public:
-    CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse);
+    CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse, int divide = 1);
     virtual ~CClipper();
     void MakeMask(double blur);
 

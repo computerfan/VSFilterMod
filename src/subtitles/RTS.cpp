@@ -864,7 +864,7 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     : m_style(style), m_str(str)
     , m_width(0), m_ascent(0), m_descent(0)
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
-    , m_scalex(scalex), m_scaley(scaley), m_layout(0), m_par(1)
+    , m_scalex(scalex), m_scaley(scaley), m_depth((scalex + scaley) / 2), m_layout(0), m_par(1)
     , m_fDrawn(false), m_p(INT_MAX, INT_MAX), m_fNoted(false)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
     , m_pOpaqueBox(NULL), isOpaqueBox(false)
@@ -1154,7 +1154,7 @@ void CWord::Transform3D(CPoint org)
     // in 1/64 pixels on the frame: \org, and the word's place
     const double ox = m_tp.x * 8.0 + org.x, oy = m_tp.y * 8.0 + org.y;
     const double ax = m_anchor.x * 8.0, ay = m_anchor.y * 8.0;
-    const double z0 = m_style.mod_z / 80 * (m_scalex + m_scaley) / 2; // \z and \pos(x,y,z) keep it times 80
+    const double z0 = SceneDepth();
     // \distort moves the corners of the word's box, \rnd each point by chance, \ortho turns without depth: all three
     // as Transform does them for a flat line, and in its order, so that a card seen straight on is that line
     const bool ortho = m_style.mod_ortho;
@@ -1435,7 +1435,7 @@ bool CWord::SeenFrom(double x, double y, CPoint org, double& u, double& v) const
     {
         const Cam3D& cam = Scene().cams[m_cam3d];
         double xc, yc, zc;
-        cam.view((x3 + ox) / 64, (y2 + oy) / 64, z3 / 64 + m_style.mod_z / 80 * (m_scalex + m_scaley) / 2, xc, yc, zc);
+        cam.view((x3 + ox) / 64, (y2 + oy) / 64, z3 / 64 + SceneDepth(), xc, yc, zc);
         if(cam.lens == 0 && zc < 1) return false;
         cam.project(xc, yc, zc, u, v);
         u = u * 64 - ax;
@@ -1988,8 +1988,9 @@ bool CWord::CreateOpaqueBox()
     m_pOpaqueBox = DNew CPolygon(style, str, 0, 0, 0, 1.0 / 8, 1.0 / 8, 0);
     m_pOpaqueBox->isOpaqueBox = true;
     // the drawing above is in eighths of a pixel; seen in perspective, the box goes by the scale of the word it backs
-    static_cast<CWord*>(m_pOpaqueBox)->m_scalex = m_scalex;
-    static_cast<CWord*>(m_pOpaqueBox)->m_scaley = m_scaley;
+    m_pOpaqueBox->m_scalex = m_scalex;
+    m_pOpaqueBox->m_scaley = m_scaley;
+    m_pOpaqueBox->m_depth = m_depth;
     m_pOpaqueBox->SetLayout(m_layout, m_par);
 
     return(!!m_pOpaqueBox);
@@ -2295,10 +2296,11 @@ bool CText::CreatePath()
 
 // CPolygon
 
-CPolygon::CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, int baseline)
+CPolygon::CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, int baseline, int divide)
     : CWord(style, str, ktype, kstart, kend, scalex, scaley)
-    , m_scalex(scalex), m_scaley(scaley), m_baseline(baseline)
+    , m_unitx(scalex / divide), m_unity(scaley / divide), m_divide(divide), m_baseline(baseline)
 {
+    m_depth /= divide;
     // A valid polygon gets its metrics from the drawing, never from a
     // font. Preserve the old fallback height for an invalid path.
     if(!ParseStr())
@@ -2315,7 +2317,7 @@ CPolygon::~CPolygon()
 
 CWord* CPolygon::Copy()
 {
-    CWord* T = DNew CPolygon(m_style, m_str, m_ktype, m_kstart, m_kend, m_scalex, m_scaley, m_baseline);
+    CWord* T = DNew CPolygon(m_style, m_str, m_ktype, m_kstart, m_kend, m_scalex, m_scaley, m_baseline, m_divide);
     T->SetLayout(m_layout, m_par);
     return T;
 }
@@ -2520,8 +2522,8 @@ bool CPolygon::ParseStr()
 
     for(i = 0; i < m_pathTypesOrg.GetCount(); i++)
     {
-        m_pathPointsOrg[i].x = (int)(m_scalex * m_pathPointsOrg[i].x);
-        m_pathPointsOrg[i].y = (int)(m_scaley * m_pathPointsOrg[i].y);
+        m_pathPointsOrg[i].x = (int)(m_unitx * m_pathPointsOrg[i].x);
+        m_pathPointsOrg[i].y = (int)(m_unity * m_pathPointsOrg[i].y);
         if(minx > m_pathPointsOrg[i].x) minx = m_pathPointsOrg[i].x;
         if(miny > m_pathPointsOrg[i].y) miny = m_pathPointsOrg[i].y;
         if(maxx < m_pathPointsOrg[i].x) maxx = m_pathPointsOrg[i].x;
@@ -2531,7 +2533,7 @@ bool CPolygon::ParseStr()
     m_width = max(maxx - minx, 0);
     m_ascent = max(maxy - miny, 0);
 
-    int baseline = (int)(64 * m_scaley * m_baseline);
+    int baseline = (int)(64 * m_unity * m_baseline);
     m_descent = baseline;
     m_ascent -= baseline;
 
@@ -2563,8 +2565,8 @@ bool CPolygon::CreatePath()
 
 // CClipper
 
-CClipper::CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse)
-    : CPolygon(STSStyle(), str, 0, 0, 0, scalex, scaley, 0)
+CClipper::CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse, int divide)
+    : CPolygon(STSStyle(), str, 0, 0, 0, scalex, scaley, 0, divide)
 {
     m_size = size;
     m_inverse = inverse;
@@ -2641,7 +2643,7 @@ CClipper::~CClipper()
 
 CWord* CClipper::Copy()
 {
-    return(DNew CClipper(m_str, m_size, m_scalex, m_scaley, m_inverse));
+    return(DNew CClipper(m_str, m_size, m_scalex, m_scaley, m_inverse, m_divide));
 }
 
 bool CClipper::Append(CWord* w)
@@ -3779,7 +3781,7 @@ void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, CStringW str, STSStyle&
 {
     if(!sub || !str.GetLength() || !m_nPolygon) return;
 
-    if(CWord* w = DNew CPolygon(style, str, m_ktype, m_kstart, m_kend, sub->m_scalex / DrawingScale(m_nPolygon), sub->m_scaley / DrawingScale(m_nPolygon), m_polygonBaselineOffset))
+    if(CWord* w = DNew CPolygon(style, str, m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley, m_polygonBaselineOffset, DrawingScale(m_nPolygon)))
     {
         sub->m_words.AddTail(w);
         m_kstart = m_kend;
@@ -5429,7 +5431,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             else if(params.GetCount() == 2 && !sub->m_pClipper)
             {
                 int scale = max(wcstol(p, NULL, 10), 1);
-                sub->m_pClipper = DNew CClipper(params[1], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex / DrawingScale(scale), sub->m_scaley / DrawingScale(scale), invert);
+                sub->m_pClipper = DNew CClipper(params[1], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex, sub->m_scaley, invert, DrawingScale(scale));
             }
             else if(params.GetCount() == 4)
             {

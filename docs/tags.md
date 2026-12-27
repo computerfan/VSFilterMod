@@ -38,6 +38,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\jitter` | [Shakes](#shaking) | r1 | r5.3.1-vmod |
 | `\stagger` | [Moves or reveals letters one after another](lettering.md#staggered-letters) | r5.3.1-vmod.1 |  |
 | `\movevc` | [Moves the clip](#moveable-vector-clip) | r1 | r5.3.1-vmod |
+| `\p2` and up | [Drawings turned in perspective](#drawings-in-perspective-p2-and-up) | VSFilter | r5.3.1-vmod.1 |
 | `\clip` `\iclip` with a drawing | [Cut at the pixels they name](#where-a-vector-clip-cuts) | VSFilter | r5.3.1-vmod.1 |
 | `\org` with 4 or 6 values | [Moves the origin](#moving-origin) | r1 | r5.3.1-vmod |
 | `\pos(x,y,z)` | [Position with depth](#position-with-depth) | r5.3.1-vmod |  |
@@ -358,6 +359,25 @@ Sets z coordinate. It may be signified as a distance from screen to text. It's n
 `{\ortho0\frx45\fry45\t(\fry405\fry360)}ortho0`
 
 ![ortho_sample](https://user-images.githubusercontent.com/6381290/179325347-0c06f903-36d2-44e4-a4d1-d2f3f26b1d97.gif)
+
+### Drawings in perspective: `\p2` and up
+
+> *Changed in r5.3.1-vmod.1.*
+
+A drawing is written in whole numbers, and `\p` says how many of them make a pixel: 1 at `\p1`, 2 at `\p2`, 4 at `\p3`, 8 at `\p4`, twice as many with every step. A larger number lets a drawing have finer curves. The picture stays the same: a square of 100 at `\p1` is a square of 800 at `\p4`.
+
+With `\frx` and `\fry` it did not stay the same in earlier builds. How strong a perspective is depends on how far away the viewer is, and the filter divided that distance by the scale of the drawing too. A square at `\p4` was seen from an eighth of the distance, so its near side came out far too large. From `\p6` on, every drawing was too small, turned or not, and so was every clip with such a number, as `\clip(6,...)`.
+
+![The same square turned about its middle at p1 to p6. Above, r5.3.1-vmod: every one has another shape. Below, r5.3.1-vmod.1: all are the same](img/drawing-scale.png)
+
+| A square 200 wide, turned by `\frx50` | `\p1` | `\p2` | `\p3` | `\p4` | `\p5` | `\p6` |
+|---|---|---|---|---|---|---|
+| its widest row up to r5.3.1-vmod | 264 | 392 | 690 | 498 | 248 | 124 |
+| from r5.3.1-vmod.1 | 264 | 264 | 264 | 264 | 264 | 264 |
+
+`\rnd` and `\jitter` were divided as well. They count in script pixels now at every `\p`, as they do on letters.
+
+On a `\3d` card, one thing goes by the scale of the drawing as before: its depth, from `\z` or the third value of `\pos`. At `\p4`, `\z800` puts a drawing 100 script pixels away.
 
 ### Distortion
 
@@ -2161,6 +2181,9 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 |---|---|---|---|
 | `\fscx`, `\fscy` with a fraction | the fraction was cut off | it counts ([more](#font-scale)) | leave the fraction out |
 | `\clip`, `\iclip` with a drawing | one pixel of the video too high | where the drawing is ([more](#where-a-vector-clip-cuts)) | move the drawing up by one pixel |
+| `\frx`, `\fry` on a drawing at `\p2` to `\p5` | a perspective that is far too strong | as at `\p1` ([more](#drawings-in-perspective-p2-and-up)) | – |
+| drawings at `\p6` and up, `\clip(6,...)` and up | too small: 62 percent at 6, half of that with every step | as large as written ([more](#drawings-in-perspective-p2-and-up)) | write the drawing smaller |
+| `\rnd`, `\jitter` on a drawing at `\p2` and up | divided by the scale of the drawing | script pixels | divide the value by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |
 | `\kf` on letters with a border or a blur | too fast, and through early | at one speed over the letters ([more](#the-edge-of-a-sung-syllable-kf)) | – |
 | `\moves3`, `\moves4` whose first two points are the same | stood still, then jumped | follows the path ([more](#spline-move)) | `\pos` |
 | `\mover`, `\moves3`, `\moves4` on cards that pass one another | the first place said which card is in front | the place of the moment says it ([more](#cards-and-the-camera-3d-camera)) | give the cards layers |
