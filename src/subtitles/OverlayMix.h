@@ -414,6 +414,20 @@ public:
 // The colours `of`, which are those of a card without its lens and its moves, for the piece `card` of it, as they come
 // through both, for the piece `shown` of the word's bitmap. through: the part of the bitmap that takes; sharp: where on it
 // the card without them lies; Body: as in COverlayMixer::Draw
+// The colours of a card (of, asked by its own pixels) for the pixels of the piece that is seen: x and y as it counts them,
+// the card's are dx and dy further, and past its edges they are those of the edge
+class COverlayMoved : public COverlayGetter
+{
+    COverlayGetter& in;
+    const int dx, dy, w, h;
+
+public:
+    COverlayMoved(COverlayGetter& of, int right, int up, int width, int height) : in(of), dx(right), dy(up), w(width), h(height) {}
+    DWORD getcolor1(int x, int y) { return in.getcolor1(min(max(x + dx, 0), w - 1), min(max(y + dy, 0), h - 1)); }
+    DWORD getcolor2(int x, int y) { return in.getcolor2(min(max(x + dx, 0), w - 1), min(max(y + dy, 0), h - 1)); }
+    bool costly() { return in.costly(); }
+    bool plain() { return in.plain(); }
+};
 Colours SoftColours(Colours of, const RasterizerNfo& card, const RasterizerNfo& shown, const CRect& through, CPoint sharp, bool Body,
                     const Rasterizer& word);
 // \blend(glass): refracts the video behind the line by the slope of its coverage
@@ -434,18 +448,34 @@ public:
 void SetGlowBox(CRect* got);
 void DrawGlows();
 void DropGlows();
-// For \rays, a word that a lens or a move smears: its coverage without them (sharp, at box on the word's bitmap) and
-// with them (bits, the whole bitmap), two bytes a pixel
-struct SmearedCard
+// For \rays, a word that a lens or a move smears: its coverage without them, two bytes a pixel, at box on its bitmap
+struct SharpCard
 {
-    const byte* sharp;
-    CRect box;
     const byte* bits;
-    int w, h;
+    CRect box;
     const Rasterizer* word;
 };
+// The light of such a word's rays, smeared as the word is: how much of what the frame has left to white each pixel of box
+// gets, 0 to 1, a plane each for blue, green and red
+struct RaysLight
+{
+    CRect box;
+    float* plane[3];
+    float gain;                     // times this (Rasterizer::SoftGain)
+    void* store;
+
+    RaysLight() : box(0, 0, 0, 0), gain(1), store(NULL) {}
+    ~RaysLight();
+
+private:
+    RaysLight(const RaysLight&);
+    RaysLight& operator=(const RaysLight&);
+};
+// Under: the frame where the piece is, w x h pixels, from before the piece was drawn. DrawRays draws the rays on it too.
+// Or, with Card, nothing is drawn: the light goes to To, and LayRays draws it once the piece is on the frame
 void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim,
-              const COverlayLit* Lit, const SmearedCard* Card, float HK, RECT& out);
+              const COverlayLit* Lit, DWORD* Under, float HK, RECT& out, const SharpCard* Card = NULL, RaysLight* To = NULL);
+void LayRays(const RasterizerNfo* Info, const RaysLight& of, const RECT& lim, const DWORD* Under, float HK, RECT& out);
 // \group: a group's lines are drawn into a buffer of its own, where blend modes recolour only what the group
 // holds (SetBlendIsolated); CompositeGroup puts the finished group onto dst
 void SetBlendIsolated(bool on);

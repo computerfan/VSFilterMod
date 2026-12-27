@@ -2911,12 +2911,13 @@ struct PieceDraw
 
     Colours colour;
     Colours bare;                   // the HDR passes: colours made from the video's, as they are over a black one
-    std::unique_ptr<COverlayLit> lights; // those that glass or \rays ask, where the colours do not go through them
+    std::unique_ptr<COverlayLit> lights; // those that glass asks, and \rays where the colours go through the lens
     COverlayLit* lit;               // \rays: the card's lights
     bool clipped, underBody, clipMatte; // see COverlayAlpha
     COverlayGetter* rayColour;
     bool rays;
     float rayLight;
+    std::unique_ptr<RaysLight> smeared; // the light of the rays, where the word goes through a lens or moves
 
     PieceDraw(Rasterizer& w, SubPicDesc& to, const CRect& where, CPoint at, CPoint first, int kind, bool fBody, bool fBorder,
               const MOD_GRADIENT& grad, MOD_BLEND mode);
@@ -2927,6 +2928,7 @@ struct PieceDraw
     void PaintMade(int fade);
     void Clip();
     void Light();
+    void Rays(const CRect& limit);
     void ThroughLens();
     bool Scale();
     CRect Mix(const CRect& limit);
@@ -3173,15 +3175,36 @@ void PieceDraw::Light()
     if(bare) bare.reset(new COverlayLit(std::move(bare), card3d, card().mod_grad, &word));
 }
 
+// \rays: drawn after the body, as light of its own (none in the occluder pass), in the line's colour before the HDR pass
+// scales it. Of a word that goes through a lens or moves, the rays are those of the card as it is without them, which hides
+// its share of them, and what is seen of them then goes the same way as the letters
+void PieceDraw::Rays(const CRect& limit)
+{
+    rays = typ == 0 && body && paint.raysK > 0 && paint.raysL > 0 && blend != BLEND_BLOOM && Rasterizer::s_hdrPass >= 0
+           && !(hdr.on && hdr.top == 0);
+    if(!rays || !word.Softens()) return;
+    // (all by the pixels of the overlay that is seen: the clip, the lights, the matte of a group, and the card's colours)
+    COverlayAlpha clip(info, underBody, clipMatte);
+    std::unique_ptr<COverlayLit> lamps;
+    if(lit) lamps.reset(new COverlayLit(Colours(), word.mLit, info.mod_grad, &word));
+    Colours seen;
+    if(sharp)
+    {
+        const int right = info.xo - word.mSharpX - sharp->xo;
+        const int down = info.yo - word.mSharpY - sharp->yo;
+        seen.reset(new COverlayMoved(*colour, right, sharp->h - info.h - down, sharp->w, sharp->h));
+        if(paint.maskOn == 2 && !clipMatte) seen.reset(new COverlayMasked(std::move(seen), info.mod_grad));
+    }
+    const SharpCard card = { word.mpSharp + (border ? 1 : 0), CRect(CPoint(word.mSharpX, word.mSharpY), CSize(word.mSharpW, word.mSharpH)), &word };
+    smeared.reset(new RaysLight);
+    RECT none;
+    DrawRays(&info, seen ? seen.get() : colour.get(), clipped ? &clip : NULL, body, limit, lamps.get(), NULL, 1, none, &card, smeared.get());
+}
+
 void PieceDraw::ThroughLens()
 {
     if(!sharp) return;
-    // (rays ask the lights about places on the overlay)
-    if(lit)
-    {
-        lights.reset(new COverlayLit(Colours(), word.mLit, info.mod_grad, &word));
-        lit = lights.get();
-    }
+    lit = NULL; // (it was the colours')
     const CPoint at(word.mSharpX, word.mSharpY);
     if(bare) bare = SoftColours(std::move(bare), *sharp, info, through, at, body, word);
     colour = SoftColours(std::move(colour), *sharp, info, through, at, body, word);
@@ -3191,16 +3214,13 @@ void PieceDraw::ThroughLens()
 }
 
 // The HDR pass: (g-1)/(G-1) of the piece's light in linear terms, its coverage unchanged; the occluder pass: none of it.
-// False: it adds nothing to the picture. And \rays: drawn after the body, as light of its own (none in the occluder pass),
-// in the line's colour before the HDR pass scales it
+// False: it adds nothing to the picture
 bool PieceDraw::Scale()
 {
     rayColour = colour.get();
-    rays = typ == 0 && body && paint.raysK > 0 && paint.raysL > 0 && blend != BLEND_BLOOM && Rasterizer::s_hdrPass >= 0;
     if(!hdr.on) return true;
     const float k = hdr.top;
     rayLight = k;
-    if(k == 0) rays = false;
     switch(blend)
     {
     case BLEND_ADD:
@@ -3238,6 +3258,13 @@ CRect PieceDraw::Mix(const CRect& limit)
         DrawBloom(&info, colour.get(), alpha, body, limit, glow);
         return glow;
     }
+    std::vector<DWORD> under;
+    if(rays)
+    {
+        under.resize((size_t)info.w * info.h);
+        for(int y = 0; y < info.h; y++)
+            memcpy(&under[(size_t)info.w * y], (const byte*)info.fbits + (ptrdiff_t)info.pitch * (info.fy + y) + 4 * (ptrdiff_t)info.fx, 4 * (size_t)info.w);
+    }
     const bool sse2 = !!(g_cpuid.m_flags & CCpuID::sse2);
     if(blend == BLEND_GLASS) DrawGlass(&info, colour.get(), alpha, body, lit);
     else if(alpha && sse2) COverlayAlphaMixer<COverlayMixerSSE2>(&info, colour.get(), alpha).Draw(body);
@@ -3246,18 +3273,8 @@ CRect PieceDraw::Mix(const CRect& limit)
     else COverlayMixer(&info, colour.get()).Draw(body);
     if(!rays) return area;
     CRect got(0, 0, 0, 0);
-    SmearedCard card;
-    if(word.Softens())
-    {
-        const int own = border ? 1 : 0;
-        card.sharp = word.mpSharp + own;
-        card.box = CRect(CPoint(word.mSharpX, word.mSharpY), CSize(word.mSharpW, word.mSharpH));
-        card.bits = word.mpOverlayBuffer + own;
-        card.w = word.mOverlayWidth;
-        card.h = word.mOverlayHeight;
-        card.word = &word;
-    }
-    DrawRays(&info, rayColour, alpha, body, limit, lit, word.Softens() ? &card : NULL, rayLight, got);
+    if(smeared) LayRays(&info, *smeared, limit, under.data(), rayLight, got);
+    else DrawRays(&info, rayColour, alpha, body, limit, lit, under.data(), rayLight, got);
     return area | got;
 }
 
@@ -3308,6 +3325,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
         piece.Paint(switchpts);
         piece.Clip();
         piece.Light();
+        piece.Rays(inside);
         piece.ThroughLens();
         if(!piece.Scale()) return nothing;
         got = piece.Mix(inside);

@@ -1430,9 +1430,15 @@ Rays of light stream out from the edges of the letters. `\rays` alone turns it o
 
 On a [`\3d`](#cards-and-the-camera-3d-camera) card with lights behind it, each light sends its own rays in its own colour.
 
-**Rays and blur.** A camera takes the rays along with the letters: where [`\dof`](#depth-of-field-dof) puts a line out of focus, or [`\shutter`](#motion-blur-shutter), `\motionblur` or `\dblur` smears it, the rays get softer and keep their light. Where small letters are blurred so far that one can see through them, more of the rays behind them shows. `\blur` and `\be` work on the letters alone. The rays then come from the soft edges, and are weaker the softer these are.
+**Letters in front of their rays.** The letters cover their rays as they cover the picture: where a letter covers half of a pixel, half of the rays there is seen. Plug-ins for light rays call this "behind", such as the blend mode of that name in Trapcode Shine.
 
-> *Changed in r5.3.1-vmod.1* for `\dof` and `\shutter`. Before, the rays came from the smeared letters. They lost light, and the more so the stronger the blur: with `\shutter(360)` about a quarter on large letters and over a third on small ones, and under a strong `\dof` more than half. Rays went dark as soon as the camera moved.
+**Rays and blur.** A line's rays are those of its letters at rest, and a camera sees the two as one picture. Where [`\dof`](#depth-of-field-dof) puts the line out of focus, or [`\shutter`](#motion-blur-shutter), `\motionblur` or `\dblur` smears it, letters and rays go through that together, and no light is lost. Compositing programs do the same with a layer that has its effects first and moves afterwards.
+
+`\blur` and `\be` come before all this. They soften the edges that the rays start from, so the rays get weaker the softer the edges are. A shutter then smears that line as it is, and its rays stay as bright as they were.
+
+> *Changed in r5.3.1-vmod.1.* Letters took light from their rays twice at the edges: there was a thin dark line between bright letters and strong rays.
+>
+> With `\dof` and `\shutter` the rays came from the smeared letters. They lost light, and the more so the stronger the blur: with `\shutter(360)` about a quarter on large letters and over a third on small ones, and under a strong `\dof` more than half. Rays went dark as soon as the camera moved, and the smeared letters looked grey in them.
 
 <!-- shot: anim=0:4 w=470 h=200 -->
 ```ass
@@ -1902,6 +1908,7 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | `\moves3`, `\moves4` whose first two points are the same | stood still, then jumped | follows the path ([more](#spline-move)) | `\pos` |
 | `\mover`, `\moves3`, `\moves4` on cards that pass one another | the first place said which card is in front | the place of the moment says it ([more](#cards-and-the-camera-3d-camera)) | give the cards layers |
 | borders, blurs, `\frx`, `\fry` in a script with `LayoutResX` and `LayoutResY` | the two keys were passed over | drawn as on a video of that size ([more](#the-size-a-script-was-made-for-layoutresx-layoutresy)) | take the two keys out |
+| `\rays` | a thin dark line round the letters | no line ([more](#light-rays-rays)) | – |
 | `\rays` on a card under `\dof` or `\shutter` | lost light where the card was blurred | as bright as on a sharp card ([more](#light-rays-rays)) | a lower strength |
 | `\$a` or `\alpha` before `\$img`, and a see-through colour in the style | did not count for the image | counts ([more](#the-opacity-of-an-image)) | `\$a&H00&` behind the image |
 

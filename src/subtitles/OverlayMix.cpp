@@ -2005,12 +2005,13 @@ static inline __m256 bloomTone8(const float* t, __m256 u)
     return r;
 }
 
-// one colour of eight pixels screened by g with the dither d: dv + (int)(g (255 - dv) + d), at most 255, in place;
-// marks in any the pixels it changes
-template<int SH> static inline __m256i screenCh8(__m256i px, __m256 g, __m256 d, __m256i& any)
+// one colour of eight pixels px with g of what under has left to white, and the dither d: dv + (int)(g (255 - uv) + d), at
+// most 255, in place; marks in any the pixels it changes. (Screened by g, where under is px)
+template<int SH> static inline __m256i screenCh8(__m256i px, __m256i under, __m256 g, __m256 d, __m256i& any)
 {
     const __m256i dv = _mm256_and_si256(_mm256_srli_epi32(px, SH), _mm256_set1_epi32(0xff));
-    const __m256 room = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_set1_epi32(255), dv));
+    const __m256i uv = _mm256_and_si256(_mm256_srli_epi32(under, SH), _mm256_set1_epi32(0xff));
+    const __m256 room = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_set1_epi32(255), uv));
     __m256i nv = _mm256_add_epi32(dv, _mm256_cvttps_epi32(_mm256_add_ps(_mm256_mul_ps(g, room), d)));
     nv = _mm256_min_epi32(nv, _mm256_set1_epi32(255));
     any = _mm256_or_si256(any, _mm256_andnot_si256(_mm256_cmpeq_epi32(nv, dv), _mm256_set1_epi32(-1)));
@@ -2054,9 +2055,9 @@ static int BloomScreenRow_AVX2(DWORD* dst, const float* a, int x0, int x1, int X
         const __m256i px = _mm256_loadu_si256((const __m256i*)q);
         __m256i any = _mm256_setzero_si256();
         __m256i o = _mm256_and_si256(px, _mm256_set1_epi32((int)0xff000000));
-        o = _mm256_or_si256(o, screenCh8<0>(px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c0))), d, any));
-        o = _mm256_or_si256(o, screenCh8<8>(px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c1))), d, any));
-        o = _mm256_or_si256(o, screenCh8<16>(px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c2))), d, any));
+        o = _mm256_or_si256(o, screenCh8<0>(px, px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c0))), d, any));
+        o = _mm256_or_si256(o, screenCh8<8>(px, px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c1))), d, any));
+        o = _mm256_or_si256(o, screenCh8<16>(px, px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c2))), d, any));
         _mm256_maskstore_epi32((int*)q, _mm256_castps_si256(act), o);
         maskSpan(am, x, lo, hi);
     }
@@ -2066,10 +2067,13 @@ static int BloomScreenRow_AVX2(DWORD* dst, const float* a, int x0, int x1, int X
 
 // DrawRays' screen, eight pixels at a time (AVX2) while eight are left: the frame row dst from the column X0, the
 // rays' light a (four floats a pixel), each pixel's distance from the source (su, the row dy below it) times norm,
-// hidden by the glyphs' coverage covRow at X - ox0 within [0, w) (no row: nothing hides); writes only the pixels it
-// changes, returns where it stopped and widens [lo, hi) (frame columns) by what it wrote
+// hidden by the glyphs' coverage covRow at X - ox0 within [0, w) (no row: nothing hides). Where they hide some of it, it is
+// the light that the pixel from before they were drawn takes (underRow, as covRow), which gets it whole (keep: for the
+// next source). Writes only the pixels it changes, returns where it stopped and widens [lo, hi) (frame columns) by
+// what it wrote
 static int RaysScreenRow_AVX2(DWORD* dst, const float* a, int X0, int n, double su, double dy, float norm,
-                              const float* covRow, int ox0, int w, float HK, const float* tone, const float* bay, int& lo, int& hi)
+                              const float* covRow, DWORD* underRow, bool keep, int ox0, int w, float HK, const float* tone,
+                              const float* bay, int& lo, int& hi)
 {
     const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7), lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
     const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f), vHK = _mm256_set1_ps(HK), vnorm = _mm256_set1_ps(norm);
@@ -2097,27 +2101,125 @@ static int RaysScreenRow_AVX2(DWORD* dst, const float* a, int X0, int n, double 
         const __m128 lb = _mm256_cvtpd_ps(_mm256_sqrt_pd(_mm256_add_pd(_mm256_mul_pd(dxb, dxb), dy2)));
         const __m256 len = _mm256_mul_ps(_mm256_insertf128_ps(_mm256_castps128_ps256(la), lb, 1), vnorm);
         __m256 hide = one;
+        __m256i part = _mm256_setzero_si256();
+        if (covRow)
+        {
+            const __m256i ox = _mm256_add_epi32(_mm256_set1_epi32(X - ox0), lane);
+            const __m256i in = _mm256_andnot_si256(_mm256_cmpgt_epi32(_mm256_setzero_si256(), ox), _mm256_cmpgt_epi32(vw, ox));
+            hide = _mm256_sub_ps(one, _mm256_mask_i32gather_ps(zero, covRow, ox, _mm256_castsi256_ps(in), 4));
+            part = _mm256_castps_si256(_mm256_cmp_ps(hide, one, _CMP_LT_OQ));
+        }
+        act = _mm256_and_ps(act, _mm256_cmp_ps(hide, zero, _CMP_NLE_UQ));
+        if (!_mm256_movemask_ps(act)) continue;
+        DWORD* q = dst + X;
+        const __m256i px = _mm256_loadu_si256((const __m256i*)q);
+        const __m256 g0 = _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(c0, len)));
+        const __m256 g1 = _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(c1, len)));
+        const __m256 g2 = _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(c2, len)));
+        __m256i up = px;
+        if (_mm256_movemask_epi8(part))
+        {
+            int* const from = (int*)underRow + ((ptrdiff_t)X - ox0);
+            up = _mm256_blendv_epi8(px, _mm256_maskload_epi32(from, part), part);
+            if (keep)
+            {
+                __m256i none = _mm256_setzero_si256();
+                const __m256i lit = _mm256_or_si256(screenCh8<0>(up, up, g0, d, none), _mm256_or_si256(screenCh8<8>(up, up, g1, d, none), screenCh8<16>(up, up, g2, d, none)));
+                _mm256_maskstore_epi32(from, _mm256_and_si256(part, _mm256_castps_si256(act)), lit);
+            }
+        }
+        __m256i any = _mm256_setzero_si256();
+        __m256i o = _mm256_and_si256(px, _mm256_set1_epi32((int)0xff000000));
+        o = _mm256_or_si256(o, screenCh8<0>(px, up, _mm256_mul_ps(hide, g0), d, any));
+        o = _mm256_or_si256(o, screenCh8<8>(px, up, _mm256_mul_ps(hide, g1), d, any));
+        o = _mm256_or_si256(o, screenCh8<16>(px, up, _mm256_mul_ps(hide, g2), d, any));
+        const __m256i wr = _mm256_and_si256(_mm256_castps_si256(act), any);
+        const int wm = _mm256_movemask_ps(_mm256_castsi256_ps(wr));
+        if (!wm) continue;
+        _mm256_maskstore_epi32((int*)q, wr, o);
+        maskSpan(wm, X, lo, hi);
+    }
+    _mm256_zeroupper();
+    return x;
+}
+
+// The same light into three planes (to, from the column X0 on) instead of the frame: each source's screened onto what is
+// there, and hidden by the coverage. All of it is hidden alike, so what is there times (hide - it) is that too
+static int RaysKeepRow_AVX2(float* const to[3], const float* a, int X0, int n, double su, double dy, float norm,
+                            const float* covRow, int ox0, int w, const float* tone)
+{
+    const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7), lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f), vnorm = _mm256_set1_ps(norm);
+    const __m256d dy2 = _mm256_set1_pd(dy * dy), half = _mm256_set1_pd(0.5), vsu = _mm256_set1_pd(su);
+    const __m256i vw = _mm256_set1_epi32(w);
+    int x = 0;
+    for (; x + 8 <= n; x += 8)
+    {
+        const float* p = a + (size_t)x * 4;
+        const __m256 v0 = _mm256_loadu_ps(p), v1 = _mm256_loadu_ps(p + 8), v2 = _mm256_loadu_ps(p + 16), v3 = _mm256_loadu_ps(p + 24);
+        const __m256 t0 = _mm256_unpacklo_ps(v0, v1), t1 = _mm256_unpackhi_ps(v0, v1);
+        const __m256 t2 = _mm256_unpacklo_ps(v2, v3), t3 = _mm256_unpackhi_ps(v2, v3);
+        const __m256 c[3] = { _mm256_permutevar8x32_ps(_mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(1, 0, 1, 0)), perm),
+                              _mm256_permutevar8x32_ps(_mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(3, 2, 3, 2)), perm),
+                              _mm256_permutevar8x32_ps(_mm256_shuffle_ps(t1, t3, _MM_SHUFFLE(1, 0, 1, 0)), perm) };
+        if (!_mm256_movemask_ps(_mm256_cmp_ps(_mm256_add_ps(_mm256_add_ps(c[0], c[1]), c[2]), zero, _CMP_NLE_UQ))) continue;
+        const int X = X0 + x;
+        const __m256d dxa = _mm256_sub_pd(_mm256_add_pd(_mm256_cvtepi32_pd(_mm_add_epi32(_mm_set1_epi32(X), _mm_setr_epi32(0, 1, 2, 3))), half), vsu);
+        const __m256d dxb = _mm256_sub_pd(_mm256_add_pd(_mm256_cvtepi32_pd(_mm_add_epi32(_mm_set1_epi32(X), _mm_setr_epi32(4, 5, 6, 7))), half), vsu);
+        const __m128 la = _mm256_cvtpd_ps(_mm256_sqrt_pd(_mm256_add_pd(_mm256_mul_pd(dxa, dxa), dy2)));
+        const __m128 lb = _mm256_cvtpd_ps(_mm256_sqrt_pd(_mm256_add_pd(_mm256_mul_pd(dxb, dxb), dy2)));
+        const __m256 len = _mm256_mul_ps(_mm256_insertf128_ps(_mm256_castps128_ps256(la), lb, 1), vnorm);
+        __m256 hide = one;
         if (covRow)
         {
             const __m256i ox = _mm256_add_epi32(_mm256_set1_epi32(X - ox0), lane);
             const __m256i in = _mm256_andnot_si256(_mm256_cmpgt_epi32(_mm256_setzero_si256(), ox), _mm256_cmpgt_epi32(vw, ox));
             hide = _mm256_sub_ps(one, _mm256_mask_i32gather_ps(zero, covRow, ox, _mm256_castsi256_ps(in), 4));
         }
-        act = _mm256_and_ps(act, _mm256_cmp_ps(hide, zero, _CMP_NLE_UQ));
+        for (int k = 0; k < 3; k++)
+        {
+            const __m256 was = _mm256_loadu_ps(to[k] + x);
+            _mm256_storeu_ps(to[k] + x, _mm256_add_ps(was, _mm256_mul_ps(_mm256_sub_ps(hide, was), bloomTone8(tone, _mm256_mul_ps(c[k], len)))));
+        }
+    }
+    _mm256_zeroupper();
+    return x;
+}
+
+// LayRays' row, eight pixels at a time (AVX2) while eight are left: dst and the planes p from the frame's column X0 on, the
+// frame from before (underRow, w pixels from the column ox0 on, or none). As RaysScreenRow_AVX2 otherwise
+static int RaysLayRow_AVX2(DWORD* dst, const float* const p[3], int X0, int n, const DWORD* underRow, int ox0, int w, float HK,
+                           float gain, const float* bay, int& lo, int& hi)
+{
+    const __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), vw = _mm256_set1_epi32(w);
+    const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f), vHK = _mm256_set1_ps(HK), vgain = _mm256_set1_ps(gain);
+    const __m256 d = _mm256_setr_ps(bay[X0 & 3], bay[(X0 + 1) & 3], bay[(X0 + 2) & 3], bay[(X0 + 3) & 3],
+                                    bay[X0 & 3], bay[(X0 + 1) & 3], bay[(X0 + 2) & 3], bay[(X0 + 3) & 3]);
+    int x = 0;
+    for (; x + 8 <= n; x += 8)
+    {
+        const __m256 c0 = _mm256_loadu_ps(p[0] + x), c1 = _mm256_loadu_ps(p[1] + x), c2 = _mm256_loadu_ps(p[2] + x);
+        const __m256 act = _mm256_cmp_ps(_mm256_add_ps(_mm256_add_ps(c0, c1), c2), zero, _CMP_GT_OQ);
         if (!_mm256_movemask_ps(act)) continue;
-        const __m256 m = _mm256_mul_ps(vHK, hide);
-        DWORD* q = dst + X;
-        const __m256i px = _mm256_loadu_si256((const __m256i*)q);
+        const __m256i px = _mm256_loadu_si256((const __m256i*)(dst + x));
+        __m256i up = px;
+        if (underRow)
+        {
+            const __m256i ox = _mm256_add_epi32(_mm256_set1_epi32(X0 + x - ox0), lane);
+            const __m256i in = _mm256_andnot_si256(_mm256_cmpgt_epi32(_mm256_setzero_si256(), ox), _mm256_cmpgt_epi32(vw, ox));
+            up = _mm256_blendv_epi8(px, _mm256_maskload_epi32((const int*)underRow + ((ptrdiff_t)X0 + x - ox0), in), in);
+        }
+        const auto share = [&](__m256 c) { return _mm256_mul_ps(vHK, _mm256_max_ps(zero, _mm256_min_ps(one, _mm256_mul_ps(c, vgain)))); };
         __m256i any = _mm256_setzero_si256();
         __m256i o = _mm256_and_si256(px, _mm256_set1_epi32((int)0xff000000));
-        o = _mm256_or_si256(o, screenCh8<0>(px, _mm256_mul_ps(m, bloomTone8(tone, _mm256_mul_ps(c0, len))), d, any));
-        o = _mm256_or_si256(o, screenCh8<8>(px, _mm256_mul_ps(m, bloomTone8(tone, _mm256_mul_ps(c1, len))), d, any));
-        o = _mm256_or_si256(o, screenCh8<16>(px, _mm256_mul_ps(m, bloomTone8(tone, _mm256_mul_ps(c2, len))), d, any));
+        o = _mm256_or_si256(o, screenCh8<0>(px, up, share(c0), d, any));
+        o = _mm256_or_si256(o, screenCh8<8>(px, up, share(c1), d, any));
+        o = _mm256_or_si256(o, screenCh8<16>(px, up, share(c2), d, any));
         const __m256i wr = _mm256_and_si256(_mm256_castps_si256(act), any);
         const int wm = _mm256_movemask_ps(_mm256_castsi256_ps(wr));
         if (!wm) continue;
-        _mm256_maskstore_epi32((int*)q, wr, o);
-        maskSpan(wm, X, lo, hi);
+        _mm256_maskstore_epi32((int*)(dst + x), wr, o);
+        maskSpan(wm, X0 + x, lo, hi);
     }
     _mm256_zeroupper();
     return x;
@@ -2684,12 +2786,16 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
 // behind; else the point \rays gives, or the line's middle, in the line's colour) the rim's light is drawn outward:
 // every pixel at distance r from the source takes the light on its way back towards the source, from r / Z to r
 // (Z = 1 + length), each bit of it by (u / r)^K du / u, K = 1 + 4 / ln Z, so that the rays fade to 2% at their ends,
-// times r (rays from a thin rim are as bright as from a thick one: divided by the rim's width). Letters that a lens or a
-// move smears (Card) send the light of their rim smeared as they are (SmearRim). It is worked out on a
+// times r (rays from a thin rim are as bright as from a thick one: divided by the rim's width). It is worked out on a
 // polar grid about the source: along each ray, with the light taken as linear between the grid's points, the sum
 // from r / Z to r is one running sum exact for any length, and the rays are independent of each other. The glyphs
 // hide the rays behind them; 1 - exp(-strength x light) is screened onto the video, times HK (the HDR pass), with
-// ordered dither.
+// ordered dither. They are drawn already, but the rays are worked out on the frame from before (Under): a pixel that they
+// cover in part gets the uncovered part of the light that this pixel would have got without them. (Screened onto the
+// letters, it would lose light twice, once for their coverage and once for their brightness: a dark line round them.)
+// Letters that a lens or a move smears (Card) are taken as they are without it: the rays that are seen beside them go
+// through the lens and the moves as one picture (RaysLight), and that is what is laid onto the frame (LayRays). So a line's
+// rays look as they do on the line at rest, smeared; compositors work in this order too, effects first and then the move.
 namespace
 {
     struct RaysScratch
@@ -2776,74 +2882,6 @@ namespace
             }
         });
         return true;
-    }
-
-    // A lens or a move while the shutter is open smears the light that the rim of the letters sends. The smeared letters have
-    // less of a rim than the letters: a stroke that is thinner than the smear is long is nowhere a whole pixel of coverage
-    // any more. rim, of the coverage cov of the piece that is drawn (cut by its clip, where cut is set), gets back what is
-    // missing: the rim of the letters as they are, smeared, less that of the smeared letters. Without a clip it is the first
-    // of the two then.
-    static void SmearRim(const SmearedCard& card, const RasterizerNfo& info, const float* cov, int bx0, int by0, int bx1, int by1,
-                         int R, bool cut, std::vector<float>& t1, float* rim)
-    {
-        int across, down, part;
-        card.word->SoftReach(info.w, info.h, info.xo, info.yo, across, down, part);
-        CRect all(max(0, info.xo - across - R), max(0, info.yo - down - R), min(card.w, info.xo + info.w + across + R),
-                  min(card.h, info.yo + info.h + down + R));
-        all.left -= all.left % part; // as the overlay was shrunk for a wide lens
-        all.top -= all.top % part;
-        const int W = all.Width(), H = all.Height();
-        const size_t n = (size_t)W * H;
-        const vsfm::BigHeld store = { vsfm::BigAlloc(3 * n * sizeof(float)) };
-        if (!store.p) throw std::bad_alloc();
-        float* const face = (float*)store.p;
-        std::vector<float> got;
-        // both rims, on the same part of the word's bitmap
-        for (int k = 0; k < 2; k++)
-        {
-            const CRect from = k ? all : all & card.box;
-            const byte* const bits = k ? card.bits : card.sharp;
-            const int pitch = k ? card.w : card.box.Width(), ox = k ? 0 : card.box.left, oy = k ? 0 : card.box.top;
-            float* const to = (float*)store.p + n * (1 + k);
-            memset(face, 0, n * sizeof(float));
-            memset(to, 0, n * sizeof(float));
-            int x0 = W, y0 = H, x1 = 0, y1 = 0;
-            for (int y = from.top; y < from.bottom; y++)
-            {
-                const byte* const row = bits + 2 * ((size_t)pitch * (y - oy) - ox);
-                float* const d = face + (size_t)W * (y - all.top) - all.left;
-                int a = from.left, b = from.right;
-                while (a < b && !row[2 * a]) a++;
-                while (b > a && !row[2 * (b - 1)]) b--;
-                if (a >= b) continue;
-                for (int x = a; x < b; x++) d[x] = row[2 * x] / (float)kCovered;
-                x0 = min(x0, a - all.left);
-                x1 = max(x1, b - all.left);
-                y0 = min(y0, y - all.top);
-                y1 = max(y1, y - all.top + 1);
-            }
-            if (x0 >= x1) continue;
-            const float* const edge = RaysRim(face, W, H, x0, y0, x1, y1, R, t1, got) ? got.data() : face;
-            for (int y = y0; y < y1; y++) memcpy(to + (size_t)W * y + x0, edge + (size_t)W * y + x0, (x1 - x0) * sizeof(float));
-        }
-        float* const sent = (float*)store.p + n;
-        const float* const left = sent + n;
-        if (!card.word->Soften(&sent, 1, W, H, all.left, all.top)) throw std::bad_alloc();
-        const float gain = card.word->SoftGain();
-        for (int r = by0; r < by1; r++)
-        {
-            const size_t at = (size_t)W * (info.yo + r - all.top) + info.xo - all.left;
-            const byte* const whole = card.bits + 2 * ((size_t)card.w * (info.yo + r) + info.xo);
-            const float* const c = cov + (size_t)info.w * r;
-            float* const d = rim + (size_t)info.w * r;
-            for (int x = bx0; x < bx1; x++)
-            {
-                if (!(c[x] > 0)) continue;
-                // how much of it the clip leaves
-                const float share = cut ? min(c[x] * kCovered / whole[2 * x], 1.0f) : 1.0f;
-                d[x] = max(0.0f, d[x] + share * (min(sent[at + x] * gain, 1.0f) - left[at + x]));
-            }
-        }
     }
 
     // the integral of (u / rho)^(K-1) A(u) du / rho over [ua, ub], with A linear on the grid's segment that starts at
@@ -3058,7 +3096,7 @@ namespace
 }
 
 void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim,
-              const COverlayLit* Lit, const SmearedCard* Card, float HK, RECT& out)
+              const COverlayLit* Lit, DWORD* Under, float HK, RECT& out, const SharpCard* Card, RaysLight* To)
 {
     out.left = out.top = out.right = out.bottom = 0;
     const MOD_GRADIENT& m = Info->mod_grad;
@@ -3083,7 +3121,17 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         {
             const byte* row = base + 2 * Info->overlayp * r;
             float* o = &cov[(size_t)r * w];
-            for (int c = 0; c < w; c++)
+            int c0 = 0, c1 = w;
+            if (Card)
+            {
+                const int y = Info->yo + r - Card->box.top;
+                c0 = min(w, max(0, (int)Card->box.left - Info->xo));
+                c1 = y >= 0 && y < Card->box.Height() ? max(c0, min(w, (int)Card->box.right - Info->xo)) : c0;
+                row = Card->bits + 2 * ((ptrdiff_t)Card->box.Width() * y + Info->xo - Card->box.left);
+                memset(o, 0, c0 * sizeof(float));
+                memset(o + c1, 0, (w - c1) * sizeof(float));
+            }
+            for (int c = c0; c < c1; c++)
             {
                 int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
                 if (a && Alpha) a = (int)Of255(a * Alpha->getcolor1(c, h - 1 - r));
@@ -3108,12 +3156,6 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     const int R = vsfm::ToInt(m.raysEdge + 0.5f);
     const float* rim = cov.data();
     if (RaysRim(cov.data(), w, h, bx0, by0, bx1, by1, R, sc.t1, sc.rim)) rim = sc.rim.data();
-    if (Card && R >= 1)
-    {
-        if (rim == cov.data()) sc.rim = cov;
-        rim = sc.rim.data();
-        SmearRim(*Card, *Info, cov.data(), bx0, by0, bx1, by1, R, Alpha != NULL, sc.t1, sc.rim.data());
-    }
     const float norm = (float)(Kr / (R >= 1 ? R : 4));
 
     // the sources
@@ -3143,17 +3185,17 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     const float* const tone = bloomToneTable();
     const int gran = Info->Sung();
     const double Z = 1 + Lr;
-    const double K = 1 + 4.0 / log(Z);
-    std::vector<float>& A = sc.A;
-    std::vector<float>& B = sc.B;
-    std::vector<float>& G = sc.G;
-    for (size_t si = 0; si < srcs.size(); si++)
+    // from 1e7 pixels on the rays are side by side
+    for (size_t i = 0; i < srcs.size(); i++)
     {
-        Src S = srcs[si];
-        // from 1e7 pixels on the rays are side by side
-        S.u = max(-1e7, min(1e7, S.u));
-        S.v = max(-1e7, min(1e7, S.v));
-        // where the rays can be: the rim's box and that box stretched from the source by 1 + length
+        srcs[i].u = max(-1e7, min(1e7, srcs[i].u));
+        srcs[i].v = max(-1e7, min(1e7, srcs[i].v));
+    }
+    // where the rays of a source can be, of what is inside lim: the rim's box and that box stretched from the source by
+    // 1 + length
+    CRect room(lim);
+    const auto reaches = [&](const Src& S)
+    {
         const double ex0 = Info->fx + bx0, ex1 = Info->fx + bx1, ey0 = Info->fy + by0, ey1 = Info->fy + by1;
         double rx0 = ex0, rx1 = ex1, ry0 = ey0, ry1 = ey1;
         for (int k = 0; k < 4; k++)
@@ -3162,8 +3204,49 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
             const double sx = S.u + (cx - S.u) * Z, sy = S.v + (cy - S.v) * Z;
             rx0 = min(rx0, sx); rx1 = max(rx1, sx); ry0 = min(ry0, sy); ry1 = max(ry1, sy);
         }
-        const int X0 = max((int)lim.left, vsfm::ToInt(floor(rx0))), X1 = min((int)lim.right, vsfm::ToInt(ceil(rx1)));
-        const int Y0 = max((int)lim.top, vsfm::ToInt(floor(ry0))), Y1 = min((int)lim.bottom, vsfm::ToInt(ceil(ry1)));
+        return CRect(max((int)room.left, vsfm::ToInt(floor(rx0))), max((int)room.top, vsfm::ToInt(floor(ry0))),
+                     min((int)room.right, vsfm::ToInt(ceil(rx1))), min((int)room.bottom, vsfm::ToInt(ceil(ry1))));
+    };
+    // the bitmap's first pixel on the frame
+    const int atx = Info->fx - Info->xo, aty = Info->fy - Info->yo;
+    if (Card)
+    {
+        // the light, that outside lim too where it is smeared into it, and where it then is inside lim
+        int across, down, part;
+        Card->word->SoftReach(room.Width(), room.Height(), room.left - atx, room.top - aty, across, down, part);
+        room.InflateRect(across, down);
+        CRect all(0, 0, 0, 0);
+        for (size_t i = 0; i < srcs.size(); i++)
+        {
+            const CRect one = reaches(srcs[i]);
+            if (one.left < one.right && one.top < one.bottom) all |= one;
+        }
+        if (all.IsRectEmpty()) return;
+        CRect smeared(all);
+        smeared.InflateRect(across, down);
+        smeared &= CRect(lim);
+        if (smeared.IsRectEmpty()) return;
+        all |= smeared;
+        // (as the overlay was shrunk for a wide lens)
+        all.left -= ((all.left - atx) % part + part) % part;
+        all.top -= ((all.top - aty) % part + part) % part;
+        const size_t n = (size_t)all.Width() * all.Height();
+        To->store = vsfm::BigAlloc(3 * n * sizeof(float));
+        if (!To->store) throw std::bad_alloc();
+        memset(To->store, 0, 3 * n * sizeof(float));
+        for (int k = 0; k < 3; k++) To->plane[k] = (float*)To->store + n * k;
+        To->box = all;
+    }
+    const double K = 1 + 4.0 / log(Z);
+    std::vector<float>& A = sc.A;
+    std::vector<float>& B = sc.B;
+    std::vector<float>& G = sc.G;
+    for (size_t si = 0; si < srcs.size(); si++)
+    {
+        const Src& S = srcs[si];
+        const bool more = si + 1 < srcs.size();
+        const CRect whole = reaches(S);
+        const int X0 = whole.left, X1 = whole.right, Y0 = whole.top, Y1 = whole.bottom;
         const int bw = X1 - X0, bh = Y1 - Y0;
         if (bw <= 0 || bh <= 0) continue;
 
@@ -3421,10 +3504,11 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
             for (int yy = r0; yy < r1; yy++)
             {
                 const int Yfr = Y0 + yy;
-                DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)Yfr * Info->pitch);
+                DWORD* dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)Yfr * Info->pitch); // (not for To, which may be off it)
                 const double dy = Yfr + 0.5 - S.v;
                 const int oy = Yfr - Info->fy;
                 const float* covRow = oy >= 0 && oy < h ? &cov[(size_t)oy * w] : NULL;
+                DWORD* const underRow = covRow && Under ? Under + (size_t)oy * w : NULL;
                 // the light of the row's pixels: the shrunk box read back between its cells' centres
                 const float* ar = f == 1 ? A.data() + (size_t)yy*cw*4 : row.data();
                 if (f > 1)
@@ -3442,13 +3526,30 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                         _mm_storeu_ps(row.data()+x,_mm_add_ps(u,v));
                     }
                 }
+                if (To)
+                {
+                    const size_t at = (size_t)To->box.Width() * (Yfr - To->box.top) + X0 - To->box.left;
+                    float* const to[3] = { To->plane[0] + at, To->plane[1] + at, To->plane[2] + at };
+                    int x = avx2 ? RaysKeepRow_AVX2(to, ar, X0, bw, S.u, dy, norm, covRow, Info->fx, w, tone) : 0;
+                    for (; x < bw; x++)
+                    {
+                        const float* a = ar + (size_t)x * 4;
+                        const int ox = X0 + x - Info->fx;
+                        const float hide = (covRow && ox >= 0 && ox < w) ? 1 - covRow[ox] : 1.0f;
+                        if (a[0] + a[1] + a[2] <= 0 || hide <= 0) continue;
+                        const double dx = X0 + x + 0.5 - S.u;
+                        const float len = (float)sqrt(dx * dx + dy * dy) * norm;
+                        for (int c = 0; c < 3; c++) to[c][x] += (hide - to[c][x]) * bloomTone(tone, a[c] * len);
+                    }
+                    continue;
+                }
                 std::vector<DWORD> was;
                 if (Info->share) was.assign(dst + X0, dst + X0 + bw);
                 int xx = 0;
                 if (avx2)
                 {
                     int lo = INT_MAX, hi = INT_MIN;
-                    xx = RaysScreenRow_AVX2(dst, ar, X0, bw, S.u, dy, norm, covRow, Info->fx, w, HK, tone, s_bayer4[Yfr & 3], lo, hi);
+                    xx = RaysScreenRow_AVX2(dst, ar, X0, bw, S.u, dy, norm, covRow, underRow, more, Info->fx, w, HK, tone, s_bayer4[Yfr & 3], lo, hi);
                     if (lo < hi) { bb.add(lo, Yfr); bb.add(hi - 1, Yfr); }
                 }
                 for (; xx < bw; xx++)
@@ -3462,16 +3563,19 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                     const float hide = (covRow && ox >= 0 && ox < w) ? 1 - covRow[ox] : 1.0f;
                     if (hide <= 0) continue;
                     const float d = s_bayer4[Yfr & 3][Xfr & 3];
-                    DWORD o = dst[Xfr] & 0xff000000;
+                    DWORD o = dst[Xfr] & 0xff000000, lit = 0;
+                    const DWORD up = hide < 1 ? underRow[ox] : dst[Xfr];
                     bool any = false;
                     for (int c = 0; c < 3; c++)
                     {
-                        const float g = HK * hide * bloomTone(tone, a[c] * len);
-                        const int dv = (dst[Xfr] >> (8 * c)) & 0xff;
-                        const int nv = dv + (int)(g * (255 - dv) + d);
+                        const float g = HK * bloomTone(tone, a[c] * len);
+                        const int dv = (dst[Xfr] >> (8 * c)) & 0xff, uv = (up >> (8 * c)) & 0xff;
+                        const int nv = min(255, dv + (int)(hide * g * (255 - uv) + d));
                         any = any || nv != dv;
-                        o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * c);
+                        o |= (DWORD)nv << (8 * c);
+                        lit |= (DWORD)min(255, uv + (int)(g * (255 - uv) + d)) << (8 * c);
                     }
+                    if (more && hide < 1) underRow[ox] = lit;
                     if (!any) continue;
                     dst[Xfr] = o;
                     bb.add(Xfr, Yfr);
@@ -3487,6 +3591,60 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
             else { out.left = min(out.left, (LONG)b.x0); out.top = min(out.top, (LONG)b.y0); out.right = max(out.right, (LONG)b.x1); out.bottom = max(out.bottom, (LONG)b.y1); }
         }
     }
+    if (!To) return;
+    To->gain = Card->word->SoftGain();
+    if (!Card->word->Soften(To->plane, 3, To->box.Width(), To->box.Height(), To->box.left - atx, To->box.top - aty)) throw std::bad_alloc();
+}
+
+RaysLight::~RaysLight() { vsfm::BigFree(store); }
+
+// The light of rays that went through a lens or moves, onto the frame inside lim: as much of what the frame from before the
+// piece (Under) had left to white. The light that the letters hide is not in it any more
+void LayRays(const RasterizerNfo* Info, const RaysLight& of, const RECT& lim, const DWORD* Under, float HK, RECT& out)
+{
+    out.left = out.top = out.right = out.bottom = 0;
+    const CRect r = of.box & CRect(lim);
+    if (!of.store || r.IsRectEmpty()) return;
+    const float gain = of.gain;
+    const bool avx2 = vsfm::HasAVX2();
+    std::vector<BloomBox> hit((r.Height() + 7) / 8);
+    vsfm::ParallelRows(r.Height(), r.Width(), [&](int r0, int r1)
+    {
+        BloomBox& bb = hit[r0 / 8];
+        std::vector<DWORD> was;
+        for (int y = r.top + r0; y < r.top + r1; y++)
+        {
+            DWORD* const dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)y * Info->pitch) + r.left;
+            const size_t at = (size_t)of.box.Width() * (y - of.box.top) + r.left - of.box.left;
+            const float* const p[3] = { of.plane[0] + at, of.plane[1] + at, of.plane[2] + at };
+            const DWORD* const under = y >= Info->fy && y < Info->fy + Info->h ? Under + (size_t)Info->w * (y - Info->fy) : NULL;
+            if (Info->share) was.assign(dst, dst + r.Width());
+            int lo = INT_MAX, hi = INT_MIN;
+            int x = avx2 ? RaysLayRow_AVX2(dst, p, r.left, r.Width(), under, Info->fx, Info->w, HK, gain, s_bayer4[y & 3], lo, hi) : 0;
+            for (; x < r.Width(); x++)
+            {
+                if (!(p[0][x] + p[1][x] + p[2][x] > 0)) continue;
+                const int ox = r.left + x - Info->fx;
+                const DWORD up = under && ox >= 0 && ox < Info->w ? under[ox] : dst[x];
+                const float d = s_bayer4[y & 3][(r.left + x) & 3];
+                DWORD o = dst[x] & 0xff000000;
+                for (int c = 0; c < 3; c++)
+                {
+                    const float g = HK * max(0.0f, min(1.0f, p[c][x] * gain));
+                    o |= (DWORD)min(255, (int)((dst[x] >> (8 * c)) & 0xff) + (int)(g * (int)(255 - ((up >> (8 * c)) & 0xff)) + d)) << (8 * c);
+                }
+                if (o == dst[x]) continue;
+                dst[x] = o;
+                lo = min(lo, r.left + x);
+                hi = max(hi, r.left + x + 1);
+            }
+            if (lo < hi) { bb.add(lo, y); bb.add(hi - 1, y); }
+            if (!was.empty()) shareRow(was.data(), dst, r.Width());
+        }
+    }, 8);
+    CRect got(0, 0, 0, 0);
+    for (size_t i = 0; i < hit.size(); i++) if (!hit[i].empty()) got |= CRect(hit[i].x0, hit[i].y0, hit[i].x1, hit[i].y1);
+    out = got;
 }
 #endif
 #ifdef _VSMOD
