@@ -38,10 +38,13 @@ class CMyFont : public CFont
 {
 public:
     int m_ascent, m_descent;
-    LOGFONT m_lf; // as the font was made: the key of the text cache
-    void* m_gen;  // the cache's generation of fonts it belongs to
+    LOGFONT m_lf;  // as the style asks for it: the key of the text cache
+    int m_part;    // the font is that many times smaller, because Windows does not make letters of any size (LetterSize.h),
+    double m_grow; // and what is measured in it or drawn with it is to be made larger by this much: 1, or near m_part
+    void* m_gen;   // the cache's generation of fonts it belongs to
 
-    CMyFont(STSStyle& style);
+    // part, a power of two: how many times smaller at least
+    CMyFont(STSStyle& style, int part = 1);
     ~CMyFont();
 };
 
@@ -155,7 +158,7 @@ class CText : public CWord
     std::shared_ptr<vsfm::LetterMotion> m_motion;
     friend class CSubtitle;
     // the outline of the letters of \vert, in the font selected into the text's context
-    bool CreateVerticalPath(const std::vector<vert::Part>& parts);
+    bool CreateVerticalPath(const std::vector<vert::Part>& parts, const CMyFont& font);
 #endif
 
 protected:

@@ -1,5 +1,6 @@
 #pragma once
 #include "Limits.h"
+#include "LetterSize.h"
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -179,9 +180,13 @@ public:
 
     // Build immutable outlines once per laid-out run. Use prefix advances
     // measured on the whole string so spaces and kerning retain their places.
-    bool Build(HDC dc, const CStringW& text, int spacing)
+    // grow: the font is that many times smaller than the letters are to be.
+    // False if Windows does not give the text in the font's size.
+    bool Build(HDC dc, const CStringW& text, int spacing, double grow)
     {
         failed = true;
+        points.clear();
+        types.clear();
         std::vector<int> advance(text.GetLength());
         SIZE extent;
         int fit = 0;
@@ -189,7 +194,7 @@ public:
         std::vector<BYTE> flags;
         for(Part& p : parts)
         {
-            const double x = (p.first ? advance[p.first-1] : 0) + (double)spacing*p.first;
+            const double x = (p.first ? vsfm::Grown(advance[p.first-1],grow) : 0) + (double)spacing*p.first;
             struct PathScope
             {
                 HDC dc;
@@ -199,7 +204,8 @@ public:
             ::CloseFigure(dc);
             if(!::EndPath(dc)) return false;
             const int n = ::GetPath(dc,NULL,NULL,0);
-            if(n<0 || points.size()+(size_t)n > 1048576) return false;
+            if(n<0) return false;
+            if(points.size()+(size_t)n > 1048576) return true; // in no size
             p.start = points.size();
             p.end = p.start+n;
             if(!n) continue;
@@ -213,7 +219,8 @@ public:
             for(size_t j=p.start; j<p.end; j++)
             {
                 POINT& pt = points[j];
-                pt.x = ToInt(pt.x+x);
+                pt.x = ToInt(vsfm::Grown(pt.x,grow)+x);
+                pt.y = vsfm::Grown(pt.y,grow);
                 l = min(l,pt.x); r = max(r,pt.x);
                 t = min(t,pt.y); b = max(b,pt.y);
             }
@@ -221,7 +228,7 @@ public:
             p.y = (t+b)*.5;
         }
         failed = points.empty();
-        return !failed;
+        return true;
     }
     bool Path(BYTE*& dstTypes, POINT*& dstPoints, size_t& count, double sx, double sy) const
     {

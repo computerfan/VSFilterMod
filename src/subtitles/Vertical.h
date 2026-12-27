@@ -20,8 +20,9 @@ namespace vert
     };
 
     // Lays out a text in the font selected into the context, which is the upright one (without @). mode is \vert's
-    // value, 1 or 2. False if the font has no tables to read, as an old bitmap font: the text is then written as any line.
-    bool Place(HDC dc, int mode, const wchar_t* s, size_t n, double spacing, std::vector<Part>& parts, double& width);
+    // value, 1 or 2. grow: the font is that many times smaller than the letters are to be; the places are for the large ones.
+    // False if the font has no tables to read, as an old bitmap font: the text is then written as any line.
+    bool Place(HDC dc, int mode, const wchar_t* s, size_t n, double spacing, double grow, std::vector<Part>& parts, double& width);
 
     // lets go of the fonts' tables that are kept
     void Forget();

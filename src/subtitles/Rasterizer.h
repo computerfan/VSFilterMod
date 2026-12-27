@@ -345,9 +345,9 @@ public:
     virtual ~Rasterizer();
 
     bool BeginPath(HDC hdc);
-    bool EndPath(HDC hdc);
+    bool EndPath(HDC hdc, double grow = 1); // grow: the font is that many times smaller than the letters are to be
     bool PartialBeginPath(HDC hdc, bool bClearPath);
-    bool PartialEndPath(HDC hdc, long dx, long dy);
+    bool PartialEndPath(HDC hdc, long dx, long dy, double grow = 1);
     bool ScanConvert();
     bool CreateWidenedRegion(int borderX, int borderY);
 #ifdef _VSMOD

@@ -4,6 +4,7 @@
 #include "Vertical.h"
 #include "VerticalTable.h"
 #include "BigBlocks.h"
+#include "LetterSize.h"
 #include "../libass/harfbuzz/src/hb.h"
 #include <algorithm>
 #include <memory>
@@ -332,7 +333,7 @@ void Forget()
     kept.faces.clear();
 }
 
-bool Place(HDC dc, int mode, const wchar_t* s, size_t n, double spacing, std::vector<Part>& parts, double& width)
+bool Place(HDC dc, int mode, const wchar_t* s, size_t n, double spacing, double grow, std::vector<Part>& parts, double& width)
 {
     parts.clear();
     width = 0;
@@ -341,7 +342,7 @@ bool Place(HDC dc, int mode, const wchar_t* s, size_t n, double spacing, std::ve
     TEXTMETRIC tm;
     if(!face || !GetTextMetrics(dc, &tm)) return false;
     Face& f = *face;
-    const double em = tm.tmHeight - tm.tmInternalLeading, k = em / f.upem;
+    const double em = (tm.tmHeight - tm.tmInternalLeading) * grow, k = em / f.upem, ascent = tm.tmAscent * grow;
 
     // the letters, each with the marks on it, and which of them stand
     struct Letter { size_t at, n; bool stands; };
@@ -378,7 +379,7 @@ bool Place(HDC dc, int mode, const wchar_t* s, size_t n, double spacing, std::ve
                 const size_t a = letters[q].at, len = spacing ? letters[q].n : end - at;
                 SIZE extent;
                 if(!GetTextExtentPoint32W(dc, s + a, (int)len, &extent)) return false;
-                const double to = x + extent.cx + (int)spacing;
+                const double to = x + vsfm::Grown(extent.cx, grow) + (int)spacing;
                 const Part p = { a, len, -1, false, x, 0, x, to };
                 parts.push_back(p);
                 x = to;
@@ -406,8 +407,8 @@ bool Place(HDC dc, int mode, const wchar_t* s, size_t n, double spacing, std::ve
                 // GDI may still find it in another font
                 SIZE extent;
                 if(!GetTextExtentPoint32W(dc, s + a, (int)len, &extent)) return false;
-                const Part t = { a, len, -1, true, x + (f.axis + 0.5 * f.upem) * k - tm.tmAscent,
-                                 tm.tmAscent - f.axis * k + 0.5 * extent.cx, x, x + em };
+                const Part t = { a, len, -1, true, x + (f.axis + 0.5 * f.upem) * k - ascent,
+                                 ascent - f.axis * k + 0.5 * vsfm::Grown(extent.cx, grow), x, x + em };
                 parts.push_back(t);
                 x += em;
             }
@@ -415,8 +416,8 @@ bool Place(HDC dc, int mode, const wchar_t* s, size_t n, double spacing, std::ve
                 for(unsigned v = q; v < r; v++)
                 {
                     const double to = x - p[v].y_advance * k;
-                    const Part t = { a, len, (int)g[v].codepoint, true, x - p[v].y_offset * k - tm.tmAscent,
-                                     tm.tmAscent - (f.axis + p[v].x_offset) * k, x, to };
+                    const Part t = { a, len, (int)g[v].codepoint, true, x - p[v].y_offset * k - ascent,
+                                     ascent - (f.axis + p[v].x_offset) * k, x, to };
                     parts.push_back(t);
                     x = to;
                 }

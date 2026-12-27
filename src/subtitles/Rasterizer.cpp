@@ -32,6 +32,7 @@
 #include <type_traits>
 #include "Limits.h"
 #include "Refused.h"
+#include "LetterSize.h"
 #include "Rasterizer.h"
 #include "Blur.h"
 #include "OverlayMix.h"
@@ -466,7 +467,7 @@ bool Rasterizer::BeginPath(HDC hdc)
     return !!::BeginPath(hdc);
 }
 
-bool Rasterizer::EndPath(HDC hdc)
+bool Rasterizer::EndPath(HDC hdc, double grow)
 {
     ::CloseFigure(hdc);
 
@@ -496,7 +497,15 @@ bool Rasterizer::EndPath(HDC hdc)
         }
 
         if(mPathPoints == GetPath(hdc, mpPathPoints, mpPathTypes, mPathPoints))
+        {
+            if(grow != 1)
+                for(ptrdiff_t i = 0; i < mPathPoints; ++i)
+                {
+                    mpPathPoints[i].x = vsfm::Grown(mpPathPoints[i].x, grow);
+                    mpPathPoints[i].y = vsfm::Grown(mpPathPoints[i].y, grow);
+                }
             return true;
+        }
     }
 
     vsfm::NoteRefused();
@@ -513,7 +522,7 @@ bool Rasterizer::PartialBeginPath(HDC hdc, bool bClearPath)
     return !!::BeginPath(hdc);
 }
 
-bool Rasterizer::PartialEndPath(HDC hdc, long dx, long dy)
+bool Rasterizer::PartialEndPath(HDC hdc, long dx, long dy, double grow)
 {
     ::CloseFigure(hdc);
 
@@ -550,8 +559,8 @@ bool Rasterizer::PartialEndPath(HDC hdc, long dx, long dy)
         {
             for(ptrdiff_t i = 0; i < nPoints; ++i)
             {
-                mpPathPoints[mPathPoints + i].x = pPoints[i].x + dx;
-                mpPathPoints[mPathPoints + i].y = pPoints[i].y + dy;
+                mpPathPoints[mPathPoints + i].x = vsfm::Grown(pPoints[i].x, grow) + dx;
+                mpPathPoints[mPathPoints + i].y = vsfm::Grown(pPoints[i].y, grow) + dy;
                 mpPathTypes[mPathPoints + i] = pTypes[i];
             }
 

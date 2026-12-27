@@ -33,6 +33,7 @@
 #include "Limits.h"
 #include "LibassRenderer.h"
 #include "Refused.h"
+#include "LetterSize.h"
 #ifdef _VSMOD
 #include "LayerPresets.h"
 #include "TagTable.h"
@@ -544,13 +545,12 @@ static HDC TextDC()
     return dc.h;
 }
 
-// GDI has not measured the font in TextDC(), or a text in it. That tells of memory, unless the text is longer than it
-// takes, or the letters are too large for it (Arial from about 120000 units, \fs1900): then it never does
-static void NoteUnmeasured(size_t letters = 1)
+// GDI has not measured the font, or a text in it, in the smallest size it was asked for (LetterSize.h). That tells of
+// memory, unless the text is longer than it takes, or the letters are too large even so: then it never does
+static void NoteUnmeasured(HFONT font, LONG height, size_t letters = 1)
 {
-    if(letters > 8192) return;
+    if(letters > 8192 || height > vsfm::kMostHeight) return;
     const HDC dc = TextDC();
-    const HFONT font = (HFONT)GetCurrentObject(dc, OBJ_FONT);
     LOGFONT lf;
     TEXTMETRIC tm;
     if(font && GetObject(font, sizeof(lf), &lf))
@@ -559,11 +559,13 @@ static void NoteUnmeasured(size_t letters = 1)
         lf.lfWidth = 0;
         if(const HFONT modest = CreateFontIndirect(&lf))
         {
-            SelectObject(dc, modest);
+            const HGDIOBJ old = SelectObject(dc, modest);
             const bool measured = !!GetTextMetrics(dc, &tm);
             SelectObject(dc, font);
+            const bool refused = measured && !GetTextMetrics(dc, &tm);
+            SelectObject(dc, old);
             DeleteObject(modest);
-            if(measured && !GetTextMetrics(dc, &tm)) return;
+            if(refused) return;
         }
     }
     vsfm::NoteRefused();
@@ -588,6 +590,9 @@ namespace
     {
         LOGFONT lf;
         DWORD hash;
+        int asked; // the part of its size it was asked for in, and
+        int part;  // the one it was made in
+        double grow;
         HFONT h;
         int ascent, descent;
     };
@@ -629,7 +634,7 @@ namespace
     }
 }
 
-CMyFont::CMyFont(STSStyle& style)
+CMyFont::CMyFont(STSStyle& style, int part)
 {
     LOGFONT lf;
     memset(&lf, 0, sizeof(lf));
@@ -650,6 +655,7 @@ CMyFont::CMyFont(STSStyle& style)
 #endif
 
     m_lf = lf;
+    while(part < vsfm::kMostParts && lf.lfHeight / part > (part == 1 ? vsfm::kMostTold : vsfm::kSureHeight)) part *= 2;
     FontCache& cache = GetFontCache();
     const DWORD hash = HashLogFont(lf);
     EnterCriticalSection(&cache.cs);
@@ -657,9 +663,11 @@ CMyFont::CMyFont(STSStyle& style)
     for(size_t i = 0; i < cache.fonts.size(); i++)
     {
         const CachedFont& f = cache.fonts[i];
-        if(f.hash == hash && !memcmp(&f.lf, &lf, sizeof(lf)))
+        if(f.hash == hash && f.asked == part && !memcmp(&f.lf, &lf, sizeof(lf)))
         {
             m_hObject = f.h;
+            m_part = f.part;
+            m_grow = f.grow;
             m_ascent = f.ascent;
             m_descent = f.descent;
             m_gen = cache.gen;
@@ -671,21 +679,38 @@ CMyFont::CMyFont(STSStyle& style)
     CachedFont f;
     f.lf = lf;
     f.hash = hash;
-    f.h = ::CreateFontIndirect(&lf);
-    if(!f.h)
-    {
-        _tcscpy(lf.lfFaceName, _T("Arial"));
-        f.h = ::CreateFontIndirect(&lf);
-        vsfm::NoteRefused();
-    }
-
-    HFONT hOldFont = SelectFont(TextDC(), f.h);
+    f.asked = part;
     TEXTMETRIC tm;
-    memset(&tm, 0, sizeof(tm));
-    if(!GetTextMetrics(TextDC(), &tm)) NoteUnmeasured();
-    f.ascent = m_ascent = ((tm.tmAscent + 4) >> 3);
-    f.descent = m_descent = ((tm.tmDescent + 4) >> 3);
-    SelectFont(TextDC(), hOldFont);
+    for(;; part *= 2)
+    {
+        LOGFONT made = lf;
+        if(part > 1) made.lfHeight = (lf.lfHeight + part / 2) / part;
+        f.h = ::CreateFontIndirect(&made);
+        if(!f.h)
+        {
+            _tcscpy(made.lfFaceName, _T("Arial"));
+            f.h = ::CreateFontIndirect(&made);
+            vsfm::NoteRefused();
+        }
+        f.part = part;
+        f.grow = part > 1 ? (double)lf.lfHeight / made.lfHeight : 1;
+
+        memset(&tm, 0, sizeof(tm));
+        HFONT hOldFont = SelectFont(TextDC(), f.h);
+        const bool measured = !!GetTextMetrics(TextDC(), &tm);
+        SelectFont(TextDC(), hOldFont);
+        if(measured && tm.tmHeight - tm.tmInternalLeading <= vsfm::kMostTold) break;
+        if(part >= vsfm::kMostParts || lf.lfHeight / part < 1000)
+        {
+            if(!measured) NoteUnmeasured(f.h, lf.lfHeight);
+            break;
+        }
+        if(f.h) ::DeleteObject(f.h);
+    }
+    m_part = f.part;
+    m_grow = f.grow;
+    f.ascent = m_ascent = ((vsfm::Grown(tm.tmAscent, f.grow) + 4) >> 3);
+    f.descent = m_descent = ((vsfm::Grown(tm.tmDescent, f.grow) + 4) >> 3);
 
     m_hObject = f.h;
     m_gen = NULL;
@@ -2010,6 +2035,49 @@ static __declspec(noinline) int ScaledSize(double percent, int size)
 
 // CText
 
+// whether the text has a letter wider than GDI can tell in the font's size. It then gives a folded width, and says nothing:
+// a much smaller font knows
+static bool HasTooWide(STSStyle& style, const CMyFont& font, const CStringW& s)
+{
+    const int n = s.GetLength();
+    if(font.m_lf.lfHeight / font.m_part <= vsfm::kPlainHeight || !n || n > 8192) return false;
+    CMyFont little(style, font.m_part * 8);
+    std::vector<int> ends(n);
+    int fit = 0;
+    SIZE extent;
+    const HFONT old = SelectFont(TextDC(), little);
+    const bool measured = !!GetTextExtentExPointW(TextDC(), s, n, INT_MAX, &fit, ends.data(), &extent);
+    SelectFont(TextDC(), old);
+    if(measured)
+        for(int i = 0; i < n; i++)
+            if((ends[i] - (i ? ends[i - 1] : 0)) * little.m_grow > vsfm::kMostTold * font.m_grow) return true;
+    return false;
+}
+
+// Calls take(f) with the style's font selected into TextDC(), and where Windows does not give the text in that size, with a
+// smaller one, whose letters are to be made larger by f.m_grow. False if the text never came
+template<class F> static bool TakeText(STSStyle& style, const CMyFont& font, const CStringW& s, F take)
+{
+    if(font.m_lf.lfHeight > vsfm::kMostHeight) return false;
+    std::unique_ptr<CMyFont> smaller;
+    const CMyFont* f = &font;
+    for(;;)
+    {
+        if(!HasTooWide(style, *f, s))
+        {
+            const HFONT old = SelectFont(TextDC(), (HFONT)f->m_hObject);
+            const bool taken = take(*f);
+            SelectFont(TextDC(), old);
+            if(taken) return true;
+        }
+        if(f->m_part >= vsfm::kMostParts || f->m_lf.lfHeight / f->m_part < 1000 || s.GetLength() > 8192) break;
+        smaller.reset(new CMyFont(style, f->m_part * 2));
+        f = smaller.get();
+    }
+    NoteUnmeasured((HFONT)f->m_hObject, f->m_lf.lfHeight, s.GetLength());
+    return false;
+}
+
 CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley)
     : CWord(style, str, ktype, kstart, kend, scalex, scaley)
 {
@@ -2034,69 +2102,62 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
         return;
     }
 
-    HFONT hOldFont = SelectFont(TextDC(), font);
-
-#ifdef _VSMOD
-    if(m_style.mod_vert)
-    {
-        std::vector<vert::Part> parts;
-        double width;
-        if(vert::Place(TextDC(), m_style.mod_vert, m_str, m_str.GetLength(), m_style.fontSpacing, parts, width))
-        {
-            SelectFont(TextDC(), hOldFont);
-            cachedWidth = (int)(width + 0.5);
-            TextCachePut(key, cachedWidth, NULL, NULL, 0);
-            m_width = ScaledSize(m_style.fontScaleX, cachedWidth);
-            return;
-        }
-    }
-#endif
 #ifdef _VSMOD // patch m007. symbol rotating
     double t = (double)m_style.mod_fontOrient * 3.1415926 / 1800;
 #endif
-    if(m_style.fontSpacing || (long)GetVersion() < 0)
+    const bool taken = TakeText(m_style, font, m_str, [&](const CMyFont& f) -> bool
     {
-        bool bFirstPath = true;
-
-        for(LPCWSTR s = m_str; *s; s++)
+        m_width = 0;
+#ifdef _VSMOD
+        if(m_style.mod_vert)
+        {
+            std::vector<vert::Part> parts;
+            double width;
+            if(vert::Place(TextDC(), m_style.mod_vert, m_str, m_str.GetLength(), m_style.fontSpacing, f.m_grow, parts, width))
+            {
+                m_width = (int)(width + 0.5);
+                return true;
+            }
+        }
+#endif
+        if(m_style.fontSpacing || (long)GetVersion() < 0)
+        {
+            for(LPCWSTR s = m_str; *s; s++)
+            {
+                CSize extent;
+                if(!GetTextExtentPoint32W(TextDC(), s, 1, &extent)) return false;
+                extent.cx = vsfm::Grown(extent.cx, f.m_grow);
+                extent.cy = vsfm::Grown(extent.cy, f.m_grow);
+#ifdef _VSMOD // patch m007. symbol rotating
+                m_width += (int)(extent.cx * abs(cos(t)) + extent.cy * abs(sin(t)) + m_style.fontSpacing);
+#else
+                m_width += extent.cx + (int)m_style.fontSpacing;
+#endif
+            }
+//			m_width -= (int)m_style.fontSpacing; // TODO: subtract only at the end of the line
+        }
+        else
         {
             CSize extent;
-            if(!GetTextExtentPoint32W(TextDC(), s, 1, &extent))
-            {
-                NoteUnmeasured();
-                SelectFont(TextDC(), hOldFont);
-                ASSERT(0);
-                return;
-            }
+            if(!GetTextExtentPoint32W(TextDC(), m_str, wcslen(m_str), &extent)) return false;
+            extent.cx = vsfm::Grown(extent.cx, f.m_grow);
+            extent.cy = vsfm::Grown(extent.cy, f.m_grow);
 #ifdef _VSMOD // patch m007. symbol rotating
-            m_width += (int)(extent.cx * abs(cos(t)) + extent.cy * abs(sin(t)) + m_style.fontSpacing);
+            m_width += (int)(extent.cx * abs(cos(t)) + extent.cy * abs(sin(t)));
 #else
-            m_width += extent.cx + (int)m_style.fontSpacing;
+            m_width += extent.cx;
 #endif
         }
-//			m_width -= (int)m_style.fontSpacing; // TODO: subtract only at the end of the line
-    }
-    else
+        return true;
+    });
+    if(!taken)
     {
-        CSize extent;
-        if(!GetTextExtentPoint32W(TextDC(), m_str, wcslen(str), &extent))
-        {
-            NoteUnmeasured(wcslen(str));
-            SelectFont(TextDC(), hOldFont);
-            ASSERT(0);
-            return;
-        }
-#ifdef _VSMOD // patch m007. symbol rotating
-        m_width += (int)(extent.cx * abs(cos(t)) + extent.cy * abs(sin(t)));
-#else
-        m_width += extent.cx;
-#endif
+        m_width = 0;
+        return;
     }
 
     TextCachePut(key, m_width, NULL, NULL, 0);
     m_width = ScaledSize(m_style.fontScaleX, m_width);
-
-    SelectFont(TextDC(), hOldFont);
 }
 
 CWord* CText::Copy()
@@ -2111,7 +2172,7 @@ bool CText::Append(CWord* w)
 }
 
 #ifdef _VSMOD
-bool CText::CreateVerticalPath(const std::vector<vert::Part>& parts)
+bool CText::CreateVerticalPath(const std::vector<vert::Part>& parts, const CMyFont& font)
 {
     const HDC dc = TextDC();
     bool whole = true;
@@ -2122,7 +2183,7 @@ bool CText::CreateVerticalPath(const std::vector<vert::Part>& parts)
     {
         STSStyle style = m_style;
         style.fUnderline = style.fStrikeOut = false;
-        bare.reset(new CMyFont(style));
+        bare.reset(new CMyFont(style, font.m_part));
     }
 
     PartialBeginPath(dc, true); // no outline yet
@@ -2140,7 +2201,7 @@ bool CText::CreateVerticalPath(const std::vector<vert::Part>& parts)
         }
         else
             TextOutW(dc, 0, 0, (LPCWSTR)m_str + p.at, (int)p.n);
-        whole = PartialEndPath(dc, 0, 0) && whole;
+        whole = PartialEndPath(dc, 0, 0, p.stands && lines ? bare->m_grow : font.m_grow) && whole;
         if(old) SelectObject(dc, old);
 
         const LONG x = (LONG)floor(p.x + 0.5), y = (LONG)floor(p.y + 0.5);
@@ -2171,8 +2232,8 @@ bool CText::CreateVerticalPath(const std::vector<vert::Part>& parts)
         for(int k = 0; k < 2; k++)
         {
             if(!(k ? m_style.fStrikeOut : m_style.fUnderline)) continue;
-            const LONG y0 = m.otmTextMetrics.tmAscent - (k ? m.otmsStrikeoutPosition : m.otmsUnderscorePosition);
-            const LONG y1 = y0 + (LONG)(k ? m.otmsStrikeoutSize : m.otmsUnderscoreSize);
+            const LONG y0 = vsfm::Grown(m.otmTextMetrics.tmAscent - (k ? m.otmsStrikeoutPosition : m.otmsUnderscorePosition), font.m_grow);
+            const LONG y1 = y0 + vsfm::Grown((LONG)(k ? m.otmsStrikeoutSize : m.otmsUnderscoreSize), font.m_grow);
             const POINT box[4] = { { x0, y0 }, { area < 0 ? x0 : x1, area < 0 ? y1 : y0 }, { x1, y1 },
                                    { area < 0 ? x1 : x0, area < 0 ? y0 : y1 } };
             BYTE* const types = (BYTE*)realloc(mpPathTypes, (mPathPoints + 4) * sizeof(BYTE));
@@ -2202,14 +2263,10 @@ bool CText::CreatePath()
         DiscardCoverage();
         if(!m_motion->Visible()) return false;
         if(!m_motion->Ready())
-        {
-            struct Selected
+            TakeText(m_style, font, m_str, [&](const CMyFont& f)
             {
-                HFONT old;
-                ~Selected() { SelectFont(TextDC(), old); }
-            } selected = {SelectFont(TextDC(),font)};
-            m_motion->Build(TextDC(),m_str,(int)m_style.fontSpacing);
-        }
+                return m_motion->Build(TextDC(),m_str,(int)m_style.fontSpacing,f.m_grow);
+            });
         if(m_motion->Custom())
             return m_motion->Path(mpPathTypes,mpPathPoints,mPathPoints,m_scalex,m_scaley);
     }
@@ -2241,58 +2298,49 @@ bool CText::CreatePath()
     }))
         return true;
 
-    HFONT hOldFont = SelectFont(TextDC(), font);
-
-    int width = 0;
     bool whole = true; // every outline came: Windows may be out of memory for one
-
-#ifdef _VSMOD
-    std::vector<vert::Part> parts;
-    double length;
-    if(m_style.mod_vert && vert::Place(TextDC(), m_style.mod_vert, m_str, m_str.GetLength(), m_style.fontSpacing, parts, length))
-        whole = CreateVerticalPath(parts);
-    else
-#endif
-    if(m_style.fontSpacing || (long)GetVersion() < 0)
+    const bool taken = TakeText(m_style, font, m_str, [&](const CMyFont& f) -> bool
     {
-        bool bFirstPath = true;
+        whole = true;
+#ifdef _VSMOD
+        std::vector<vert::Part> parts;
+        double length;
+        if(m_style.mod_vert && vert::Place(TextDC(), m_style.mod_vert, m_str, m_str.GetLength(), m_style.fontSpacing, f.m_grow, parts, length))
+        {
+            whole = CreateVerticalPath(parts, f);
+            return true;
+        }
+#endif
+        if(m_style.fontSpacing || (long)GetVersion() < 0)
+        {
+            bool bFirstPath = true;
+            int width = 0;
 
-        for(LPCWSTR s = m_str; *s; s++)
+            for(LPCWSTR s = m_str; *s; s++)
+            {
+                CSize extent;
+                if(!GetTextExtentPoint32W(TextDC(), s, 1, &extent)) return false;
+
+                PartialBeginPath(TextDC(), bFirstPath);
+                bFirstPath = false;
+                TextOutW(TextDC(), 0, 0, s, 1);
+                whole = PartialEndPath(TextDC(), width, 0, f.m_grow) && whole;
+
+                width += vsfm::Grown(extent.cx, f.m_grow) + (int)m_style.fontSpacing;
+            }
+        }
+        else
         {
             CSize extent;
-            if(!GetTextExtentPoint32W(TextDC(), s, 1, &extent))
-            {
-                NoteUnmeasured();
-                SelectFont(TextDC(), hOldFont);
-                ASSERT(0);
-                return(false);
-            }
+            if(!GetTextExtentPoint32W(TextDC(), m_str, m_str.GetLength(), &extent)) return false;
 
-            PartialBeginPath(TextDC(), bFirstPath);
-            bFirstPath = false;
-            TextOutW(TextDC(), 0, 0, s, 1);
-            whole = PartialEndPath(TextDC(), width, 0) && whole;
-
-            width += extent.cx + (int)m_style.fontSpacing;
+            BeginPath(TextDC());
+            TextOutW(TextDC(), 0, 0, m_str, m_str.GetLength());
+            whole = EndPath(TextDC(), f.m_grow);
         }
-    }
-    else
-    {
-        CSize extent;
-        if(!GetTextExtentPoint32W(TextDC(), m_str, m_str.GetLength(), &extent))
-        {
-            NoteUnmeasured(m_str.GetLength());
-            SelectFont(TextDC(), hOldFont);
-            ASSERT(0);
-            return(false);
-        }
-
-        BeginPath(TextDC());
-        TextOutW(TextDC(), 0, 0, m_str, m_str.GetLength());
-        whole = EndPath(TextDC());
-    }
-
-    SelectFont(TextDC(), hOldFont);
+        return true;
+    });
+    if(!taken) return(false);
 
     if(whole) TextCachePut(key, 0, mpPathTypes ? mpPathTypes : (const BYTE*)"", mpPathPoints, mPathPoints);
 

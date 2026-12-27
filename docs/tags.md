@@ -11,6 +11,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | Tag | What it does | Since | Changed |
 |---|---|---|---|
 | `\fsc` `\fscx` `\fscy` | [Font scale](#font-scale) | r1 | r5.3.1-vmod.1 |
+| `\fs` | [Very large letters](#very-large-letters) are drawn with every font | ASS | r5.3.1-vmod.1 |
 | `\fsvp` `\fshp` | [Moves letters up, or left](#leading) | r1, r5.2.7b | r5.3.1-vmod |
 | `\frs` | [Turns each letter on its baseline](#baseline-obliquity) | r1 |  |
 | `\embolden` | [Thicker or thinner strokes](#thicker-and-thinner-strokes-embolden), upright and level ones separately | r5.3.1-vmod.1 |  |
@@ -225,6 +226,29 @@ Similar to aggregate \fscx<scale>\fscy<scale>. Animatable by \t.
 *Example*
 
 `\fsc200` — make the text double size.
+
+### Very large letters
+
+> *Changed in r5.3.1-vmod.1.*
+
+A letter can be as large as the script asks for, with any font. In r5.3.1-vmod and all builds before it, lines disappeared, or their letters were folded over, above a size that depends on the font:
+
+| Font | Drawn up to, before r5.3.1-vmod.1 |
+|---|---|
+| Noto Serif CJK, Source Han Serif | `\fs294` |
+| Noto Sans CJK, Source Han Sans | `\fs303` |
+| many other `.otf` fonts | between `\fs190` and `\fs500` |
+| `.ttf` fonts such as Arial | about `\fs512`; single wide letters less |
+
+These numbers are for a video of the script's size. What counts is the size on the video: with a script for 1920x1080 on a 3840x2160 video, each of them is half as large.
+
+![Two lines in large letters. Top, r5.3.1-vmod: the Chinese line is missing, and the Latin letters are upside down, too small and in the wrong place. Bottom, r5.3.1-vmod.1: both lines are whole](img/large-letters.png)
+
+The filter takes the outlines of letters from Windows, 64 steps to a pixel. Windows keeps the places within a letter in small whole numbers that end at 32767, so a letter larger than about 512 pixels does not fit. For some fonts it refuses earlier. The filter now asks for such a line in half its size, or a quarter, and enlarges the outlines itself. An outline is made of curves and not of pixels, so the letters stay as sharp as ever. Other programs do the same: FreeType, which libass uses, gives a font's own curves in any size.
+
+- **All tags** work on these letters as on small ones, `\vert`, `\embolden` and `\stagger` too.
+- **A small `\fs` with a large `\fscx` and `\fscy`** was the way round this. Scripts that use it look as before.
+- **The end** is a line height of 16384 pixels on the video, and 268 million pixels for one word, which is a square of 16384 by 16384. What is larger is not drawn.
 
 ### Leading
 
@@ -2285,6 +2309,7 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | Tag | Before | In r5.3.1-vmod.1 | To keep the old look |
 |---|---|---|---|
 | `\fscx`, `\fscy` with a fraction | the fraction was cut off | it counts ([more](#font-scale)) | leave the fraction out |
+| letters larger than about 300 to 512 pixels, depending on the font | not drawn, or folded over | whole ([more](#very-large-letters)) | leave the line out |
 | `\clip`, `\iclip` with a drawing | one pixel of the video too high | where the drawing is ([more](#where-a-vector-clip-cuts)) | move the drawing up by one pixel |
 | `\frx`, `\fry` on a drawing at `\p2` to `\p5` | a perspective that is far too strong | as at `\p1` ([more](#drawings-in-perspective-p2-and-up)) | – |
 | drawings at `\p6` and up, `\clip(6,...)` and up | too small: 62 percent at 6, half of that with every step | as large as written ([more](#drawings-in-perspective-p2-and-up)) | write the drawing smaller |
