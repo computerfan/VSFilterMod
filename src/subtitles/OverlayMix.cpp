@@ -293,11 +293,10 @@ static __forceinline void groupAtop(DWORD* dst, DWORD color, DWORD alpha, MOD_BL
 }
 
 #ifdef _VSMOD
-COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, const vsfm::made::Scene& scene,
-                           const vsfm::made::Word& word, int fill, int fade, bool lent)
-    : in(inner), lent(lent), width(info.w), height(info.h)
+COverlayMade::COverlayMade(COverlayGetter& in, const RasterizerNfo& info, const vsfm::made::Scene& scene,
+                           const vsfm::made::Word& word, int fill, int fade)
+    : width(info.w), height(info.h)
 {
-    std::unique_ptr<COverlayGetter> owner(lent ? NULL : in); // if there is no memory
     const int gran = info.Sung();
     const std::vector<vsfm::made::Use>& uses = info.mod_grad.made->uses;
     auto mine = [&](size_t k) { return uses[k].tag->on == vsfm::made::Tag::Fill && uses[k].tag->fill == fill; };
@@ -321,8 +320,8 @@ COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, con
                     float c[4] = { 0, 0, 0, 0 };
                     if (info.covers(x, r))
                     {
-                        if (x < gran) in->fine1(x, height - 1 - r, c);
-                        else in->fine2(x, height - 1 - r, c);
+                        if (x < gran) in.fine1(x, height - 1 - r, c);
+                        else in.fine2(x, height - 1 - r, c);
                     }
                     for (int k = 0; k < 4; k++) d[k] = (unsigned short)(c[k < 3 ? 2 - k : 3] * 257 + 0.5f);
                 }
@@ -360,11 +359,9 @@ COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, con
             for (size_t k = 0; shown && k < uses.size(); k++)
                 if (mine(k) && uses[k].tag->Reads(vsfm::made::pVideo)) uses[k].tag->NoteOnFilm(shown);
             if (shown) NotePictureRead(true);
-            owner.release();
             return;
         }
         for (size_t k = 0; k < n && fade > 0; k++) fine[k * 4 + 3] = (unsigned short)((fine[k * 4 + 3] * (255 - fade) + 127) / 255);
-        owner.release();
         return;
     }
     colours.reset(new DWORD[(size_t)width * height]);
@@ -376,10 +373,10 @@ COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, con
             DWORD* const d = &colours[(size_t)width * r];
             const int h = height - 1 - r;
             for (int x = 0; x < width; x++)
-                d[x] = !(s[x * 2] | s[x * 2 + 1]) ? 0 : x < gran ? in->getcolor1(x, h) : in->getcolor2(x, h);
+                d[x] = !(s[x * 2] | s[x * 2 + 1]) ? 0 : x < gran ? in.getcolor1(x, h) : in.getcolor2(x, h);
         }
     };
-    if (in->costly()) vsfm::ParallelRows(height, width, rows, 4, 2048);
+    if (in.costly()) vsfm::ParallelRows(height, width, rows, 4, 2048);
     else vsfm::ParallelRows(height, width, rows, 16, 65536);
     const MOD_MADE& made = *info.mod_grad.made;
     for (size_t k = 0; k < made.uses.size(); k++)
@@ -389,21 +386,19 @@ COverlayMade::COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, con
     if (fade > 0)
         for (size_t k = 0; k < (size_t)width * height; k++)
             colours[k] = (colours[k] & 0x00ffffff) | (((colours[k] >> 24) * (255 - fade) + 127) / 255) << 24;
-    owner.release();
 }
 
-COverlayGetter* SoftColours(COverlayGetter* of, const RasterizerNfo& card, const RasterizerNfo& shown, const CRect& through,
-                            CPoint sharp, bool Body, const Rasterizer& word)
+Colours SoftColours(Colours of, const RasterizerNfo& card, const RasterizerNfo& shown, const CRect& through, CPoint sharp, bool Body,
+                    const Rasterizer& word)
 {
-    std::unique_ptr<COverlayGetter> in(of);
     // the columns of the letters sung, which are in the first colour
     const int gran = card.Sung();
     if (of->plain())
     {
         const DWORD c1 = of->getcolor1(0, 0), c2 = of->getcolor2(0, 0);
-        if (c1 == c2) return in.release();
-        if (gran >= card.w) return new COverlayColor(c1, c1);
-        if (gran <= 0) return new COverlayColor(c2, c2);
+        if (c1 == c2) return of;
+        if (gran >= card.w) return Colours(new COverlayColor(c1, c1));
+        if (gran <= 0) return Colours(new COverlayColor(c2, c2));
     }
     const bool late = of->late();
     const int W = through.Width(), H = through.Height(), own = card.s != card.src ? 1 : 0;
@@ -464,13 +459,13 @@ COverlayGetter* SoftColours(COverlayGetter* of, const RasterizerNfo& card, const
     std::unique_ptr<COverlaySoft> to(new COverlaySoft(shown.w, shown.h));
     if (!late)
     {
-        if (hi[3] < 0) return new COverlayColor(0, 0); // nothing of the card is there
+        if (hi[3] < 0) return Colours(new COverlayColor(0, 0)); // nothing of the card is there
         // one colour all over stays what it is
         if (!card.dither && lo[0] == hi[0] && lo[1] == hi[1] && lo[2] == hi[2] && lo[3] == hi[3])
         {
             DWORD one = 0;
             for (int k = 0; k < 4; k++) one |= (DWORD)(min(max(lo[k], 0.0f), 255.0f) + 0.5f) << (8 * k);
-            return new COverlayColor(one, one);
+            return Colours(new COverlayColor(one, one));
         }
     }
     const bool even = !late && lo[3] == hi[3];
@@ -513,9 +508,9 @@ COverlayGetter* SoftColours(COverlayGetter* of, const RasterizerNfo& card, const
         to->inHeight = card.h;
         to->dx = sharp.x + card.xo - shown.xo;
         to->dy = sharp.y + card.yo - shown.yo;
-        to->in.swap(in);
+        to->in.swap(of);
     }
-    return to.release();
+    return Colours(to.release());
 }
 
 void COverlayMade::over(int x, int y, bool, float add[4], float takes[3])
@@ -534,8 +529,8 @@ void COverlayMade::over(int x, int y, bool, float add[4], float takes[3])
     }
 }
 
-COverlayBorders::COverlayBorders(COverlayGetter* inner, const RasterizerNfo& info, bool withBody, const float* light)
-    : in(inner), src(info.src), width(info.w), height(info.h), pitch(info.overlayp), body(withBody)
+COverlayBorders::COverlayBorders(Colours inner, const RasterizerNfo& info, bool withBody, const float* light)
+    : in(std::move(inner)), src(info.src), width(info.w), height(info.h), pitch(info.overlayp), body(withBody)
 {
     const MOD_GRADIENT& g = info.mod_grad;
     n = g.borders->count;
@@ -3345,9 +3340,9 @@ void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const R
 // cone weaken it. colour = base x (ambient x ambient light + 2 x diffuse x diffuse light) + specular x specular light
 // x (the light's colour, or with metal the base's): a card facing a 100% light at the default diffuse of 50% looks
 // as it does unlit.
-COverlayLit::COverlayLit(COverlayGetter* inner, const Lit3D& l, const MOD_GRADIENT& m, const Rasterizer* self)
+COverlayLit::COverlayLit(Colours inner, const Lit3D& l, const MOD_GRADIENT& m, const Rasterizer* self)
+    : in(std::move(inner))
 {
-    in = inner;
     lit = l;
     for (size_t k = 0; k < SceneLights().size(); k++)
         if (SceneLights()[k].space == l.space)

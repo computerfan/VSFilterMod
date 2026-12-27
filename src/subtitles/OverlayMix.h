@@ -34,6 +34,9 @@ public:
 #endif
 };
 
+// Colours, one behind another: each getter below that changes the colours of another one owns it
+typedef std::unique_ptr<COverlayGetter> Colours;
+
 // Solid color
 class COverlayColor : public COverlayGetter
 {
@@ -54,7 +57,7 @@ class COverlayMixer;
 // their colours once, so neither a fade nor a translucent ring builds up opacity.
 class COverlayBorders : public COverlayGetter
 {
-    std::unique_ptr<COverlayGetter> in;
+    Colours in;
     const BYTE* src;
     const BYTE* edge[MOD_BORDERS::Max];
     DWORD color[MOD_BORDERS::Max];
@@ -64,7 +67,7 @@ class COverlayBorders : public COverlayGetter
 
 public:
     // light: the share of each ring's light in the HDR passes, or NULL
-    COverlayBorders(COverlayGetter* inner, const RasterizerNfo& info, bool withBody, const float* light = NULL);
+    COverlayBorders(Colours inner, const RasterizerNfo& info, bool withBody, const float* light = NULL);
     bool DrawSolid(COverlayMixer& mixer);
     DWORD getcolor1(int x, int y);
     DWORD getcolor2(int x, int y) { return getcolor1(x, y); }
@@ -94,16 +97,15 @@ public:
     bool costly() { return true; }
 };
 
-// \mask: another getter's colours through the line's noise matte (owns the getter it wraps)
+// \mask: another getter's colours through the line's noise matte
 class COverlayMasked : public COverlayGetter
 {
 private:
-    COverlayGetter* in;
+    Colours in;
     MOD_GRADIENT mod_grad;
 
 public:
-    COverlayMasked(COverlayGetter* inner, MOD_GRADIENT m) { in = inner; mod_grad = m; }
-    ~COverlayMasked() { delete in; }
+    COverlayMasked(Colours inner, MOD_GRADIENT m) : in(std::move(inner)) { mod_grad = m; }
     bool DrawPlainMask(RasterizerNfo* info, bool body);
 
     DWORD getcolor1(int x, int y) { return mod_grad.applymask(in->getcolor1(x, y), x, y); }
@@ -116,13 +118,11 @@ public:
     DWORD under(int x, int y) { return in->under(x, y); }
 };
 
-// the script's own tags on a fill: another getter's colours changed by their formulas, all at once when it is made (owns
-// the getter it wraps). fade: the line's, which the wrapped getter leaves out and which is put on what comes out
+// the script's own tags on a fill: another getter's colours changed by their formulas, all at once when it is made (the
+// other one is not needed after that). fade: the line's, which the other getter leaves out and which is put on what comes out
 class COverlayMade : public COverlayGetter
 {
 private:
-    COverlayGetter* in;
-    const bool lent; // `in` is another's
     int width, height;
     std::unique_ptr<DWORD[]> colours;
     std::unique_ptr<unsigned short[]> fine; // with \dither, instead: red, green, blue and opacity, 65535 the most
@@ -132,9 +132,8 @@ private:
     ptrdiff_t beforePitch;
 
 public:
-    COverlayMade(COverlayGetter* inner, const RasterizerNfo& info, const vsfm::made::Scene& scene,
-                 const vsfm::made::Word& word, int fill, int fade, bool lent = false);
-    ~COverlayMade() { if (!lent) delete in; }
+    COverlayMade(COverlayGetter& in, const RasterizerNfo& info, const vsfm::made::Scene& scene,
+                 const vsfm::made::Word& word, int fill, int fade);
     bool film; // its colours are made from those of the video that is at hand
 
     DWORD getcolor1(int x, int y);
@@ -146,11 +145,11 @@ public:
     DWORD under(int x, int y) { return before[beforePitch * (height - 1 - y) + x]; }
 };
 
-// the HDR pass: another getter's colours times k, their alpha kept (owns the getter it wraps)
+// the HDR pass: another getter's colours times k, their alpha kept
 class COverlayScaled : public COverlayGetter
 {
 private:
-    COverlayGetter* in;
+    Colours in;
     int k, k2; // 0..256, for the first colour and the second
 
     static DWORD scale(DWORD c, int k)
@@ -161,14 +160,12 @@ private:
     static void scale(float c[4], int k) { for (int j = 0; j < 3; j++) c[j] *= k / 256.0f; }
 
 public:
-    COverlayScaled(COverlayGetter* inner, float factor) { in = inner; k = k2 = (int)(factor * 256 + 0.5f); }
-    COverlayScaled(COverlayGetter* inner, float factor1, float factor2)
+    COverlayScaled(Colours inner, float factor) : in(std::move(inner)) { k = k2 = (int)(factor * 256 + 0.5f); }
+    COverlayScaled(Colours inner, float factor1, float factor2) : in(std::move(inner))
     {
-        in = inner;
         k = (int)(factor1 * 256 + 0.5f);
         k2 = (int)(factor2 * 256 + 0.5f);
     }
-    ~COverlayScaled() { delete in; }
 
     DWORD getcolor1(int x, int y) { return scale(in->getcolor1(x, y), k); }
     DWORD getcolor2(int x, int y) { return scale(in->getcolor2(x, y), k2); }
@@ -187,12 +184,12 @@ public:
 
 // The HDR passes, for colours made from those of the video: the light of the video in them is not the line's and stays
 // as it is, and only what the line adds goes times k. in: the colours; bare: the same made over a black video, which is
-// what the line adds (owns both)
+// what the line adds
 class COverlayOfVideo : public COverlayGetter
 {
 private:
-    COverlayGetter* in;
-    COverlayGetter* bare;
+    Colours in;
+    Colours bare;
     float less; // 1 - k
 
     void keep(float c[4], const float b[4]) const
@@ -206,8 +203,7 @@ private:
     }
 
 public:
-    COverlayOfVideo(COverlayGetter* colours, COverlayGetter* over_black, float k) { in = colours; bare = over_black; less = 1 - k; }
-    ~COverlayOfVideo() { delete bare; delete in; }
+    COverlayOfVideo(Colours colours, Colours over_black, float k) : in(std::move(colours)), bare(std::move(over_black)) { less = 1 - k; }
 
     DWORD getcolor1(int x, int y) { float c[4]; fine1(x, y, c); return whole(c); }
     DWORD getcolor2(int x, int y) { float c[4]; fine2(x, y, c); return whole(c); }
@@ -216,11 +212,11 @@ public:
     bool costly() { return in->costly(); }
 };
 
-// \light: another getter's colours on a lit \3d card (owns the getter it wraps)
+// \light: another getter's colours on a lit \3d card. One that is only asked about the light (by glass and rays) has none
 class COverlayLit : public COverlayGetter
 {
 private:
-    COverlayGetter* in;
+    Colours in;
     Lit3D lit;
     std::vector<Light3D> lights; // the frame's lights of the card's scene
     std::vector<std::vector<const Caster3D*> > casters; // for each light, the cards that may shade the card from it
@@ -235,8 +231,7 @@ private:
     bool project(const double Q[3], double& u, double& v, double& zc) const;
 
 public:
-    COverlayLit(COverlayGetter* inner, const Lit3D& l, const MOD_GRADIENT& m, const Rasterizer* self);
-    ~COverlayLit() { delete in; }
+    COverlayLit(Colours inner, const Lit3D& l, const MOD_GRADIENT& m, const Rasterizer* self);
 
     DWORD getcolor1(int x, int y) { return light(in->getcolor1(x, y), x, y); }
     DWORD getcolor2(int x, int y) { return light(in->getcolor2(x, y), x, y); }
@@ -283,7 +278,7 @@ public:
     std::unique_ptr<unsigned short[]> colours; // red, green, blue and opacity, 65535 the most, from the top
     // late: what over() gives (seven to a pixel), and the colours they come from, which begin at column dx, row dy
     std::unique_ptr<float[]> parts;
-    std::unique_ptr<COverlayGetter> in;
+    Colours in;
     int inHeight, dx, dy;
 
     COverlaySoft(int w, int h) : width(w), height(h), inHeight(0), dx(0), dy(0) {}
@@ -346,22 +341,6 @@ public:
     }
     DWORD getcolor2(int x, int y) { return getcolor1(x, y); }
 };
-#else
-// Clip mask
-class COverlayAlpha : public COverlayGetter
-{
-private:
-    byte* mask;
-    int    width;
-    int    height;
-
-public:
-    COverlayAlpha(byte* Mask, int W, int H) { mask = Mask; width = W; height = H; }
-
-    DWORD getcolor1(int x, int y) { return mask[x + (height - y) * width]; }
-    DWORD getcolor2(int x, int y) { return mask[x + (height - y) * width]; }
-};
-
 #endif
 
 class COverlayMixer
@@ -410,11 +389,11 @@ public:
 };
 
 #ifdef _VSMOD
-// The colours of (which it takes over) of a card without its lens and its moves, for the piece `card` of it, as they come
+// The colours `of`, which are those of a card without its lens and its moves, for the piece `card` of it, as they come
 // through both, for the piece `shown` of the word's bitmap. through: the part of the bitmap that takes; sharp: where on it
 // the card without them lies; Body: as in COverlayMixer::Draw
-COverlayGetter* SoftColours(COverlayGetter* of, const RasterizerNfo& card, const RasterizerNfo& shown, const CRect& through,
-                            CPoint sharp, bool Body, const Rasterizer& word);
+Colours SoftColours(Colours of, const RasterizerNfo& card, const RasterizerNfo& shown, const CRect& through, CPoint sharp, bool Body,
+                    const Rasterizer& word);
 // \blend(glass): refracts the video behind the line by the slope of its coverage
 void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit);
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out);

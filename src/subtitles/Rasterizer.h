@@ -298,6 +298,8 @@ protected:
 #endif
 
 private:
+    friend struct PieceDraw; // the steps in which Draw draws a piece (Rasterizer.cpp)
+    int Rings(const MOD_GRADIENT& grad, int typ, bool fBorder) const;
     void _TrashPath();
     void _TrashOverlay();
     bool _ReallocEdgeBuffer(int edges);
@@ -375,11 +377,7 @@ public:
     // view) leave seen: their coverage averaged over a disc of radius r, times k and their opacity, 1 = all seen
     static double OcclusionAt(double u, double v, double z, double r, double k);
 #endif
-#ifdef _VSMOD // patch m004. gradient colors
     CRect Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode);
-#else
-    CRect Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder);
-#endif
     void FillSolidRect(SubPicDesc& spd, int x, int y, int nWidth, int nHeight, DWORD lColor);
 };
 

@@ -2612,472 +2612,444 @@ bool Rasterizer::FrameFace(int ax, int ay, double m[9], double size[2]) const
     return true;
 }
 
-// Render a subpicture onto a surface.
-// spd is the surface to render on.
-// clipRect is a rectangular clip region to render inside.
-// pAlphaMask is an alpha clipping mask.
-// xsub and ysub ???
-// switchpts seems to be an array of fill colours interlaced with coordinates.
-//    switchpts[i*2] contains a colour and switchpts[i*2+1] contains the coordinate to use that colour from
-// fBody tells whether to render the body of the subs.
-// fBorder tells whether to render the border of the subs.
-#ifdef _VSMOD // patch m004. gradient colors
-CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub,
-                       const DWORD* switchpts, bool fBody, bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode)
-#else
-CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub,
-                       const DWORD* switchpts, bool fBody, bool fBorder)
-#endif
+// The HDR passes: how much of its light each colour of a piece gives (HdrFactor), the corners of a \Nvc gradient each
+// their own. top is the largest of them; the colours are scaled against it one by one (rel, corner, ring) and the piece
+// as a whole by it after that, so that the modes that take one number for a piece have one.
+struct HdrShares
 {
-    CRect bbox(0, 0, 0, 0);
+    bool on;
+    float top, rel[2], corner[2][4], ring[MOD_BORDERS::Max];
+    bool corners[2];
+    int colour[2]; // of getcolor1 and getcolor2
 
-#ifdef _VSMOD
-    const unsigned ditherAt = s_ditherAt++;
-    // (on the frame's first walk too, which draws nothing: so this is known before anything is painted)
-    if(mod_blendMode != BLEND_NORMAL || (typ == 0 && mod_grad.raysK > 0 && mod_grad.raysL > 0)) NotePictureRead();
-#endif
-    if(!switchpts || !fBody && !fBorder || s_noting) return(bbox);
-#ifdef _VSMOD
-    if(mLit.castOnly) return(bbox); // \cast2: only its shadow is seen
-#endif
+    HdrShares(const MOD_GRADIENT& paint, int typ, int rings);
+};
 
-    // Limit drawn area to intersection of rendering surface and rectangular clip area
-    CRect r(0, 0, spd.w, spd.h);
-    r &= clipRect;
-
-    // Remember that all subtitle coordinates are specified in 1/8 pixels
-    // (x+4)>>3 rounds to nearest whole pixel.
-    // ??? What is xsub, ysub, mOffsetX and mOffsetY ?
-    int x = (xsub + mOffsetX + 4) >> 3;
-    int y = (ysub + mOffsetY + 4) >> 3;
-    int w = mOverlayWidth;
-    int h = mOverlayHeight;
-    int xo = 0, yo = 0;
-
-    int yBeforeClip = y;
-
-    // Again, limiting?
-    if(x < r.left)
-    {
-        xo = r.left - x;
-        w -= r.left - x;
-        x = r.left;
-    }
-    if(y < r.top)
-    {
-        yo = r.top - y;
-        h -= r.top - y;
-        y = r.top;
-    }
-    if(x + w > r.right) w = r.right - x;
-    if(y + h > r.bottom) h = r.bottom - y;
-
-    // Check if there's actually anything to render
-    if(w <= 0 || h <= 0) return(bbox);
-#ifdef _VSMOD
-    if(mod_blendMode != BLEND_BLOOM || mod_grad.maskOn == 2) DrawGlows(); // those that wait go below this, or are its matte
-#endif
-
-    bbox.SetRect(x, y, x + w, y + h);
-    bbox &= CRect(0, 0, spd.w, spd.h);
-
-    // CPUID from VDub
-    bool fSSE2 = !!(g_cpuid.m_flags & CCpuID::sse2);
-    //bool fSSE2 = false;
-
-#ifdef _VSMOD // patch m006. moveable vector clip
-    mod_vc.hfull = h;
-    mod_vc.curpos = CPoint(x, y);
-    mod_vc.alphamask = pAlphaMask ? pAlphaMask + (ptrdiff_t)spd.w * y + x : NULL;
-    const bool clipCoverage = pAlphaMask || mod_vc.feather;
-    bool joint = mod_vc.feather || mod_vc.tiles;
-    if(mod_vc.tiles) mod_vc.tiles->Save(bbox);
-#endif
-
-    // fill rasterize info
-    RasterizerNfo rnfo;
-    // Grab the first colour
-    rnfo.color = switchpts[0];
-    // How would this differ from src?
-    rnfo.dst = (DWORD*)((char *)spd.bits + (spd.pitch * y)) + x;
-    rnfo.sw = switchpts;
-
-    rnfo.w = w;
-    rnfo.h = h;
-    rnfo.xo = xo;
-    rnfo.yo = yo;
-    rnfo.overlayp = mOverlayWidth;
-    rnfo.pitch = spd.pitch;
-    rnfo.spdw = spd.w;
-    // The alpha bitmap of the subtitles?
-    rnfo.src = mpOverlayBuffer + 2 * (mOverlayWidth * yo + xo);
-    // s points to what the "body" to use is
-    // If we're rendering body fill and border, src+1 points to the array of
-    // widened regions which contain both border and fill in one.
-    rnfo.s = fBorder ? (rnfo.src + 1) : rnfo.src;
-#ifdef _VSMOD // patch m006. moveable vector clip
-    rnfo.mod_vc = mod_vc;
-    rnfo.mod_grad = mod_grad;
-    rnfo.mod_grad.width = mOverlayWidth;
-    rnfo.mod_grad.height = mOverlayHeight;
-    rnfo.mod_grad.inkHeight = mInkHeight;
-    rnfo.mod_grad.xoffset = xo;
-    rnfo.mod_grad.yoffset = yo;
-    rnfo.typ = typ;
-    rnfo.mod_blendMode = mod_blendMode; // vpatch v003. blending mode
-    rnfo.hdrK = -1;
-    rnfo.share = BlendShare();
-    rnfo.film = false;
-    for(int k = 0; k < 2; k++) rnfo.fine[k] = mpFine[k] ? mpFine[k] + ((size_t)mOverlayWidth * yo + xo) : NULL;
-    rnfo.dither = mod_grad.dither != 0;
-    // the pattern lies on the frame, moved for each piece: two after another by one pixel, four of them to every place in
-    // a square of two by two, and so on
-    rnfo.ditherX = x + ((ditherAt & 1) | (ditherAt >> 1 & 2) | (ditherAt >> 2 & 4));
-    rnfo.ditherY = y + (((ditherAt ^ ditherAt >> 1) & 1) | ((ditherAt ^ ditherAt >> 1) >> 1 & 2) | ((ditherAt ^ ditherAt >> 1) >> 2 & 4));
-    rnfo.mod_grad.clipDiff = clipRect.bottom < yBeforeClip + mOverlayHeight ? yBeforeClip + mOverlayHeight - clipRect.bottom : 0;
-    rnfo.mod_grad.scrLeft = x - xo;
-    rnfo.mod_grad.scrBottom = yBeforeClip + mOverlayHeight - 1;
-    rnfo.mod_grad.midX = xsub / 8.0 + (mPathBox[0] + mPathBox[2]) / 2;
-    rnfo.mod_grad.midY = ysub / 8.0 + (mPathBox[1] + mPathBox[3]) / 2;
+// A piece of a word that is drawn: its shadow (typ 3), its border (2) or its body (0). Rasterizer::Draw takes the steps
+// below in this order, and what one of them finds is kept here for the rest
+struct PieceDraw
+{
+    Rasterizer& word;
+    SubPicDesc& spd;
+    const int typ;
+    const bool body, border;
+    const MOD_BLEND blend;
+    const MOD_GRADIENT& paint;
+    const CPoint place;             // of the word, eighths of a pixel
+    const CPoint corner;            // where the overlay's first pixel goes on the frame
+    const CRect area;               // what of the frame the piece covers
+    RasterizerNfo info;
     Face face;
-    rnfo.mod_grad.face = BitmapFace(face, 0, 0, mOverlayWidth, mOverlayHeight) ? &face : NULL;
-    // \dof and \shutter: the colours are those of the card without its lens and its moves (card), and then go through them
+
+    // \dof and \shutter: the colours are those of the card without its lens and its moves (sharp), and then go through them
     // as its coverage did (SoftColours). through: the part of the overlay that takes. Glass bends what is behind it by its
     // coverage as it is seen
     std::unique_ptr<RasterizerNfo> sharp;
-    CRect through(0, 0, 0, 0);
+    CRect through;
     DWORD sharpSw[4];
     Face sharpFace;
-    if(mpSharp && mod_blendMode != BLEND_GLASS)
-    {
-        int across, down, part;
-        SoftReach(w, h, xo, yo, across, down, part);
-        through = CRect(max(0, xo - across), max(0, yo - down), min(mOverlayWidth, xo + w + across), min(mOverlayHeight, yo + h + down));
-        through.left -= through.left % part; // as the overlay was shrunk for a wide lens
-        through.top -= through.top % part;
-        const CRect own = through & CRect(mSharpX, mSharpY, mSharpX + mSharpW, mSharpY + mSharpH);
-        if(own.IsRectEmpty()) return CRect(0, 0, 0, 0);
-        sharp.reset(new RasterizerNfo(rnfo));
-        RasterizerNfo& c = *sharp;
-        c.xo = own.left - mSharpX;
-        c.yo = own.top - mSharpY;
-        c.w = own.Width();
-        c.h = own.Height();
-        c.overlayp = mSharpW;
-        const size_t at = (size_t)mSharpW * c.yo + c.xo;
-        c.src = mpSharp + 2 * at;
-        c.s = fBorder ? c.src + 1 : c.src;
-        for(int k = 0; k < 2; k++) c.fine[k] = mpSharpFine[k] ? mpSharpFine[k] + at : NULL;
-        for(int k = 0; k < 4; k++) sharpSw[k] = switchpts[k];
-        sharpSw[3] = (DWORD)((int)switchpts[3] - mSharpX);
-        c.sw = sharpSw;
-        c.mod_grad.width = mSharpW;
-        c.mod_grad.height = mSharpH;
-        c.mod_grad.inkHeight = mSharpInk;
-        c.mod_grad.xoffset = c.xo;
-        c.mod_grad.yoffset = c.yo;
-        c.mod_grad.clipDiff = mSharpH - c.yo - c.h;
-        c.mod_grad.scrLeft = x - xo + mSharpX;
-        c.mod_grad.scrBottom = yBeforeClip + mSharpY + mSharpH - 1;
-        c.mod_grad.face = BitmapFace(sharpFace, mSharpX, mSharpY, mSharpW, mSharpH) ? &sharpFace : NULL;
-    }
-    RasterizerNfo& card = sharp ? *sharp : rnfo;
-#else
-    // The complex "vector clip mask" I think.
-    rnfo.am = pAlphaMask + spd.w * y + x;
-#endif
 
-    COverlayGetter * Color;
-#ifdef _VSMOD
-    // The HDR passes: how much of its light each colour of this piece gives (HdrFactor), the corners of a \Nvc gradient
-    // each their own. hdrTop is the largest of them; the colours are scaled against it here (hdrRel, hdrCorner) and the
-    // piece as a whole by it further down, so that the modes that take one number for a piece have one.
-    const bool hdrPass = s_hdrPass > 1 || s_hdrPass < 0;
-    float hdrTop = 0, hdrRel[2] = { 1, 1 }, hdrCorner[2][4];
-    bool hdrCorners[2] = { false, false };
-    float hdrRing[MOD_BORDERS::Max];
-    const int nRings = typ == 2 && fBorder && mod_grad.borders && !mInnerOutlines.empty() ? mod_grad.borders->count : 0;
-    const int hdrColour[2] = { typ == 0 ? 0 : typ, typ == 0 ? 1 : typ }; // of getcolor1 and getcolor2
-    if (hdrPass && typ >= 0 && typ < 4)
+    const int rings;                // of \mbord, on a border
+    const HdrShares hdr;
+
+    Colours colour;
+    Colours bare;                   // the HDR passes: colours made from the video's, as they are over a black one
+    std::unique_ptr<COverlayLit> lights; // those that glass or \rays ask, where the colours do not go through them
+    COverlayLit* lit;               // \rays: the card's lights
+    bool clipped, underBody, clipMatte; // see COverlayAlpha
+    COverlayGetter* rayColour;
+    bool rays;
+    float rayLight;
+
+    PieceDraw(Rasterizer& w, SubPicDesc& to, const CRect& where, CPoint at, CPoint first, int kind, bool fBody, bool fBorder,
+              const MOD_GRADIENT& grad, MOD_BLEND mode);
+
+    void Coverage(const DWORD* switchpts, const MOD_MOVEVC& clip, int clipBottom, unsigned ditherAt);
+    bool KeepSharp(const DWORD* switchpts);
+    void Paint(const DWORD* switchpts);
+    void PaintMade(int fade);
+    void Clip();
+    void Light();
+    void ThroughLens();
+    bool Scale();
+    CRect Mix(const CRect& limit);
+
+private:
+    PieceDraw(const PieceDraw&);
+    PieceDraw& operator=(const PieceDraw&);
+
+    RasterizerNfo& card() { return sharp ? *sharp : info; } // what the colours are made for
+};
+
+HdrShares::HdrShares(const MOD_GRADIENT& paint, int typ, int rings) : on(Rasterizer::s_hdrPass > 1 || Rasterizer::s_hdrPass < 0), top(0)
+{
+    for(int k = 0; k < 2; k++)
     {
-        for (int k = 0; k < 2; k++)
-        {
-            const int i = hdrColour[k];
-            hdrCorners[k] = mod_grad.mode[i] == 1;
-            hdrRel[k] = HdrFactor(mod_grad.hdr[i]);
-            for (int j = 0; j < 4; j++)
-            {
-                hdrCorner[k][j] = HdrFactor(mod_grad.light(i, j));
-                if (hdrCorners[k]) hdrTop = max(hdrTop, hdrCorner[k][j]);
-            }
-            if (!hdrCorners[k]) hdrTop = max(hdrTop, hdrRel[k]);
-        }
-        for (int i = 0; i < nRings; i++)
-        {
-            const float g = mod_grad.borders->rings[i].light;
-            hdrRing[i] = HdrFactor(g > 0 ? g : mod_grad.hdr[2]);
-            hdrTop = max(hdrTop, hdrRing[i]);
-        }
-        for (int i = 0; i < nRings; i++) hdrRing[i] = hdrTop <= 0 ? 1 : hdrRing[i] / hdrTop;
-        for (int k = 0; k < 2; k++)
-        {
-            hdrRel[k] = hdrCorners[k] || hdrTop <= 0 ? 1 : hdrRel[k] / hdrTop;
-            for (int j = 0; j < 4; j++) hdrCorner[k][j] = hdrTop <= 0 ? 1 : hdrCorner[k][j] / hdrTop;
-        }
+        rel[k] = 1;
+        corners[k] = false;
+        colour[k] = typ == 0 ? k : typ;
     }
+    if(!on || typ < 0 || typ >= 4) return;
+    for(int k = 0; k < 2; k++)
+    {
+        const int i = colour[k];
+        corners[k] = paint.mode[i] == 1;
+        rel[k] = Rasterizer::HdrFactor(paint.hdr[i]);
+        for(int j = 0; j < 4; j++)
+        {
+            corner[k][j] = Rasterizer::HdrFactor(paint.light(i, j));
+            if(corners[k]) top = max(top, corner[k][j]);
+        }
+        if(!corners[k]) top = max(top, rel[k]);
+    }
+    for(int i = 0; i < rings; i++)
+    {
+        const float g = paint.borders->rings[i].light;
+        ring[i] = Rasterizer::HdrFactor(g > 0 ? g : paint.hdr[2]);
+        top = max(top, ring[i]);
+    }
+    for(int i = 0; i < rings; i++) ring[i] = top <= 0 ? 1 : ring[i] / top;
+    for(int k = 0; k < 2; k++)
+    {
+        rel[k] = corners[k] || top <= 0 ? 1 : rel[k] / top;
+        for(int j = 0; j < 4; j++) corner[k][j] = top <= 0 ? 1 : corner[k][j] / top;
+    }
+}
+
+PieceDraw::PieceDraw(Rasterizer& w, SubPicDesc& to, const CRect& where, CPoint at, CPoint first, int kind, bool fBody, bool fBorder,
+                     const MOD_GRADIENT& grad, MOD_BLEND mode)
+    : word(w), spd(to), typ(kind), body(fBody), border(fBorder), blend(mode), paint(grad), place(at), corner(first), area(where),
+      through(0, 0, 0, 0), rings(w.Rings(grad, kind, fBorder)), hdr(grad, kind, rings), lit(NULL),
+      clipped(false), underBody(false), clipMatte(false), rayColour(NULL), rays(false), rayLight(1)
+{
+}
+
+// The part of the overlay that is drawn, and where to. clipBottom: the lower end of the rectangle it is drawn in
+void PieceDraw::Coverage(const DWORD* switchpts, const MOD_MOVEVC& clip, int clipBottom, unsigned ditherAt)
+{
+    const int xo = area.left - corner.x, yo = area.top - corner.y;
+    const int lower = corner.y + word.mOverlayHeight; // the overlay's lower end on the frame
+    const size_t at = (size_t)word.mOverlayWidth * yo + xo;
+
+    info.color = switchpts[0];
+    info.sw = switchpts;
+    info.dst = (DWORD*)((char*)spd.bits + (spd.pitch * area.top)) + area.left;
+    info.w = area.Width();
+    info.h = area.Height();
+    info.xo = xo;
+    info.yo = yo;
+    info.overlayp = word.mOverlayWidth;
+    info.pitch = spd.pitch;
+    info.spdw = spd.w;
+    // The coverage: two bytes a pixel, that of the body and that of the body and the border in one. s is the one that is drawn
+    info.src = word.mpOverlayBuffer + 2 * at;
+    info.s = border ? info.src + 1 : info.src;
+    for(int k = 0; k < 2; k++) info.fine[k] = word.mpFine[k] ? word.mpFine[k] + at : NULL;
+    info.mod_vc = clip;
+    info.typ = typ;
+    info.mod_blendMode = blend; // vpatch v003. blending mode
+    info.hdrK = -1;
+    info.share = BlendShare();
+    info.film = false;
+    // the whole frame, for what reads or draws around the piece
+    info.fbits = (DWORD*)spd.bits;
+    info.fw = spd.w;
+    info.fh = spd.h;
+    info.fx = area.left;
+    info.fy = area.top;
+    info.dither = paint.dither != 0;
+    // the pattern lies on the frame, moved for each piece: two after another by one pixel, four of them to every place in
+    // a square of two by two, and so on
+    info.ditherX = area.left + ((ditherAt & 1) | (ditherAt >> 1 & 2) | (ditherAt >> 2 & 4));
+    info.ditherY = area.top + (((ditherAt ^ ditherAt >> 1) & 1) | ((ditherAt ^ ditherAt >> 1) >> 1 & 2) | ((ditherAt ^ ditherAt >> 1) >> 2 & 4));
+
+    info.mod_grad = paint;
+    MOD_GRADIENT& g = info.mod_grad;
+    g.width = word.mOverlayWidth;
+    g.height = word.mOverlayHeight;
+    g.inkHeight = word.mInkHeight;
+    g.xoffset = xo;
+    g.yoffset = yo;
+    g.clipDiff = clipBottom < lower ? lower - clipBottom : 0;
+    g.scrLeft = corner.x;
+    g.scrBottom = lower - 1;
+    g.midX = place.x / 8.0 + (word.mPathBox[0] + word.mPathBox[2]) / 2;
+    g.midY = place.y / 8.0 + (word.mPathBox[1] + word.mPathBox[3]) / 2;
+    g.face = word.BitmapFace(face, 0, 0, word.mOverlayWidth, word.mOverlayHeight) ? &face : NULL;
+}
+
+// The same for the card without its lens and its moves, where the word has it. False: nothing of the card is there
+bool PieceDraw::KeepSharp(const DWORD* switchpts)
+{
+    if(!word.mpSharp || blend == BLEND_GLASS) return true;
+    int across, down, part;
+    word.SoftReach(info.w, info.h, info.xo, info.yo, across, down, part);
+    through = CRect(max(0, info.xo - across), max(0, info.yo - down), min(word.mOverlayWidth, info.xo + info.w + across),
+                    min(word.mOverlayHeight, info.yo + info.h + down));
+    through.left -= through.left % part; // as the overlay was shrunk for a wide lens
+    through.top -= through.top % part;
+    const CRect own = through & CRect(word.mSharpX, word.mSharpY, word.mSharpX + word.mSharpW, word.mSharpY + word.mSharpH);
+    if(own.IsRectEmpty()) return false;
+    sharp.reset(new RasterizerNfo(info));
+    RasterizerNfo& c = *sharp;
+    c.xo = own.left - word.mSharpX;
+    c.yo = own.top - word.mSharpY;
+    c.w = own.Width();
+    c.h = own.Height();
+    c.overlayp = word.mSharpW;
+    const size_t at = (size_t)word.mSharpW * c.yo + c.xo;
+    c.src = word.mpSharp + 2 * at;
+    c.s = border ? c.src + 1 : c.src;
+    for(int k = 0; k < 2; k++) c.fine[k] = word.mpSharpFine[k] ? word.mpSharpFine[k] + at : NULL;
+    for(int k = 0; k < 4; k++) sharpSw[k] = switchpts[k];
+    sharpSw[3] = (DWORD)((int)switchpts[3] - word.mSharpX);
+    c.sw = sharpSw;
+    MOD_GRADIENT& g = c.mod_grad;
+    g.width = word.mSharpW;
+    g.height = word.mSharpH;
+    g.inkHeight = word.mSharpInk;
+    g.xoffset = c.xo;
+    g.yoffset = c.yo;
+    g.clipDiff = word.mSharpH - c.yo - c.h;
+    g.scrLeft = corner.x + word.mSharpX;
+    g.scrBottom = corner.y + word.mSharpY + word.mSharpH - 1;
+    g.face = word.BitmapFace(sharpFace, word.mSharpX, word.mSharpY, word.mSharpW, word.mSharpH) ? &sharpFace : NULL;
+    return true;
+}
+
+// The colours: one or two, a gradient, a picture or a pattern, then the script's own tags, then the rings of \mbord
+void PieceDraw::Paint(const DWORD* switchpts)
+{
     // the script's own tags take the paint without the line's fade, which is put on what they make of it
-    const bool madeOn = s_madeScene && mod_grad.isMade(typ);
-    const int madeFade = madeOn ? mod_grad.fadalpha : 0;
-    DWORD unfaded[2] = { switchpts[0], switchpts[2] };
-    for (int k = 0; k < 2 && madeFade > 0 && madeFade < 255; k++)
+    const bool made = Rasterizer::s_madeScene && paint.isMade(typ);
+    const int fade = made ? paint.fadalpha : 0;
+
+    if(typ == 0 ? paint.mode[0] == 0 && paint.mode[1] == 0 : paint.mode[typ] == 0)
     {
-        const DWORD a = ((unfaded[k] >> 24) * 255 + (255 - madeFade) / 2) / (255 - madeFade);
-        unfaded[k] = (unfaded[k] & 0x00ffffff) | (a < 255 ? a : 255) << 24;
+        DWORD c[2] = { switchpts[0], switchpts[2] };
+        for(int k = 0; k < 2 && fade > 0 && fade < 255; k++)
+        {
+            const DWORD a = ((c[k] >> 24) * 255 + (255 - fade) / 2) / (255 - fade);
+            c[k] = (c[k] & 0x00ffffff) | (a < 255 ? a : 255) << 24;
+        }
+        colour.reset(new COverlayColor(c[0], c[1]));
     }
-#endif
-    
-    // Every remaining line in the bitmap to be rendered...
-    // Basic case of no complex clipping mask
-#ifdef _VSMOD // patch m004. gradient colors
-    if (
-        ((typ == 0) && ((mod_grad.mode[0] == 0) && (mod_grad.mode[1] == 0)))
-        || ((typ != 0) && (mod_grad.mode[typ] == 0))
-        )
-        // No gradient
+    else // patch m004. gradient colors
     {
-#endif
-#ifdef _VSMOD
-        Color = new COverlayColor(unfaded[0], unfaded[1]);
-#else
-        Color = new COverlayColor(switchpts[0], switchpts[2]);
-#endif
-#ifdef _VSMOD // patch m004. gradient colors
-    }
-    else
-    {
-        if (madeOn) card.mod_grad.fadalpha = 0;
+        MOD_GRADIENT& g = card().mod_grad;
+        if(made) g.fadalpha = 0;
         // the corners of a gradient that differ in light: each colour against the brightest
-        for (int k = 0; k < 2; k++)
-            for (int j = 0; j < 4 && hdrPass && hdrCorners[k] && (k == 0 || hdrColour[1] != hdrColour[0]); j++)
+        for(int k = 0; k < 2; k++)
+            for(int j = 0; j < 4 && hdr.on && hdr.corners[k] && (k == 0 || hdr.colour[1] != hdr.colour[0]); j++)
             {
-                const int q = (int)(hdrCorner[k][j] * 256 + 0.5f);
-                COLORREF& c = card.mod_grad.color[hdrColour[k]][j];
-                if (q < 256) c = ((c & 0xff) * q >> 8) | ((((c >> 8) & 0xff) * q >> 8) << 8) | ((((c >> 16) & 0xff) * q >> 8) << 16);
+                const int q = (int)(hdr.corner[k][j] * 256 + 0.5f);
+                COLORREF& c = g.color[hdr.colour[k]][j];
+                if(q < 256) c = ((c & 0xff) * q >> 8) | ((((c >> 8) & 0xff) * q >> 8) << 8) | ((((c >> 16) & 0xff) * q >> 8) << 16);
             }
-        Color = new COverlayGradient(card.mod_grad, typ);
-        card.mod_grad.fadalpha = mod_grad.fadalpha;
-        for (int k = 0; k < 2; k++)
-            for (int j = 0; j < 4; j++) card.mod_grad.color[hdrColour[k]][j] = mod_grad.color[hdrColour[k]][j];
+        colour.reset(new COverlayGradient(g, typ));
+        g.fadalpha = paint.fadalpha;
+        for(int k = 0; k < 2; k++)
+            for(int j = 0; j < 4; j++) g.color[hdr.colour[k]][j] = paint.color[hdr.colour[k]][j];
     }
     // the two colours of a fill that differ in light (the letters sung and those to come)
-    if (hdrPass && (hdrRel[0] < 1 || hdrRel[1] < 1))
-        Color = new COverlayScaled(Color, hdrRel[0], hdrRel[1]);
-#endif
+    if(hdr.on && (hdr.rel[0] < 1 || hdr.rel[1] < 1)) colour.reset(new COverlayScaled(std::move(colour), hdr.rel[0], hdr.rel[1]));
 
-#ifdef _VSMOD
-    COverlayGetter* bare = NULL; // the HDR passes: colours made from the video's, as they are over a black one
-    if (madeOn)
+    if(made) PaintMade(fade);
+    if(!rings) return;
+    colour.reset(new COverlayBorders(std::move(colour), card(), body, hdr.on ? hdr.ring : NULL));
+    if(bare) bare.reset(new COverlayBorders(std::move(bare), card(), body, hdr.on ? hdr.ring : NULL));
+}
+
+void PieceDraw::PaintMade(int fade)
+{
+    const double* const box = word.mPathBox;
+    vsfm::made::Word w = { word.mpOverlayBuffer, (ptrdiff_t)2 * word.mOverlayWidth, corner.x, corner.y, word.mOverlayWidth, word.mOverlayHeight,
+                           place.x / 8.0 + box[0], place.y / 8.0 + box[1], box[2] - box[0], box[3] - box[1] };
+    w.letters = word.FrameFace(place.x, place.y, w.face, w.faceSize);
+    if(sharp)
     {
-        vsfm::made::Word word = { mpOverlayBuffer, (ptrdiff_t)2 * mOverlayWidth, x - xo, yBeforeClip, mOverlayWidth, mOverlayHeight,
-                                          xsub / 8.0 + mPathBox[0], ysub / 8.0 + mPathBox[1], mPathBox[2] - mPathBox[0], mPathBox[3] - mPathBox[1] };
-        word.letters = FrameFace(xsub, ysub, word.face, word.faceSize);
-        if (sharp)
-        {
-            word.cover = mpSharp;
-            word.pitch = (ptrdiff_t)2 * mSharpW;
-            word.x += mSharpX;
-            word.y += mSharpY;
-            word.w = mSharpW;
-            word.h = mSharpH;
-        }
-        COverlayMade* const made = new COverlayMade(Color, card, *s_madeScene, word, typ, madeFade);
-        rnfo.film = made->film;
-        const unsigned int dark = 0xff000000;
-        if (hdrPass && made->film && mod_blendMode == BLEND_NORMAL)
-            bare = new COverlayMade(Color, card, s_madeScene->Over(dark), word, typ, madeFade, true);
-        Color = made;
+        w.cover = word.mpSharp;
+        w.pitch = (ptrdiff_t)2 * word.mSharpW;
+        w.x += word.mSharpX;
+        w.y += word.mSharpY;
+        w.w = word.mSharpW;
+        w.h = word.mSharpH;
     }
-    if(nRings)
-    {
-        joint = true;
-        Color = new COverlayBorders(Color, card, fBody, hdrPass ? hdrRing : NULL);
-        if(bare) bare = new COverlayBorders(bare, card, fBody, hdrPass ? hdrRing : NULL);
-    }
-    FindMatte(rnfo.mod_grad);
-    const bool underBody = typ == 2 && fBorder && fBody && mod_blendMode == BLEND_NORMAL
-                        && joint;
+    const vsfm::made::Scene& scene = *Rasterizer::s_madeScene;
+    std::unique_ptr<COverlayMade> made(new COverlayMade(*colour, card(), scene, w, typ, fade));
+    info.film = made->film;
+    const unsigned int dark = 0xff000000;
+    if(hdr.on && made->film && blend == BLEND_NORMAL)
+        bare.reset(new COverlayMade(*colour, card(), scene.Over(dark), w, typ, fade));
+    colour = std::move(made);
+}
+
+// The clip that is a drawing and the matte of \mask: which of them the mixer puts on the coverage (COverlayAlpha), and
+// which the colours take
+void PieceDraw::Clip()
+{
+    const MOD_MOVEVC& clip = info.mod_vc;
+    Rasterizer::FindMatte(info.mod_grad);
+    underBody = typ == 2 && border && body && blend == BLEND_NORMAL && (rings || clip.feather || clip.tiles);
     // An opacity matte and a feather act together on the joint under an opaque fill.
     // RGB mattes still colour the rings in COverlayMasked.
-    const bool clipMatte = underBody && (mod_grad.maskOn == 1 ? !sharp && !mod_grad.maskChan
-                                      : mod_grad.maskOn == 2 && mod_grad.matteChan != 5);
-    COverlayAlpha clip(rnfo, underBody, clipMatte);
-    COverlayGetter* const Alpha = clipCoverage || clipMatte ? &clip : NULL;
+    clipMatte = underBody && (paint.maskOn == 1 ? !sharp && !paint.maskChan : paint.maskOn == 2 && paint.matteChan != 5);
+    clipped = clip.alphamask || clip.feather || clipMatte;
     // A group matte applies to the picture after the lens.
-    if (mod_grad.maskOn && !clipMatte && !(sharp && mod_grad.maskOn == 2))
+    if(!paint.maskOn || clipMatte || (sharp && paint.maskOn == 2)) return;
+    colour.reset(new COverlayMasked(std::move(colour), card().mod_grad));
+    if(bare) bare.reset(new COverlayMasked(std::move(bare), card().mod_grad));
+}
+
+// \light, on all but a shadow. Glass lights its bevel itself
+void PieceDraw::Light()
+{
+    const Lit3D& card3d = word.mLit;
+    if(!card3d.on || typ == 3) return;
+    if(blend == BLEND_GLASS)
     {
-        Color = new COverlayMasked(Color, card.mod_grad);
-        if (bare) bare = new COverlayMasked(bare, card.mod_grad);
+        lights.reset(new COverlayLit(Colours(), card3d, info.mod_grad, &word));
+        lit = lights.get();
+        return;
     }
-    COverlayLit* glassLit = NULL; // glass lights its bevel itself
-    COverlayLit* litObj = NULL;   // \rays: the card's lights
-    if (mLit.on && typ != 3) // a shadow is not lit
+    colour.reset(lit = new COverlayLit(std::move(colour), card3d, card().mod_grad, &word));
+    if(bare) bare.reset(new COverlayLit(std::move(bare), card3d, card().mod_grad, &word));
+}
+
+void PieceDraw::ThroughLens()
+{
+    if(!sharp) return;
+    // (rays ask the lights about places on the overlay)
+    if(lit)
     {
-        if (mod_blendMode == BLEND_GLASS)
-            litObj = glassLit = new COverlayLit(Color, mLit, rnfo.mod_grad, this);
-        else
-        {
-            Color = litObj = new COverlayLit(Color, mLit, card.mod_grad, this);
-            if (bare) bare = new COverlayLit(bare, mLit, card.mod_grad, this);
-        }
+        lights.reset(new COverlayLit(Colours(), word.mLit, info.mod_grad, &word));
+        lit = lights.get();
     }
-    std::unique_ptr<COverlayLit> raysLit;
-    if (sharp)
+    const CPoint at(word.mSharpX, word.mSharpY);
+    if(bare) bare = SoftColours(std::move(bare), *sharp, info, through, at, body, word);
+    colour = SoftColours(std::move(colour), *sharp, info, through, at, body, word);
+    if(paint.maskOn != 2 || clipMatte) return;
+    colour.reset(new COverlayMasked(std::move(colour), info.mod_grad));
+    if(bare) bare.reset(new COverlayMasked(std::move(bare), info.mod_grad));
+}
+
+// The HDR pass: (g-1)/(G-1) of the piece's light in linear terms, its coverage unchanged; the occluder pass: none of it.
+// False: it adds nothing to the picture. And \rays: drawn after the body, as light of its own (none in the occluder pass),
+// in the line's colour before the HDR pass scales it
+bool PieceDraw::Scale()
+{
+    rayColour = colour.get();
+    rays = typ == 0 && body && paint.raysK > 0 && paint.raysL > 0 && blend != BLEND_BLOOM && Rasterizer::s_hdrPass >= 0;
+    if(!hdr.on) return true;
+    const float k = hdr.top;
+    rayLight = k;
+    if(k == 0) rays = false;
+    switch(blend)
     {
-        // (rays ask the lights about places on the overlay)
-        if (litObj) raysLit.reset(litObj = new COverlayLit(new COverlayColor(0, 0), mLit, rnfo.mod_grad, this));
-        if (bare) bare = SoftColours(bare, card, rnfo, through, CPoint(mSharpX, mSharpY), fBody, *this);
-        Color = SoftColours(Color, card, rnfo, through, CPoint(mSharpX, mSharpY), fBody, *this);
-        if (mod_grad.maskOn == 2 && !clipMatte)
+    case BLEND_ADD:
+    case BLEND_SCREEN:
+    case BLEND_BLOOM:
+        if(k == 0) return false;
+        if(blend == BLEND_BLOOM)
         {
-            Color = new COverlayMasked(Color, rnfo.mod_grad);
-            if (bare) bare = new COverlayMasked(bare, rnfo.mod_grad);
-        }
-    }
-    // \rays: drawn after the body, as light of its own (none in the occluder pass), in the line's colour before
-    // the HDR pass scales it
-    COverlayGetter* const rayColor = Color;
-    bool raysOn = typ == 0 && fBody && mod_grad.raysK > 0 && mod_grad.raysL > 0 && mod_blendMode != BLEND_BLOOM
-                  && s_hdrPass >= 0;
-    float raysHK = 1;
-    if (s_hdrPass > 1 || s_hdrPass < 0)
-    {
-        // the HDR pass: (g-1)/(G-1) of the piece's light in linear terms, its coverage unchanged; the occluder pass:
-        // none of it
-        const float k = hdrTop;
-        raysHK = k;
-        if (k == 0) raysOn = false;
-        switch (mod_blendMode)
-        {
-        case BLEND_ADD:
-        case BLEND_SCREEN:
-        case BLEND_BLOOM:
-            if (k == 0) // adds nothing
-            {
-                delete glassLit;
-                delete Color;
-                return CRect(0, 0, 0, 0);
-            }
-            if (mod_blendMode == BLEND_BLOOM)
-            {
-                rnfo.hdrK = k; // on the finished glow
-                break;
-            }
-            // fall through
-        case BLEND_NORMAL:
-            if (bare) Color = new COverlayOfVideo(Color, bare, k);
-            else Color = new COverlayScaled(Color, k);
-            break;
-        case BLEND_GLASS:
-            rnfo.hdrK = k; // glass keeps what is seen through it
-            break;
-        default:
-            rnfo.hdrK = k; // the other modes change the light under them: on what they add to it (passLight)
+            info.hdrK = k; // on the finished glow
             break;
         }
+        // fall through
+    case BLEND_NORMAL:
+        if(bare) colour.reset(new COverlayOfVideo(std::move(colour), std::move(bare), k));
+        else colour.reset(new COverlayScaled(std::move(colour), k));
+        break;
+    case BLEND_GLASS:
+        info.hdrK = k; // glass keeps what is seen through it
+        break;
+    default:
+        info.hdrK = k; // the other modes change the light under them: on what they add to it (passLight)
+        break;
     }
-    RECT raysGot = { 0, 0, 0, 0 };
-    auto drawRays = [&]()
+    return true;
+}
+
+// Onto the frame, inside limit. What of it has changed
+CRect PieceDraw::Mix(const CRect& limit)
+{
+    COverlayAlpha clip(info, underBody, clipMatte);
+    COverlayGetter* const alpha = clipped ? &clip : NULL;
+    if(blend == BLEND_BLOOM)
     {
-        if (!raysOn) return;
-        rnfo.fbits = (DWORD*)spd.bits;
-        rnfo.fw = spd.w;
-        rnfo.fh = spd.h;
-        rnfo.fx = x;
-        rnfo.fy = y;
-        RECT lim = { r.left, r.top, r.right, r.bottom };
-        DrawRays(&rnfo, rayColor, Alpha, fBody, lim, litObj, raysHK, raysGot);
-    };
-    if (mod_blendMode == BLEND_BLOOM)
+        CRect glow;
+        DrawBloom(&info, colour.get(), alpha, body, limit, glow);
+        return glow;
+    }
+    const bool sse2 = !!(g_cpuid.m_flags & CCpuID::sse2);
+    if(blend == BLEND_GLASS) DrawGlass(&info, colour.get(), alpha, body, lit);
+    else if(alpha && sse2) COverlayAlphaMixer<COverlayMixerSSE2>(&info, colour.get(), alpha).Draw(body);
+    else if(alpha) COverlayAlphaMixer<COverlayMixer>(&info, colour.get(), alpha).Draw(body);
+    else if(sse2) COverlayMixerSSE2(&info, colour.get()).Draw(body);
+    else COverlayMixer(&info, colour.get()).Draw(body);
+    if(!rays) return area;
+    CRect got(0, 0, 0, 0);
+    DrawRays(&info, rayColour, alpha, body, limit, lit, rayLight, got);
+    return area | got;
+}
+
+// how many rings of \mbord a piece has
+int Rasterizer::Rings(const MOD_GRADIENT& grad, int typ, bool fBorder) const
+{
+    return typ == 2 && fBorder && grad.borders && !mInnerOutlines.empty() ? grad.borders->count : 0;
+}
+
+// Render a piece of the word onto a surface, and give back what of it has changed.
+// spd is the surface to render on.
+// clipRect is a rectangular clip region to render inside.
+// pAlphaMask is an alpha clipping mask.
+// xsub and ysub are the place of the word on it, in eighths of a pixel.
+// switchpts is an array of fill colours interlaced with coordinates.
+//    switchpts[i*2] contains a colour and switchpts[i*2+1] contains the coordinate to use that colour from
+// fBody tells whether to render the body of the subs.
+// fBorder tells whether to render the border of the subs.
+CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub,
+                       const DWORD* switchpts, bool fBody, bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode)
+{
+    const CRect nothing(0, 0, 0, 0);
+    const unsigned ditherAt = s_ditherAt++;
+    // (on the frame's first walk too, which draws nothing: so this is known before anything is painted)
+    if(mod_blendMode != BLEND_NORMAL || (typ == 0 && mod_grad.raysK > 0 && mod_grad.raysL > 0)) NotePictureRead();
+    if(!switchpts || !fBody && !fBorder || s_noting) return nothing;
+    if(mLit.castOnly) return nothing; // \cast2: only its shadow is seen
+
+    // the frame inside the clip, and what of it the overlay covers. (x+4)>>3 rounds eighths to the nearest whole pixel
+    const CRect inside = CRect(0, 0, spd.w, spd.h) & clipRect;
+    const CPoint corner((xsub + mOffsetX + 4) >> 3, (ysub + mOffsetY + 4) >> 3);
+    const CRect area = inside & CRect(corner, CSize(mOverlayWidth, mOverlayHeight));
+    if(area.IsRectEmpty()) return nothing;
+
+    if(mod_blendMode != BLEND_BLOOM || mod_grad.maskOn == 2) DrawGlows(); // those that wait go below this, or are its matte
+
+    // patch m006. moveable vector clip
+    mod_vc.hfull = area.Height();
+    mod_vc.curpos = area.TopLeft();
+    mod_vc.alphamask = pAlphaMask ? pAlphaMask + (ptrdiff_t)spd.w * area.top + area.left : NULL;
+    if(mod_vc.tiles) mod_vc.tiles->Save(area);
+
+    CRect got = nothing;
     {
-        rnfo.fbits = (DWORD*)spd.bits;
-        rnfo.fw = spd.w;
-        rnfo.fh = spd.h;
-        rnfo.fx = x;
-        rnfo.fy = y;
-        RECT lim = { r.left, r.top, r.right, r.bottom }, got;
-        DrawBloom(&rnfo, Color, Alpha, fBody, lim, got);
-        delete Color;
+        PieceDraw piece(*this, spd, area, CPoint(xsub, ysub), corner, typ, fBody, fBorder, mod_grad, mod_blendMode);
+        piece.Coverage(switchpts, mod_vc, clipRect.bottom, ditherAt);
+        if(!piece.KeepSharp(switchpts)) return nothing;
+        piece.Paint(switchpts);
+        piece.Clip();
+        piece.Light();
+        piece.ThroughLens();
+        if(!piece.Scale()) return nothing;
+        got = piece.Mix(inside);
+    }
 #ifndef _M_X64
-        _mm_empty();
-#endif
-        return CRect(got);
-    }
-    if (mod_blendMode == BLEND_GLASS)
-    {
-        rnfo.fbits = (DWORD*)spd.bits;
-        rnfo.fw = spd.w;
-        rnfo.fh = spd.h;
-        rnfo.fx = x;
-        rnfo.fy = y;
-        DrawGlass(&rnfo, Color, Alpha, fBody, glassLit);
-        drawRays();
-        bbox |= CRect(raysGot);
-        if (glassLit) delete glassLit; // and the getter it holds
-        else delete Color;
-#ifndef _M_X64
-        _mm_empty();
-#endif
-        return bbox;
-    }
-#else
-    COverlayAlpha clip(pAlphaMask, spd.w, spd.h);
-    COverlayGetter* const Alpha = pAlphaMask ? &clip : NULL;
-#endif
-
-        if (!Alpha)
-        {
-            if (fSSE2)
-            {
-                COverlayMixerSSE2 Mix(&rnfo, Color);
-                Mix.Draw(fBody);
-            }
-            else
-            {
-                COverlayMixer Mix(&rnfo, Color);
-                Mix.Draw(fBody);
-            }
-        }
-        else
-        {
-            if (fSSE2)
-            {
-                COverlayAlphaMixer<COverlayMixerSSE2> Mix(&rnfo, Color, Alpha);
-                Mix.Draw(fBody);
-            }
-            else
-            {
-                COverlayAlphaMixer<COverlayMixer> Mix(&rnfo, Color, Alpha);
-                Mix.Draw(fBody);
-            }
-
-        }
-
-#ifdef _VSMOD
-    if (raysOn)
-    {
-        drawRays();
-        bbox |= CRect(raysGot);
-    }
-#endif
-    delete Color;
     // Remember to EMMS!
     // Rendering fails in funny ways if we don't do this.
-
-#ifndef _M_X64
     _mm_empty();
 #endif
-
-    return bbox;
+    return got;
 }
 
 
