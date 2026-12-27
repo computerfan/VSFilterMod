@@ -68,7 +68,7 @@ struct Cam3D
     double cx, cy;                 // where its axis meets the frame
     double zoom, ortho, r0;        // pixels per unit of LensRadius; the parallel lens's scale; distortion's unit radius
     double k1, k2, focus, aperture;
-    float bladeAngle, gain;
+    float bladeAngle, gain, soft;
     int lens, blades;
     double sh0, sh1;               // \shutter: when it opens and closes, frames from the frame's time (equal: none)
     bool sizes;                    // \3dsbas1 on its line
@@ -387,6 +387,7 @@ static Cam3D MakeCam3D(const Cam3DParams& p, double sx, double sy, CSize playRes
     }
     c.bladeAngle = q.bladeAngle;
     c.gain = q.gain;
+    c.soft = max(0.0f, min(1.0f, q.soft));
     return c;
 }
 #endif
@@ -1270,6 +1271,7 @@ void CWord::Transform3D(CPoint org)
     mLensBlades = cam.blades;
     mLensAngle = cam.bladeAngle;
     mLensGain = cam.gain;
+    mLensSoft = cam.soft;
 
     // \shutter: where the cameras of the frames before and after see the word's points, as moves on the frame fitted
     // over the word as d = a + b x + c y (pixels; x, y its points as the rasterizer has them, relative to its anchor)
@@ -5040,14 +5042,16 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         case Tag_dof:
         {
-            // \dof(focus,aperture[,blades[,angle[,gain]]]): the distance in focus (0: the target's), the blur in pixels
-            // of what is far away, the iris (0 round, else its blades) and its turn, and a gain on what is blurred
+            // \dof(focus,aperture[,blades[,angle[,gain[,soft]]]]): the distance in focus (0: the target's), the blur in
+            // pixels of what is far away, the iris (0 round, else its blades) and its turn, a gain on what is blurred, and
+            // how much the iris fades towards its rim, 0 to 1
             Cam3DParams& c = sub->m_cam;
             if(params.Given(0)) c.focus = (float)CalcAnimation(TagNumber(params[0]), c.focus, fAnimate);
             if(params.Given(1)) c.aperture = (float)CalcAnimation(TagNumber(params[1]), c.aperture, fAnimate);
             if(params.Given(2) && !fAnimate) c.blades = max(0, min(16, (int)wcstol(params[2], NULL, 10)));
             if(params.Given(3)) c.bladeAngle = (float)CalcAnimation(TagNumber(params[3]), c.bladeAngle, fAnimate);
             if(params.Given(4)) c.gain = (float)CalcAnimation(TagNumber(params[4]), c.gain, fAnimate);
+            if(params.Given(5)) c.soft = (float)CalcAnimation(TagNumber(params[5]), c.soft, fAnimate);
             break;
         }
         case Tag_light:

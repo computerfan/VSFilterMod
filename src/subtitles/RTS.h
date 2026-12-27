@@ -262,7 +262,7 @@ struct Cam3DParams
     float roll, fov;            // \croll, \fov
     float k1, k2;               // \lens distortion
     float focus, aperture;      // \dof
-    float bladeAngle, gain;
+    float bladeAngle, gain, soft;
     int lens, blades;
     float shutter, phase;       // \shutter: degrees of a frame
     bool hasPos, hasTgt, hasPhase;
@@ -281,6 +281,7 @@ struct Cam3DParams
         focus = aperture = 0;
         bladeAngle = 0;
         gain = 1;
+        soft = 0;
         lens = blades = 0;
         shutter = phase = 0;
         hasPos = hasTgt = hasPhase = false;

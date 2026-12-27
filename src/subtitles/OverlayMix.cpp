@@ -3326,8 +3326,8 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     if (Card)
     {
         // the light, that outside lim too where it is smeared into it, and where it then is inside lim
-        int across, down, part;
-        Card->word->SoftReach(room.Width(), room.Height(), room.left - atx, room.top - aty, across, down, part);
+        int across, down;
+        Card->word->SoftReach(room.Width(), room.Height(), room.left - atx, room.top - aty, across, down);
         room.InflateRect(across, down);
         CRect all(0, 0, 0, 0);
         for (size_t i = 0; i < srcs.size(); i++)
@@ -3341,9 +3341,6 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         smeared &= CRect(lim);
         if (smeared.IsRectEmpty()) return;
         all |= smeared;
-        // (as the overlay was shrunk for a wide lens)
-        all.left -= ((all.left - atx) % part + part) % part;
-        all.top -= ((all.top - aty) % part + part) % part;
         const size_t n = (size_t)all.Width() * all.Height();
         To->store = vsfm::BigAlloc(3 * n * sizeof(float));
         if (!To->store) throw std::bad_alloc();
@@ -4587,14 +4584,12 @@ public:
 static bool KeepSoft(const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word, const Rasterizer& lens,
                      CPoint at, KeptRows& to, const MOD_GRADIENT* onCard)
 {
-    int w, h, X, Y, box[4], across, down, part;
+    int w, h, X, Y, box[4], across, down;
     lens.Coverage(at.x, at.y, w, h, X, Y);
     vsfm::made::LayerArea(use, scene, word, box);
     const CRect& r = to.at;
-    lens.SoftReach(r.Width(), r.Height(), r.left - X, r.top - Y, across, down, part);
-    CRect t(r.left - across, r.top - down, r.right + across, r.bottom + down);
-    t.left -= ((t.left - X) % part + part) % part; // as the word's bitmap was shrunk for a wide lens
-    t.top -= ((t.top - Y) % part + part) % part;
+    lens.SoftReach(r.Width(), r.Height(), r.left - X, r.top - Y, across, down);
+    const CRect t(r.left - across, r.top - down, r.right + across, r.bottom + down);
     const CRect s = t & CRect(box[0], box[1], box[2], box[3]);
     const int W = t.Width(), H = t.Height();
     const size_t n = (size_t)W * H;
@@ -4732,9 +4727,9 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     if (lens && !lens->Softens()) lens = NULL;
     if (lens)
     {
-        int w, h, x, y, across, down, part;
+        int w, h, x, y, across, down;
         lens->Coverage(at.x, at.y, w, h, x, y);
-        lens->SoftReach(r.Width(), r.Height(), r.left - x, r.top - y, across, down, part);
+        lens->SoftReach(r.Width(), r.Height(), r.left - x, r.top - y, across, down);
         r.InflateRect(across, down);
     }
     r &= seen;

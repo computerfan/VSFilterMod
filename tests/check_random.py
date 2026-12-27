@@ -3,6 +3,7 @@
     python tests/check_random.py old.dll new.dll                       1000 scripts
     python tests/check_random.py old.dll new.dll --lens --seed 7       cards seen through \\dof and \\shutter
     python tests/check_random.py old.dll new.dll --masks               cards in groups that other lines read
+    python tests/check_random.py old.dll new.dll --apertures           wide and soft apertures of \\dof
     python tests/check_random.py new.dll                               one build: a frame after jumps against the same
                                                                        frame of the script opened anew
 
@@ -42,7 +43,7 @@ def anew(dll, script, when):
 def check(dlls, a, case):
     """how many frames are the same, how many show nothing, and what is wrong with the first that differs"""
     rng = random.Random('%d %d' % (a.seed, case))
-    script = Maker(rng, lens=a.lens, placed=len(dlls) == 1, masks=a.masks).script().encode('utf-8-sig')
+    script = Maker(rng, lens=a.lens, placed=len(dlls) == 1, masks=a.masks, apertures=a.apertures).script().encode('utf-8-sig')
     times = [rng.uniform(.1, END - .1) for _ in range(4)]
     times += [times[1], times[1] + .04, times[0]]
     empty, subs = 0, [d.open(script, w=W, h=H) for d in dlls]
@@ -62,7 +63,7 @@ def check(dlls, a, case):
                     *('as before' if np.array_equal(p, q) else 'another frame' for p, q in zip(again, (want, new))),
                     'the same' if np.array_equal(*again) else 'differ')
             a.out.mkdir(parents=True, exist_ok=True)
-            path = a.out / ('%d-%d%s.ass' % (a.seed, case, ('-lens' if a.lens else '') + ('-masks' if a.masks else '')))
+            path = a.out / ('%d-%d%s.ass' % (a.seed, case, ('-lens' if a.lens else '') + ('-masks' if a.masks else '') + ('-apertures' if a.apertures else '')))
             path.write_bytes(script)
             return i, empty, 'case %d at %.3f s: %s\n    %s' % (case, when, say, path)
         return len(times), empty, None
@@ -79,6 +80,7 @@ def main():
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('--lens', action='store_true')
     p.add_argument('--masks', action='store_true')
+    p.add_argument('--apertures', action='store_true')
     p.add_argument('--threads', type=int, default=2, help='scripts drawn at the same time')
     p.add_argument('--out', type=Path, default=Path('bin/random'))
     a = p.parse_args()

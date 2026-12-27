@@ -56,6 +56,7 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_gradient_row.py` | the same for `\1vc` and `\1va` |
 | `t_still_noise.py` | noise that stands still is kept from frame to frame: under other letters, masks, colours and after a jump it is what a new script draws |
 | `t_mask_rows.py` | a plain colour under `\mask(name)`, by opacity and by each colour, against the drawing pixel by pixel |
+| `t_aperture.py` | [the spot of `\dof`](../docs/tags.md#a-soft-aperture-soft), narrow and wide, round and with blades, even and soft, against the exact one worked out from its formula, on a word, on what is on its letters and on dots of light; a blur that widens or gets softer doesn't jump, the light stays the same, and a piece of a blurred card is that of the whole one |
 | `t_mask_depth.py` | [`\mask(name,front)`, `behind` and `z`](../docs/tags.md#mattes-in-a-scene-front-behind-z-card) against the geometry of the scene, worked out at every pixel: turned cards, seven cameras with every kind of lens, shown and hidden groups, soft edges, three cards that cross, no seam where a card goes behind another |
 | `t_mask_card.py` | [`\mask(name,…,card)`](../docs/tags.md#a-matte-on-the-card-card): a plate that is cut looks like a smaller plate, turned in every way, through every lens, on the move, out of focus and with a shutter; seen straight on it is as on the screen |
 | `t_mask_order.py` | `\mask(name,front)`, `behind` and `z` beside every other tag (borders, blur, gradients, karaoke, clips, blend modes, layers of made tags, `\dof`, `\shutter` …): a line behind the matte looks as if it were drawn before it, one in front as if it had no `\mask`, and fog leaves no thin edge of the matte's own colour |
@@ -123,11 +124,12 @@ After a change that must not alter any picture, such as moving code or making it
 python tests\check_random.py old.dll new.dll
 python tests\check_random.py old.dll new.dll --lens
 python tests\check_random.py old.dll new.dll --masks
+python tests\check_random.py old.dll new.dll --apertures
 python tests\check_random.py new.dll
 python tests\check_docs.py old.dll new.dll
 ```
 
-The first draws 1,000 scripts of one to five lines. `--lens` looks at most of them through a camera with `\dof` or `\shutter`. `--masks` puts cards into groups and lets the lines read them with every form of `\mask`. Another `--seed` makes other scripts, and the same one always makes the same. A script that comes out differently is written to `bin\random`, and `--first` with its number and `--cases 1` draws it alone. Where a change is meant to alter pictures, `check_docs.py` names the examples that did.
+The first draws 1,000 scripts of one to five lines. `--lens` looks at most of them through a camera with `\dof` or `\shutter`. `--masks` puts cards into groups and lets the lines read them with every form of `\mask`. `--apertures` blurs them by `\dof` with every width and shape, even and soft. Another `--seed` makes other scripts, and the same one always makes the same. A script that comes out differently is written to `bin\random`, and `--first` with its number and `--cases 1` draws it alone. Where a change is meant to alter pictures, `check_docs.py` names the examples that did.
 
 `check_vapoursynth.py` needs VapourSynth, of the same kind (64-bit) as the builds, and takes the path of its `vspipe.exe` as `--vspipe` where that is not on the PATH.
 

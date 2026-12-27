@@ -77,7 +77,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\3dsbas` | [Borders, shadows and blur that get smaller with distance](#sizes-in-the-scene-3dsbas) | r5.3.1-vmod |  |
 | `\ortho` `\jitter` on a `\camera` line | [A parallel lens, and a camera that shakes](#old-tags-on-the-camera-ortho-jitter) | r5.3.1-vmod |  |
 | `\lens` | [Lenses](#lenses-lens) | r5.3.1-vmod |  |
-| `\dof` | [Depth of field](#depth-of-field-dof) | r5.3.1-vmod |  |
+| `\dof` | [Depth of field](#depth-of-field-dof), with an even or [a soft aperture](#a-soft-aperture-soft) | r5.3.1-vmod | r5.3.1-vmod.1 |
 | `\shutter` | [Motion blur](#motion-blur-shutter) | r5.3.1-vmod |  |
 | `\light` `\ltype` `\lpos` `\ltarget` `\lint` `\lcone` `\lfall` | [Lights](#lights-light) | r5.3.1-vmod |  |
 | `\mat` `\lit` | [How a card takes light](#how-a-card-takes-light-mat) | r5.3.1-vmod |  |
@@ -1684,7 +1684,7 @@ The first row: the normal lens and the three fisheyes. The second row: the paral
 
 ### Depth of field: `\dof`
 
-`\dof(focus,aperture[,blades[,angle[,gain]]])`, line, on the `\camera` line
+`\dof(focus,aperture[,blades[,angle[,gain[,soft]]]])`, line, on the `\camera` line
 
 | Value | Default | Meaning |
 |---|---|---|
@@ -1693,6 +1693,9 @@ The first row: the normal lens and the three fisheyes. The second row: the paral
 | blades | 0 | shape of the blur: 0 round, 3 to 16 corners (*fixed*) |
 | angle | 0 | turns that shape |
 | gain | 1 | makes the blurred parts brighter |
+| soft | 0 | how the blur ends: 0 with an edge, 1 fading out like a glow |
+
+> `soft` is new in r5.3.1-vmod.1.
 
 <!-- shot: anim=0:4 -->
 ```ass
@@ -1722,6 +1725,59 @@ What each value does. The camera stands 444 in front of the middle card, 324 fro
 
 The first row: the `focus` on the middle card, on the near one and on the far one. The second row, with the focus on the near card: a small `aperture`, where everything is nearly sharp; then a large aperture with six `blades`, which give the blurred dots at the top six corners, and the same turned by 30 degrees with a `gain` of 2, which makes what is blurred shine.
 
+**How wide the blur is.** A point at the distance `d` from the camera becomes a spot `aperture × |d − focus| ÷ d` script pixels wide. With `\dof(800,45)`, a card at 1600 has spots of 45 × 800 ÷ 1600 = 22 pixels. Far behind the focus the width gets close to `aperture` and never goes beyond it. In front of the focus it grows quickly as a card comes near.
+
+#### A soft aperture: `soft`
+
+A lens that is out of focus turns every point into a spot with the shape of its aperture. In an ordinary lens that spot is evenly bright and ends with an edge. On a dot of light this is what people like about it. On letters it is less welcome. Every stroke of a letter gets two edges that lie a spot's width apart. They cross those of the next stroke, and the word seems to be there twice.
+
+With `soft` the spot is brightest in the middle and fades out towards its rim. The word becomes one smooth shape.
+
+<!-- shot: anim=0:4 ms=70 -->
+```ass
+{\camera(a)\dof(1333,80)\t(0,2000,\dof(600,80))\t(2000,4000,\dof(1333,80))}
+{\camera(b)\dof(1333,80,0,0,1,1)\t(0,2000,\dof(600,80,0,0,1,1))\t(2000,4000,\dof(1333,80,0,0,1,1))}
+{\3d(a)\an5\pos(240,70)\bord0\fs90\1c&H70C8FF&}. . . . .
+{\3d(a)\an5\pos(240,175)\bord0\fs84}out of focus
+{\3d(b)\an5\pos(720,70)\bord0\fs90\1c&H70C8FF&}. . . . .
+{\3d(b)\an5\pos(720,175)\bord0\fs84}out of focus
+```
+![Two rows of dots with a word under each go out of focus and come back. On the left the dots become discs with an edge and the letters fall apart into double strokes. On the right the dots become round glows and the word one smooth shape](img/dof-soft.webp)
+
+Both sides have the same `focus` and the same `aperture`. The left one has `soft` 0, the right one `soft` 1. How it goes with the other values:
+
+<!-- shot: cells=dof cols=3 -->
+```ass
+{\camera\dof(222,60)}
+{\camera\dof(222,60,0,0,1,0.5)}
+{\camera\dof(222,60,0,0,1,1)}
+{\camera\dof(222,60,6)}
+{\camera\dof(222,60,6,0,1,1)}
+{\camera\dof(222,78,0,0,1,1)}
+{\3d\an5\pos(160,28)\bord0\fs80\1c&H70C8FF&}. . . . .
+{\3d\an5\pos(160,98)\bord0\fs74}Blurry
+```
+![Dots and a word out of focus six times. First row: an even spot with an edge, a half soft one, a fully soft one. Second row: six blades, even and soft; and a fully soft spot with an aperture 1.3 times as large](img/dof-soft-values.png)
+
+The first row: `soft` at 0, 0.5 and 1. The second row: six `blades` with `soft` 0 and 1, and a fully soft blur with a larger `aperture`.
+
+- **The light stays the same.** What the rim loses, the middle gains. At 1 the middle of a spot is three times as bright as that of an even one.
+- **It looks smaller.** The spot is as wide as before, but there is little light near its rim. To look as blurred as an even spot, a fully soft one needs an `aperture` 1.3 times as large (1.14 times at 0.5). The last cell shows this: 78 in place of 60.
+- **It goes with the other values.** With `blades` the spot keeps its corners and fades towards its straight sides. `gain` makes it brighter as before.
+- **It animates with `\t`**, as `focus`, `aperture`, `angle` and `gain` do. `\dof(800,45)\t(0,1000,\dof(800,45,0,0,1,1))` goes from an even spot to a soft one.
+- `soft` is the sixth value, so the three before it have to be given: `\dof(800,45,0,0,1,1)`.
+
+Which one to take:
+
+| For | `soft` |
+|---|---|
+| dots, sparks and lamps in the background that should show as discs or hexagons | 0 |
+| words that go out of focus and should stay calm, soft backgrounds | 0.5 to 1 |
+
+Exactly: at the part `q` of the way from the middle to the rim (0 to 1), the spot has the brightness 16^(−`soft` · q²). At `soft` 1 this is a bell curve (a Gaussian, the curve of `\blur`), cut off at the rim, where a sixteenth is left.
+
+`\blur` is no replacement for it. It softens the edges of the letters by the same amount everywhere. `\dof` blurs every card by its distance, together with [what is on the letters](#what-is-on-the-letters-is-blurred-too).
+
 #### What is on the letters is blurred too
 
 > *Changed in r5.3.1-vmod.1* for `\dof` and `\shutter`. There is nothing to switch on.
@@ -1740,6 +1796,34 @@ A lens does not know letters from what is printed on them. Everything that belon
 In r5.3.1-vmod only the outline of the letters was blurred, and a pattern inside them stayed sharp. If a pattern is now too soft, bring the card closer to the `focus`, or make the `aperture` smaller.
 
 These lie on the finished picture and not on the card, so they keep their edges: `\clip`, `\iclip` and [`\mask(name)`](#mattes-mask) without [`card`](#a-matte-on-the-card-card). `\blur` and `\be` soften edges alone, as ever: they are no lens.
+
+#### Wide blurs at full size
+
+> *Changed in r5.3.1-vmod.1.* There is nothing to switch on.
+
+A blur up to 60 pixels wide is worked out at the full size of the picture. In r5.3.1-vmod that held only up to 20 pixels. Anything wider was made on a smaller copy of the picture, a half, a third and so on, and stretched back. That is quick, and it showed in two places:
+
+- **A jump.** When a card slowly went out of focus, its look changed from one frame to the next at the moment the blur passed 20 pixels, and again at 40, 60 and so on. The edges of a large word changed by up to 9 of 255 levels at once.
+- **Uneven spots.** The rim of a dot of light came out rough. Parts of a spot 50 pixels wide were off by up to 9 % of its brightness, and of one 90 pixels wide by up to 30 %.
+
+![A dot of light 50 pixels wide, enlarged. In r5.3.1-vmod its rim is stepped and fades unevenly, in r5.3.1-vmod.1 it is round and even](img/dof-wide.png)
+
+The same dot with `\dof`, 50 pixels wide and enlarged, in both versions.
+
+Blurs wider than 60 pixels are still made smaller first, but the size goes down little by little with the width, so nothing jumps. Such a wide blur leaves no detail that the smaller copy could lose. The same goes for the bright middle of a soft blur from 24 pixels on, which has no edge at all.
+
+On words the full size costs next to nothing. A card that fills most of the picture takes longer to draw than in r5.3.1-vmod when it is far out of focus.
+
+Pixels are those of the video that is drawn on. The same script gives a blur twice as wide on a UHD video as on a Full HD one, and it looks the same.
+
+#### What other programs call this
+
+| Here | Elsewhere |
+|---|---|
+| `focus` | focal plane, focus distance |
+| `aperture` | maximum blur size (Nuke's ZDefocus), blur radius (After Effects) |
+| `blades`, `angle` | iris shape and rotation (After Effects' Camera Lens Blur), blades (Nuke) |
+| `soft` | filter shape in Nuke's ZDefocus, counted the other way round: 1 is the even disc and 0 the bell curve. In photography it is an apodization filter, a glass that gets darker towards its rim, as in Fujifilm's APD and Sony's STF lenses |
 
 ### Motion blur: `\shutter`
 
@@ -2082,6 +2166,7 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | `\mover`, `\moves3`, `\moves4` on cards that pass one another | the first place said which card is in front | the place of the moment says it ([more](#cards-and-the-camera-3d-camera)) | give the cards layers |
 | borders, blurs, `\frx`, `\fry` in a script with `LayoutResX` and `LayoutResY` | the two keys were passed over | drawn as on a video of that size ([more](#the-size-a-script-was-made-for-layoutresx-layoutresy)) | take the two keys out |
 | `\rays` | a thin dark line round the letters | no line ([more](#light-rays-rays)) | – |
+| `\dof` with a blur wider than 20 pixels | made on a smaller picture, with a jump at 20, 40, 60 pixels | at full size up to 60 pixels, without jumps ([more](#wide-blurs-at-full-size)) | – |
 | `\rays` on a card under `\dof` or `\shutter` | lost light where the card was blurred | as bright as on a sharp card ([more](#light-rays-rays)) | a lower strength |
 | `\$a` or `\alpha` before `\$img`, and a see-through colour in the style | did not count for the image | counts ([more](#the-opacity-of-an-image)) | `\$a&H00&` behind the image |
 

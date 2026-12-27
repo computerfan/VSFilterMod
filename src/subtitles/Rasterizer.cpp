@@ -183,7 +183,7 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
     mFaceOn = false;
 #endif
 #ifdef _VSMOD
-    mLensR = mLensAngle = 0;
+    mLensR = mLensAngle = mLensSoft = 0;
     mLensGain = 1;
     mMotionOn = Still;
     mSh0 = mSh1 = 0;
@@ -2012,46 +2012,89 @@ namespace
 {
     struct LensKept
     {
-        std::vector<float> src, pre, out;
+        std::vector<float> src, pre, out[2];
         void trim()
         {
             const size_t big = (size_t)4 << 20;
-            if(src.capacity() > big) std::vector<float>().swap(src);
-            if(pre.capacity() > big) std::vector<float>().swap(pre);
-            if(out.capacity() > big) std::vector<float>().swap(out);
+            for(std::vector<float>* v : { &src, &pre, &out[0], &out[1] })
+                if(v->capacity() > big) std::vector<float>().swap(*v);
         }
     };
     thread_local LensKept s_lens;
 }
 
-// The iris of a lens (a disc of R pixels, or a polygon of blades turned by an angle) row by row. A wide one works on the
-// picture shrunk by f, to keep its radius near 10 pixels, and what comes out is stretched back
+// The iris of a lens: a disc of R pixels, or a polygon of blades turned by an angle. At the part q of the way from its
+// middle to its rim it is as bright as 16^(-soft q^2): evenly bright (soft 0) or fading towards the rim. It has up to two
+// parts, whose blurs are added up:
+//   even  as bright all over as the rim is. A row of it is a span, whose sum comes from the running sums of the picture's
+//         rows, so that a wide one costs its rows and not its pixels
+//   peak  what is brighter than the rim, with a weight for every pixel. It comes to nothing at the rim: a smooth thing,
+//         for which a small picture is enough. (A narrow soft iris is one such part, rim and all)
+// A part of more than 30 pixels in radius (a peak: 12) works on the picture shrunk by f, on which it has that radius, and
+// what comes out is stretched back. f grows with the radius from 1 on: nothing jumps when a blur widens
 struct Iris
 {
     // the pixel a row's span starts in and how much of it is covered, and the one it ends in
     struct Span { int a, b; float wa, wb; bool on; };
-    int f, rr;
-    double area; // of all spans; 0: nothing
-    std::vector<Span> spans;
-
-    static int Part(float R) { return max(1, (int)ceil(R / 10)); }
-
-    Iris(float lensR, int blades, float angle) : f(Part(lensR)), area(0)
+    struct Part
     {
-        const double R = (double)lensR / f;
-        rr = (int)ceil(R);
-        spans.resize(2 * rr + 1);
-        const int nb = blades >= 3 ? min(blades, 16) : 0;
-        double vx[17], vy[17];
-        for(int k = 0; k <= nb; k++)
+        bool peak;
+        double f, area;             // area: the light of all its pixels, on the shrunk picture
+        int rr;
+        float k;                    // times this: its share of the iris's light over its area
+        std::vector<Span> spans;    // of the rows -rr to rr
+        std::vector<float> weights; // a peak's: 2 rr + 1 for each row, for the pixels -rr to rr
+        int Room() const { return rr + 2; } // pixels of nothing that a row needs on either side
+    };
+    Part part[2];
+    int parts;                      // 0: nothing
+
+    static double Shrink(float R, bool peak) { return max(1.0, R / (peak ? 12.0 : 30.0)); }
+
+    // how far a blur takes something, pixels, at most
+    static int Reach(float R, float soft)
+    {
+        const double even = Shrink(R, false), peak = soft > 0 ? Shrink(R, true) : 1;
+        return (int)ceil(R) + 2 + (int)ceil(max(even > 1 ? 2 * even : 0, peak > 1 ? 3 * peak : 0));
+    }
+
+    // gain: the light that comes out for 1 that goes in
+    Iris(float lensR, int blades, float angle, float soft, float gain) : parts(0)
+    {
+        const bool two = soft > 0 && Shrink(lensR, true) > 1;
+        const double rim = two ? pow(16.0, -(double)soft) : 0;
+        if(two || !(soft > 0)) Make(part[parts++], lensR, blades, angle, false, 0, 0);
+        if(soft > 0) Make(part[parts++], lensR, blades, angle, true, soft, rim);
+        if(!two)
         {
-            const double a = (angle - 90) * 3.14159265358979 / 180 + 2 * 3.14159265358979 * k / max(nb, 1);
-            vx[k] = R * cos(a);
-            vy[k] = R * sin(a);
+            if(part[0].area > 0) part[0].k = (float)(gain / part[0].area);
+            else parts = 0;
+            return;
         }
-        for(int dy = -rr; dy <= rr; dy++)
+        // both in pixels of the picture as it is
+        const double e = part[0].f * part[0].f * rim, p = part[1].f * part[1].f, light = e * part[0].area + p * part[1].area;
+        part[0].k = (float)(gain * e / light);
+        part[1].k = (float)(gain * p / light);
+    }
+
+    // the row dy's chord of the iris of R pixels, from l to r of its middle; false: it has none
+    struct Shape
+    {
+        double R, vx[17], vy[17];
+        int nb;
+        Shape(double R, int blades, float angle) : R(R), nb(blades >= 3 ? min(blades, 16) : 0)
         {
-            double l = 1, r = 0; // empty
+            for(int k = 0; k <= nb; k++)
+            {
+                const double a = (angle - 90) * 3.14159265358979 / 180 + 2 * 3.14159265358979 * k / max(nb, 1);
+                vx[k] = R * cos(a);
+                vy[k] = R * sin(a);
+            }
+        }
+        bool Chord(int dy, double& l, double& r) const
+        {
+            l = 1;
+            r = 0;
             if(nb)
             {
                 double mn = 1e9, mx = -1e9;
@@ -2072,28 +2115,186 @@ struct Iris
                 r = sqrt(R * R - dy * dy);
                 l = -r;
             }
-            Span& s = spans[dy + rr];
-            s.on = r > l;
+            return r > l;
+        }
+        // the square of the part of the way to the rim that (x, y) is at, 1 at most. (A side's normal goes through the
+        // middle of its corners)
+        double Way(double x, double y) const
+        {
+            double q = (x * x + y * y) / (R * R);
+            if(nb)
+            {
+                double m = 0;
+                for(int k = 0; k < nb; k++)
+                {
+                    const double nx = vx[k] + vx[k + 1], ny = vy[k] + vy[k + 1];
+                    m = max(m, 2 * (x * nx + y * ny) / (nx * nx + ny * ny));
+                }
+                q = m * m;
+            }
+            return min(q, 1.0);
+        }
+    };
+
+    static void Make(Part& p, float lensR, int blades, float angle, bool peak, float soft, double rim)
+    {
+        p.peak = peak;
+        p.f = Shrink(lensR, peak);
+        p.area = 0;
+        p.k = 0;
+        const double R = lensR / p.f;
+        const Shape shape(R, blades, angle);
+        const int rr = p.rr = (int)ceil(R);
+        p.spans.resize(2 * rr + 1);
+        if(peak) p.weights.assign((size_t)(2 * rr + 1) * (2 * rr + 1), 0.0f);
+        const double fall = -4 * 0.693147180559945 * soft;
+        const int fine = R <= 8 ? 4 : 1; // a narrow one's fall is taken at so many places of a pixel across and down
+        for(int dy = -rr; dy <= rr; dy++)
+        {
+            double l, r;
+            Span& s = p.spans[dy + rr];
+            s.on = shape.Chord(dy, l, r);
             if(!s.on) continue;
-            area += r - l;
             // the span [a, b) about a pixel's centre, pixel j covering [j, j + 1)
             const double a = 0.5 + l, b = 0.5 + r;
             s.a = (int)floor(a);
             s.b = (int)floor(b);
             s.wa = s.a == s.b ? (float)(b - a) : (float)(s.a + 1 - a);
             s.wb = s.a == s.b ? 0 : (float)(b - s.b);
+            if(!peak)
+            {
+                p.area += r - l;
+                continue;
+            }
+            s.a = max(s.a, -rr);
+            s.b = min(s.b, rr);
+            float* const w = &p.weights[(size_t)(dy + rr) * (2 * rr + 1)];
+            for(int j = s.a; j <= s.b; j++)
+            {
+                const double x0 = max(a, (double)j) - 0.5, x1 = min(b, j + 1.0) - 0.5;
+                if(!(x1 > x0)) continue;
+                double v = 0;
+                for(int m = 0; m < fine; m++)
+                    for(int n = 0; n < fine; n++)
+                        v += exp(fall * shape.Way(x0 + (x1 - x0) * (n + 0.5) / fine, dy + (m + 0.5) / fine - 0.5));
+                v = max(0.0, v / (fine * fine) - rim) * (x1 - x0);
+                w[j + rr] = (float)v;
+                p.area += v;
+            }
         }
     }
 
-    int Room() const { return rr + 2; } // pixels of nothing that a row needs on either side
+    // A side of a picture of n pixels, from pixel i0 of the word's bitmap on, and its cells of f pixels. They are counted
+    // from the bitmap's first pixel, so that a pixel comes out the same whatever piece of the bitmap is blurred
+    struct Side
+    {
+        double f;
+        int first, count;                 // cells
+        std::vector<int> cell;            // that a pixel falls into,
+        std::vector<float> here, next;    // and what of a cell it is there and in the next one
+        int taps;                         // stretched back: a pixel is made of so many cells, by straight lines or cubic
+        std::vector<int> from;
+        std::vector<float> w;
 
-    // rows y0 to y1 of a picture of lw x lh pixels: each pixel becomes the sum of the iris around it, times k, `most` at
-    // most. src: the picture, Room() pixels of nothing on either side of a row; pre: the running sums of its rows, p[j]
+        Side(int i0, int n, double f, bool cubic) : f(f), first(i0), count(n), taps(0)
+        {
+            if(f <= 1) return;
+            first = (int)floor(i0 / f);
+            count = max(1, (int)ceil((i0 + n) / f) - first);
+            cell.resize(n); here.resize(n); next.resize(n);
+            taps = cubic ? 4 : 2;
+            from.resize((size_t)taps * n);
+            w.resize((size_t)taps * n);
+            for(int i = 0; i < n; i++)
+            {
+                const double x = i0 + i;
+                const int c = (int)floor(x / f);
+                const double in = max(0.0, min(1.0, (c + 1) * f - x));
+                cell[i] = min(c - first, count - 1);
+                here[i] = (float)(in / f);
+                next[i] = (float)((1 - in) / f);
+                const double at = (x + 0.5) / f - 0.5, a = floor(at), t = at - a;
+                double v[4] = { 1 - t, t, 0, 0 };
+                if(cubic) // Catmull and Rom's
+                {
+                    v[0] = ((-0.5 * t + 1) * t - 0.5) * t;
+                    v[1] = (1.5 * t - 2.5) * t * t + 1;
+                    v[2] = ((-1.5 * t + 2) * t + 0.5) * t;
+                    v[3] = (0.5 * t - 0.5) * t * t;
+                }
+                for(int k = 0; k < taps; k++)
+                {
+                    from[(size_t)taps * i + k] = max(0, min(count - 1, (int)a - first + k - (cubic ? 1 : 0)));
+                    w[(size_t)taps * i + k] = (float)v[k];
+                }
+            }
+        }
+    };
+
+    // Part p's blur of a picture of w x h pixels, on its cells X and Y, into out. load(y, room) gives a row of the picture,
+    // where it lies or in room (w floats). src: Pitch(p, X) x Y.count floats and 32 more (a row is read in blocks), pre:
+    // one more a row, out: X.count x Y.count. most: what comes out at most
+    static size_t Pitch(const Part& p, const Side& X) { return (size_t)X.count + 2 * p.Room(); }
+    template<class L> static void Blur(const Part& p, const Side& X, const Side& Y, int w, int h, const L& load, float* src, float* pre,
+                                       float* out, float most)
+    {
+        const int P = p.Room(), lw = X.count, lh = Y.count;
+        const size_t pw = Pitch(p, X);
+        vsfm::ParallelRows(lh, (int)(w * p.f), [&](int r0, int r1)
+        {
+            std::vector<float> room(p.f > 1 ? 2 * (size_t)w : 0);
+            for(int r = r0; r < r1; r++)
+            {
+                float* const s = src + r * pw;
+                std::fill(s, s + pw, 0.0f);
+                float* const d = s + P;
+                if(p.f > 1)
+                {
+                    // each cell the mean of its pixels: down first, then across
+                    float* const sum = &room[w];
+                    std::fill(sum, sum + w, 0.0f);
+                    for(int y = (int)(std::lower_bound(Y.cell.begin(), Y.cell.end(), r - 1) - Y.cell.begin()); y < h && Y.cell[y] <= r; y++)
+                    {
+                        const float v = Y.cell[y] == r ? Y.here[y] : Y.next[y];
+                        if(!(v > 0)) continue;
+                        const float* const row = load(y, &room[0]);
+                        for(int x = 0; x < w; x++) sum[x] += row[x] * v;
+                    }
+                    for(int x = 0; x < w; x++)
+                    {
+                        float* const c = d + X.cell[x];
+                        c[0] += sum[x] * X.here[x];
+                        c[1] += sum[x] * X.next[x];
+                    }
+                    d[lw] = 0;
+                }
+                else
+                {
+                    const float* const row = load(r, d);
+                    if(row != d) memcpy(d, row, w * sizeof(float));
+                }
+                if(p.peak) continue;
+                float* const q = pre + r * (pw + 1);
+                q[0] = 0;
+                for(size_t x = 0; x < pw; x++) q[x + 1] = q[x] + s[x];
+            }
+        }, 16, 65536);
+        const int side = 2 * p.rr + 1;
+        vsfm::ParallelRows(lh, p.peak ? lw * side * side / 8 : lw * side / 8, [&](int r0, int r1)
+        {
+            if(p.peak) Peak(p, src, out, lw, lh, r0, r1, most);
+            else Rows(p, src, pre, out, lw, lh, r0, r1, most);
+        }, 8, 65536);
+    }
+
+    // rows y0 to y1 of a picture of lw x lh pixels: each pixel becomes the sum of part p around it, times its k,
+    // `most` at most. src: the picture, Room() pixels of nothing on either side of a row; pre: the running sums of its rows, p[j]
     // what is left of pixel j. (Behind both and behind out there are 32 floats more: the last eight pixels of a row are
     // read whole)
-    void Rows(const float* src, const float* pre, float* out, int lw, int lh, int y0, int y1, float k, float most) const
+    static void Rows(const Part& p, const float* src, const float* pre, float* out, int lw, int lh, int y0, int y1, float most)
     {
-        const int P = Room(), pw = lw + 2 * P;
+        const int P = p.Room(), pw = lw + 2 * P, rr = p.rr;
+        const float k = p.k;
         const bool avx2 = vsfm::HasAVX2();
         // an iris row's share of an output row: its span of a source row and the running sums of that row
         struct Term { const float* s; const float* p; int a, b; float wa, wb; };
@@ -2104,7 +2305,7 @@ struct Iris
             terms.clear();
             for(int dy = max(-rr, -y), dyEnd = min(rr, lh - 1 - y); dy <= dyEnd; dy++)
             {
-                const Span& sp = spans[dy + rr];
+                const Span& sp = p.spans[dy + rr];
                 if(!sp.on) continue;
                 // p[j]: the row's sum left of pixel j
                 const Term t = { &src[(size_t)(y + dy) * pw + P], &pre[(size_t)(y + dy) * (pw + 1) + P], sp.a, sp.b, sp.wa, sp.wb };
@@ -2159,41 +2360,84 @@ struct Iris
         }
     }
 
-    // where each of w pixels is taken from when a row of lw is stretched back by f
-    struct Stretch
+    // The same for a peak: every pixel times its weight
+    static void Peak(const Part& p, const float* src, float* out, int lw, int lh, int y0, int y1, float most)
     {
-        std::vector<int> x0, x1;
-        std::vector<float> tx;
-        Stretch(int w, int lw, int f)
+        const int P = p.Room(), side = 2 * p.rr + 1;
+        const size_t pw = (size_t)lw + 2 * P;
+        const bool avx2 = vsfm::HasAVX2();
+        for(int y = y0; y < y1; y++)
         {
-            if(f <= 1) return;
-            const float invf = 1.0f / f; // times 1 / f, as the compiler made it of the division before
-            x0.resize(w); x1.resize(w); tx.resize(w);
-            for(int x = 0; x < w; x++)
+            float* const o = out + (size_t)y * lw;
+            const int from = max(-p.rr, -y), to = min(p.rr, lh - 1 - y);
+            for(int x = 0; x < lw; x += 32)
             {
-                const float fx = max(0.0f, min((float)(lw - 1), (x + 0.5f) * invf - 0.5f));
-                x0[x] = (int)fx;
-                x1[x] = min(x0[x] + 1, lw - 1);
-                tx[x] = fx - x0[x];
+                float sums[32];
+                if(avx2)
+                {
+                    __m256 a = _mm256_setzero_ps(), b = a, c = a, d = a;
+                    for(int dy = from; dy <= to; dy++)
+                    {
+                        const Span& sp = p.spans[dy + p.rr];
+                        if(!sp.on) continue;
+                        const float* const w = &p.weights[(size_t)(dy + p.rr) * side + p.rr];
+                        const float* const s = src + (y + dy) * pw + P + x;
+                        for(int dx = sp.a; dx <= sp.b; dx++)
+                        {
+                            const __m256 v = _mm256_set1_ps(w[dx]);
+                            a = _mm256_add_ps(a, _mm256_mul_ps(_mm256_loadu_ps(s + dx), v));
+                            b = _mm256_add_ps(b, _mm256_mul_ps(_mm256_loadu_ps(s + dx + 8), v));
+                            c = _mm256_add_ps(c, _mm256_mul_ps(_mm256_loadu_ps(s + dx + 16), v));
+                            d = _mm256_add_ps(d, _mm256_mul_ps(_mm256_loadu_ps(s + dx + 24), v));
+                        }
+                    }
+                    _mm256_storeu_ps(sums, a);
+                    _mm256_storeu_ps(sums + 8, b);
+                    _mm256_storeu_ps(sums + 16, c);
+                    _mm256_storeu_ps(sums + 24, d);
+                    _mm256_zeroupper();
+                }
+                else
+                {
+                    std::fill(sums, sums + 32, 0.0f);
+                    for(int dy = from; dy <= to; dy++)
+                    {
+                        const Span& sp = p.spans[dy + p.rr];
+                        if(!sp.on) continue;
+                        const float* const w = &p.weights[(size_t)(dy + p.rr) * side + p.rr];
+                        const float* const s = src + (y + dy) * pw + P + x;
+                        for(int dx = sp.a; dx <= sp.b; dx++)
+                            for(int i = 0; i < 32; i++) sums[i] += s[dx + i] * w[dx];
+                    }
+                }
+                for(int i = 0; i < 32 && x + i < lw; i++) o[x + i] = min(most, sums[i] * p.k);
             }
         }
-        // row y of the picture stretched back, by o(x, value)
-        template<class O> void Row(const float* out, int lw, int lh, int f, int y, int w, const O& o) const
+    }
+
+    // row y of what Blur made, stretched back and added to `to` (n pixels). room: X.count floats
+    static void Back(const Side& X, const Side& Y, const float* out, int y, int n, float* to, float* room)
+    {
+        const int lw = X.count;
+        if(!X.taps)
         {
-            const float invf = 1.0f / f;
-            const float fy = max(0.0f, min((float)(lh - 1), (y + 0.5f) * invf - 0.5f));
-            const int y0 = (int)fy, y1 = min(y0 + 1, lh - 1);
-            const float ty = fy - y0;
-            const float* o0 = &out[(size_t)y0 * lw];
-            const float* o1 = &out[(size_t)y1 * lw];
-            for(int x = 0; x < w; x++)
-            {
-                const int a = x0[x], b = x1[x];
-                const float t = tx[x];
-                o(x, (o0[a] + (o0[b] - o0[a]) * t) * (1 - ty) + (o1[a] + (o1[b] - o1[a]) * t) * ty);
-            }
+            const float* const o = out + (size_t)y * lw;
+            for(int x = 0; x < n; x++) to[x] += o[x];
+            return;
         }
-    };
+        std::fill(room, room + lw, 0.0f);
+        for(int k = 0; k < Y.taps; k++)
+        {
+            const float* const o = out + (size_t)Y.from[(size_t)Y.taps * y + k] * lw;
+            const float v = Y.w[(size_t)Y.taps * y + k];
+            for(int x = 0; x < lw; x++) room[x] += o[x] * v;
+        }
+        const int* from = X.from.data();
+        const float* w = X.w.data();
+        if(X.taps == 2) for(int x = 0; x < n; x++, from += 2, w += 2) to[x] += room[from[0]] * w[0] + room[from[1]] * w[1];
+        else for(int x = 0; x < n; x++, from += 4, w += 4)
+            to[x] += (room[from[0]] * w[0] + room[from[1]] * w[1]) + (room[from[2]] * w[2] + room[from[3]] * w[3]);
+    }
 };
 
 // Lens blur of the overlay, its body and its border coverage alike: every pixel becomes the mean of the iris around it,
@@ -2202,132 +2446,115 @@ void Rasterizer::LensBlur(byte* pixels, unsigned short* const precision[2])
 {
     const int w = mOverlayWidth, h = mOverlayHeight;
     if(w <= 0 || h <= 0 || mLensR < 0.5f) return;
-    const Iris iris(mLensR, mLensBlades, mLensAngle);
-    if(iris.area <= 0) return;
-    const int f = iris.f, lw = (w + f - 1) / f, lh = (h + f - 1) / f;
-    const float k = (float)(mLensGain / iris.area);
-    const int P = iris.Room(), pw = lw + 2 * P; // rows with nothing P pixels on either side
+    const Iris iris(mLensR, mLensBlades, mLensAngle, mLensSoft, mLensGain);
+    if(!iris.parts) return;
     LensKept& kept = s_lens;
     struct Trim { LensKept& k; ~Trim() { k.trim(); } } trimAtEnd = { kept };
-    std::vector<float>& src = kept.src;
-    std::vector<float>& pre = kept.pre;
-    std::vector<float>& out = kept.out;
-    // (and 32 floats more: the last eight pixels of a row are read whole)
-    if(src.size() < (size_t)pw * lh + 32) src.resize((size_t)pw * lh + 32);
-    if(pre.size() < (size_t)(pw + 1) * lh + 32) pre.resize((size_t)(pw + 1) * lh + 32);
-    if(out.size() < (size_t)lw * lh) out.resize((size_t)lw * lh);
-    const Iris::Stretch back(w, lw, f);
+    const auto atLeast = [](std::vector<float>& v, size_t n) { if(v.size() < n) v.resize(n); return v.data(); };
+    std::vector<Iris::Side> X, Y;
+    for(int k = 0; k < iris.parts; k++)
+    {
+        X.emplace_back(0, w, iris.part[k].f, iris.part[k].peak);
+        Y.emplace_back(0, h, iris.part[k].f, iris.part[k].peak);
+    }
+    const bool plain = iris.parts == 1 && !X[0].taps; // what comes out are the overlay's own pixels
     for(int plane = 0; plane < 2; plane++)
     {
         if(plane == 1 && mWideOutline.empty()) break;
-        byte* buf = pixels + plane;
+        byte* const buf = pixels + plane;
         unsigned short* const fine = precision[plane];
-        std::vector<float> soft(fine ? w : 0);
-        // shrunk by f: each pixel the mean of its f x f block
-        std::fill(src.begin(), src.begin() + (size_t)pw * lh, 0.0f);
-        const float inv = 1.0f / (f * f);
-        for(int y = 0; y < h; y++)
+        float* out[2] = {};
+        for(int k = 0; k < iris.parts; k++)
         {
-            const byte* row = buf + (size_t)2 * w * y;
-            float* d = &src[(size_t)(y / f) * pw + P];
-            if(fine)
-                for(int x = 0; x < w; x++) d[x / f] += fine[(size_t)w * y + x] * (inv / vsfm::kFineUnit);
-            else if(f == 1)
-                for(int x = 0; x < w; x++) d[x] = row[2 * x];
-            else
-                for(int x = 0, q = 0, c = 0; x < w; x++)
-                {
-                    d[q] += row[2 * x] * inv;
-                    if(++c == f) { c = 0; q++; }
-                }
-        }
-        for(int y = 0; y < lh; y++)
-        {
-            const float* s = &src[(size_t)y * pw];
-            float* p = &pre[(size_t)y * (pw + 1)];
-            p[0] = 0;
-            for(int x = 0; x < pw; x++) p[x + 1] = p[x] + s[x];
-        }
-        iris.Rows(&src[0], &pre[0], &out[0], lw, lh, 0, lh, k, (float)kCovered);
-        // back onto the overlay, stretched by f
-        for(int y = 0; y < h; y++)
-        {
-            byte* row = buf + (size_t)2 * w * y;
-            if(f == 1)
+            const Iris::Part& p = iris.part[k];
+            const size_t pw = Iris::Pitch(p, X[k]), lh = Y[k].count;
+            float* const src = atLeast(kept.src, pw * lh + 32);
+            float* const pre = p.peak ? NULL : atLeast(kept.pre, (pw + 1) * lh + 32);
+            out[k] = atLeast(kept.out[k], X[k].count * lh);
+            Iris::Blur(p, X[k], Y[k], w, h, [&](int y, float* to) -> const float*
             {
-                const float* o = &out[(size_t)y * lw];
+                if(fine)
+                {
+                    const unsigned short* const row = fine + (size_t)w * y;
+                    for(int x = 0; x < w; x++) to[x] = row[x] * (1.0f / vsfm::kFineUnit);
+                }
+                else
+                {
+                    const byte* const row = buf + (size_t)2 * w * y;
+                    for(int x = 0; x < w; x++) to[x] = row[2 * x];
+                }
+                return to;
+            }, src, pre, out[k], iris.parts == 1 ? (float)kCovered : FLT_MAX);
+        }
+        vsfm::ParallelRows(h, w, [&](int r0, int r1)
+        {
+            std::vector<float> sum(plain ? 0 : w), room(plain ? 0 : w + 2);
+            for(int y = r0; y < r1; y++)
+            {
+                const float* o = out[0] + (size_t)w * y;
+                if(!plain)
+                {
+                    std::fill(sum.begin(), sum.end(), 0.0f);
+                    for(int k = 0; k < iris.parts; k++) Iris::Back(X[k], Y[k], out[k], y, w, &sum[0], &room[0]);
+                    for(int x = 0; x < w; x++) sum[x] = max(0.0f, min((float)kCovered, sum[x]));
+                    o = &sum[0];
+                }
+                byte* const row = buf + (size_t)2 * w * y;
                 for(int x = 0; x < w; x++) row[2 * x] = (byte)(o[x] + 0.5f);
                 if(fine) FineRow(o, fine + (size_t)w * y, w);
-                continue;
             }
-            back.Row(&out[0], lw, lh, f, y, w, [&](int x, float v)
-            {
-                row[2 * x] = (byte)(v + 0.5f);
-                if(fine) soft[x] = v;
-            });
-            if(fine) FineRow(soft.data(), fine + (size_t)w * y, w);
-        }
+        }, 16, 65536);
     }
 }
 
-// the same for a plane of floats, in place, without the gain and on several threads. False: there is no memory
-static bool LensPlane(const Iris& iris, float* plane, int w, int h)
+// the same for a plane of floats, in place: w x h of them, from column x0 and row y0 of the word's bitmap on. False:
+// there is no memory
+static bool LensPlane(const Iris& iris, float* plane, int w, int h, int x0, int y0)
 {
-    const int f = iris.f, lw = (w + f - 1) / f, lh = (h + f - 1) / f, P = iris.Room(), pw = lw + 2 * P;
-    const vsfm::BigHeld src = { vsfm::BigAlloc(((size_t)pw * lh + 32) * sizeof(float)) };
-    const vsfm::BigHeld pre = { vsfm::BigAlloc(((size_t)(pw + 1) * lh + 32) * sizeof(float)) };
-    const vsfm::BigHeld out = { vsfm::BigAlloc(((size_t)lw * lh + 32) * sizeof(float)) };
-    if(!src.p || !pre.p || !out.p) return false;
-    float* const s = (float*)src.p;
-    float* const p = (float*)pre.p;
-    float* const o = (float*)out.p;
-    vsfm::ParallelRows(lh, w * f, [&](int r0, int r1)
+    std::vector<Iris::Side> X, Y;
+    size_t made[2] = {};
+    for(int k = 0; k < iris.parts; k++)
     {
-        const float inv = 1.0f / (f * f);
-        for(int r = r0; r < r1; r++)
-        {
-            float* const a = s + (size_t)r * pw;
-            std::fill(a, a + pw, 0.0f);
-            for(int y = r * f; y < min(h, (r + 1) * f); y++)
-            {
-                const float* const row = plane + (size_t)w * y;
-                float* const d = a + P;
-                if(f == 1) memcpy(d, row, w * sizeof(float));
-                else
-                    for(int x = 0, q = 0, c = 0; x < w; x++)
-                    {
-                        d[q] += row[x] * inv;
-                        if(++c == f) { c = 0; q++; }
-                    }
-            }
-            float* const b = p + (size_t)r * (pw + 1);
-            b[0] = 0;
-            for(int x = 0; x < pw; x++) b[x + 1] = b[x] + a[x];
-        }
-    }, 16, 65536);
-    vsfm::ParallelRows(lh, lw * (2 * iris.rr + 1) / 8, [&](int r0, int r1)
+        X.emplace_back(x0, w, iris.part[k].f, iris.part[k].peak);
+        Y.emplace_back(y0, h, iris.part[k].f, iris.part[k].peak);
+        made[k] = ((size_t)X[k].count * Y[k].count + 32) * sizeof(float);
+    }
+    const vsfm::BigHeld out[2] = { { vsfm::BigAlloc(made[0]) }, { iris.parts > 1 ? vsfm::BigAlloc(made[1]) : NULL } };
+    for(int k = 0; k < iris.parts; k++)
     {
-        iris.Rows(s, p, o, lw, lh, r0, r1, (float)(1 / iris.area), FLT_MAX);
-    }, 8, 8192);
-    const Iris::Stretch back(w, lw, f);
+        const Iris::Part& p = iris.part[k];
+        const size_t pw = Iris::Pitch(p, X[k]), lh = Y[k].count;
+        const vsfm::BigHeld src = { vsfm::BigAlloc((pw * lh + 32) * sizeof(float)) };
+        const vsfm::BigHeld pre = { p.peak ? NULL : vsfm::BigAlloc(((pw + 1) * lh + 32) * sizeof(float)) };
+        if(!src.p || (!pre.p && !p.peak) || !out[k].p) return false;
+        Iris::Blur(p, X[k], Y[k], w, h, [&](int y, float*) -> const float* { return plane + (size_t)w * y; },
+                   (float*)src.p, (float*)pre.p, (float*)out[k].p, FLT_MAX);
+    }
+    const bool plain = iris.parts == 1 && !X[0].taps;
     vsfm::ParallelRows(h, w, [&](int r0, int r1)
     {
+        std::vector<float> room(plain ? 0 : w + 2);
         for(int y = r0; y < r1; y++)
         {
             float* const row = plane + (size_t)w * y;
-            if(f == 1) memcpy(row, o + (size_t)lw * y, w * sizeof(float));
-            else back.Row(o, lw, lh, f, y, w, [&](int x, float v) { row[x] = v; });
+            if(plain)
+            {
+                memcpy(row, (float*)out[0].p + (size_t)w * y, w * sizeof(float));
+                continue;
+            }
+            std::fill(row, row + w, 0.0f);
+            for(int k = 0; k < iris.parts; k++) Iris::Back(X[k], Y[k], (float*)out[k].p, y, w, row, &room[0]);
+            for(int x = 0; x < w; x++) row[x] = max(0.0f, row[x]);
         }
     }, 16, 65536);
     return true;
 }
 
-void Rasterizer::SoftReach(int w, int h, int x0, int y0, int& across, int& down, int& part) const
+void Rasterizer::SoftReach(int w, int h, int x0, int y0, int& across, int& down) const
 {
     MotionSteps s;
     const bool moves = mKeepSharp == 2 && MotionPlan(w, h, x0, y0, s), lens = mLensR >= 0.5f;
-    part = lens ? Iris::Part(mLensR) : 1;
-    const int r = lens ? (int)ceil(mLensR) + 2 * part : 0;
+    const int r = lens ? Iris::Reach(mLensR, mLensSoft) : 0;
     across = r;
     down = r;
     if(!moves) return;
@@ -2382,8 +2609,8 @@ bool Rasterizer::Soften(float* const* planes, int n, int w, int h, int x0, int y
         }
     }
     if(mLensR < 0.5f) return true;
-    const Iris iris(mLensR, mLensBlades, mLensAngle);
-    for(int k = 0; k < n && iris.area > 0; k++) if(!LensPlane(iris, planes[k], w, h)) return false;
+    const Iris iris(mLensR, mLensBlades, mLensAngle, mLensSoft, 1);
+    for(int k = 0; k < n && iris.parts; k++) if(!LensPlane(iris, planes[k], w, h, x0, y0)) return false;
     return true;
 }
 #endif
@@ -3063,12 +3290,10 @@ void PieceDraw::Coverage(const DWORD* switchpts, const MOD_MOVEVC& clip, int cli
 bool PieceDraw::KeepSharp(const DWORD* switchpts)
 {
     if(!word.mpSharp || blend == BLEND_GLASS) return true;
-    int across, down, part;
-    word.SoftReach(info.w, info.h, info.xo, info.yo, across, down, part);
+    int across, down;
+    word.SoftReach(info.w, info.h, info.xo, info.yo, across, down);
     through = CRect(max(0, info.xo - across), max(0, info.yo - down), min(word.mOverlayWidth, info.xo + info.w + across),
                     min(word.mOverlayHeight, info.yo + info.h + down));
-    through.left -= through.left % part; // as the overlay was shrunk for a wide lens
-    through.top -= through.top % part;
     const CRect own = through & CRect(word.mSharpX, word.mSharpY, word.mSharpX + word.mSharpW, word.mSharpY + word.mSharpH);
     if(own.IsRectEmpty()) return false;
     sharp.reset(new RasterizerNfo(info));

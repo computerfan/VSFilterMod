@@ -17,9 +17,10 @@ DRAWINGS = ['m 0 0 l 193 0 193 64 0 64', 'm 20 0 l 190 0 b 260 0 240 150 180 150
 
 class Maker:
     """lens: a camera with \\dof or \\shutter, and most lines on cards. placed: every line says where it is, so that
-    no line gives way to another. masks: cards in groups, and lines that read them by \\mask in all its forms."""
-    def __init__(self, rng, lens=False, placed=False, masks=False):
-        self.r, self.lens, self.placed, self.masks = rng, lens, placed, masks
+    no line gives way to another. masks: cards in groups, and lines that read them by \\mask in all its forms.
+    apertures: a lens with \\dof of every width and shape, even and soft."""
+    def __init__(self, rng, lens=False, placed=False, masks=False, apertures=False):
+        self.r, self.lens, self.placed, self.masks, self.apertures = rng, lens or apertures, placed, masks, apertures
 
     def number(self, low, high, digits=1):
         return '%.*f' % (digits, self.r.uniform(low, high))
@@ -204,6 +205,10 @@ class Maker:
         if self.lens or r.random() < (.8 if self.masks else .3):
             kinds = [r'\dof(700,20)', r'\dof(500,30)', r'\shutter(180)', r'\dof(650,12)\shutter(360)'] if self.lens else \
                     ['', r'\dof(700,20)', r'\shutter(180)', r'\ortho1']
+            if self.apertures:
+                dof = lambda: r'\dof(%d,%d,%d,%d,%g,%g)' % (r.choice([0, 400, 700, 1200]), r.choice([15, 40, 90, 250, 900]), r.choice([0, 0, 3, 6]),
+                                                            r.randrange(90), r.choice([1, 1, .6, 3]), r.choice([0, .2, .5, 1, 1]))
+                kinds = [dof() + r.choice(['', r'\shutter(180)', r'\t(0,2000,%s)' % dof()])]
             more = ['', '', r'\croll15', r'\fov60', r'\3dsbas1', r'\jitter(4,4,3,3,80)'] + [r'\lens(%d)' % k for k in (1, 2, 3)]
             s += self.event(r'\camera\cpos(%d,108,-700)\ctarget(192,108,0)%s%s' % (r.randrange(-300, 700), r.choice(kinds), r.choice(more)))
         for _ in range(r.choice([0, 0, 1, 2])):

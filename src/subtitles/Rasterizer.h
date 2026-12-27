@@ -279,8 +279,8 @@ protected:
     unsigned short* mpSharpFine[2];
     int mSharpX, mSharpY, mSharpW, mSharpH, mSharpInk;
     // lens blur, set by a \3d word's camera (\dof): radius in pixels (0: none), iris blades (0: round) turned by an
-    // angle in degrees, and a gain on the blurred coverage
-    float mLensR, mLensAngle, mLensGain;
+    // angle in degrees, how much it fades towards its rim (0 to 1), and a gain on the blurred coverage
+    float mLensR, mLensAngle, mLensSoft, mLensGain;
     int mLensBlades;
     void LensBlur(byte* pixels, unsigned short* const precision[2]);
     void SubdividePath(int step);
@@ -394,12 +394,12 @@ public:
     // Whether what is on the word goes through a lens or moves while the shutter is open. Soften does that to n planes of
     // w x h floats, in place: what is on the card, times how much of the pixel it covers. They lie on the word's bitmap
     // from column x0, row y0 on (which may be outside it). False: there is no memory. SoftReach: how far that takes
-    // something, pixels, at most; and in what steps x0 and y0 have to be for a wide lens to do the same as to the bitmap
+    // something, pixels, at most
     bool Softens() const { return mpSharp != NULL; }
     int CardLeft() const { return mpSharp ? mSharpX : 0; } // where the card without them begins on the bitmap, pixels
     float SoftGain() const { return mLensR >= 0.5f ? mLensGain : 1.0f; }
     bool Soften(float* const* planes, int n, int w, int h, int x0, int y0) const;
-    void SoftReach(int w, int h, int x0, int y0, int& across, int& down, int& part) const;
+    void SoftReach(int w, int h, int x0, int y0, int& across, int& down) const;
     // the box around its outline (no border, shadow or blur) there: left, top, right, bottom, pixels of the frame
     void OutlineBox(int ax, int ay, double box[4]) const;
     bool PathChanged() const { return mPathChanged; }
