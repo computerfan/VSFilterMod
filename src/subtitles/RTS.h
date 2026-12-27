@@ -213,15 +213,10 @@ public:
 
     void Compact();
 
-#ifdef _VSMOD // patch m006. moveable vector clip
+    CPoint PlaceOf(const CWord* w, CPoint p) const;
     CRect PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha, MOD_MOVEVC& mod_vc, REFERENCE_TIME rt);
     CRect PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha, MOD_MOVEVC& mod_vc, REFERENCE_TIME rt);
     CRect PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha, MOD_MOVEVC& mod_vc, REFERENCE_TIME rt);
-#else
-    CRect PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha);
-    CRect PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha);
-    CRect PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha);
-#endif
 };
 
 enum eftype
@@ -404,6 +399,7 @@ public:
     void CreateClippers(CSize size);
 
     void MakeLines(CSize size, CRect marginRect);
+    int LeftOf(const CLine* l, CPoint org) const;
 };
 
 #ifdef _VSMOD
@@ -466,6 +462,7 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     void ParseMadeTag(CSubtitle* sub, const CStringA& name, const std::vector<CStringW>& params, STSStyle& style, bool fAnimate);
 #ifdef _VSMOD
     bool LoadModImage(const CString& name, MOD_PNGIMAGE& out);
+    vsfm::made::Scene SceneOf(const CSubtitle* s, const SubPicDesc& spd) const;
     // the script's own tags on the outline: the words' outlines made again where the tags' field passes a half; the
     // line placed by p2, org, org2 as Render places it
     void ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, CPoint org, CPoint org2);
@@ -488,6 +485,8 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     CPoint PlaceOf(CSubtitle* s, int effect);
 
     CSubtitle* GetSubtitle(int entry);
+
+    friend struct FrameDraw; // the steps in which RenderFrame draws a frame (RTS.cpp)
 
 protected:
     virtual void OnChanged();

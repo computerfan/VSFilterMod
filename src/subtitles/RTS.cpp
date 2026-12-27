@@ -2660,11 +2660,14 @@ void CLine::Compact()
     }
 }
 
-#ifdef _VSMOD // patch m006. moveable vector clip
+// where a word is painted without its shadow and its \jitter, for the line's corner at p: on the line's baseline, and by the
+// spaces of \fsvp and \fshp (patch m001, vpatch v002)
+CPoint CLine::PlaceOf(const CWord* w, CPoint p) const
+{
+    return CPoint((int)(p.x - w->m_style.mod_horizontalSpace), (int)(p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent));
+}
+
 CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha, MOD_MOVEVC& mod_vc, REFERENCE_TIME rt)
-#else
-CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha)
-#endif
 {
     CRect bbox(0, 0, 0, 0);
 
@@ -2672,58 +2675,36 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
     while(pos)
     {
         CWord* w = GetNext(pos);
-#ifdef _VSMOD
-        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent) + w->JitterAt(rt);
-#endif
+        const CPoint jitter = w->JitterAt(rt); // patch m011. jitter
+        w->m_anchor = PlaceOf(w, p) + jitter;
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
 
         if(w->m_style.shadowDepthX != 0 || w->m_style.shadowDepthY != 0)
         {
-#ifdef _VSMOD
-            // vpatch v002. Horizontal fontspacing
-            int x = p.x - w->m_style.mod_horizontalSpace + (int)(w->m_style.shadowDepthX + 0.5);
-            // patch m001. Vertical fontspacing
-            int y = p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent + (int)(w->m_style.shadowDepthY + 0.5);
-#else
-            int x = p.x + (int)(w->m_style.shadowDepthX + 0.5);
-            int y = p.y + m_ascent - w->m_ascent + (int)(w->m_style.shadowDepthY + 0.5);
-#endif
+            // (the way of the shadow is added before the place is cut to whole eighths, so it is not PlaceOf's plus that way)
+            const int x = (int)(p.x - w->m_style.mod_horizontalSpace + (int)(w->m_style.shadowDepthX + 0.5)) + jitter.x;
+            const int y = (int)(p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent + (int)(w->m_style.shadowDepthY + 0.5)) + jitter.y;
             DWORD a = 0xff - w->m_style.alpha[3];
             if(alpha > 0) a = MulDiv(a, 0xff - alpha, 0xff);
             COLORREF shadow = revcolor(w->m_style.colors[3]) | (a << 24);
             DWORD sw[6] = {shadow, -1};
 
-#ifdef _VSMOD // patch m011. jitter
-            CPoint mod_jitter = w->JitterAt(rt);
-            x += mod_jitter.x;
-            y += mod_jitter.y;
             // patch m010. png background
             // subpixel positioning
             w->m_style.mod_grad.subpixx = x & 7;
             w->m_style.mod_grad.subpixy = y & 7;
             w->m_style.mod_grad.fadalpha = alpha;
-#endif
             w->Paint(CPoint(x, y), org);
             if(w->m_style.borderStyle == 0)
             {
-#ifdef _VSMOD // patch m004. gradient colors
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw,
                                 w->m_ktype > 0 || w->m_style.alpha[0] < 0xff,
                                 (w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0) && !(w->m_ktype == 2 && time < w->m_kstart), 3, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
-#else
-                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw,
-                                w->m_ktype > 0 || w->m_style.alpha[0] < 0xff,
-                                (w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0) && !(w->m_ktype == 2 && time < w->m_kstart));
-#endif
             }
             else if(w->m_style.borderStyle == 1 && w->m_pOpaqueBox)
             {
-#ifdef _VSMOD // patch m004. gradient colors
                 bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 3, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
-#else
-                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false);
-#endif
             }
         }
 
@@ -2733,11 +2714,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
     return(bbox);
 }
 
-#ifdef _VSMOD // patch m006. moveable vector clip
 CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha, MOD_MOVEVC& mod_vc, REFERENCE_TIME rt)
-#else
-CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha)
-#endif
 {
     CRect bbox(0, 0, 0, 0);
 
@@ -2745,57 +2722,36 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
     while(pos)
     {
         CWord* w = GetNext(pos);
-#ifdef _VSMOD
-        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent) + w->JitterAt(rt);
-#endif
+        const CPoint jitter = w->JitterAt(rt); // patch m011. jitter
+        w->m_anchor = PlaceOf(w, p) + jitter;
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
 
         if(w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0 && !(w->m_ktype == 2 && time < w->m_kstart))
         {
-#ifdef _VSMOD // vpatch v002. Horizontal fontspacing
-            int x = p.x - w->m_style.mod_horizontalSpace;
-            // patch m001. Vertical fontspacing
-            int y = p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent;
-#else
-            int x = p.x;
-            int y = p.y + m_ascent - w->m_ascent;
-#endif
+            const int x = w->m_anchor.x, y = w->m_anchor.y;
             DWORD aoutline = w->m_style.alpha[2];
             if(alpha > 0) aoutline += MulDiv(alpha, 0xff - w->m_style.alpha[2], 0xff);
             COLORREF outline = revcolor(w->m_style.colors[2]) | ((0xff - aoutline) << 24);
             DWORD sw[6] = {outline, -1};
 
-#ifdef _VSMOD // patch m011. jitter
-            CPoint mod_jitter = w->JitterAt(rt);
-            x += mod_jitter.x;
-            y += mod_jitter.y;
             // patch m010. png background
             // subpixel positioning
             w->m_style.mod_grad.subpixx = x & 7;
             w->m_style.mod_grad.subpixy = y & 7;
             w->m_style.mod_grad.fadalpha = alpha;
-#endif
 
             w->Paint(CPoint(x, y), org);
 
             if(w->m_style.borderStyle == 0)
             {
-#ifdef _VSMOD // patch m004. gradient colors
                 const bool underBody = !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha
                                     && !w->m_style.mod_grad.bodyIsGradAlpha && !w->m_style.mod_grad.madeHoles();
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, underBody, true, 2, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
-#else
-                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha, true);
-#endif
             }
             else if(w->m_style.borderStyle == 1 && w->m_pOpaqueBox)
             {
-#ifdef _VSMOD // patch m004. gradient colors
                 bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 2, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
-#else
-                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false);
-#endif
             }
         }
 
@@ -2805,11 +2761,7 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
     return(bbox);
 }
 
-#ifdef _VSMOD // patch m006. moveable vector clip
 CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha, MOD_MOVEVC& mod_vc, REFERENCE_TIME rt)
-#else
-CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha)
-#endif
 {
     CRect bbox(0, 0, 0, 0);
 
@@ -2817,20 +2769,11 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
     while(pos)
     {
         CWord* w = GetNext(pos);
-#ifdef _VSMOD
-        w->m_anchor = CPoint(p.x - w->m_style.mod_horizontalSpace, p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent) + w->JitterAt(rt);
-#endif
+        const CPoint jitter = w->JitterAt(rt); // patch m011. jitter
+        w->m_anchor = PlaceOf(w, p) + jitter;
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
-#ifdef _VSMOD
-        // vpatch v002. Horizontal fontspacing
-        int x = p.x - w->m_style.mod_horizontalSpace;
-        // patch m001. Vertical fontspacing
-        int y = p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent;
-#else
-        int x = p.x;
-        int y = p.y + m_ascent - w->m_ascent;
-#endif
+        const int x = w->m_anchor.x, y = w->m_anchor.y;
         // colors
 
         DWORD aprimary = w->m_style.alpha[0];
@@ -2878,34 +2821,21 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
         sw[4] = sw[2];
         sw[5] = 0x00ffffff;
 
-#ifdef _VSMOD // patch m011. jitter
-        CPoint mod_jitter = w->JitterAt(rt);
-        x += mod_jitter.x;
-        y += mod_jitter.y;
         // patch m010. png background
         // subpixel positioning
         w->m_style.mod_grad.subpixx = x & 7;
         w->m_style.mod_grad.subpixy = y & 7;
         w->m_style.mod_grad.fadalpha = alpha;
-#endif
 
-            w->Paint(CPoint(x, y), org);
+        w->Paint(CPoint(x, y), org);
 
         // where the first colour ends and the second begins
         if(w->m_ktype == 1 && time >= w->m_kstart)
             sw[3] = w->SungTo(t);
         else
-            sw[3] = ((int)w->m_style.outlineWidthX >> 3)
-#ifdef _VSMOD
-                    + w->CardLeft()
-#endif
-                    ;
+            sw[3] = ((int)w->m_style.outlineWidthX >> 3) + w->CardLeft();
 
-#ifdef _VSMOD // patch m004. gradient colors
         bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 0, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
-#else
-        bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false);
-#endif
         p.x += w->m_width;
     }
 
@@ -2972,6 +2902,14 @@ void CSubtitle::StaggerAt(int time)
     }
 }
 #endif
+
+// where one of its lines begins, for the place org that the alignment names
+int CSubtitle::LeftOf(const CLine* l, CPoint org) const
+{
+    return (m_scrAlignment % 3) == 1 ? org.x
+           : (m_scrAlignment % 3) == 0 ? org.x - l->m_width
+           :                             org.x - (l->m_width / 2);
+}
 
 CSubtitle::~CSubtitle()
 {
@@ -6407,12 +6345,19 @@ public:
     }
 };
 
+// what the script's own tags are told of the line and the frame: no video yet
+vsfm::made::Scene CRenderedTextSubtitle::SceneOf(const CSubtitle* s, const SubPicDesc& spd) const
+{
+    const vsfm::made::Scene scene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time, (float)m_absTime,
+                                      (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
+    return scene;
+}
+
 void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, CPoint org, CPoint org2)
 {
     using namespace vsfm::made;
     const int kBeyond = 64; // how far beyond the frame an outline goes, so that its border there is not seen
-    vsfm::made::Scene scene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time, (float)m_absTime,
-                    (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
+    vsfm::made::Scene scene = SceneOf(s, spd);
     int nowX, nowY, atX, atY;
     scene.move.At(m_time, nowX, nowY);
     scene.move.At(0, atX, atY);
@@ -6428,16 +6373,13 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
     for(POSITION lp = s->GetHeadPosition(); lp; )
     {
         CLine* l = s->GetNext(lp);
-        p.x = (s->m_scrAlignment % 3) == 1 ? org.x
-              : (s->m_scrAlignment % 3) == 0 ? org.x - l->m_width
-              :							   org.x - (l->m_width / 2);
+        p.x = s->LeftOf(l, org);
         int x = p.x;
         for(POSITION wp = l->GetHeadPosition(); wp; )
         {
             CWord* w = l->GetNext(wp);
             if(w->m_fLineBreak) break;
-            const CPoint at((int)(x - w->m_style.mod_horizontalSpace),
-                            (int)(p.y - w->m_style.mod_verticalSpace + l->m_ascent - w->m_ascent));
+            const CPoint at = l->PlaceOf(w, CPoint(x, p.y));
             x += w->m_width;
             const std::shared_ptr<const MOD_MADE> made = w->m_style.mod_grad.made;
             if(w->m_fWhiteSpaceChar || w->m_style.borderStyle == 1 || !made) continue;
@@ -6567,16 +6509,13 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
     {
         const size_t before = pieces.size();
         CLine* l = s->GetNext(lp);
-        p.x = (s->m_scrAlignment % 3) == 1 ? org.x
-              : (s->m_scrAlignment % 3) == 0 ? org.x - l->m_width
-              :							   org.x - (l->m_width / 2);
+        p.x = s->LeftOf(l, org);
         int x = p.x;
         for(POSITION wp = l->GetHeadPosition(); wp; )
         {
             CWord* w = l->GetNext(wp);
             if(w->m_fLineBreak) break;
-            const CPoint at((int)(x - w->m_style.mod_horizontalSpace),
-                            (int)(p.y - w->m_style.mod_verticalSpace + l->m_ascent - w->m_ascent));
+            const CPoint at = l->PlaceOf(w, CPoint(x, p.y));
             x += w->m_width;
             if(w->m_fWhiteSpaceChar) continue;
             w->Paint(at, org2);
@@ -6677,8 +6616,7 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
         }
     }
 
-    vsfm::made::Scene scene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time, (float)m_absTime,
-                    (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
+    vsfm::made::Scene scene = SceneOf(s, spd);
     const float light = Rasterizer::s_hdrPass > 1 || Rasterizer::s_hdrPass < 0 ? Rasterizer::HdrFactor(first->mod_grad.hdr[0]) : -1.0f;
     // a \mask(name) covers the layers as well: that of the line's first word
     MOD_GRADIENT matte = first->mod_grad;
@@ -7288,217 +7226,312 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
     return hr;
 }
 
-HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
+// What holds on the thread that draws a frame of a script while it does, and is as it was when this goes. One render of a
+// script at a time (what it parses and paints is kept in it); renders of other scripts run alongside, each in its own scene
+class DrawingState
 {
-    // one render of this script at a time (what it parses and paints is kept in it); renders of other scripts run
-    // alongside, each in its own scene
-    AcquireSRWLockExclusive(&m_renderLock);
-    struct Unlock { SRWLOCK& l; ~Unlock() { ReleaseSRWLockExclusive(&l); } } unlockAtEnd = { m_renderLock };
-    void*& sceneSlot = vsfm::CurrentScene();
-    struct SceneAt { void*& slot; void* was; ~SceneAt() { slot = was; } } sceneAtEnd = { sceneSlot, sceneSlot };
-    sceneSlot = m_scene;
-    InterlockedIncrement(&vsfm::ActiveRenders());
-    struct Active { ~Active() { InterlockedDecrement(&vsfm::ActiveRenders()); } } activeAtEnd;
-    CRect bbox2(0, 0, 0, 0);
-    struct HdrPass
+    CRenderedTextSubtitle& rts;
+    const vsfm::Held held;
+    void*& scene;
+    void* const was;
+
+    DrawingState(const DrawingState&);
+    DrawingState& operator=(const DrawingState&);
+
+public:
+    explicit DrawingState(CRenderedTextSubtitle& r) : rts(r), held(r.m_renderLock), scene(vsfm::CurrentScene()), was(scene)
     {
-        HdrPass(float g) { Rasterizer::s_hdrPass = g; }
-        ~HdrPass() { Rasterizer::s_hdrPass = 0; }
-    } hdrPass(m_hdrPass);
-    struct Share
+        scene = r.m_scene;
+        InterlockedIncrement(&vsfm::ActiveRenders());
+        Rasterizer::s_hdrPass = r.m_hdrPass;
+        SetBlendShare(r.m_share);
+        SetPictureRead(false);
+    }
+    ~DrawingState()
     {
-        Share(bool on) { SetBlendShare(on); }
-        ~Share() { SetBlendShare(false); }
-    } share(m_share);
-#ifdef _VSMOD
-    struct Read
-    {
-        bool& at;
-        Read(bool& to) : at(to) { SetPictureRead(false); }
-        ~Read() { at = PictureRead(); }
-    } read(m_read);
-#endif
+        rts.m_read = PictureRead();
+        SetBlendShare(false);
+        Rasterizer::s_hdrPass = 0;
+        InterlockedDecrement(&vsfm::ActiveRenders());
+        scene = was;
+    }
+};
 
-    if(m_size != CSize(spd.w * 8, spd.h * 8) || m_vidrect != CRect(spd.vidrect.left * 8, spd.vidrect.top * 8, spd.vidrect.right * 8, spd.vidrect.bottom * 8))
-        Init(CSize(spd.w, spd.h), spd.vidrect);
+// while it is there, the words that would be painted are noted, and nothing is drawn
+struct Noting
+{
+    explicit Noting(std::vector<WordPaint>& notes) { s_paintNotes = &notes; Rasterizer::s_noting = true; }
+    ~Noting() { s_paintNotes = NULL; Rasterizer::s_noting = false; }
+};
 
-    int t = (int)(rt / 10000);
+// while it is there, the tags of the script's own on the words are drawn, as m has the line
+struct MadeHere
+{
+    explicit MadeHere(const vsfm::made::Scene* m) { Rasterizer::s_madeScene = m; }
+    ~MadeHere() { Rasterizer::s_madeScene = NULL; }
+};
 
-    m_frames++;
+// a line as the frame has it
+struct LineDraw
+{
+    CSubtitle* s;
+    CPoint top, org;    // its words go down from top.y on, and lie across from org.x as its alignment says
+    CPoint turn;        // the point it is turned about: \org, else org
+    int alpha;          // what \fad and \occl take of it, 0 to 255
+    CRect clips[4];     // it is drawn inside these, pixels: \clip with a rectangle, or the four pieces around that of \iclip
+    int nclips;
+    BYTE* mask;         // \clip with a drawing, painted; NULL: none
+    MOD_MOVEVC maskAt;  // where \movevc has that, and its soft edge
+    SubPicDesc to;      // what it is drawn on: the frame or its group's layer
+    CRect* got;         // ... and the box there that takes in what is drawn
+};
 
+// One frame of a script. RenderFrame takes the steps below in this order; what one of them finds is kept here for the rest
+struct FrameDraw
+{
+    CRenderedTextSubtitle& rts;
+    SubPicDesc& spd;
+    const REFERENCE_TIME rt;
+    const double fps;
+    const int t;                // rt in ms
     int segment;
-//    TRACE(_T("search started: %d"), t);
-    const STSSegment* stss = SearchSubs(t, fps, &segment);
-//    TRACE(_T("search complete: %d"), t);
-    if(!stss) return S_FALSE;
+    CRect box;                  // what of the frame is drawn on
+
+    std::vector<LSub> subs;     // the lines of the frame, in the order they are drawn
+    unsigned tags;              // the SceneTags of all of them
+    std::vector<char> unseen;   // for each line, whether it is a camera or a light, which draws nothing
+
+    struct Group { CStringW name; MOD_BLEND mode; bool hide; ptrdiff_t last; CRect rc; bool done; };
+    std::vector<Group> groups;
+    std::vector<int> groupOf;   // for each line, or -1
+    std::vector<char> noLayer;  // for each line, whether it is one of a hidden group that no layer is left for: not drawn
+    std::vector<Rasterizer::GroupLayer> layers;
+
+    VideoScratch video;         // the frame as it was before a line whose tags read it
+
+    FrameDraw(CRenderedTextSubtitle& script, SubPicDesc& to, REFERENCE_TIME time, double rate);
+    ~FrameDraw();
+
+    // what is there
+    bool TakeLines();
+    void TakeCameras();
+    void TakeCameraMoves();
+    void TakeLights();
+    // in what order
+    void SortCards();
+    void HiddenGroupsFirst();
+    // onto what
+    void MakeGroups();
+    void Draw();
+
+private:
+    FrameDraw(const FrameDraw&);
+    FrameDraw& operator=(const FrameDraw&);
+
+    CSubtitle* LineAt(int entry, int time);
+    int CameraOf(const CSubtitle* s);
+
+    void TakeCasters();
+    void FlushGroups(ptrdiff_t upto);
+    void ClearGroups();
+
+    void DrawLine(size_t i, std::vector<WordPaint>* notes);
+    void PutInScene(CSubtitle* s);
+    void PlaceLine(LineDraw& d, size_t i);
+    int Fade(const CSubtitle* s);
+    void PlaceCard(const LineDraw& d);
+    void AimLine(LineDraw& d, int group);
+    double Seen(const CSubtitle* s);
+    void PaintWords(LineDraw& d);
+};
+
+FrameDraw::FrameDraw(CRenderedTextSubtitle& script, SubPicDesc& to, REFERENCE_TIME time, double rate)
+    : rts(script), spd(to), rt(time), fps(rate), t((int)(time / 10000)), segment(0), box(0, 0, 0, 0), tags(0)
+{
+}
+
+FrameDraw::~FrameDraw()
+{
+    // the layers are this frame's alone
+    Rasterizer::s_groupLayers = NULL;
+    Rasterizer::s_groupLayerCount = 0;
+}
+
+// a line with its tags as they are at a time (ms); NULL: there is none
+CSubtitle* FrameDraw::LineAt(int entry, int time)
+{
+    const int start = rts.TranslateStart(entry, fps);
+    rts.m_time = time - start;
+    rts.m_absTime = time;
+    rts.m_delay = rts.TranslateEnd(entry, fps) - start;
+    return rts.GetSubtitle(entry);
+}
+
+// false: the script has nothing at this time
+bool FrameDraw::TakeLines()
+{
+    const STSSegment* const now = rts.SearchSubs(t, fps, &segment);
+    if(!now) return false;
 
     // clear any cached subs that current position is not in its bounds
     {
         // Removing a key can rehash the map. Finish the walk before removing
         // anything, rather than restarting for every expired entry on a seek.
         std::vector<int> expired;
-        POSITION pos = m_subtitleCache.GetStartPosition();
+        POSITION pos = rts.m_subtitleCache.GetStartPosition();
         while(pos)
         {
             int key;
             CSubtitle* value;
-            m_subtitleCache.GetNextAssoc(pos, key, value);
+            rts.m_subtitleCache.GetNextAssoc(pos, key, value);
 
-            const STSEntry& stse = GetAt(key);
+            const STSEntry& stse = rts.GetAt(key);
             if(stse.end <= t || stse.start > t) expired.push_back(key);
         }
         for(int key : expired)
         {
-            delete m_subtitleCache.Lookup(key)->m_value;
-            m_subtitleCache.RemoveKey(key);
+            delete rts.m_subtitleCache.Lookup(key)->m_value;
+            rts.m_subtitleCache.RemoveKey(key);
         }
     }
 
-    m_sla.AdvanceToSegment(segment, stss->subs);
+    rts.m_sla.AdvanceToSegment(segment, now->subs);
 
-    CAtlArray<LSub> subs;
-    subs.SetCount(stss->subs.GetCount());
-    unsigned tags = 0;
+    subs.resize(now->subs.GetCount());
     bool ordered = true;
-    for(ptrdiff_t i = 0, j = stss->subs.GetCount(); i < j; i++)
+    for(size_t i = 0; i < subs.size(); i++)
     {
         LSub& ls = subs[i];
-        ls.idx = stss->subs[i];
-        const STSEntry& e = GetAt(ls.idx);
+        ls.idx = now->subs[i];
+        const STSEntry& e = rts.GetAt(ls.idx);
         ls.layer = e.layer;
         ls.readorder = e.readorder;
         ls.tags = SceneTags(e.str);
         tags |= ls.tags;
-        if(i && ordered && lscomp(&subs[i-1], &ls) > 0) ordered = false;
+        if(i && ordered && lscomp(&subs[i - 1], &ls) > 0) ordered = false;
     }
+    if(!ordered) qsort(subs.data(), subs.size(), sizeof(LSub), lscomp);
 
-    if(!ordered) qsort(subs.GetData(), subs.GetCount(), sizeof(LSub), lscomp);
+    unseen.assign(subs.size(), 0);
+    return true;
+}
 
-#ifdef _VSMOD
-    // \camera lines: the frame's cameras, from their tags as they are now (the lines draw nothing). \3d lines are seen
-    // through them.
-    Scene().cams.clear();
-    Scene().camHashes.clear();
-    std::vector<char> isCam(subs.GetCount(), 0);
-    for(ptrdiff_t i = 0, j = subs.GetCount(); (tags & HasCamera) && i < j; i++)
+// \camera lines: the frame's cameras, from their tags as they are now (the lines draw nothing). \3d lines are seen
+// through them.
+void FrameDraw::TakeCameras()
+{
+    RenderScene& scene = Scene();
+    scene.cams.clear();
+    scene.camHashes.clear();
+    for(size_t i = 0; (tags & HasCamera) && i < subs.size(); i++)
     {
-        const int entry = subs[i].idx;
-        if(!(subs[i].tags & HasCamera))
-            continue;
-        const int start = TranslateStart(entry, fps);
-        m_time = t - start;
-        m_absTime = t;
-        m_delay = TranslateEnd(entry, fps) - start;
-        CSubtitle* s = GetSubtitle(entry);
-        if(!s || !s->m_fCamera)
-            continue;
-        isCam[i] = 1;
-        Scene().cams.push_back(MakeCam3D(CamAt(s, rt), s->m_scalex, s->m_scaley, m_dstScreenSize));
-        Scene().camHashes.push_back(s->m_camHash);
+        if(!(subs[i].tags & HasCamera)) continue;
+        CSubtitle* const s = LineAt(subs[i].idx, t);
+        if(!s || !s->m_fCamera) continue;
+        unseen[i] = 1;
+        scene.cams.push_back(MakeCam3D(CamAt(s, rt), s->m_scalex, s->m_scaley, rts.m_dstScreenSize));
+        scene.camHashes.push_back(s->m_camHash);
     }
-    // \shutter: the same cameras one frame before and one after, from their lines then (each line read afresh and
-    // put back as it was, as the frame's own lines may be among them)
-    Scene().camMotion.assign(Scene().cams.size(), CamMotion());
+}
+
+// \shutter: the same cameras one frame before and one after, from their lines then (each line read afresh and
+// put back as it was, as the frame's own lines may be among them)
+void FrameDraw::TakeCameraMoves()
+{
+    RenderScene& scene = Scene();
+    scene.camMotion.assign(scene.cams.size(), CamMotion());
+    bool shutter = false;
+    for(size_t c = 0; c < scene.cams.size(); c++) shutter = shutter || scene.cams[c].sh1 > scene.cams[c].sh0;
+    const int F = fps > 0 ? (int)(1000.0 / fps + 0.5) : 0;
+    for(int side = 0; shutter && F > 0 && side < 2; side++)
     {
-        bool shutter = false;
-        for(size_t c = 0; c < Scene().cams.size(); c++) shutter = shutter || Scene().cams[c].sh1 > Scene().cams[c].sh0;
-        const int F = fps > 0 ? (int)(1000.0 / fps + 0.5) : 0;
-        for(int side = 0; shutter && F > 0 && side < 2; side++)
+        const int then = side ? t + F : t - F;
+        if(then < 0) continue;
+        int seg = 0;
+        const STSSegment* const lines = rts.SearchSubs(then, fps, &seg);
+        if(!lines) continue;
+        for(size_t q = 0; q < lines->subs.GetCount(); q++)
         {
-            const int t2 = side ? t + F : t - F;
-            if(t2 < 0) continue;
-            int seg2 = 0;
-            const STSSegment* st2 = SearchSubs(t2, fps, &seg2);
-            if(!st2) continue;
-            for(size_t q = 0; q < st2->subs.GetCount(); q++)
+            const int entry = lines->subs[q];
+            if(!HasVmoeTag(rts.GetAt(entry).str, Tag_camera)) continue;
+            CSubtitle* cached = NULL;
+            const bool had = !!rts.m_subtitleCache.Lookup(entry, cached);
+            if(had) rts.m_subtitleCache.RemoveKey(entry);
+            std::unique_ptr<CSubtitle> old(cached); // (NULL where there was none)
+            CSubtitle* const s = LineAt(entry, then);
+            if(s && s->m_fCamera)
             {
-                const int entry = st2->subs[q];
-                if(!HasVmoeTag(GetAt(entry).str, vsfm::tags::Tag_camera))
-                    continue;
-                CSubtitle* old = NULL;
-                const bool had = !!m_subtitleCache.Lookup(entry, old);
-                if(had) m_subtitleCache.RemoveKey(entry);
-                const int start = TranslateStart(entry, fps);
-                m_time = t2 - start;
-                m_absTime = t2;
-                m_delay = TranslateEnd(entry, fps) - start;
-                CSubtitle* s = GetSubtitle(entry);
-                if(s && s->m_fCamera)
+                const Cam3D cm = MakeCam3D(CamAt(s, rt + (REFERENCE_TIME)(then - t) * 10000), s->m_scalex, s->m_scaley,
+                                           rts.m_dstScreenSize);
+                for(size_t c = 0; c < scene.cams.size(); c++)
                 {
-                    const Cam3D cm = MakeCam3D(CamAt(s, rt + (REFERENCE_TIME)(t2 - t) * 10000), s->m_scalex, s->m_scaley,
-                                               m_dstScreenSize);
-                    for(size_t c = 0; c < Scene().cams.size(); c++)
-                    {
-                        if(Scene().camHashes[c] != s->m_camHash) continue;
-                        if(side) Scene().camMotion[c].next = 1, Scene().camMotion[c].n = cm;
-                        else Scene().camMotion[c].prev = 1, Scene().camMotion[c].p = cm;
-                    }
+                    if(scene.camHashes[c] != s->m_camHash) continue;
+                    if(side) scene.camMotion[c].next = 1, scene.camMotion[c].n = cm;
+                    else scene.camMotion[c].prev = 1, scene.camMotion[c].p = cm;
                 }
-                if(s)
-                {
-                    m_subtitleCache.RemoveKey(entry);
-                    delete s;
-                }
-                if(had) m_subtitleCache[entry] = old;
             }
+            if(s)
+            {
+                rts.m_subtitleCache.RemoveKey(entry);
+                delete s;
+            }
+            if(!had) continue;
+            CSubtitle*& again = rts.m_subtitleCache[entry];
+            again = old.release();
         }
     }
-    // \light lines: the frame's lights, from their tags as they are now (the lines draw nothing)
+}
+
+// \light lines: the frame's lights, from their tags as they are now (the lines draw nothing)
+void FrameDraw::TakeLights()
+{
     SceneLights().clear();
     SceneCasters().clear();
-    for(ptrdiff_t i = 0, j = subs.GetCount(); (tags & HasLight) && i < j; i++)
+    for(size_t i = 0; (tags & HasLight) && i < subs.size(); i++)
     {
-        const int entry = subs[i].idx;
-        if(isCam[i] || !(subs[i].tags & HasLight))
-            continue;
-        const int start = TranslateStart(entry, fps);
-        m_time = t - start;
-        m_absTime = t;
-        m_delay = TranslateEnd(entry, fps) - start;
-        CSubtitle* s = GetSubtitle(entry);
-        if(!s || !s->m_fLight)
-            continue;
-        isCam[i] = 1;
-        SceneLights().push_back(MakeLight3D(s->m_light, s->m_camHash, s->m_scalex, s->m_scaley, m_dstScreenSize));
+        if(unseen[i] || !(subs[i].tags & HasLight)) continue;
+        CSubtitle* const s = LineAt(subs[i].idx, t);
+        if(!s || !s->m_fLight) continue;
+        unseen[i] = 1;
+        SceneLights().push_back(MakeLight3D(s->m_light, s->m_camHash, s->m_scalex, s->m_scaley, rts.m_dstScreenSize));
     }
-    // the camera a \3d line is seen through: the last \camera line of its name, else one where the camera is when
-    // nothing says
-    auto camFor = [&](CSubtitle* s) -> int
+}
+
+// the camera a \3d line is seen through: the last \camera line of its name, else one where the camera is when
+// nothing says
+int FrameDraw::CameraOf(const CSubtitle* s)
+{
+    RenderScene& scene = Scene();
+    for(int c = (int)scene.cams.size() - 1; c >= 0; c--)
+        if(scene.camHashes[c] == s->m_camHash) return c;
+    Cam3DParams d;
+    d.clear();
+    scene.cams.push_back(MakeCam3D(d, s->m_scalex, s->m_scaley, rts.m_dstScreenSize));
+    scene.camHashes.push_back(s->m_camHash);
+    scene.camMotion.push_back(CamMotion());
+    return (int)scene.cams.size() - 1;
+}
+
+// the \3d lines of a layer are drawn from the farthest to the nearest, in the places among the layer's lines that
+// they hold; how far is told by where the line is placed (\pos, or as far as its move has it) and its depth
+void FrameDraw::SortCards()
+{
+    for(size_t a = 0, b = 0; (tags & HasCard) && a < subs.size(); a = b)
     {
-        for(int c = (int)Scene().cams.size() - 1; c >= 0; c--)
-            if(Scene().camHashes[c] == s->m_camHash) return c;
-        Cam3DParams d;
-        d.clear();
-        Scene().cams.push_back(MakeCam3D(d, s->m_scalex, s->m_scaley, m_dstScreenSize));
-        Scene().camHashes.push_back(s->m_camHash);
-        Scene().camMotion.push_back(CamMotion());
-        return (int)Scene().cams.size() - 1;
-    };
-    // the \3d lines of a layer are drawn from the farthest to the nearest, in the places among the layer's lines that
-    // they hold; how far is told by where the line is placed (\pos, or as far as its move has it) and its depth
-    for(ptrdiff_t a = 0, n = subs.GetCount(); (tags & HasCard) && a < n; )
-    {
-        ptrdiff_t b = a;
-        while(b < n && subs[b].layer == subs[a].layer) b++;
-        std::vector<ptrdiff_t> slots;
+        for(b = a; b < subs.size() && subs[b].layer == subs[a].layer; ) b++;
+        std::vector<size_t> slots;
         std::vector<std::pair<double, LSub> > cards;
-        for(ptrdiff_t i = a; i < b; i++)
+        for(size_t i = a; i < b; i++)
         {
-            const int entry = subs[i].idx;
-            if(isCam[i] || !(subs[i].tags & HasCard))
-                continue;
-            const int start = TranslateStart(entry, fps);
-            m_time = t - start;
-            m_absTime = t;
-            m_delay = TranslateEnd(entry, fps) - start;
-            CSubtitle* s = GetSubtitle(entry);
-            if(!s || !s->m_f3d || s->IsEmpty() || s->GetHead()->IsEmpty())
-                continue;
-            const Cam3D& cam = Scene().cams[camFor(s)];
+            if(unseen[i] || !(subs[i].tags & HasCard)) continue;
+            CSubtitle* const s = LineAt(subs[i].idx, t);
+            if(!s || !s->m_f3d || s->IsEmpty() || s->GetHead()->IsEmpty()) continue;
+            const int c = CameraOf(s);
+            const Cam3D& cam = Scene().cams[c];
             double x = cam.cx, y = cam.cy; // video pixels
             if(s->m_effects[EF_MOVE])
             {
-                const CPoint at = PlaceOf(s, EF_MOVE);
+                const CPoint at = rts.PlaceOf(s, EF_MOVE);
                 x = at.x / 8.0;
                 y = at.y / 8.0;
             }
@@ -7509,76 +7542,66 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             slots.push_back(i);
             cards.push_back(std::make_pair(depth, subs[i]));
         }
-        if(cards.size() > 1)
+        if(cards.size() < 2) continue;
+        std::sort(cards.begin(), cards.end(), [](const std::pair<double, LSub>& p, const std::pair<double, LSub>& q)
         {
-            std::sort(cards.begin(), cards.end(), [](const std::pair<double, LSub>& p, const std::pair<double, LSub>& q)
+            return p.first > q.first || (p.first == q.first && (p.second.readorder < q.second.readorder
+                || (p.second.readorder == q.second.readorder && p.second.idx < q.second.idx)));
+        });
+        for(size_t k = 0; k < slots.size(); k++) subs[slots[k]] = cards[k].second;
+    }
+}
+
+// \group(name,hide): a group that is not shown has no place among the lines. Its lines are drawn first, in their
+// order, so that its layer is whole when a line with \mask(name) reads it. The group's first line says whether
+// it is shown
+void FrameDraw::HiddenGroupsFirst()
+{
+    if(!(tags & HasGroup)) return;
+    std::vector<std::pair<CStringW, bool> > named;
+    std::vector<int> of(subs.size(), -1);
+    bool any = false;
+    for(size_t i = 0; i < subs.size(); i++)
+    {
+        CStringW name;
+        MOD_BLEND mode;
+        bool hide = false;
+        if(!(subs[i].tags & HasGroup) || !FindGroupTag(rts.GetAt(subs[i].idx).str, name, mode, hide)) continue;
+        size_t g = 0;
+        while(g < named.size() && named[g].first != name) g++;
+        if(g == named.size()) named.push_back(std::make_pair(name, hide));
+        of[i] = (int)g;
+        any = any || named[g].second;
+    }
+    if(!any) return;
+    std::vector<LSub> order;
+    std::vector<char> theirs;
+    for(int pass = 0; pass < 2; pass++)
+        for(size_t i = 0; i < subs.size(); i++)
+            if((of[i] >= 0 && named[of[i]].second) == (pass == 0))
             {
-                return p.first > q.first || (p.first == q.first && (p.second.readorder < q.second.readorder
-                    || (p.second.readorder == q.second.readorder && p.second.idx < q.second.idx)));
-            });
-            for(size_t k = 0; k < slots.size(); k++)
-                subs[slots[k]] = cards[k].second;
-        }
-        a = b;
-    }
-#endif
+                order.push_back(subs[i]);
+                theirs.push_back(unseen[i]);
+            }
+    subs.swap(order);
+    unseen.swap(theirs);
+}
 
-#ifdef _VSMOD
-    // \group(name,hide): a group that is not shown has no place among the lines. Its lines are drawn first, in their
-    // order, so that its layer is whole when a line with \mask(name) reads it. The group's first line says whether
-    // it is shown
-    if(tags & HasGroup)
-    {
-        std::vector<std::pair<CStringW, bool> > named;
-        std::vector<int> of(subs.GetCount(), -1);
-        bool any = false;
-        for(size_t i = 0; i < subs.GetCount(); i++)
-        {
-            CStringW name;
-            MOD_BLEND mode;
-            bool hide = false;
-            if(!(subs[i].tags & HasGroup) || !FindGroupTag(GetAt(subs[i].idx).str, name, mode, hide))
-                continue;
-            size_t g = 0;
-            while(g < named.size() && named[g].first != name) g++;
-            if(g == named.size()) named.push_back(std::make_pair(name, hide));
-            of[i] = (int)g;
-            any = any || named[g].second;
-        }
-        if(any)
-        {
-            std::vector<LSub> order;
-            std::vector<char> cam;
-            for(int pass = 0; pass < 2; pass++)
-                for(size_t i = 0; i < subs.GetCount(); i++)
-                    if((of[i] >= 0 && named[of[i]].second) == (pass == 0))
-                    {
-                        order.push_back(subs[i]);
-                        cam.push_back(isCam[i]);
-                    }
-            for(size_t i = 0; i < order.size(); i++) subs[i] = order[i];
-            isCam.swap(cam);
-        }
-    }
-#endif
-
-#ifdef _VSMOD
-    // \group(name[,blend]): a group's lines are drawn into a buffer of its own. There a line with a blend mode works
-    // like an adjustment layer: it recolours only what the group holds below it and never reaches the video. The
-    // finished group goes onto the frame in one piece, normally or with the blend mode its first line names, at the
-    // place of its topmost line in the stacking order.
-    // A group with hide in the mode's place never goes onto the frame. Every group's layer stays as it is until the
-    // frame is done, so that a line with \mask(name) can take it as its matte.
-    struct RenderGroup { CStringW name; MOD_BLEND mode; bool hide; ptrdiff_t last; CRect rc; bool done; };
-    std::vector<RenderGroup> groups;
-    std::vector<int> subGroup(subs.GetCount(), -1);
-    std::vector<char> noLayer(subs.GetCount(), 0); // a line of a hidden group that no layer is left for: not drawn
+// \group(name[,blend]): a group's lines are drawn into a buffer of its own. There a line with a blend mode works
+// like an adjustment layer: it recolours only what the group holds below it and never reaches the video. The
+// finished group goes onto the frame in one piece, normally or with the blend mode its first line names, at the
+// place of its topmost line in the stacking order.
+// A group with hide in the mode's place never goes onto the frame. Every group's layer stays as it is until the
+// frame is done, so that a line with \mask(name) can take it as its matte.
+void FrameDraw::MakeGroups()
+{
+    groupOf.assign(subs.size(), -1);
+    noLayer.assign(subs.size(), 0);
     std::vector<std::pair<CStringW, bool> > refused;
-    for(ptrdiff_t i = 0, j = subs.GetCount(); (tags & HasGroup) && i < j; i++)
+    for(size_t i = 0; (tags & HasGroup) && i < subs.size(); i++)
     {
-        RenderGroup rg;
-        if(!(subs[i].tags & HasGroup) || !FindGroupTag(GetAt(subs[i].idx).str, rg.name, rg.mode, rg.hide))
-            continue;
+        Group rg;
+        if(!(subs[i].tags & HasGroup) || !FindGroupTag(rts.GetAt(subs[i].idx).str, rg.name, rg.mode, rg.hide)) continue;
         size_t g = 0;
         while(g < groups.size() && groups[g].name != rg.name) g++;
         if(g == groups.size())
@@ -7597,573 +7620,420 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
             groups.push_back(rg);
         }
         groups[g].last = i;
-        subGroup[i] = (int)g;
+        groupOf[i] = (int)g;
     }
-    for(size_t g = 0; g < groups.size(); g++)
-        if(!groups[g].hide && groups[g].mode != BLEND_NORMAL && groups[g].mode != BLEND_GLASS && groups[g].mode != BLEND_BLOOM)
-            NotePictureRead(true);
-    if(!groups.empty() && !m_groupBufs.empty() && m_groupBufs[0].size() != (size_t)spd.w * spd.h)
-        m_groupBufs.clear();
-    while(m_groupBufs.size() < groups.size())
-        m_groupBufs.push_back(std::vector<DWORD>((size_t)spd.w * spd.h, 0xFF000000));
-    std::vector<Rasterizer::GroupLayer> layers(groups.size());
-    for(size_t g = 0; g < groups.size(); g++)
-    {
-        const Rasterizer::GroupLayer gl = { GroupNameHash(groups[g].name), m_groupBufs[g].data(), spd.w, spd.h };
-        layers[g] = gl;
-    }
-    struct LayersShown // the layers are this frame's alone
-    {
-        LayersShown(const std::vector<Rasterizer::GroupLayer>& l)
-        {
-            Rasterizer::s_groupLayers = l.empty() ? NULL : &l[0];
-            Rasterizer::s_groupLayerCount = (int)l.size();
-        }
-        ~LayersShown() { Rasterizer::s_groupLayers = NULL; Rasterizer::s_groupLayerCount = 0; }
-    } layersShown(layers);
-    auto flushGroups = [&](ptrdiff_t upto)
-    {
-        for(size_t g = 0; g < groups.size(); g++)
-        {
-            RenderGroup& rg = groups[g];
-            if(rg.done || rg.last >= upto)
-                continue;
-            rg.done = true;
-            DrawGlows();
-            CRect rc = rg.rc & CRect(0, 0, spd.w, spd.h);
-            if(rg.hide || rc.IsRectEmpty())
-                continue;
-            CompositeGroup(spd.bits, spd.pitch, m_groupBufs[g].data(), spd.w * 4, rc, rg.mode, m_hdrPass > 1 || m_hdrPass < 0);
-            bbox2 |= rc;
-        }
-    };
-    auto clearGroups = [&]()
-    {
-        for(size_t g = 0; g < groups.size(); g++)
-        {
-            const CRect rc = groups[g].rc & CRect(0, 0, spd.w, spd.h);
-            DWORD* b = m_groupBufs[g].data();
-            for(int y = rc.top; y < rc.bottom; y++)
-                for(DWORD* q = b + (size_t)y * spd.w + rc.left, *qe = b + (size_t)y * spd.w + rc.right; q < qe; q++)
-                    *q = 0xFF000000;
-        }
-    };
-#endif
+    for(const Group& g : groups)
+        if(!g.hide && g.mode != BLEND_NORMAL && g.mode != BLEND_GLASS && g.mode != BLEND_BLOOM) NotePictureRead(true);
 
-    // The frame is walked twice. The first walk draws nothing: it notes where each word is first painted, and those
-    // words are then painted together on all cores. The second walk draws them, already painted.
-    std::vector<WordPaint> notes;
-    const ptrdiff_t nsubs = subs.GetCount();
-#ifdef _VSMOD
-    VideoScratch madeVideo; // the frame as it was before a line whose tags read it
-    GlowsWait glowsWait;
-#endif
+    std::vector<std::vector<DWORD> >& bufs = rts.m_groupBufs;
+    if(!groups.empty() && !bufs.empty() && bufs[0].size() != (size_t)spd.w * spd.h) bufs.clear();
+    while(bufs.size() < groups.size()) bufs.push_back(std::vector<DWORD>((size_t)spd.w * spd.h, 0xFF000000));
+    for(size_t g = 0; g < groups.size(); g++)
+    {
+        const Rasterizer::GroupLayer layer = { GroupNameHash(groups[g].name), bufs[g].data(), spd.w, spd.h };
+        layers.push_back(layer);
+    }
+    Rasterizer::s_groupLayers = layers.empty() ? NULL : &layers[0];
+    Rasterizer::s_groupLayerCount = (int)layers.size();
+}
+
+// the groups whose last line is drawn before the line `upto` go onto the frame
+void FrameDraw::FlushGroups(ptrdiff_t upto)
+{
+    for(size_t g = 0; g < groups.size(); g++)
+    {
+        Group& rg = groups[g];
+        if(rg.done || rg.last >= upto) continue;
+        rg.done = true;
+        DrawGlows();
+        const CRect rc = rg.rc & CRect(0, 0, spd.w, spd.h);
+        if(rg.hide || rc.IsRectEmpty()) continue;
+        CompositeGroup(spd.bits, spd.pitch, rts.m_groupBufs[g].data(), spd.w * 4, rc, rg.mode, rts.m_hdrPass > 1 || rts.m_hdrPass < 0);
+        box |= rc;
+    }
+}
+
+void FrameDraw::ClearGroups()
+{
+    for(size_t g = 0; g < groups.size(); g++)
+    {
+        const CRect rc = groups[g].rc & CRect(0, 0, spd.w, spd.h);
+        DWORD* const b = rts.m_groupBufs[g].data();
+        for(int y = rc.top; y < rc.bottom; y++)
+            for(DWORD* q = b + (size_t)y * spd.w + rc.left, *qe = b + (size_t)y * spd.w + rc.right; q < qe; q++)
+                *q = 0xFF000000;
+    }
+}
+
+// \cast: the cards that cast shadows, painted by now, for lit cards to look through on the way to a light
+void FrameDraw::TakeCasters()
+{
+    SceneCasters().clear();
+    for(size_t k = 0; k < subs.size(); k++)
+    {
+        if(unseen[k] || !(subs[k].tags & HasCast)) continue;
+        CSubtitle* const s = LineAt(subs[k].idx, t);
+        if(!s || !s->m_f3d || !s->m_mat.cast) continue;
+        for(POSITION lp = s->GetHeadPosition(); lp; )
+        {
+            CLine* const l = s->GetNext(lp);
+            for(POSITION wp = l->GetHeadPosition(); wp; )
+            {
+                CWord* const w = l->GetNext(wp);
+                if(w->m_cam3d < 0 || !w->mLit.geo) continue;
+                Caster3D c;
+                c.w = w;
+                c.ax = w->m_anchor.x;
+                c.ay = w->m_anchor.y;
+                c.space = w->m_litSpace;
+                c.border = w->m_style.borderStyle == 0 && w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0;
+                c.opacity = (0xFF - w->m_style.alpha[0]) / 255.0f;
+                for(int q = 0; q < 3; q++)
+                {
+                    c.p0[q] = w->mLit.p0[q];
+                    c.n[q] = w->mLit.n[q];
+                    c.sc[q] = w->mLit.sc[q];
+                }
+                c.sr = w->mLit.sr;
+                SceneCasters().push_back(c);
+            }
+        }
+    }
+}
+
+// The lines are walked twice. The first walk draws nothing: it notes where each word is first painted, and those
+// words are then painted together on all cores. The second walk draws them, already painted.
+void FrameDraw::Draw()
+{
     // \cast needs the words painted before any is drawn, so the first walk is made for it on one core too
     // \occl reads the same cards, with or without lights
-    const bool occluding = (tags & HasOcclusion) != 0;
-    const bool casting = (!SceneLights().empty() || occluding) && (tags & HasCast);
-    for(ptrdiff_t ii = vsfm::CpuCount() > 1 || casting ? 0 : nsubs; ii < 2 * nsubs; ii++)
+    const bool casting = (!SceneLights().empty() || (tags & HasOcclusion)) && (tags & HasCast);
+    auto stopped = [this]() { return rts.m_blank && PictureRead(); };
+
+    std::vector<WordPaint> notes;
+    GlowsWait glowsWait;
+    for(size_t i = 0; (vsfm::CpuCount() > 1 || casting) && i < subs.size(); i++) DrawLine(i, &notes);
+    if(stopped())
+        for(const WordPaint& n : notes) n.w->m_fNoted = false; // not painted after all
+    else
     {
-        const bool noting = ii < nsubs;
-        const ptrdiff_t i = noting ? ii : ii - nsubs;
-        s_paintNotes = NULL;
-        Rasterizer::s_noting = false;
-#ifdef _VSMOD
-        if(m_blank && !noting && PictureRead())
+        PaintNoted(notes);
+        if(casting) TakeCasters();
+    }
+    for(size_t i = 0; i < subs.size(); i++)
+    {
+        if(stopped())
         {
-            for(size_t k = 0; ii == nsubs && k < notes.size(); k++) notes[k].w->m_fNoted = false; // not painted after all
             DropGlows();
             break;
         }
-#endif
-        if(ii == nsubs)
-        {
-            PaintNoted(notes);
-#ifdef _VSMOD
-            // \cast: the cards that cast shadows, painted by now, for lit cards to look through on the way to a light
-            SceneCasters().clear();
-            for(ptrdiff_t k = 0; casting && k < nsubs; k++)
-            {
-                if(isCam[k] || !(subs[k].tags & HasCast))
-                    continue;
-                const int start = TranslateStart(subs[k].idx, fps);
-                m_time = t - start;
-                m_absTime = t;
-                m_delay = TranslateEnd(subs[k].idx, fps) - start;
-                CSubtitle* s = GetSubtitle(subs[k].idx);
-                if(!s || !s->m_f3d || !s->m_mat.cast)
-                    continue;
-                for(POSITION lp = s->GetHeadPosition(); lp; )
-                {
-                    CLine* l = s->GetNext(lp);
-                    for(POSITION wp = l->GetHeadPosition(); wp; )
-                    {
-                        CWord* w = l->GetNext(wp);
-                        if(w->m_cam3d < 0 || !w->mLit.geo)
-                            continue;
-                        Caster3D c;
-                        c.w = w;
-                        c.ax = w->m_anchor.x;
-                        c.ay = w->m_anchor.y;
-                        c.space = w->m_litSpace;
-                        c.border = w->m_style.borderStyle == 0 && w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0;
-                        c.opacity = (0xFF - w->m_style.alpha[0]) / 255.0f;
-                        for(int q = 0; q < 3; q++)
-                        {
-                            c.p0[q] = w->mLit.p0[q];
-                            c.n[q] = w->mLit.n[q];
-                            c.sc[q] = w->mLit.sc[q];
-                        }
-                        c.sr = w->mLit.sr;
-                        SceneCasters().push_back(c);
-                    }
-                }
-            }
-#endif
-        }
-#ifdef _VSMOD
-        if(!noting) flushGroups(i);
-#endif
-        int entry = subs[i].idx;
-#ifdef _VSMOD
-        if(isCam[i] || noLayer[i]) continue;
-#endif
-
-        {
-            int start = TranslateStart(entry, fps);
-            m_time = t - start;
-            m_absTime = t;
-            m_delay = TranslateEnd(entry, fps) - start;
-
-        }
-
-        CSubtitle* s = GetSubtitle(entry);
-        if(!s) continue;
-
-#ifdef _VSMOD
-        if(s->m_f3d)
-        {
-            const int cam = camFor(s);
-            for(POSITION lp = s->GetHeadPosition(); lp; )
-            {
-                CLine* l = s->GetNext(lp);
-                for(POSITION wp = l->GetHeadPosition(); wp; )
-                {
-                    CWord* w = l->GetNext(wp);
-                    w->m_cam3d = cam;
-                    w->m_mat = s->m_mat;
-                    w->m_litSpace = s->m_camHash;
-                }
-            }
-        }
-#endif
-
-        CRect clipRect = s->m_clip;
-        CRect r = s->m_rect;
-        CSize spaceNeeded = r.Size();
-
-        // apply the effects
-
-        bool fPosOverride = false, fOrgOverride = false;
-
-        int alpha = 0x00;
-
-        CPoint org2;
-
-        BYTE* pAlphaMask = s->m_pClipper ? s->m_pClipper->m_pAlphaMask : NULL;
-
-#ifdef _VSMOD // patch m006. moveable vector clip
-        MOD_MOVEVC mod_vc;
-        mod_vc.spd = CSize(spd.w, spd.h);
-        mod_vc.feather = s->m_feather.get();
-        mod_vc.size = s->m_pClipper ? s->m_pClipper->m_size : CSize(0, 0);
-#endif
-
-        for(int k = 0; k < EF_NUMBEROFEFFECTS; k++)
-        {
-            if(!s->m_effects[k]) continue;
-
-            switch(k)
-            {
-            case EF_MOVE: // \pos, \move, \mover, \moves3, \moves4
-            {
-                const CPoint p = PlaceOf(s, EF_MOVE);
-                r = CRect(
-                        CPoint((s->m_scrAlignment % 3) == 1 ? p.x : (s->m_scrAlignment % 3) == 0 ? p.x - spaceNeeded.cx : p.x - (spaceNeeded.cx + 1) / 2,
-                               s->m_scrAlignment <= 3 ? p.y - spaceNeeded.cy : s->m_scrAlignment <= 6 ? p.y - (spaceNeeded.cy + 1) / 2 : p.y),
-                        spaceNeeded);
-
-                if(s->m_relativeTo == 1)
-                    r.OffsetRect(m_vidrect.TopLeft());
-                fPosOverride = true;
-            }
-            break;
-            case EF_ORG:
-            {
-                org2 = PlaceOf(s, EF_ORG);
-                fOrgOverride = true;
-            }
-            break;
-            case EF_FADE: // {\fade(a1=param[0], a2=param[1], a3=param[2], t1=t[0], t2=t[1], t3=t[2], t4=t[3]) or {\fad(t1=t[1], t2=t[2])
-            {
-                int t1 = s->m_effects[k]->t[0];
-                int t2 = s->m_effects[k]->t[1];
-                int t3 = s->m_effects[k]->t[2];
-                int t4 = s->m_effects[k]->t[3];
-
-                if(t1 == -1 && t4 == -1)
-                {
-                    t1 = 0;
-                    t3 = m_delay - t3;
-                    t4 = m_delay;
-                }
-
-#ifdef _VSMOD
-                double wayIn, wayOut;
-                if(Bent(s->m_effects[k], t1, t2, 1, wayIn) && Bent(s->m_effects[k], t3, t4, 2, wayOut))
-                {
-                    // each part has a p of its own, and the second starts from where the first has left the line
-                    double a = s->m_effects[k]->param[0] * (1 - wayIn) + s->m_effects[k]->param[1] * wayIn;
-                    a = a * (1 - wayOut) + s->m_effects[k]->param[2] * wayOut;
-                    alpha = a <= 0 ? 0 : a >= 255 ? 255 : (int)a;
-                }
-                else
-#endif
-                if(m_time < t1) alpha = s->m_effects[k]->param[0];
-                else if(m_time >= t1 && m_time < t2)
-                {
-                    double t = 1.0 * (m_time - t1) / (t2 - t1);
-                    alpha = (int)(s->m_effects[k]->param[0] * (1 - t) + s->m_effects[k]->param[1] * t);
-                }
-                else if(m_time >= t2 && m_time < t3) alpha = s->m_effects[k]->param[1];
-                else if(m_time >= t3 && m_time < t4)
-                {
-                    double t = 1.0 * (m_time - t3) / (t4 - t3);
-                    alpha = (int)(s->m_effects[k]->param[1] * (1 - t) + s->m_effects[k]->param[2] * t);
-                }
-                else if(m_time >= t4) alpha = s->m_effects[k]->param[2];
-            }
-            break;
-            case EF_BANNER: // Banner;delay=pace[;leftoright=param[1];fadeawaywidth=param[2]]
-            {
-                int left = s->m_relativeTo == 1 ? m_vidrect.left : 0,
-                    right = s->m_relativeTo == 1 ? m_vidrect.right : m_size.cx;
-
-                r.left = !!s->m_effects[k]->param[1]
-                         ? (left/*marginRect.left*/ - spaceNeeded.cx) + Scrolled(m_time, s->m_effects[k]->pace)
-                         : (right /*- marginRect.right*/) - Scrolled(m_time, s->m_effects[k]->pace);
-
-                r.right = r.left + spaceNeeded.cx;
-
-                clipRect &= CRect(left >> 3, clipRect.top, right >> 3, clipRect.bottom);
-
-                fPosOverride = true;
-            }
-            break;
-            case EF_SCROLL: // Scroll up/down(toptobottom=param[3]);top=param[0];bottom=param[1];delay=pace[;fadeawayheight=param[4]]
-            {
-                r.top = !!s->m_effects[k]->param[3]
-                        ? s->m_effects[k]->param[0] + Scrolled(m_time, s->m_effects[k]->pace) - spaceNeeded.cy
-                        : s->m_effects[k]->param[1] - Scrolled(m_time, s->m_effects[k]->pace);
-
-                r.bottom = r.top + spaceNeeded.cy;
-
-                CRect cr(0, (s->m_effects[k]->param[0] + 4) >> 3, spd.w, (s->m_effects[k]->param[1] + 4) >> 3);
-
-                if(s->m_relativeTo == 1)
-                    r.top += m_vidrect.top,
-                             r.bottom += m_vidrect.top,
-                                         cr.top += m_vidrect.top >> 3,
-                                                   cr.bottom += m_vidrect.top >> 3;
-
-                clipRect &= cr;
-
-                fPosOverride = true;
-            }
-            break;
-#ifdef _VSMOD // patch m006. moveable vector clip
-            case EF_VECTCLP:
-            {
-                mod_vc.pos = PlaceOf(s, EF_VECTCLP);
-                mod_vc.enable = true;
-                mod_vc.isInverse = s->m_pClipper ? s->m_pClipper->m_inverse : false;
-            }
-#endif
-            break;
-            default:
-                break;
-            }
-        }
-
-#ifdef _VSMOD
-        // (a line of a hidden group stays where it is, and moves no line that is seen)
-        const bool hidden = subGroup[i] >= 0 && groups[subGroup[i]].hide;
-#else
-        const bool hidden = false;
-#endif
-        if(!fPosOverride && !fOrgOverride && !s->m_fAnimated && !hidden)
-            r = m_sla.AllocRect(s, segment, entry, subs[i].layer, m_collisions, m_size.cy);
-
-        CPoint org;
-        org.x = (s->m_scrAlignment % 3) == 1 ? r.left : (s->m_scrAlignment % 3) == 2 ? r.CenterPoint().x : r.right;
-        org.y = s->m_scrAlignment <= 3 ? r.bottom : s->m_scrAlignment <= 6 ? r.CenterPoint().y : r.top;
-
-#ifdef _VSMOD
-        // a curve behind the card's move that gives a depth: every word goes that much deeper, before any is painted
-        if(s->m_f3d && s->m_deeper != s->m_deepened)
-        {
-            const double more = (s->m_deeper - s->m_deepened) * 80; // (\z keeps it times 80)
-            for(POSITION lp = s->GetHeadPosition(); lp; )
-            {
-                CLine* const l = s->GetNext(lp);
-                for(POSITION wp = l->GetHeadPosition(); wp; ) l->GetNext(wp)->m_style.mod_z += more;
-            }
-            s->m_deepened = s->m_deeper;
-        }
-#endif
-        if(!fOrgOverride) org2 = org;
-#ifdef _VSMOD
-        // \3dsbas1, on the card or on its camera's line: once for the frame, before the card is first painted
-        if(s->m_f3d && !s->m_fSized)
-        {
-            s->m_fSized = true;
-            CLine* const l0 = s->GetCount() > 0 ? s->GetHead() : NULL;
-            CWord* const w0 = l0 && l0->GetCount() > 0 ? l0->GetHead() : NULL;
-            if(w0 && w0->m_cam3d >= 0 && w0->m_cam3d < (int)Scene().cams.size())
-            {
-                const Cam3D& cam = Scene().cams[w0->m_cam3d];
-                if(s->m_size3d >= 0 ? s->m_size3d != 0 : cam.sizes)
-                    CardSizes(s, CardScale(cam, w0, org + w0->JitterAt(rt), org2));
-            }
-        }
-#endif
-
-        CPoint p, p2(0, r.top);
-
-        POSITION pos;
-
-        p = p2;
-
-        // where this line is drawn: the frame, or its group's buffer
-        SubPicDesc* lspdp = &spd;
-        CRect* lboxp = &bbox2;
-#ifdef _VSMOD
-        SubPicDesc gspd;
-        SetBlendIsolated(subGroup[i] >= 0);
-        // the HDR passes: a group that recolours what is below it does so with its ordinary colours, not as black
-        // nor does a group that is there as a matte: its colours are read as they are
-        Rasterizer::s_hdrPass = subGroup[i] >= 0 && (groups[subGroup[i]].hide || BlendRecolours(groups[subGroup[i]].mode)) ? 0 : m_hdrPass;
-        if(subGroup[i] >= 0)
-        {
-            gspd = spd;
-            gspd.bits = m_groupBufs[subGroup[i]].data();
-            gspd.pitch = spd.w * 4;
-            lspdp = &gspd;
-            lboxp = &groups[subGroup[i]].rc;
-        }
-        SetGlowBox(lboxp);
-        // the script's own tags: those on a fill or on the outline that read the video, and the layers that do or have
-        // a blend mode
-        const bool grouped = subGroup[i] >= 0;
-        const bool late = m_late && s->m_fMadeVideo && LineCanBeLate(s, grouped);
-        if(s->m_fMadeVideo && !late) NotePictureRead(true);
-        for(size_t k = 0; noting && s->m_layers && k < s->m_layers->uses.size(); k++)
-        {
-            const vsfm::made::Tag& tag = *s->m_layers->uses[k].tag;
-            const bool mode = BlendByName(CStringW(tag.blend.c_str()), BLEND_NORMAL) != BLEND_NORMAL;
-            if(mode) NotePictureRead();
-            if(tag.Reads(vsfm::made::pVideo) && (mode || !m_late || !CanBeLate(tag, grouped))) NotePictureRead(true);
-        }
-#endif
-        SubPicDesc& lspd = *lspdp;
-        CRect& lbox = *lboxp;
-
-#ifdef _VSMOD
-        // \occl: the cards between the camera and the point hide the line as far as they cover it
-        if(s->m_fOccl && !noting)
-        {
-            const double sz = (s->m_scalex + s->m_scaley) / 2;
-            const double vis = Rasterizer::OcclusionAt(s->m_occl[0] * s->m_scalex, s->m_occl[1] * s->m_scaley,
-                                                       s->m_occl[2] * sz, s->m_occl[3] * sz, s->m_occl[4] / 100.0);
-            alpha = 255 - (int)((255 - alpha) * vis + 0.5);
-        }
-        // the words' outlines as the script's own tags have them in this frame
-        if(s->m_fMadeShape && !noting) ShapeMade(s, lspd, p2, org, org2);
-        std::unique_ptr<FeatherLine> featherLine;
-        if(!noting && mod_vc.feather && FeatherLine::Needed(s, lspd, m_late))
-        {
-            featherLine.reset(new FeatherLine(lspd, mod_vc, pAlphaMask));
-            mod_vc.tiles = featherLine.get();
-            mod_vc.feather = NULL;
-            pAlphaMask = NULL;
-        }
-#endif
-
-        // Rectangles for inverse clip
-        CRect iclipRect[4];
-        iclipRect[0] = CRect(0, 0, spd.w, clipRect.top);
-        iclipRect[1] = CRect(0, clipRect.top, clipRect.left, clipRect.bottom);
-        iclipRect[2] = CRect(clipRect.right, clipRect.top, spd.w, clipRect.bottom);
-        iclipRect[3] = CRect(0, clipRect.bottom, spd.w, spd.h);
-
-        if(noting)
-        {
-            s_paintNotes = &notes;
-            Rasterizer::s_noting = true;
-        }
-
-#ifdef _VSMOD
-        if(s->m_layers && !noting)
-            lbox |= DrawLayers(s, false, lspd, spd, p2, org, org2, alpha, s->m_clipInverse ? iclipRect : &clipRect,
-                               s->m_clipInverse ? 4 : 1, pAlphaMask, mod_vc);
-        vsfm::made::Scene madeScene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time,
-                                        (float)m_absTime, (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
-        madeScene.late = late;
-        if(s->m_fMadeVideo && !noting) ReadFrame(spd, madeVideo, madeScene, grouped || OneFill(s), late);
-        struct MadeScene // until the line is drawn, however that ends
-        {
-            MadeScene(const vsfm::made::Scene* m) { Rasterizer::s_madeScene = m; }
-            ~MadeScene() { Rasterizer::s_madeScene = NULL; }
-        } madeHere(s->m_fMade ? &madeScene : NULL);
-        Rasterizer::s_ditherAt = (unsigned)entry * 5;
-#endif
-
-        pos = s->GetHeadPosition();
-        while(pos)
-        {
-            CLine* l = s->GetNext(pos);
-
-            p.x = (s->m_scrAlignment % 3) == 1 ? org.x
-                  : (s->m_scrAlignment % 3) == 0 ? org.x - l->m_width
-                  :							   org.x - (l->m_width / 2);
-
-#ifdef _VSMOD // patch m006. moveable vector clip
-            if(s->m_clipInverse)
-            {
-                lbox |= l->PaintShadow(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                lbox |= l->PaintShadow(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                lbox |= l->PaintShadow(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                lbox |= l->PaintShadow(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-            }
-            else
-            {
-                lbox |= l->PaintShadow(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-            }
-#else
-            if(s->m_clipInverse)
-            {
-                lbox |= l->PaintShadow(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha);
-                lbox |= l->PaintShadow(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha);
-                lbox |= l->PaintShadow(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha);
-                lbox |= l->PaintShadow(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha);
-            }
-            else
-            {
-                lbox |= l->PaintShadow(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha);
-            }
-#endif
-            p.y += l->m_ascent + l->m_descent;
-        }
-
-        p = p2;
-
-        pos = s->GetHeadPosition();
-        while(pos)
-        {
-            CLine* l = s->GetNext(pos);
-
-            p.x = (s->m_scrAlignment % 3) == 1 ? org.x
-                  : (s->m_scrAlignment % 3) == 0 ? org.x - l->m_width
-                  :							   org.x - (l->m_width / 2);
-
-#ifdef _VSMOD // patch m006. moveable vector clip
-            if(s->m_clipInverse)
-            {
-                lbox |= l->PaintOutline(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                lbox |= l->PaintOutline(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                lbox |= l->PaintOutline(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                lbox |= l->PaintOutline(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-            }
-            else
-            {
-                lbox |= l->PaintOutline(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-            }
-#else
-            if(s->m_clipInverse)
-            {
-                lbox |= l->PaintOutline(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha);
-                lbox |= l->PaintOutline(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha);
-                lbox |= l->PaintOutline(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha);
-                lbox |= l->PaintOutline(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha);
-            }
-            else
-            {
-                lbox |= l->PaintOutline(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha);
-            }
-#endif
-            p.y += l->m_ascent + l->m_descent;
-        }
-
-        p = p2;
-
-        pos = s->GetHeadPosition();
-        while(pos)
-        {
-            CLine* l = s->GetNext(pos);
-
-            p.x = (s->m_scrAlignment % 3) == 1 ? org.x
-                  : (s->m_scrAlignment % 3) == 0 ? org.x - l->m_width
-                  :							   org.x - (l->m_width / 2);
-
-#ifdef _VSMOD // patch m006. moveable vector clip
-            if(s->m_clipInverse)
-            {
-                lbox |= l->PaintBody(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                lbox |= l->PaintBody(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                lbox |= l->PaintBody(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-                lbox |= l->PaintBody(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-            }
-            else
-            {
-                lbox |= l->PaintBody(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha, mod_vc, rt);
-            }
-#else
-            if(s->m_clipInverse)
-            {
-                lbox |= l->PaintBody(lspd, iclipRect[0], pAlphaMask, p, org2, m_time, alpha);
-                lbox |= l->PaintBody(lspd, iclipRect[1], pAlphaMask, p, org2, m_time, alpha);
-                lbox |= l->PaintBody(lspd, iclipRect[2], pAlphaMask, p, org2, m_time, alpha);
-                lbox |= l->PaintBody(lspd, iclipRect[3], pAlphaMask, p, org2, m_time, alpha);
-            }
-            else
-            {
-                lbox |= l->PaintBody(lspd, clipRect, pAlphaMask, p, org2, m_time, alpha);
-            }
-#endif
-            p.y += l->m_ascent + l->m_descent;
-        }
-
-        if(noting) continue;
-#ifdef _VSMOD
-        if(s->m_layers)
-            lbox |= DrawLayers(s, true, lspd, spd, p2, org, org2, alpha, s->m_clipInverse ? iclipRect : &clipRect,
-                               s->m_clipInverse ? 4 : 1, pAlphaMask, mod_vc);
-        if(featherLine) featherLine->Finish();
-#endif
+        FlushGroups(i);
+        DrawLine(i, NULL);
     }
 
-    s_paintNotes = NULL;
-    Rasterizer::s_noting = false;
-
-#ifdef _VSMOD
-    flushGroups(subs.GetCount());
+    FlushGroups(subs.size());
     DrawGlows();
-    clearGroups();
+    ClearGroups();
     SetBlendIsolated(false);
-#endif
-    bbox = bbox2;
+}
 
-    return (subs.GetCount() && !bbox2.IsRectEmpty()) ? S_OK : S_FALSE;
+// notes: the first walk, where its words are only noted
+void FrameDraw::DrawLine(size_t i, std::vector<WordPaint>* notes)
+{
+    if(unseen[i] || noLayer[i]) return;
+    CSubtitle* const s = LineAt(subs[i].idx, t);
+    if(!s) return;
+
+    LineDraw d;
+    d.s = s;
+    if(s->m_f3d) PutInScene(s);
+    PlaceLine(d, i);
+    if(s->m_f3d) PlaceCard(d);
+    AimLine(d, groupOf[i]);
+
+    // the script's own tags: those on a fill or on the outline that read the video, and the layers that do or have
+    // a blend mode
+    const bool grouped = groupOf[i] >= 0;
+    const bool late = rts.m_late && s->m_fMadeVideo && LineCanBeLate(s, grouped);
+    if(s->m_fMadeVideo && !late) NotePictureRead(true);
+    for(size_t k = 0; notes && s->m_layers && k < s->m_layers->uses.size(); k++)
+    {
+        const vsfm::made::Tag& tag = *s->m_layers->uses[k].tag;
+        const bool mode = BlendByName(CStringW(tag.blend.c_str()), BLEND_NORMAL) != BLEND_NORMAL;
+        if(mode) NotePictureRead();
+        if(tag.Reads(vsfm::made::pVideo) && (mode || !rts.m_late || !CanBeLate(tag, grouped))) NotePictureRead(true);
+    }
+
+    if(notes)
+    {
+        const Noting noting(*notes);
+        PaintWords(d);
+        return;
+    }
+
+    if(s->m_fOccl) d.alpha = 255 - (int)((255 - d.alpha) * Seen(s) + 0.5);
+    // the words' outlines as the script's own tags have them in this frame
+    if(s->m_fMadeShape) rts.ShapeMade(s, d.to, d.top, d.org, d.turn);
+    std::unique_ptr<FeatherLine> feather;
+    if(d.maskAt.feather && FeatherLine::Needed(s, d.to, rts.m_late))
+    {
+        feather.reset(new FeatherLine(d.to, d.maskAt, d.mask));
+        d.maskAt.tiles = feather.get();
+        d.maskAt.feather = NULL;
+        d.mask = NULL;
+    }
+
+    if(s->m_layers) *d.got |= rts.DrawLayers(s, false, d.to, spd, d.top, d.org, d.turn, d.alpha, d.clips, d.nclips, d.mask, d.maskAt);
+    vsfm::made::Scene scene = rts.SceneOf(s, spd);
+    scene.late = late;
+    if(s->m_fMadeVideo) ReadFrame(spd, video, scene, grouped || OneFill(s), late);
+    const MadeHere here(s->m_fMade ? &scene : NULL);
+    Rasterizer::s_ditherAt = (unsigned)subs[i].idx * 5;
+    PaintWords(d);
+    if(s->m_layers) *d.got |= rts.DrawLayers(s, true, d.to, spd, d.top, d.org, d.turn, d.alpha, d.clips, d.nclips, d.mask, d.maskAt);
+    if(feather) feather->Finish();
+}
+
+// a \3d line's words: the camera they are seen through and how they take light
+void FrameDraw::PutInScene(CSubtitle* s)
+{
+    const int cam = CameraOf(s);
+    for(POSITION lp = s->GetHeadPosition(); lp; )
+    {
+        CLine* const l = s->GetNext(lp);
+        for(POSITION wp = l->GetHeadPosition(); wp; )
+        {
+            CWord* const w = l->GetNext(wp);
+            w->m_cam3d = cam;
+            w->m_mat = s->m_mat;
+            w->m_litSpace = s->m_camHash;
+        }
+    }
+}
+
+// what \fad or \fade takes of the line, 0 to 255
+int FrameDraw::Fade(const CSubtitle* s)
+{
+    const Effect* const e = s->m_effects[EF_FADE]; // {\fade(a1=param[0], a2=param[1], a3=param[2], t1=t[0], t2=t[1], t3=t[2], t4=t[3]) or {\fad(t1=t[1], t2=t[2])
+    if(!e) return 0;
+    const int now = rts.m_time;
+    int t1 = e->t[0], t2 = e->t[1], t3 = e->t[2], t4 = e->t[3];
+    if(t1 == -1 && t4 == -1)
+    {
+        t1 = 0;
+        t3 = rts.m_delay - t3;
+        t4 = rts.m_delay;
+    }
+
+    double wayIn, wayOut;
+    if(rts.Bent(e, t1, t2, 1, wayIn) && rts.Bent(e, t3, t4, 2, wayOut))
+    {
+        // each part has a p of its own, and the second starts from where the first has left the line
+        double a = e->param[0] * (1 - wayIn) + e->param[1] * wayIn;
+        a = a * (1 - wayOut) + e->param[2] * wayOut;
+        return a <= 0 ? 0 : a >= 255 ? 255 : (int)a;
+    }
+    if(now < t1) return e->param[0];
+    if(now < t2)
+    {
+        const double p = 1.0 * (now - t1) / (t2 - t1);
+        return (int)(e->param[0] * (1 - p) + e->param[1] * p);
+    }
+    if(now < t3) return e->param[1];
+    if(now < t4)
+    {
+        const double p = 1.0 * (now - t3) / (t4 - t3);
+        return (int)(e->param[1] * (1 - p) + e->param[2] * p);
+    }
+    return e->param[2];
+}
+
+// Where the line is: by its tags or its effect, else beside the lines that are there already. And its clip and its fade,
+// which come with these
+void FrameDraw::PlaceLine(LineDraw& d, size_t i)
+{
+    CSubtitle* const s = d.s;
+    CRect r = s->m_rect, clip = s->m_clip;
+    const CSize size = r.Size();
+    bool placed = false;
+
+    if(s->m_effects[EF_MOVE]) // \pos, \move, \mover, \moves3, \moves4
+    {
+        const CPoint p = rts.PlaceOf(s, EF_MOVE);
+        r = CRect(
+                CPoint((s->m_scrAlignment % 3) == 1 ? p.x : (s->m_scrAlignment % 3) == 0 ? p.x - size.cx : p.x - (size.cx + 1) / 2,
+                       s->m_scrAlignment <= 3 ? p.y - size.cy : s->m_scrAlignment <= 6 ? p.y - (size.cy + 1) / 2 : p.y),
+                size);
+
+        if(s->m_relativeTo == 1) r.OffsetRect(rts.m_vidrect.TopLeft());
+        placed = true;
+    }
+
+    const bool turned = s->m_effects[EF_ORG] != NULL;
+    if(turned) d.turn = rts.PlaceOf(s, EF_ORG);
+
+    d.alpha = Fade(s);
+
+    if(const Effect* const e = s->m_effects[EF_BANNER]) // Banner;delay=pace[;leftoright=param[1];fadeawaywidth=param[2]]
+    {
+        const int left = s->m_relativeTo == 1 ? rts.m_vidrect.left : 0,
+                  right = s->m_relativeTo == 1 ? rts.m_vidrect.right : rts.m_size.cx;
+
+        r.left = !!e->param[1]
+                 ? (left/*marginRect.left*/ - size.cx) + Scrolled(rts.m_time, e->pace)
+                 : (right /*- marginRect.right*/) - Scrolled(rts.m_time, e->pace);
+        r.right = r.left + size.cx;
+
+        clip &= CRect(left >> 3, clip.top, right >> 3, clip.bottom);
+        placed = true;
+    }
+
+    if(const Effect* const e = s->m_effects[EF_SCROLL]) // Scroll up/down(toptobottom=param[3]);top=param[0];bottom=param[1];delay=pace[;fadeawayheight=param[4]]
+    {
+        r.top = !!e->param[3]
+                ? e->param[0] + Scrolled(rts.m_time, e->pace) - size.cy
+                : e->param[1] - Scrolled(rts.m_time, e->pace);
+        r.bottom = r.top + size.cy;
+
+        CRect cr(0, (e->param[0] + 4) >> 3, spd.w, (e->param[1] + 4) >> 3);
+        if(s->m_relativeTo == 1)
+        {
+            r.top += rts.m_vidrect.top;
+            r.bottom += rts.m_vidrect.top;
+            cr.top += rts.m_vidrect.top >> 3;
+            cr.bottom += rts.m_vidrect.top >> 3;
+        }
+
+        clip &= cr;
+        placed = true;
+    }
+
+    // the clip that is a drawing, which \movevc moves (patch m006)
+    d.mask = s->m_pClipper ? s->m_pClipper->m_pAlphaMask : NULL;
+    d.maskAt.spd = CSize(spd.w, spd.h);
+    d.maskAt.feather = s->m_feather.get();
+    d.maskAt.size = s->m_pClipper ? s->m_pClipper->m_size : CSize(0, 0);
+    if(s->m_effects[EF_VECTCLP])
+    {
+        d.maskAt.pos = rts.PlaceOf(s, EF_VECTCLP);
+        d.maskAt.enable = true;
+        d.maskAt.isInverse = s->m_pClipper ? s->m_pClipper->m_inverse : false;
+    }
+
+    // (a line of a hidden group stays where it is, and moves no line that is seen)
+    const bool hidden = groupOf[i] >= 0 && groups[groupOf[i]].hide;
+    if(!placed && !turned && !s->m_fAnimated && !hidden)
+        r = rts.m_sla.AllocRect(s, segment, subs[i].idx, subs[i].layer, rts.m_collisions, rts.m_size.cy);
+
+    d.org.x = (s->m_scrAlignment % 3) == 1 ? r.left : (s->m_scrAlignment % 3) == 2 ? r.CenterPoint().x : r.right;
+    d.org.y = s->m_scrAlignment <= 3 ? r.bottom : s->m_scrAlignment <= 6 ? r.CenterPoint().y : r.top;
+    d.top = CPoint(0, r.top);
+    if(!turned) d.turn = d.org;
+
+    d.nclips = 1;
+    d.clips[0] = clip;
+    if(s->m_clipInverse)
+    {
+        d.nclips = 4;
+        d.clips[0] = CRect(0, 0, spd.w, clip.top);
+        d.clips[1] = CRect(0, clip.top, clip.left, clip.bottom);
+        d.clips[2] = CRect(clip.right, clip.top, spd.w, clip.bottom);
+        d.clips[3] = CRect(0, clip.bottom, spd.w, spd.h);
+    }
+}
+
+// a \3d line that has been placed, before any of its words is painted
+void FrameDraw::PlaceCard(const LineDraw& d)
+{
+    CSubtitle* const s = d.s;
+    // a curve behind the card's move that gives a depth: every word goes that much deeper
+    if(s->m_deeper != s->m_deepened)
+    {
+        const double more = (s->m_deeper - s->m_deepened) * 80; // (\z keeps it times 80)
+        for(POSITION lp = s->GetHeadPosition(); lp; )
+        {
+            CLine* const l = s->GetNext(lp);
+            for(POSITION wp = l->GetHeadPosition(); wp; ) l->GetNext(wp)->m_style.mod_z += more;
+        }
+        s->m_deepened = s->m_deeper;
+    }
+    // \3dsbas1, on the card or on its camera's line: once for the frame
+    if(s->m_fSized) return;
+    s->m_fSized = true;
+    CLine* const l = s->GetCount() > 0 ? s->GetHead() : NULL;
+    CWord* const w = l && l->GetCount() > 0 ? l->GetHead() : NULL;
+    if(!w || w->m_cam3d < 0 || w->m_cam3d >= (int)Scene().cams.size()) return;
+    const Cam3D& cam = Scene().cams[w->m_cam3d];
+    if(s->m_size3d >= 0 ? s->m_size3d != 0 : cam.sizes) CardSizes(s, CardScale(cam, w, d.org + w->JitterAt(rt), d.turn));
+}
+
+// what the line is drawn on: the frame, or the layer of its group (-1: it is in none)
+void FrameDraw::AimLine(LineDraw& d, int group)
+{
+    Group* const g = group >= 0 ? &groups[group] : NULL;
+    SetBlendIsolated(g != NULL);
+    // the HDR passes: a group that recolours what is below it does so with its ordinary colours, not as black. And those
+    // of a group that is there as a matte are read as they are
+    Rasterizer::s_hdrPass = g && (g->hide || BlendRecolours(g->mode)) ? 0 : rts.m_hdrPass;
+    d.to = spd;
+    d.got = &box;
+    if(g)
+    {
+        d.to.bits = rts.m_groupBufs[group].data();
+        d.to.pitch = spd.w * 4;
+        d.got = &g->rc;
+    }
+    SetGlowBox(d.got);
+}
+
+// \occl: how much of the line the cards between the camera and its point leave seen, 0 to 1
+double FrameDraw::Seen(const CSubtitle* s)
+{
+    const double sz = (s->m_scalex + s->m_scaley) / 2;
+    return Rasterizer::OcclusionAt(s->m_occl[0] * s->m_scalex, s->m_occl[1] * s->m_scaley,
+                                   s->m_occl[2] * sz, s->m_occl[3] * sz, s->m_occl[4] / 100.0);
+}
+
+// all its shadows, over them all its borders, over them its letters
+void FrameDraw::PaintWords(LineDraw& d)
+{
+    typedef CRect (CLine::*Part)(SubPicDesc&, CRect&, BYTE*, CPoint, CPoint, int, int, MOD_MOVEVC&, REFERENCE_TIME);
+    static const Part parts[] = { &CLine::PaintShadow, &CLine::PaintOutline, &CLine::PaintBody };
+    for(const Part part : parts)
+    {
+        CPoint p = d.top;
+        for(POSITION pos = d.s->GetHeadPosition(); pos; )
+        {
+            CLine* const l = d.s->GetNext(pos);
+            p.x = d.s->LeftOf(l, d.org);
+            for(int k = 0; k < d.nclips; k++)
+                *d.got |= (l->*part)(d.to, d.clips[k], d.mask, p, d.turn, rts.m_time, d.alpha, d.maskAt, rt);
+            p.y += l->m_ascent + l->m_descent;
+        }
+    }
+}
+
+HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
+{
+    const DrawingState state(*this);
+
+    if(m_size != CSize(spd.w * 8, spd.h * 8) || m_vidrect != CRect(spd.vidrect.left * 8, spd.vidrect.top * 8, spd.vidrect.right * 8, spd.vidrect.bottom * 8))
+        Init(CSize(spd.w, spd.h), spd.vidrect);
+
+    m_frames++;
+
+    FrameDraw frame(*this, spd, rt, fps);
+    if(!frame.TakeLines()) return S_FALSE;
+    frame.TakeCameras();
+    frame.TakeCameraMoves();
+    frame.TakeLights();
+    frame.SortCards();
+    frame.HiddenGroupsFirst();
+    frame.MakeGroups();
+    frame.Draw();
+
+    bbox = frame.box;
+    return !frame.subs.empty() && !frame.box.IsRectEmpty() ? S_OK : S_FALSE;
 }
 
 // IPersist
