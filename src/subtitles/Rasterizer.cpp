@@ -35,6 +35,7 @@
 #include "Rasterizer.h"
 #include "Blur.h"
 #include "OverlayMix.h"
+#include "MatteDepth.h"
 
 #ifndef _MAX	/* avoid collision with common (nonconforming) macros */
 #define _MAX	(max)
@@ -189,6 +190,7 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
     mLensBlades = 0;
     mLit.on = mLit.geo = mLit.castOnly = 0;
     mLit.mat.clear();
+    mMatteFrom[0] = mMatteFrom[1] = 0;
 #endif
 }
 
@@ -2808,18 +2810,35 @@ thread_local float Rasterizer::s_hdrPass = 0;
 thread_local const Rasterizer::GroupLayer* Rasterizer::s_groupLayers = NULL;
 thread_local int Rasterizer::s_groupLayerCount = 0;
 
-void Rasterizer::FindMatte(MOD_GRADIENT& g)
+void Rasterizer::FindMatte(MOD_GRADIENT& g, const void* to)
 {
     if (g.maskOn != 2) return;
     g.matteBits = NULL;
+    g.matteDepth = NULL;
+    g.matteUnder = false;
     for (int k = 0; k < s_groupLayerCount; k++)
     {
         if (s_groupLayers[k].name != g.matteName) continue;
         g.matteBits = s_groupLayers[k].bits;
         g.matteW = s_groupLayers[k].w;
         g.matteH = s_groupLayers[k].h;
+        g.matteDepth = s_groupLayers[k].depth;
+        g.matteUnder = to == s_groupLayers[k].bits || to == s_groupLayers[k].under;
+        if (g.matteCard && g.matteChan < MOD_GRADIENT::Front && to == g.matteBits)
+        {
+            std::vector<DWORD>& before = *s_groupLayers[k].before;
+            if (before.empty()) before.assign(g.matteBits, g.matteBits + (size_t)g.matteW * g.matteH);
+            g.matteBits = before.data();
+        }
         return;
     }
+}
+
+MatteDepth* Rasterizer::DepthOf(const void* bits)
+{
+    for (int k = 0; k < s_groupLayerCount; k++)
+        if (s_groupLayers[k].bits == bits) return s_groupLayers[k].depth;
+    return NULL;
 }
 
 // the HDR pass: (g-1)/(G-1) of the line's light in linear terms; the occluder pass: none of it; an ordinary render: all
@@ -2914,6 +2933,9 @@ struct PieceDraw
     std::unique_ptr<COverlayLit> lights; // those that glass asks, and \rays where the colours go through the lens
     COverlayLit* lit;               // \rays: the card's lights
     bool clipped, underBody, clipMatte; // see COverlayAlpha
+    CardPlane plane;                // the word's own, for a matte that reads how far away it is or lies on it
+    bool onCard;                    // the matte lies on it
+    bool held;                      // it goes between the matte's cards, or onto them (DrawHeld)
     COverlayGetter* rayColour;
     bool rays;
     float rayLight;
@@ -2979,7 +3001,7 @@ PieceDraw::PieceDraw(Rasterizer& w, SubPicDesc& to, const CRect& where, CPoint a
                      const MOD_GRADIENT& grad, MOD_BLEND mode)
     : word(w), spd(to), typ(kind), body(fBody), border(fBorder), blend(mode), paint(grad), place(at), corner(first), area(where),
       through(0, 0, 0, 0), rings(w.Rings(grad, kind, fBorder)), hdr(grad, kind, rings), lit(NULL),
-      clipped(false), underBody(false), clipMatte(false), rayColour(NULL), rays(false), rayLight(1)
+      clipped(false), underBody(false), clipMatte(false), onCard(false), held(false), rayColour(NULL), rays(false), rayLight(1)
 {
 }
 
@@ -3148,14 +3170,26 @@ void PieceDraw::PaintMade(int fade)
 void PieceDraw::Clip()
 {
     const MOD_MOVEVC& clip = info.mod_vc;
-    Rasterizer::FindMatte(info.mod_grad);
+    const bool group = paint.maskOn == 2;
+    if(word.mLit.geo && (Rasterizer::DepthOf(spd.bits) || (group && (paint.matteChan > 5 || paint.matteCard)))) plane = CardPlane(word.mLit);
+    onCard = group && paint.matteCard && paint.matteChan <= 5 && !plane.Flat();
+    for(RasterizerNfo* n = &info; n; n = n == &info ? sharp.get() : NULL)
+    {
+        MOD_GRADIENT& g = n->mod_grad;
+        Rasterizer::FindMatte(g, spd.bits);
+        g.matteOwn = plane.Flat() ? NULL : &plane;
+        for(int k = 0; k < 2; k++) g.matteFrom[k] = word.mMatteFrom[k];
+    }
+    // front, of a group that is in the picture already: neither goes over the other whole. behind, z: it goes onto the cards alone
+    held = group && paint.matteChan >= MOD_GRADIENT::Front && info.mod_grad.matteUnder && info.mod_grad.matteDepth
+           && blend != BLEND_GLASS && blend != BLEND_BLOOM && !colour->late() && !(typ == 0 && body && paint.raysK > 0 && paint.raysL > 0);
     underBody = typ == 2 && border && body && blend == BLEND_NORMAL && (rings || clip.feather || clip.tiles);
     // An opacity matte and a feather act together on the joint under an opaque fill.
     // RGB mattes still colour the rings in COverlayMasked.
-    clipMatte = underBody && (paint.maskOn == 1 ? !sharp && !paint.maskChan : paint.maskOn == 2 && paint.matteChan != 5);
+    clipMatte = underBody && !held && (paint.maskOn == 1 ? !sharp && !paint.maskChan : group && paint.matteChan != 5 && !(sharp && onCard));
     clipped = clip.alphamask || clip.feather || clipMatte;
-    // A group matte applies to the picture after the lens.
-    if(!paint.maskOn || clipMatte || (sharp && paint.maskOn == 2)) return;
+    // A group matte applies to the picture after the lens, if it is not on the card.
+    if(!paint.maskOn || clipMatte || held || (sharp && group && !onCard)) return;
     colour.reset(new COverlayMasked(std::move(colour), card().mod_grad));
     if(bare) bare.reset(new COverlayMasked(std::move(bare), card().mod_grad));
 }
@@ -3193,7 +3227,7 @@ void PieceDraw::Rays(const CRect& limit)
         const int right = info.xo - word.mSharpX - sharp->xo;
         const int down = info.yo - word.mSharpY - sharp->yo;
         seen.reset(new COverlayMoved(*colour, right, sharp->h - info.h - down, sharp->w, sharp->h));
-        if(paint.maskOn == 2 && !clipMatte) seen.reset(new COverlayMasked(std::move(seen), info.mod_grad));
+        if(paint.maskOn == 2 && !clipMatte && !onCard) seen.reset(new COverlayMasked(std::move(seen), info.mod_grad));
     }
     const SharpCard card = { word.mpSharp + (border ? 1 : 0), CRect(CPoint(word.mSharpX, word.mSharpY), CSize(word.mSharpW, word.mSharpH)), &word };
     smeared.reset(new RaysLight);
@@ -3208,7 +3242,7 @@ void PieceDraw::ThroughLens()
     const CPoint at(word.mSharpX, word.mSharpY);
     if(bare) bare = SoftColours(std::move(bare), *sharp, info, through, at, body, word);
     colour = SoftColours(std::move(colour), *sharp, info, through, at, body, word);
-    if(paint.maskOn != 2 || clipMatte) return;
+    if(paint.maskOn != 2 || clipMatte || held || onCard) return;
     colour.reset(new COverlayMasked(std::move(colour), info.mod_grad));
     if(bare) bare.reset(new COverlayMasked(std::move(bare), info.mod_grad));
 }
@@ -3266,11 +3300,15 @@ CRect PieceDraw::Mix(const CRect& limit)
             memcpy(&under[(size_t)info.w * y], (const byte*)info.fbits + (ptrdiff_t)info.pitch * (info.fy + y) + 4 * (ptrdiff_t)info.fx, 4 * (size_t)info.w);
     }
     const bool sse2 = !!(g_cpuid.m_flags & CCpuID::sse2);
-    if(blend == BLEND_GLASS) DrawGlass(&info, colour.get(), alpha, body, lit);
+    MatteDepth* const deep = Rasterizer::DepthOf(spd.bits); // the word is itself read by how far away it is
+    const int id = deep ? deep->Add(plane) : 0;
+    if(held) DrawHeld(&info, colour.get(), alpha, body, deep, id);
+    else if(blend == BLEND_GLASS) DrawGlass(&info, colour.get(), alpha, body, lit);
     else if(alpha && sse2) COverlayAlphaMixer<COverlayMixerSSE2>(&info, colour.get(), alpha).Draw(body);
     else if(alpha) COverlayAlphaMixer<COverlayMixer>(&info, colour.get(), alpha).Draw(body);
     else if(sse2) COverlayMixerSSE2(&info, colour.get()).Draw(body);
     else COverlayMixer(&info, colour.get()).Draw(body);
+    if(deep && !held) NoteDepth(&info, colour.get(), alpha, body, *deep, id);
     if(!rays) return area;
     CRect got(0, 0, 0, 0);
     if(smeared) LayRays(&info, *smeared, limit, under.data(), rayLight, got);

@@ -432,6 +432,11 @@ Colours SoftColours(Colours of, const RasterizerNfo& card, const RasterizerNfo& 
                     const Rasterizer& word);
 // \blend(glass): refracts the video behind the line by the slope of its coverage
 void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit);
+// \mask(name,front) of a group that is in the picture: the line goes between what of the matte is in front of it and what is
+// behind; with behind and z, onto the matte's cards. deep: as in NoteDepth, or NULL
+void DrawHeld(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, MatteDepth* deep, int id);
+// a piece that has been drawn into a layer that lines read by how far away it is: its card is the one of deep.planes[id]
+void NoteDepth(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, MatteDepth& deep, int id);
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out);
 // While one of these lives, the glows drawn on its thread wait, so that several can be worked out as one. DrawGlows draws
 // those that wait: before anything else is drawn or a picture is read, and at the end of the frame. DropGlows forgets

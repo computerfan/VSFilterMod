@@ -4282,7 +4282,7 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
             && (made == mg.made || (made && mg.made && made->from == mg.made->from && made->uses == mg.made->uses))
             && maskOn == mg.maskOn && (!maskOn || (mask == mg.mask && maskLo == mg.maskLo && maskHi == mg.maskHi
                     && maskGamma == mg.maskGamma && maskChan == mg.maskChan && matteName == mg.matteName
-                    && matteChan == mg.matteChan)));
+                    && matteChan == mg.matteChan && matteCard == mg.matteCard)));
 }
 
 MOD_NOISE::MOD_NOISE()
@@ -4492,8 +4492,13 @@ void MOD_GRADIENT::clear()
     maskOn = 0;
     matteName = 0;
     matteChan = 0;
+    matteCard = false;
     matteBits = NULL;
     matteW = matteH = 0;
+    matteDepth = NULL;
+    matteUnder = false;
+    matteOwn = NULL;
+    matteFrom[0] = matteFrom[1] = 0;
     dither = 0;
     face = NULL;
 }
@@ -4698,17 +4703,28 @@ double MOD_GRADIENT::maskLevel(double t) const
 
 bool MOD_GRADIENT::groupMatte(int sx, int sy, double t[3]) const
 {
+    if(matteChan > 5)
+    {
+        t[0] = depthMatte(sx, sy);
+        return false;
+    }
     // a layer holds its colours times its coverage, with what it lets through above them; outside it, and
     // where no group has the name now, the matte is clear
-    const DWORD g = matteBits && sx >= 0 && sy >= 0 && sx < matteW && sy < matteH ? matteBits[(size_t)sy * matteW + sx] : 0xFF000000;
-    const double ch[3] = { ((g >> 16) & 0xFF) / 255.0, ((g >> 8) & 0xFF) / 255.0, (g & 0xFF) / 255.0 };
+    double ch[4];
+    if(matteCard && matteOwn) cardMatte(sx, sy, ch);
+    else
+    {
+        const DWORD g = matteBits && sx >= 0 && sy >= 0 && sx < matteW && sy < matteH ? matteBits[(size_t)sy * matteW + sx] : 0xFF000000;
+        for(int k = 0; k < 3; k++) ch[k] = ((g >> (16 - 8 * k)) & 0xFF) / 255.0;
+        ch[3] = (255 - (g >> 24)) / 255.0;
+    }
     if(matteChan == 5)
     {
         for(int k = 0; k < 3; k++) t[k] = maskLevel(ch[k]);
         return true;
     }
     t[0] = maskLevel(matteChan == 1 ? 0.3 * ch[0] + 0.59 * ch[1] + 0.11 * ch[2]
-                     : matteChan >= 2 && matteChan <= 4 ? ch[matteChan - 2] : (255 - (g >> 24)) / 255.0);
+                     : matteChan >= 2 && matteChan <= 4 ? ch[matteChan - 2] : ch[3]);
     return false;
 }
 

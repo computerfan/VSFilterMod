@@ -180,7 +180,9 @@ struct Lit3D
     int castOnly;                 // \cast2: not drawn
     float c[3], r[3], d[3], f[3]; // the camera: where it is; its right, down and forward
     float cx, cy, zoom, ortho;
+    float k1, k2, r0;             // the lens's distortion
     float p0[3], n[3];            // a point of the card, and its normal
+    float ux[3], uy[3], flat[2];  // the card's right and down, and where that point is before the card is turned
     float sc[3], sr;              // a sphere around what the card draws
     Mat3D mat;
 };
@@ -369,14 +371,19 @@ public:
     static thread_local float s_hdrPass;
     // \mask(name): the layers of the frame's groups (CRenderedTextSubtitle::RenderFrame), for a line that takes one
     // of them as its matte
-    struct GroupLayer { DWORD name; const DWORD* bits; int w, h; };
+    // depth: beside a layer that a line reads by how far away it is, else NULL; under: the picture it has gone onto as
+    // it is, NULL: none yet; before: one for all layers: the layer as it was before a line of its own that
+    // reads other places of it than the one it draws (`card`), empty until such a line asks for it
+    struct GroupLayer { DWORD name; const DWORD* bits; int w, h; MatteDepth* depth; const void* under; std::vector<DWORD>* before; };
     static thread_local const GroupLayer* s_groupLayers;
     static thread_local int s_groupLayerCount;
-    static void FindMatte(MOD_GRADIENT& g); // that layer as it is now, for a \mask(name)
+    static void FindMatte(MOD_GRADIENT& g, const void* to); // that layer as it is now, for a \mask(name) of a line drawn onto `to`
+    static MatteDepth* DepthOf(const void* bits); // beside the layer that these are the pixels of, or NULL
     static float HdrFactor(float g); // the factor on the light of a colour g times as bright as SDR white in the pass being drawn, gamma-encoded
 #ifdef _VSMOD
     // \light: set by a \3d word (see CWord::Transform3D); Draw lights its colours when it is on
     Lit3D mLit;
+    double mMatteFrom[2]; // MOD_GRADIENT::matteFrom
     // \cast: the painted coverage (0..1) at a point of the frame, for the body drawn at (ax, ay) in 1/8 pixels
     float CoverageAt(double u, double v, int ax, int ay, bool border) const;
     // the coverage painted (kCovered: full; two bytes a pixel, the second with the border), its size, and where Draw

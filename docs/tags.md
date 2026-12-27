@@ -58,7 +58,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 |---|---|---|---|
 | `\blend` | [Blend mode](#blending-mode) | r5.2.7b | r5.3.1-vmod |
 | `\group` | [Layer groups](#layer-groups-group) | r5.3.1-vmod |  |
-| `\mask` | [Mattes: other lines say how much of a line is seen](#mattes-mask) | r5.3.1-vmod |  |
+| `\mask` | [Mattes: other lines say how much of a line is seen](#mattes-mask), by [their depth and on a card](#mattes-in-a-scene-front-behind-z-card) too | r5.3.1-vmod | r5.3.1-vmod.1 |
 
 **[Glass, glow and light rays](#glass-glow-and-light-rays)**
 
@@ -1182,9 +1182,9 @@ Lines with the same name are first drawn together on a clear layer, and that lay
 
 ### Mattes: `\mask`
 
-> Since r5.3.1-vmod. *Changed in r5.3.1-vmod.1:* `\mask(name)` also covers [what the script's own tags draw over or under the line](#the-layers-of-the-scripts-own-tags).
+> Since r5.3.1-vmod. *Changed in r5.3.1-vmod.1:* `\mask(name)` also covers [what the script's own tags draw over or under the line](#the-layers-of-the-scripts-own-tags). In a 3D scene it can also read [how far away the matte is, or lie on a card](#mattes-in-a-scene-front-behind-z-card).
 
-`\mask(name[,channel[,black,white[,gamma]]])`, text
+`\mask(name[,channel[,black,white[,gamma]]][,card])`, text
 
 Other lines say how much of this line is seen. They are its matte: the [group](#layer-groups-group) called `name`. At every place the letters, their border, their shadow and the layers of the script's own tags are multiplied by what that group has drawn there. Film editors call this a track matte. `\mask` alone turns it off.
 
@@ -1198,6 +1198,7 @@ A group that is only there to be read has `hide` where its blend mode would stan
 | channel | `a` | what is read of the group (*fixed*), see below |
 | black, white | 0, 1 | where the line is gone and where it is whole, on the channel's scale from 0 to 1. `black` above `white` turns the matte around |
 | gamma | 1 | above 1 makes the half-seen parts more solid, below 1 thinner |
+| card | | the word `card`: the matte lies on the `\3d` card of the line (*fixed*), see [Mattes in a scene](#mattes-in-a-scene-front-behind-z-card) |
 
 | Channel | What it reads |
 |---|---|
@@ -1205,6 +1206,7 @@ A group that is only there to be read has `hide` where its blend mode would stan
 | `l` | how bright the group is there |
 | `r`, `g`, `b` | its red, green or blue |
 | `rgb` | red, green and blue, each for the same colour of the line: a white line takes on the matte's colours |
+| `front`, `behind`, `z` | how far away the group's `\3d` cards are, see [Mattes in a scene](#mattes-in-a-scene-front-behind-z-card) |
 
 A colour counts as far as the group covers the place. Where the group has drawn nothing, every channel is 0. The same holds while no line of the group is on the screen.
 
@@ -1737,7 +1739,7 @@ A lens does not know letters from what is printed on them. Everything that belon
 
 In r5.3.1-vmod only the outline of the letters was blurred, and a pattern inside them stayed sharp. If a pattern is now too soft, bring the card closer to the `focus`, or make the `aperture` smaller.
 
-These lie on the finished picture and not on the card, so they keep their edges: `\clip`, `\iclip` and [`\mask(name)`](#mattes-mask). `\blur` and `\be` soften edges alone, as ever: they are no lens.
+These lie on the finished picture and not on the card, so they keep their edges: `\clip`, `\iclip` and [`\mask(name)`](#mattes-mask) without [`card`](#a-matte-on-the-card-card). `\blur` and `\be` soften edges alone, as ever: they are no lens.
 
 ### Motion blur: `\shutter`
 
@@ -1895,6 +1897,177 @@ What each value does:
 ![A word passes in front of a lamp four times: the glare goes out behind every stroke, only gets weaker, goes half out, and stays](img/occl-values.webp)
 
 A small `radius` is a point of light: the glare goes out as soon as a stroke of a letter covers it, and comes back in every gap. A `radius` of 45 is a wide lamp, of which the strokes cover only a part at a time: the glare gets weaker while the word passes and never goes out. A `strength` of 50 takes half of the glare away behind a stroke. In the last cell `z` is 100, nearer to the camera than the card, so the word passes behind the light and hides nothing.
+
+### Mattes in a scene: `front`, `behind`, `z`, `card`
+
+> New in r5.3.1-vmod.1.
+
+`\mask(name[,channel[,black,white[,gamma]]][,card])`, text
+
+A line with [`\mask(name)`](#mattes-mask) is seen as far as the [group](#layer-groups-group) `name` says: that group is its matte. The group can hold `\3d` cards, and the camera sees them as it sees any other card. The channels `a`, `l`, `r`, `g`, `b` and `rgb` then read the finished, flat picture of the group. It doesn't say how far away anything in it was, and it stays on the screen while the line's own card turns. Two more things are possible in a scene:
+
+- **Depth.** Three channels read how far away the matte is: `front`, `behind` and `z`.
+- **A matte that lies on the card.** The word `card` at the end of the tag.
+
+| Form | The line is seen | For |
+|---|---|---|
+| `\mask(m,front)` | where it is in front of the matte, and where the matte has nothing | letters that go through a ring, behind a pillar, into the ground; cards that cut through each other |
+| `\mask(m,behind)` | only where it is behind the matte | something seen only through a window or a lens |
+| `\mask(m,z,near,far)` | by how far away the matte is | fog, a scan that runs through the scene |
+| `\mask(m,card)` | as with `\mask(m)`, with the matte lying on the line's own card | wipes, blinds, dissolves and cuts that turn with the card |
+
+#### In front or behind: `front`, `behind`
+
+Cards are sorted by the depth of the point where each one stands, and are then drawn whole, one over the other. That is enough for cards that stand one behind the other. A ring round a word is in front of the word and behind it at the same time, and no order of drawing gets that right. `front` compares the two at every pixel:
+
+<!-- shot: anim=0:6 ms=60 w=470 h=220 -->
+```ass
+{\camera\cpos(235,-90,-880)\ctarget(235,108,0)\t(0,3000,\cpos(235,330,-880))\t(3000,6000,\cpos(235,-90,-880))}
+{\group(ring)\3d\an5\pos(235,110,0)\frx90\bord0\1c&H50A8FF&\p1}m 410 205 b 410 318 318 410 205 410 92 410 0 318 0 205 0 92 92 0 205 0 318 0 410 92 410 205 m 373 205 b 373 112 298 37 205 37 112 37 37 112 37 205 37 298 112 373 205 373 298 373 373 298 373 205
+{\3d\an5\pos(235,110,0)\fs104\bord0\1c&HF4F0E8&\mask(ring,front)}SATURN
+```
+![A camera goes up and down in front of a ring round a word: the ring passes in front of the letters on the near side and behind them on the far side](img/mask-ring.webp)
+
+The ring is an ordinary group that is shown, and the line that reads it stands above it, on a higher layer or later in the script. The ring needn't be drawn a second time as a hidden matte. The edges join without a seam. The same ring and word, with what each form leaves of the word:
+
+<!-- shot: cells=mask cols=2 w=470 h=220 -->
+```ass
+{\camera\cpos(235,0,-880)\ctarget(235,108,0)}
+{\group(ring)\3d\an5\pos(235,110,0)\frx90\bord0\1c&H50A8FF&\p1}m 410 205 b 410 318 318 410 205 410 92 410 0 318 0 205 0 92 92 0 205 0 318 0 410 92 410 205 m 373 205 b 373 112 298 37 205 37 112 37 37 112 37 205 37 298 112 373 205 373 298 373 373 298 373 205
+{\3d\an5\pos(235,110,0)\fs104\bord0\1c&HF4F0E8&\mask}SATURN
+{\3d\an5\pos(235,110,0)\fs104\bord0\1c&HF4F0E8&\mask(ring,front)}SATURN
+{\3d\an5\pos(235,110,0)\fs104\bord0\1c&HF4F0E8&\mask(ring,front,0,90)}SATURN
+{\3d\an5\pos(235,110,0)\fs104\bord0\1c&HF4F0E8&\mask(ring,behind)}SATURN
+```
+![A ring round a word: drawn over the ring everywhere, cut where the ring is in front, cut softly, and seen only where the ring is in front of it](img/mask-front.png)
+
+In the first cell `\mask` has no value, which turns it off, and the word lies over the whole ring.
+
+The line may move through the scene as well. Here a word comes from far behind a ring, flies through it and on towards the viewer. While it is behind, the ring hides a part of it, and from the ring on it is in front:
+
+<!-- shot: w=960 h=270 anim=0:4 ms=60 -->
+```ass
+{\camera\cpos(250,60,-900)\ctarget(480,135,0)}
+{\group(ring)\3d\an5\pos(480,135,0)\fscx46\fscy46\bord0\1c&H50A8FF&\p1}m 410 205 b 410 318 318 410 205 410 92 410 0 318 0 205 0 92 92 0 205 0 318 0 410 92 410 205 m 373 205 b 373 112 298 37 205 37 112 37 37 112 37 205 37 298 112 373 205 373 298 373 373 298 373 205
+{\3d\an5\pos(480,135,1100)\t(0,4000,\z-560)\fs56\bord0\1c&HF4F0E8&\mask(ring,front)}FLY BY
+```
+![The words Fly by come from far away through a standing ring and past it towards the viewer](img/mask-through.webp)
+
+**A soft edge.** For these two channels, `black` and `white` are distances in script pixels. They say how far the line is in front of the matte (or behind it, for `behind`) where it is gone and where it is whole. Both are 0 unless you give them, which makes a hard edge. With `\mask(ring,front,0,90)` the line fades over the last 90 pixels before it touches the ring. That suits smoke, light and glow, where a hard cut would give away that they are flat.
+
+**Cards that cut through each other.** Put them into one group, and let each of them read that group. A line that reads its own group sees the lines that are drawn before it:
+
+<!-- shot: cells=mask cols=2 w=470 h=220 anim=0:6 ms=60 -->
+```ass
+{\camera\cpos(235,30,-760)\ctarget(235,110,0)}
+{\group(s)\3d\an5\pos(235,110,0)\fry45\t(0,6000,\fry405)\fs110\bord0\1c&H50A8FF&}CROSS
+{\group(s)\3d\an5\pos(235,110,0)\fry-45\t(0,6000,\fry315)\fs110\bord0\1c&HF0D080&\mask}ROADS
+{\group(s)\3d\an5\pos(235,110,0)\fry-45\t(0,6000,\fry315)\fs110\bord0\1c&HF0D080&\mask(s,front)}ROADS
+```
+![Two words that cross in the middle and turn: without the tag the second lies over the first all the time, with front each is in front on its own side](img/mask-cross.webp)
+
+This works with any number of cards. The first one drawn has nothing to read and can do without the tag, as here, if it is on a lower layer: on one and the same layer the farthest card is drawn first, and which one that is changes as they turn. The depth test is not on by itself, as it would change scripts that count on the order of drawing.
+
+#### How far away: `z`
+
+`\mask(m,z,near,far)` reads the distance from the camera, the same that [`\dof`](#depth-of-field-dof) takes as its `focus`. The line is gone where the matte is at `near` or closer, and whole where it is at `far` or beyond. Always give the two distances.
+
+<!-- shot: cells=mask cols=2 w=470 h=220 -->
+```ass
+{\camera\cpos(235,60,-900)\ctarget(235,95,400)}
+{\group(s)\3d\an5\pos(430,-20,1500)\fs100\bord0\1c&H5AA0F0&}FOUR
+{\group(s)\3d\an5\pos(90,20,900)\fs100\bord0\1c&H5AA0F0&}THREE
+{\group(s)\3d\an5\pos(370,90,400)\fs100\bord0\1c&H5AA0F0&}TWO
+{\group(s)\3d\an5\pos(140,140,0)\fs100\bord0\1c&H5AA0F0&}ONE
+{\an7\pos(0,0)\bord0\1c&HB0C4D6&\mask(s,z,900,2600)\p1}m 0 0 l 470 0 470 220 0 220
+{\an7\pos(0,0)\bord0\1c&HB0C4D6&\mask(s,z,1400,900)\p1}m 0 0 l 470 0 470 220 0 220
+```
+![Four words, one behind the other, with fog that gets thicker with distance, and with a light that falls on the near ones only](img/mask-z.png)
+
+The last lines are the fog: a flat plate over the whole picture, in the colour of the fog. It reads the words below it and covers them more, the farther away they are. `near` above `far` turns it around, as in the second cell: only what is close gets covered.
+
+Where the group has drawn nothing there is no distance, and the line is gone, so the fog stays off the video.
+
+The distances are those from the camera, so the fog clears where the camera goes. Here it has the colour of the night behind the words, and they come out of it one after another:
+
+<!-- shot: w=960 h=270 anim=0:6 ms=60 hold=1000 -->
+```ass
+{\camera\cpos(480,90,-900)\ctarget(480,125,4000)\t(0,5000,\~vmoe~curve(ease(p, 1.5))\cpos(480,90,2100))}
+{\group(s)\3d\an5\pos(480,125,2900)\fs130\bord0\1c&H5AA0F0&}FOG
+{\group(s)\3d\an5\pos(120,100,2100)\fs130\bord0\1c&H5AA0F0&}THE
+{\group(s)\3d\an5\pos(850,130,1300)\fs130\bord0\1c&H5AA0F0&}OF
+{\group(s)\3d\an5\pos(110,120,500)\fs130\bord0\1c&H5AA0F0&}OUT
+{\an7\pos(0,0)\bord0\1c&H2A2119&\mask(s,z,500,2000)\p1}m 0 0 l 960 0 960 270 0 270
+```
+![A flight past three words to a fourth: each of them comes out of the dark as the camera gets near](img/mask-fog.webp)
+
+The distances move with `\t`. Here a bright plate covers what is nearer than a distance that grows, so the light runs through the scene from the front to the back:
+
+<!-- shot: anim=0:3 ms=60 w=470 h=220 -->
+```ass
+{\camera\cpos(235,60,-900)\ctarget(235,95,400)}
+{\group(s)\3d\an5\pos(430,-20,1500)\fs100\bord0\1c&H7A5030&}FOUR
+{\group(s)\3d\an5\pos(90,20,900)\fry-50\fs100\bord0\1c&H7A5030&}THREE
+{\group(s)\3d\an5\pos(370,90,400)\fry50\fs100\bord0\1c&H7A5030&}TWO
+{\group(s)\3d\an5\pos(140,140,0)\fry-40\fs100\bord0\1c&H7A5030&}ONE
+{\an7\pos(0,0)\bord0\1c&HFFE0B0&\mask(s,z,750,650)\t(0,3000,\mask(s,z,2650,2550))\blend(add)\p1}m 0 0 l 470 0 470 220 0 220
+```
+![A light runs through four turned words from the first to the last](img/mask-scan.webp)
+
+#### A matte on the card: `card`
+
+A matte lies on the screen. If the line's card turns or the camera moves, the letters slide away under it. With `card` as the last value, it lies on the card of the line that reads it, and turns, moves and gets smaller with it:
+
+<!-- shot: cells=mask cols=2 w=470 h=220 anim=0:4 ms=60 -->
+```ass
+{\group(m,hide)\an7\pos(85,25)\bord0\p1}m 0 44 l 300 44 300 52 0 52 m 0 58 l 300 58 300 66 0 66 m 0 72 l 300 72 300 80 0 80 m 0 86 l 300 86 300 94 0 94 m 0 100 l 300 100 300 108 0 108 m 0 114 l 300 114 300 122 0 122 m 0 128 l 300 128 300 136 0 136
+{\3d\an5\pos(235,110)\fry-60\t(0,2000,\~vmoe~curve(ease(p, 2))\fry60)\t(2000,4000,\~vmoe~curve(ease(p, 2))\fry-60)\fs100\bord0\1c&H70D0FF&\mask(m)}BLIND
+{\3d\an5\pos(235,110)\fry-60\t(0,2000,\~vmoe~curve(ease(p, 2))\fry60)\t(2000,4000,\~vmoe~curve(ease(p, 2))\fry-60)\fs100\bord0\1c&H70D0FF&\mask(m,card)}BLIND
+```
+![A word behind a blind turns from side to side: with the matte on the screen the bars stay level, with card they turn with the word](img/mask-card.webp)
+
+The matte may move on the card. This is the [soft wipe](#soft-wipe) on a turned card that a camera goes past, and its edge leans as the letters do:
+
+<!-- shot: w=960 h=270 anim=0:4 ms=60 hold=600 -->
+```ass
+{\camera\cpos(180,20,-760)\ctarget(480,135,0)\t(0,4000,\cpos(780,20,-760))}
+{\group(w,hide)\an7\move(-1300,0,-60,0,200,2800)\bord0\blur22\p1}m 0 0 l 1160 0 1060 270 0 270
+{\3d\an5\pos(480,135)\q2\fs104\bord0\1c&H4A4038&}SOFT WIPE
+{\3d\an5\pos(480,135)\q2\fs104\bord0\1c&H70D0FF&\mask(w,card)}SOFT WIPE
+```
+![A soft slanted edge runs along the words Soft wipe on a turned card while the camera passes](img/mask-card-wipe.webp)
+
+**How to place it.** Write the line and its matte as flat lines first, without `\3d`, turns or camera, and put the matte where it should cut. Then add `\3d` and the rest to the line and `card` to its `\mask`. The matte stays flat. It is laid out for the line at its `\pos`, or where its `\move` begins, before anything turns it.
+
+- `card` goes with the channels `a`, `l`, `r`, `g`, `b` and `rgb`. It may stand right behind the name: `\mask(m,card)`, `\mask(m,l,0.2,0.8,card)`.
+- The cut belongs to the card, so `\dof` and `\shutter` blur it along with the letters. The edge of a matte on the screen stays sharp.
+- `\clip` is on the screen too, and the camera doesn't move it. A matte with `card` is the clip that goes with a card.
+- A matte is as large as the picture and has its pixels. What of the card would lie outside the picture, laid flat, reads nothing, and on a card close to the camera the edges of the matte get softer.
+- On a line without `\3d`, `card` changes nothing.
+
+#### What counts as depth
+
+- **The matte's cards** each count at every pixel with their own distance there, turned cards too. Letters, borders, shadows and [layers of the script's own tags](#the-layers-of-the-scripts-own-tags) all lie on the card of their line.
+- **Light has no depth.** The [`\rays`](#light-rays-rays) of a line and a glow made with [`\blend(bloom)`](#glow-bloom) shine over the whole scene. A matte cuts the letters that they come from.
+- **The line** counts in the same way.
+- **A line without `\3d`** has no place in the scene. It lies on the picture, in front of all cards, whether it is the matte or the line that reads it.
+- **On the same plane**, the line that reads is in front.
+- **Two cards at each pixel.** Where several cards of the group cover a pixel, the nearest and the next one behind it are told apart, so a line can go between them. Through a see-through card, the ones farther back count as being where the second one is. Put them into groups of their own if that shows.
+- **Same camera.** The distances are those from each card's own camera, so use cards of one scene (`\3d(name)`).
+
+`black`, `white` and `gamma` animate with `\t`, as in every `\mask`.
+
+#### What other programs call this
+
+| Here | Elsewhere |
+|---|---|
+| `\mask(name)` | track matte (After Effects). It is read from the finished picture of the matte's layer |
+| `front` | holdout, or holdout matte: cutting out of one element what another one in front of it hides. Nuke does it by depth in its DeepHoldout node. When whole pictures are put together by depth, it is a Z merge (Nuke's ZMerge) |
+| `front` with a soft edge | soft particles in Unity, Depth Fade in Unreal Engine: smoke fades out just before it would cut into a wall |
+| `z` | the depth channel, Z pass or depth pass, that 3D programs write beside the picture. After Effects reads such a channel with Depth Matte, which cuts at a distance and has a feather, and with Fog 3D. Blender has a Mist pass for fog |
+| `card` | a layer mask: it lies in the layer's own coordinates and is turned with the layer |
+
+A depth channel holds one distance for each pixel. Nuke's manual warns that a Z merge can go wrong at see-through and motion-blurred edges for that reason. Its way out is deep images, which keep many distances for every pixel and need a lot of memory. Two for each pixel, as here, are enough for a line between two cards.
 
 ## Old scripts
 

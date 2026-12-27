@@ -17,9 +17,9 @@ DRAWINGS = ['m 0 0 l 193 0 193 64 0 64', 'm 20 0 l 190 0 b 260 0 240 150 180 150
 
 class Maker:
     """lens: a camera with \\dof or \\shutter, and most lines on cards. placed: every line says where it is, so that
-    no line gives way to another."""
-    def __init__(self, rng, lens=False, placed=False):
-        self.r, self.lens, self.placed = rng, lens, placed
+    no line gives way to another. masks: cards in groups, and lines that read them by \\mask in all its forms."""
+    def __init__(self, rng, lens=False, placed=False, masks=False):
+        self.r, self.lens, self.placed, self.masks = rng, lens, placed, masks
 
     def number(self, low, high, digits=1):
         return '%.*f' % (digits, self.r.uniform(low, high))
@@ -153,6 +153,22 @@ class Maker:
             at.append(self.times(2))
         return r'\%s(%s)' % (go, ','.join(at)) + ('' if go == 'pos' else self.curve())
 
+    def mask(self):
+        """a group for others to read, a mask of one, or both"""
+        r, n = self.r, self.number
+        name = 'g%d' % r.randrange(2)
+        levels = lambda: r.choice(['', '', ',%s,%s' % (n(-200, 200), n(-200, 200)), ',0,%s,%s' % (n(1, 300), n(.2, 3))])
+        form = lambda: r.choice([
+            lambda: 'front' + levels(), lambda: 'front' + levels(), lambda: 'behind' + levels(),
+            lambda: 'z,%s,%s' % (n(300, 1000), n(300, 1000)),
+            lambda: r.choice(['a', 'l', 'r', 'g', 'b', 'rgb']) + r.choice(['', ',.2,.8', ',1,0', ',.6,.1,2']) + ',card',
+            lambda: 'card'])()
+        tags = r'\group(g%d%s)' % (r.randrange(2), r.choice(['', '', ',hide'])) if r.random() < .6 else ''
+        if tags and r.random() < .5:
+            return tags
+        tags += r'\mask(%s,%s)' % (name, form())
+        return tags + (r'\t(%s,\mask(%s,%s))' % (self.times(2), name, form()) if r.random() < .2 else '')
+
     def line(self):
         r = self.r
         tags = [self.place(), r'\an%d' % r.choice([2, 5, 5, 7]), r'\fs%d' % r.randrange(18, 120),
@@ -166,6 +182,8 @@ class Maker:
             tags.append(self.shape())
         if self.lens and r.random() < .85:
             tags.append(r'\3d')
+        if self.masks:
+            tags += [self.mask()] + ([r'\3d\fry%s\frx%s\z%s' % (self.number(-80, 80), self.number(-80, 80), self.number(-200, 300))] if r.random() < .8 else [])
         if r.random() < .25:
             r.shuffle(tags)
         text = r.choice(WORDS + ['a{%s}bc' % (self.paint() + r.choice(['', self.transform()]))])
@@ -183,7 +201,7 @@ class Maker:
 
     def script(self):
         r, s = self.r, head(W, H, TAGS)
-        if self.lens or r.random() < .3:
+        if self.lens or r.random() < (.8 if self.masks else .3):
             kinds = [r'\dof(700,20)', r'\dof(500,30)', r'\shutter(180)', r'\dof(650,12)\shutter(360)'] if self.lens else \
                     ['', r'\dof(700,20)', r'\shutter(180)', r'\ortho1']
             more = ['', '', r'\croll15', r'\fov60', r'\3dsbas1', r'\jitter(4,4,3,3,80)'] + [r'\lens(%d)' % k for k in (1, 2, 3)]
@@ -193,4 +211,4 @@ class Maker:
                 r.randrange(W), r.randrange(H), r.randrange(40, 160), self.colour(),
                 r.choice(['', '', r'\lshadow(70,%d)' % r.randrange(9), r'\ltype(parallel)', r'\ltype(ambient)', r'\lfall(2,300)',
                           r'\ltype(spot)\ltarget(192,108,0)\lcone(40,30)'])))
-        return s + ''.join(self.line() for _ in range(r.choice([1, 1, 2, 3, 5])))
+        return s + ''.join(self.line() for _ in range(r.choice([3, 4, 6] if self.masks else [1, 1, 2, 3, 5])))

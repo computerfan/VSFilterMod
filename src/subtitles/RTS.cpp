@@ -456,6 +456,30 @@ static bool IsGroupName(const CStringW& s)
     return !t.IsEmpty() && (iswalpha(t[0]) || t[0] == L'_' || t[0] > 127);
 }
 
+// the channels of \mask(name,channel) that read how far away the matte is; 0 for another word
+static int DepthChannel(const CStringW& ch)
+{
+    return ch == L"front" ? MOD_GRADIENT::Front : ch == L"behind" ? MOD_GRADIENT::Behind : ch == L"z" ? MOD_GRADIENT::Distance : 0;
+}
+
+// the groups (GroupNameHash) that the tags of a line read by one of these
+static void FindDepthMattes(const CStringW& s, std::vector<DWORD>& names)
+{
+    for(int i = s.Find(L"mask("); i >= 0; i = s.Find(L"mask(", i + 1))
+    {
+        if(i < 1 || (s[i - 1] != L'\\' && (i < 7 || s.Mid(i - 7, 7) != L"\\~vmoe~"))) continue;
+        const int from = i + 5, comma = s.Find(L',', from);
+        if(comma < 0) return;
+        int to = comma + 1;
+        while(to < s.GetLength() && s[to] != L',' && s[to] != L')') to++;
+        CStringW name = s.Mid(from, comma - from), ch = s.Mid(comma + 1, to - comma - 1);
+        name.Trim();
+        ch.Trim();
+        ch.MakeLower();
+        if(DepthChannel(ch)) names.push_back(GroupNameHash(name));
+    }
+}
+
 // \group(name[,blend]) in an override block of a line's text: its name and the blend mode it goes onto the frame
 // with. hide in the mode's place: it does not go there at all, and is drawn for \mask(name) to read
 static bool FindGroupTag(const CStringW& s, CStringW& name, MOD_BLEND& mode, bool& hide)
@@ -1336,9 +1360,17 @@ void CWord::Transform3D(CPoint org)
         double nn[3] = {ux[1] * uy[2] - ux[2] * uy[1], ux[2] * uy[0] - ux[0] * uy[2], ux[0] * uy[1] - ux[1] * uy[0]};
         const double nl = sqrt(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]);
         for(int k = 0; k < 3; k++) L.n[k] = (float)(nn[k] / (nl > 0 ? nl : 1));
-        L.p0[0] = (float)(ox / 64);
-        L.p0[1] = (float)(oy / 64);
+        L.p0[0] = L.flat[0] = (float)(ox / 64);
+        L.p0[1] = L.flat[1] = (float)(oy / 64);
         L.p0[2] = (float)z0;
+        for(int k = 0; k < 3; k++)
+        {
+            L.ux[k] = (float)ux[k];
+            L.uy[k] = (float)uy[k];
+        }
+        L.k1 = (float)cam.k1;
+        L.k2 = (float)cam.k2;
+        L.r0 = (float)cam.r0;
         L.mat = m_mat;
         // a sphere around the card's box, widened by what its border, blur and lens spread
         const double grow = (m_style.outlineWidthX + m_style.outlineWidthY) / 16 + 3 * max(m_style.fGaussianBlurX, m_style.fGaussianBlurY)
@@ -1360,6 +1392,7 @@ int CWord::Patterned() const
     int most = mLit.on || m_ktype == 1 || (g.borders && g.borders->count) ? 2 : m_layered;
     for(int i = 0; i < 4; i++) if(g.mode[i]) most = max(most, g.mode[i] == 3 && g.noise[i].screen == 1 ? 1 : 2);
     if(g.maskOn == 1) most = max(most, g.mask.screen == 1 ? 1 : 2);
+    if(g.maskOn == 2 && g.matteCard && g.matteChan <= 5 && m_cam3d >= 0) most = 2; // (it lies on the card)
     for(size_t k = 0; g.made && k < g.made->uses.size(); k++) most = max(most, g.made->uses[k].tag->OnWord() ? 2 : 1);
     // \rays shine from the rim of the letters as they are, and what shines is smeared (DrawRays)
     if(!most && g.raysK > 0 && g.raysL > 0) most = 2;
@@ -4812,9 +4845,19 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             MOD_GRADIENT& g = style.mod_grad;
             if(params.GetCount() >= 1 && IsGroupName(params[0]))
             {
-                // name[,channel[,black[,white[,gamma]]]]: the layer of that group is the matte. Its channel: a (how
+                // name[,channel[,black[,white[,gamma]]]][,card]: the layer of that group is the matte. Its channel: a (how
                 // much it covers), l (how bright it is), r, g, b, or rgb (red, green and blue, each for the line's
-                // own). \t animates black, white and gamma; \mask alone turns it off
+                // own); front and behind (whether the line is in front of its cards or behind them), or z (how far away
+                // they are), whose black and white are lengths. card: it lies on the line's own card. \t animates black,
+                // white and gamma; \mask alone turns it off
+                size_t last = params.GetCount();
+                for(; last > 1; last--)
+                {
+                    CStringW word = params[last - 1];
+                    word.Trim();
+                    if(!word.CompareNoCase(L"card")) break;
+                }
+                const size_t card = last - 1; // (0: it is not there)
                 if(!fAnimate)
                 {
                     CStringW name = params[0];
@@ -4825,20 +4868,23 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     g.maskLo = 0;
                     g.maskHi = 1;
                     g.maskGamma = 1;
-                    if(params.Given(1))
+                    g.matteCard = card > 0;
+                    if(params.Given(1) && card != 1)
                     {
                         CStringW ch = params[1];
                         ch.Trim();
                         ch.MakeLower();
                         g.matteChan = ch == L"l" || ch == L"luma" ? 1 : ch == L"r" || ch == L"red" ? 2
-                                      : ch == L"g" || ch == L"green" ? 3 : ch == L"b" || ch == L"blue" ? 4 : ch == L"rgb" ? 5 : 0;
+                                      : ch == L"g" || ch == L"green" ? 3 : ch == L"b" || ch == L"blue" ? 4 : ch == L"rgb" ? 5
+                                      : DepthChannel(ch);
+                        if(g.matteChan == MOD_GRADIENT::Front || g.matteChan == MOD_GRADIENT::Behind) g.maskHi = 0;
                     }
                 }
                 if(g.maskOn == 2)
                 {
-                    if(params.Given(2)) g.maskLo = (float)CalcAnimation(TagNumber(params[2]), g.maskLo, fAnimate);
-                    if(params.Given(3)) g.maskHi = (float)CalcAnimation(TagNumber(params[3]), g.maskHi, fAnimate);
-                    if(params.Given(4)) g.maskGamma = (float)CalcAnimation(TagNumber(params[4]), g.maskGamma, fAnimate);
+                    if(params.Given(2) && card != 2) g.maskLo = (float)CalcAnimation(TagNumber(params[2]), g.maskLo, fAnimate);
+                    if(params.Given(3) && card != 3) g.maskHi = (float)CalcAnimation(TagNumber(params[3]), g.maskHi, fAnimate);
+                    if(params.Given(4) && card != 4) g.maskGamma = (float)CalcAnimation(TagNumber(params[4]), g.maskGamma, fAnimate);
                     sub->m_fAnimated = true; // the matte's lines may move while this one stands
                 }
             }
@@ -6859,7 +6905,11 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
     const float light = Rasterizer::s_hdrPass > 1 || Rasterizer::s_hdrPass < 0 ? Rasterizer::HdrFactor(first->mod_grad.hdr[0]) : -1.0f;
     // a \mask(name) covers the layers as well: that of the line's first word
     MOD_GRADIENT matte = first->mod_grad;
-    Rasterizer::FindMatte(matte);
+    Rasterizer::FindMatte(matte, spd.bits);
+    const CWord* const lead = places[0].w;
+    const CardPlane card = matte.maskOn == 2 && lead->mLit.geo ? CardPlane(lead->mLit) : CardPlane();
+    if(!card.Flat()) matte.matteOwn = &card;
+    for(int k = 0; k < 2; k++) matte.matteFrom[k] = lead->mMatteFrom[k];
     CRect drawn(0, 0, 0, 0);
     VideoScratch video;
     for(size_t k = 0; k < s->m_layers->uses.size(); k++)
@@ -6955,8 +7005,14 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
 // strength times the slope of the coverage, and a slope per video pixel is 1/s of the same slope per script pixel:
 // so the strength takes s twice (once for the slope, once for the distance) and the highlight once. A bevel's slope
 // is measured across its own width, which takes s: then the strength takes s once and the highlight none.
-static void ScaleEffectSizes(MOD_GRADIENT& g, double s)
+// deep: the same for lengths into the scene
+static void ScaleEffectSizes(MOD_GRADIENT& g, double s, double deep)
 {
+    if(g.maskOn == 2 && g.matteChan > 5)
+    {
+        g.maskLo = (float)(g.maskLo * deep);
+        g.maskHi = (float)(g.maskHi * deep);
+    }
     g.bloomR = (float)(g.bloomR * s);
     g.raysEdge = (float)(g.raysEdge * s);
     const double sb = g.glassBevel > 0 ? 1 : s;
@@ -7060,7 +7116,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
                 }
             if(base.paint)
             {
-                ScaleEffectSizes(st.mod_grad,sub->m_scaley);
+                ScaleEffectSizes(st.mod_grad, sub->m_scaley, (sub->m_scalex + sub->m_scaley) / 2);
                 st.mod_grad.raysX = (float)(st.mod_grad.raysX * sub->m_scalex);
                 st.mod_grad.raysY = (float)(st.mod_grad.raysY * sub->m_scaley);
             }
@@ -7241,7 +7297,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
             tmp.fontSpacing /= par;
         }
 #ifdef _VSMOD
-        ScaleEffectSizes(tmp.mod_grad, sub->m_scaley);
+        ScaleEffectSizes(tmp.mod_grad, sub->m_scaley, (sub->m_scalex + sub->m_scaley) / 2);
         tmp.mod_grad.raysX = (float)(tmp.mod_grad.raysX * sub->m_scalex);
         tmp.mod_grad.raysY = (float)(tmp.mod_grad.raysY * sub->m_scaley);
         for(int k = 0; k < 4; k++)
@@ -7518,6 +7574,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 #endif
 #ifdef _VSMOD
         m_groupBufs.clear();
+        m_groupDepths.clear();
 #endif
     }
     return hr;
@@ -7742,11 +7799,12 @@ struct FrameDraw
     unsigned tags;              // the SceneTags of all of them
     std::vector<char> unseen;   // for each line, whether it is a camera or a light, which draws nothing
 
-    struct Group { CStringW name; MOD_BLEND mode; bool hide; ptrdiff_t last; CRect rc; bool done; };
+    struct Group { CStringW name; MOD_BLEND mode; bool hide; ptrdiff_t last; CRect rc; bool done, depth; };
     std::vector<Group> groups;
     std::vector<int> groupOf;   // for each line, or -1
     std::vector<char> noLayer;  // for each line, whether it is one of a hidden group that no layer is left for: not drawn
     std::vector<Rasterizer::GroupLayer> layers;
+    std::vector<DWORD> before; // see Rasterizer::GroupLayer
 
     VideoScratch video;         // the frame as it was before a line whose tags read it
 
@@ -8072,6 +8130,9 @@ void FrameDraw::MakeGroups()
     groupOf.assign(subs.size(), -1);
     noLayer.assign(subs.size(), 0);
     std::vector<std::pair<CStringW, bool> > refused;
+    std::vector<DWORD> deep; // the groups that lines read by how far away what is in them is
+    for(size_t i = 0; (tags & HasGroup) && i < subs.size(); i++) FindDepthMattes(rts.GetAt(subs[i].idx).str, deep);
+    double held = 0; // bytes
     for(size_t i = 0; (tags & HasGroup) && i < subs.size(); i++)
     {
         Group rg;
@@ -8082,7 +8143,10 @@ void FrameDraw::MakeGroups()
         {
             size_t r = 0;
             while(r < refused.size() && refused[r].first != rg.name) r++;
-            if(r == refused.size() && (double)(groups.size() + 1) * spd.w * spd.h * 4 > (double)vsfm::kMostLayers)
+            const DWORD hash = GroupNameHash(rg.name);
+            rg.depth = std::find(deep.begin(), deep.end(), hash) != deep.end();
+            const double more = (double)spd.w * spd.h * (sizeof(DWORD) + (rg.depth ? sizeof(MatteDepth::Spot) : 0));
+            if(r == refused.size() && held + more > (double)vsfm::kMostLayers)
                 refused.push_back(std::make_pair(rg.name, rg.hide));
             if(r < refused.size())
             {
@@ -8092,6 +8156,7 @@ void FrameDraw::MakeGroups()
             rg.rc = CRect(0, 0, 0, 0);
             rg.done = false;
             groups.push_back(rg);
+            held += more;
         }
         groups[g].last = i;
         groupOf[i] = (int)g;
@@ -8104,7 +8169,16 @@ void FrameDraw::MakeGroups()
     while(bufs.size() < groups.size()) bufs.push_back(std::vector<DWORD>((size_t)spd.w * spd.h, 0xFF000000));
     for(size_t g = 0; g < groups.size(); g++)
     {
-        const Rasterizer::GroupLayer layer = { GroupNameHash(groups[g].name), bufs[g].data(), spd.w, spd.h };
+        MatteDepth* depth = NULL;
+        if(groups[g].depth)
+        {
+            std::vector<std::unique_ptr<MatteDepth> >& depths = rts.m_groupDepths;
+            if(depths.size() <= g) depths.resize(g + 1);
+            if(!depths[g]) depths[g].reset(new MatteDepth);
+            depth = depths[g].get();
+            depth->Begin(spd.w, spd.h);
+        }
+        const Rasterizer::GroupLayer layer = { GroupNameHash(groups[g].name), bufs[g].data(), spd.w, spd.h, depth, NULL, &before };
         layers.push_back(layer);
     }
     Rasterizer::s_groupLayers = layers.empty() ? NULL : &layers[0];
@@ -8123,6 +8197,7 @@ void FrameDraw::FlushGroups(ptrdiff_t upto)
         const CRect rc = rg.rc & CRect(0, 0, spd.w, spd.h);
         if(rg.hide || rc.IsRectEmpty()) continue;
         CompositeGroup(spd.bits, spd.pitch, rts.m_groupBufs[g].data(), spd.w * 4, rc, rg.mode, rts.m_hdrPass > 1 || rts.m_hdrPass < 0);
+        if(rg.mode == BLEND_NORMAL) layers[g].under = spd.bits;
         box |= rc;
     }
 }
@@ -8136,6 +8211,7 @@ void FrameDraw::ClearGroups()
         for(int y = rc.top; y < rc.bottom; y++)
             for(DWORD* q = b + (size_t)y * spd.w + rc.left, *qe = b + (size_t)y * spd.w + rc.right; q < qe; q++)
                 *q = 0xFF000000;
+        if(layers[g].depth && !rc.IsRectEmpty()) layers[g].depth->Clear(rc);
     }
 }
 
@@ -8319,7 +8395,7 @@ void FrameDraw::DrawLine(size_t i, std::vector<WordPaint>* notes)
     // the words' outlines as the script's own tags have them in this frame
     if(s->m_fMadeShape) rts.ShapeMade(s, d.to, d.top, d.org, d.turn);
     std::unique_ptr<FeatherLine> feather;
-    if(d.maskAt.feather && FeatherLine::Needed(s, d.to, rts.m_late))
+    if(d.maskAt.feather && !Rasterizer::DepthOf(d.to.bits) && FeatherLine::Needed(s, d.to, rts.m_late))
     {
         feather.reset(new FeatherLine(d.to, d.maskAt, d.mask));
         d.maskAt.tiles = feather.get();
@@ -8327,6 +8403,7 @@ void FrameDraw::DrawLine(size_t i, std::vector<WordPaint>* notes)
         d.mask = NULL;
     }
 
+    before.clear();
     if(s->m_layers) *d.got |= rts.DrawLayers(s, false, d.to, spd, d.top, d.org, d.turn, d.alpha, d.clips, d.nclips, d.mask, d.maskAt);
     vsfm::made::Scene scene = rts.SceneOf(s, spd);
     scene.late = late;
@@ -8500,6 +8577,23 @@ void FrameDraw::PlaceCard(const LineDraw& d)
             for(POSITION wp = l->GetHeadPosition(); wp; ) l->GetNext(wp)->m_style.mod_z += more;
         }
         s->m_deepened = s->m_deeper;
+    }
+    // \mask(name,card): the matte is laid out for where the line is at first
+    if(s->m_effects[EF_MOVE])
+    {
+        int x, y;
+        WayOf(s, EF_MOVE, rts.m_delay, (double)rts.m_absTime - rts.m_time).At(0, x, y);
+        const CPoint now = rts.PlaceOf(s, EF_MOVE);
+        for(POSITION lp = s->GetHeadPosition(); lp; )
+        {
+            CLine* const l = s->GetNext(lp);
+            for(POSITION wp = l->GetHeadPosition(); wp; )
+            {
+                CWord* const w = l->GetNext(wp);
+                w->mMatteFrom[0] = (now.x - x) / 8.0;
+                w->mMatteFrom[1] = (now.y - y) / 8.0;
+            }
+        }
     }
     // \3dsbas1, on the card or on its camera's line: once for the frame
     if(s->m_fSized) return;

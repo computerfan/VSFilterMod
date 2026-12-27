@@ -25,6 +25,7 @@
 #include <unordered_set>
 #include "STS.h"
 #include "Rasterizer.h"
+#include "MatteDepth.h"
 #include "Vertical.h"
 #include "TagTable.h"
 #include "..\SubPic\ISubPic.h"
@@ -483,6 +484,7 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     int m_absTime; // time of the frame being rendered, ms
     int m_frames; // Render calls so far
 #ifdef _VSMOD
+    std::vector<std::unique_ptr<MatteDepth> > m_groupDepths; // beside those that a line reads by how far away they are
     std::vector<std::vector<DWORD> > m_groupBufs; // \group: one frame-sized buffer per group, left transparent between uses
 #endif
     int m_animStart, m_animEnd;

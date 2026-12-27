@@ -1,6 +1,7 @@
 
 #include "stdafx.h"
 #include "OverlayMix.h"
+#include "MatteDepth.h"
 #include "StillNoise.h"
 #include "Blur.h"
 #include <math.h>
@@ -1131,6 +1132,44 @@ static inline float Threshold8(int x, int y)
     return (((a & 1) << 5 | (y & 1) << 4 | (a & 2) << 2 | (y & 2) << 1 | (a & 4) >> 1 | (y & 4) >> 2) + 0.5f) * (1 / 64.0f);
 }
 
+// a pixel with a of it covered by the colour p (blue, green, red, 0 to 255), by a blend mode, in floats and rounded up by t.
+// iso: into a group's layer
+static __forceinline void FineMix(DWORD& dst, const float* p, float a, float t, MOD_BLEND mode, bool iso, bool share, float light)
+{
+    const __m128 full = _mm_set_ps(0, 255, 255, 255);
+    const __m128i zero = _mm_setzero_si128();
+    __m128 s = _mm_and_ps(_mm_loadu_ps(p), _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1)));
+    const __m128 d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(dst), zero), zero));
+    if (mode == BLEND_ADD && !iso) s = _mm_min_ps(_mm_add_ps(s, d), full);
+    else if (mode == BLEND_SCREEN && !iso)
+        s = _mm_sub_ps(full, _mm_mul_ps(_mm_mul_ps(_mm_sub_ps(full, s), _mm_sub_ps(full, d)), _mm_set1_ps(1.0f / 255)));
+    else if (mode != BLEND_NORMAL)
+    {
+        // the other modes count in whole levels
+        const __m128i q = _mm_cvttps_epi32(_mm_add_ps(s, _mm_set1_ps(0.5f)));
+        DWORD rgb = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero)) & 0xffffff;
+        if (iso)
+        {
+            groupAtop(&dst, rgb, (DWORD)(min(a, 1.0f) * 255 + t), mode, light);
+            return;
+        }
+        const DWORD lit = passLight(dst, blendMixColor(&dst, &rgb, mode), mode, light) & 0xffffff;
+        s = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)lit), zero), zero));
+    }
+    // the alpha byte, the transparency left, goes to 0. It is rounded the other way: where the colour is
+    // brighter by a part of a level, the video under it is let through by so much less
+    const __m128 o = _mm_add_ps(_mm_add_ps(d, _mm_mul_ps(_mm_sub_ps(s, d), _mm_set1_ps(a))), _mm_set_ps(1 - t, t, t, t));
+    const __m128i q = _mm_cvttps_epi32(o);
+    const DWORD before = dst;
+    dst = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
+    if (share)
+    {
+        const __m128i sq = _mm_cvttps_epi32(_mm_add_ps(s, _mm_set1_ps(0.5f)));
+        dst = (dst & 0xffffff) | shareAlpha(before, (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(sq, sq), zero)),
+                                            (DWORD)(min(a, 1.0f) * 255 + 0.5f));
+    }
+}
+
 // \dither: a piece mixed in floats and rounded up or down by an even pattern, so that a soft edge, a gradient or a fade
 // shows no steps where its levels are far apart. What comes out as a whole level is that level: the thresholds lie
 // between 0 and 1. The mean over the pattern is what the mixing gave. Alpha: the clip mask, or NULL
@@ -1145,8 +1184,6 @@ static void DitherDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGe
     vsfm::ParallelRows(H, W, [&](int r0, int r1)
     {
         s_isolated = was;
-        const __m128 full = _mm_set_ps(0, 255, 255, 255);
-        const __m128i zero = _mm_setzero_si128();
         __declspec(align(16)) float one[4], two[4], c[4];
         if (plain)
         {
@@ -1171,40 +1208,117 @@ static void DitherDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGe
                 float a = cover * p[3] * (1 / (255.0f * vsfm::kFineCovered));
                 if (Alpha) a *= (x < gran ? Alpha->getcolor1(x, h) : Alpha->getcolor2(x, h)) * (1 / 255.0f);
                 if (!(a > 0)) continue;
-                const float t = Threshold8(I->ditherX + x, I->ditherY + r);
-                __m128 s = _mm_and_ps(_mm_loadu_ps(p), _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1)));
-                const __m128 d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(dst[x]), zero), zero));
-                if (mode == BLEND_ADD && !iso) s = _mm_min_ps(_mm_add_ps(s, d), full);
-                else if (mode == BLEND_SCREEN && !iso)
-                    s = _mm_sub_ps(full, _mm_mul_ps(_mm_mul_ps(_mm_sub_ps(full, s), _mm_sub_ps(full, d)), _mm_set1_ps(1.0f / 255)));
-                else if (mode != BLEND_NORMAL)
-                {
-                    // the other modes count in whole levels
-                    const __m128i q = _mm_cvttps_epi32(_mm_add_ps(s, _mm_set1_ps(0.5f)));
-                    DWORD rgb = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero)) & 0xffffff;
-                    if (iso)
-                    {
-                        groupAtop(&dst[x], rgb, (DWORD)(min(a, 1.0f) * 255 + t), mode, I->hdrK);
-                        continue;
-                    }
-                    const DWORD light = passLight(dst[x], blendMixColor(&dst[x], &rgb, mode), mode, I->hdrK) & 0xffffff;
-                    s = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)light), zero), zero));
-                }
-                // the alpha byte, the transparency left, goes to 0. It is rounded the other way: where the colour is
-                // brighter by a part of a level, the video under it is let through by so much less
-                const __m128 o = _mm_add_ps(_mm_add_ps(d, _mm_mul_ps(_mm_sub_ps(s, d), _mm_set1_ps(a))), _mm_set_ps(1 - t, t, t, t));
-                const __m128i q = _mm_cvttps_epi32(o);
-                const DWORD before = dst[x];
-                dst[x] = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
-                if (share)
-                {
-                    const __m128i sq = _mm_cvttps_epi32(_mm_add_ps(s, _mm_set1_ps(0.5f)));
-                    dst[x] = (dst[x] & 0xffffff) | shareAlpha(before, (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(sq, sq), zero)),
-                                                              (DWORD)(min(a, 1.0f) * 255 + 0.5f));
-                }
+                FineMix(dst[x], p, a, Threshold8(I->ditherX + x, I->ditherY + r), mode, iso, share, I->hdrK);
             }
         }
     }, 4, Color->costly() ? 2048 : 16384);
+}
+
+void DrawHeld(RasterizerNfo* I, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, MatteDepth* deep, int id)
+{
+    const int H = I->h, W = I->w;
+    const int gran = I->Sung();
+    const int own = I->s != I->src ? 1 : 0;
+    const MOD_GRADIENT& g = I->mod_grad;
+    const MOD_BLEND mode = I->mod_blendMode;
+    const bool iso = s_isolated && mode != BLEND_NORMAL, share = shares(I), laid = mode == BLEND_NORMAL && !share;
+    vsfm::ParallelRows(H, W, [&](int r0, int r1)
+    {
+        float c[4];
+        for (int r = r0; r < r1; r++)
+        {
+            const int h = H - 1 - r, y = g.scrBottom - (h + g.clipDiff);
+            DWORD* const dst = (DWORD*)((char*)I->dst + (ptrdiff_t)I->pitch * r);
+            for (int x = 0; x < W; x++)
+            {
+                const int cover = Body ? I->cover(own, x, r) : I->cover(1, x, r) - I->cover(0, x, r);
+                if (cover <= 0) continue;
+                if (x < gran) Color->fine1(x, h, c);
+                else Color->fine2(x, h, c);
+                float a = cover * c[3] * (1 / (255.0f * vsfm::kFineCovered));
+                if (Alpha) a *= (x < gran ? Alpha->getcolor1(x, h) : Alpha->getcolor2(x, h)) * (1 / 255.0f);
+                if (!(a > 0)) continue;
+                const int X = g.scrLeft + g.xoffset + x;
+                const float up = I->dither ? Threshold8(I->ditherX + x, I->ditherY + r) : 0.5f;
+                if (g.matteChan != MOD_GRADIENT::Front)
+                {
+                    MatteOnto onto;
+                    if (!g.matteOnto(X, y, onto)) continue;
+                    if (laid) dst[x] = onto.Laid(dst[x], a, c, up);
+                    else
+                    {
+                        float beside[4], on[2][4];
+                        onto.Part(dst[x], beside, on);
+                        for (int k = 0; k < 2; k++)
+                        {
+                            if (!(onto.share[k] > 0) || !(onto.level[k] > 0)) continue;
+                            DWORD card = onto.Card(on[k], k);
+                            FineMix(card, c, a * onto.level[k], up, mode, iso, share, I->hdrK);
+                            onto.Set(on[k], k, card);
+                        }
+                        dst[x] = MatteOnto::Whole(beside, on);
+                    }
+                    if (deep) deep->Put(X, y, id, a * onto.Seen(), a, c, dst[x]);
+                    continue;
+                }
+                MatteHold hold;
+                g.matteHold(X, y, hold);
+                if (laid) dst[x] = hold.Under(dst[x], a, c, up);
+                else if (hold.left >= 1) FineMix(dst[x], c, a, up, mode, iso, share, I->hdrK);
+                else if (hold.left > 0)
+                {
+                    DWORD behind = hold.Behind(dst[x]);
+                    FineMix(behind, c, a, up, mode, iso, share, I->hdrK);
+                    dst[x] = hold.Join(behind);
+                }
+                if (deep) deep->Put(X, y, id, a * hold.left, a, c, dst[x]);
+            }
+        }
+    }, 4, 2048);
+}
+
+void NoteDepth(RasterizerNfo* I, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, MatteDepth& deep, int id)
+{
+    const int H = I->h, W = I->w;
+    const int gran = I->Sung();
+    const int own = I->s != I->src ? 1 : 0;
+    const MOD_GRADIENT& g = I->mod_grad;
+    vsfm::ParallelRows(H, W, [&](int r0, int r1)
+    {
+        float c[4];
+        for (int r = r0; r < r1; r++)
+        {
+            const int h = H - 1 - r, y = g.scrBottom - (h + g.clipDiff);
+            const DWORD* const dst = (const DWORD*)((const char*)I->dst + (ptrdiff_t)I->pitch * r);
+            for (int x = 0; x < W; x++)
+            {
+                const int cover = Body ? I->cover(own, x, r) : I->cover(1, x, r) - I->cover(0, x, r);
+                if (cover <= 0) continue;
+                const int X = g.scrLeft + g.xoffset + x;
+                if (deep.Alone(X, y, id))
+                {
+                    deep.Put(X, y, id, 0, 0, NULL, dst[x]);
+                    continue;
+                }
+                float a = cover * (1.0f / vsfm::kFineCovered);
+                if (Color->late())
+                {
+                    float takes[3];
+                    Color->over(x, h, x >= gran, c, takes);
+                    for (int k = 0; k < 3; k++) c[k] = c[3] > 0 ? c[k] / c[3] * 255 : 0;
+                    a *= c[3];
+                }
+                else
+                {
+                    if (x < gran) Color->fine1(x, h, c);
+                    else Color->fine2(x, h, c);
+                    a *= c[3] * (1 / 255.0f);
+                }
+                if (Alpha) a *= (x < gran ? Alpha->getcolor1(x, h) : Alpha->getcolor2(x, h)) * (1 / 255.0f);
+                deep.Put(X, y, id, a, a, c, dst[x]);
+            }
+        }
+    }, 4, 8192);
 }
 
 // a piece whose colours are late. Alpha: the clip mask, or NULL
@@ -1243,7 +1357,7 @@ bool COverlayMasked::DrawPlainMask(RasterizerNfo* info, bool body)
 {
     const MOD_GRADIENT& g = mod_grad;
     const int w = info->w, h = info->h;
-    if(!in->plain() || !g.matteBits || g.maskOn != 2 || g.matteChan == 1 || unsigned(g.matteChan) > 4 ||
+    if(!in->plain() || !g.matteBits || g.maskOn != 2 || g.matteChan == 1 || unsigned(g.matteChan) > 4 || (g.matteCard && g.matteOwn) ||
        w < 32 || (size_t)w*h < 4096 || info->mod_blendMode != BLEND_NORMAL || shares(info) ||
        !vsfm::HasAVX2()) return false;
     const __int64 x0 = (__int64)g.scrLeft + g.xoffset;
@@ -4251,8 +4365,11 @@ public:
     // rest of them is the video's light, which stays as it is
     const unsigned short* bare;
     const MOD_GRADIENT* matte; // with the line's \mask(name), or NULL
+    bool held;                 // which goes over what is behind it (DrawHeld)
+    MatteDepth* deep;          // as in NoteDepth, or NULL
+    int id;
 
-    LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m), bare(NULL), matte(NULL) {}
+    LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m), bare(NULL), matte(NULL), held(false), deep(NULL), id(0) {}
     void Run(int x, int y, int n, const float* const c[4])
     {
         DWORD* dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)spd.pitch * y) + x;
@@ -4274,6 +4391,7 @@ private:
     {
         // what lies on the picture or adds light to it: in floats, with a dither, as a faint glow has more steps than 8 bits
         const bool plain = mode == BLEND_NORMAL || (!isolated && (mode == BLEND_ADD || mode == BLEND_SCREEN));
+        const bool laid = mode == BLEND_NORMAL && !(share && film); // over the picture as it is
         const float k = light < 0 ? 1.0f : light;
         const __m128 none = _mm_setzero_ps(), one = _mm_set1_ps(1), full = _mm_set_ps(0, 255, 255, 255);
         const __m128i zero = _mm_setzero_si128();
@@ -4289,14 +4407,35 @@ private:
                 cover = mod_vc.GetAlphaValue(X - at.left, at.bottom - y);
                 if (!cover) continue;
             }
-            else if (x1-X >= 8 && mode == BLEND_NORMAL && !matte && !bare && !(share && film)
+            else if (x1-X >= 8 && mode == BLEND_NORMAL && !matte && !deep && !bare && !(share && film)
                      && k == 1 && vsfm::HasAVX2())
             {
                 X += LayerPlain8(dst, X, y, i, x1-X, c, opacity) - 1;
                 continue;
             }
+            // held: with what is behind the matte, and the matte's own pixels over that again; or onto the matte's cards
+            DWORD* px = &dst[i];
+            DWORD behind;
+            MatteHold hold;
+            hold.left = 1;
+            if (held && matte->matteChan != MOD_GRADIENT::Front)
+            {
+                a *= cover * (1.0f / kCovered);
+                Onto(dst[i], X, y, a, _mm_set_ps(0, c[0][i], c[1][i], c[2][i]), laid, bare ? &bare[((size_t)at.Width() * (y - at.top) + (X - at.left)) * 4] : NULL, c[3][i], k);
+                continue;
+            }
+            if (held)
+            {
+                matte->matteHold(X, y, hold);
+                if (!(hold.left > 0)) continue;
+                if (hold.left < 1 && !laid)
+                {
+                    behind = hold.Behind(dst[i]);
+                    px = &behind;
+                }
+            }
             __m128 tint = one; // what the matte leaves of the colours
-            if (matte)
+            if (matte && !held)
             {
                 double t[3];
                 if (matte->groupMatte(X, y, t)) tint = _mm_set_ps(0, (float)t[0], (float)t[1], (float)t[2]);
@@ -4308,12 +4447,14 @@ private:
                 s = _mm_mul_ps(s, tint);
                 const __m128i q = _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(s, full), _mm_set1_ps(0.5f)));
                 const DWORD rgb = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
-                Mix(&dst[i], (rgb & 0xffffff) | (DWORD)(a * 255 + 0.5f) << 24, (BYTE)cover);
+                Mix(px, (rgb & 0xffffff) | (DWORD)(a * 255 + 0.5f) << 24, (BYTE)cover);
+                if (px != &dst[i]) dst[i] = hold.Join(*px);
+                if (deep) Note(X, y, a * cover * (1.0f / kCovered), hold.left, _mm_mul_ps(s, full), dst[i]);
                 continue;
             }
             a *= cover * (1.0f / kCovered);
             // the channels blue, green, red and the transparency left, which goes to 0
-            const __m128 d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(dst[i]), zero), zero));
+            const __m128 d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(*px), zero), zero));
             if (bare)
             {
                 const unsigned short* const b = &bare[((size_t)at.Width() * (y - at.top) + (X - at.left)) * 4];
@@ -4323,20 +4464,70 @@ private:
             }
             else s = _mm_mul_ps(_mm_mul_ps(s, full), _mm_set1_ps(k));
             s = _mm_mul_ps(s, tint);
+            if (held && laid)
+            {
+                float c[4];
+                _mm_storeu_ps(c, s);
+                dst[i] = hold.Under(dst[i], a, c, s_bayer4[y & 3][X & 3]);
+                if (deep) Note(X, y, a, hold.left, s, dst[i]);
+                continue;
+            }
+            const __m128 light = s;
             if (mode == BLEND_ADD) s = _mm_min_ps(_mm_add_ps(s, d), full);
             else if (mode == BLEND_SCREEN)
                 s = _mm_sub_ps(full, _mm_mul_ps(_mm_mul_ps(_mm_sub_ps(full, s), _mm_sub_ps(full, d)), _mm_set_ps(0, 1.0f / 255, 1.0f / 255, 1.0f / 255)));
             const __m128 o = _mm_add_ps(_mm_add_ps(d, _mm_mul_ps(_mm_sub_ps(s, d), _mm_set1_ps(a))), _mm_set1_ps(s_bayer4[y & 3][X & 3]));
             const __m128i q = _mm_cvttps_epi32(o);
-            const DWORD was = dst[i];
-            dst[i] = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
+            const DWORD was = *px;
+            *px = (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(q, q), zero));
             if (share && (mode != BLEND_NORMAL || film))
             {
                 const __m128i sq = _mm_cvttps_epi32(_mm_add_ps(s, _mm_set1_ps(0.5f)));
-                dst[i] = (dst[i] & 0xffffff)
+                *px = (*px & 0xffffff)
                     | shareAlpha(was, (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(sq, sq), zero)), (DWORD)(a * 255 + 0.5f));
             }
+            if (px != &dst[i]) dst[i] = hold.Join(*px);
+            if (deep) Note(X, y, a, hold.left, light, dst[i]);
         }
+    }
+    // a pixel of a layer that goes onto the cards of its matte (behind, z)
+    void Onto(DWORD& d, int X, int y, float a, __m128 colour, bool laid, const unsigned short* video, float own, float k)
+    {
+        MatteOnto onto;
+        if (!matte->matteOnto(X, y, onto)) return;
+        const __m128 none = _mm_setzero_ps(), one = _mm_set1_ps(1), full = _mm_set_ps(0, 255, 255, 255);
+        __m128 s = _mm_min_ps(_mm_max_ps(colour, none), one);
+        if (video)
+        {
+            const float q = (1 - k) / (65535 * min(own, 1.0f));
+            s = _mm_min_ps(_mm_max_ps(_mm_sub_ps(s, _mm_mul_ps(_mm_set_ps(0, video[0], video[1], video[2]), _mm_set1_ps(q))), none), one);
+        }
+        else if (mode == BLEND_NORMAL || mode == BLEND_ADD || mode == BLEND_SCREEN) s = _mm_mul_ps(s, _mm_set1_ps(k));
+        float c[4];
+        _mm_storeu_ps(c, _mm_mul_ps(s, full));
+        const float up = s_bayer4[y & 3][X & 3];
+        if (laid) d = onto.Laid(d, a, c, up);
+        else
+        {
+            float beside[4], on[2][4];
+            onto.Part(d, beside, on);
+            for (int n = 0; n < 2; n++)
+            {
+                if (!(onto.share[n] > 0) || !(onto.level[n] > 0)) continue;
+                DWORD card = onto.Card(on[n], n);
+                FineMix(card, c, a * onto.level[n], up, mode, isolated && mode != BLEND_NORMAL, share && (mode != BLEND_NORMAL || film), light);
+                onto.Set(on[n], n, card);
+            }
+            d = MatteOnto::Whole(beside, on);
+        }
+        if (deep) deep->Put(X, y, id, a * onto.Seen(), a, c, d);
+    }
+    // left: how much of it a matte in front has left
+    void Note(int X, int y, float a, float left, __m128 colour, DWORD now)
+    {
+        float c[4];
+        _mm_storeu_ps(c, colour);
+        deep->Put(X, y, id, a * left, a, c, now);
     }
     void Mix(DWORD* d, DWORD colour, BYTE cover)
     {
@@ -4392,9 +4583,9 @@ public:
 };
 
 // \dof and \shutter: the layer as it comes through the lens and the moves of the word `lens`, painted at `at`, into `to`.
-// False: the tag has a mistake
+// onCard: a matte that lies on the card, or NULL. False: the tag has a mistake
 static bool KeepSoft(const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word, const Rasterizer& lens,
-                     CPoint at, KeptRows& to)
+                     CPoint at, KeptRows& to, const MOD_GRADIENT* onCard)
 {
     int w, h, X, Y, box[4], across, down, part;
     lens.Coverage(at.x, at.y, w, h, X, Y);
@@ -4421,6 +4612,19 @@ static bool KeepSoft(const vsfm::made::Use& use, const vsfm::made::Scene& scene,
     }, 32, 65536);
     if (s.IsRectEmpty()) return true;
     if (!vsfm::made::PaintLayer(use, scene, word, s.left, s.top, s.Width(), s.Height(), rows)) return false;
+    if (onCard)
+        vsfm::ParallelRows(s.Height(), s.Width(), [&](int r0, int r1)
+        {
+            for (int y = s.top + r0; y < s.top + r1; y++)
+                for (int x = s.left; x < s.right; x++)
+                {
+                    const size_t p = (size_t)W * (y - t.top) + (x - t.left);
+                    if (!(rows.plane[3][p] > 0)) continue;
+                    double m[3];
+                    const bool each = onCard->groupMatte(x, y, m);
+                    for (int k = 0; k < (each ? 3 : 4); k++) rows.plane[k][p] *= (float)m[each ? k : 0];
+                }
+        }, 4, 2048);
     if (!lens.Soften(rows.plane, 4, W, H, t.left - X, t.top - Y)) throw std::bad_alloc();
     const float gain = lens.SoftGain();
     vsfm::ParallelRows(r.Height(), r.Width(), [&](int r0, int r1)
@@ -4442,14 +4646,14 @@ static bool KeepSoft(const vsfm::made::Use& use, const vsfm::made::Scene& scene,
 
 // a layer that reads a video that is not at hand (Scene::late), from what it makes of a black and of a white one
 static void LateLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
-                      const LayerRows& to, const Rasterizer* lens, CPoint at)
+                      const LayerRows& to, const Rasterizer* lens, CPoint at, const MOD_GRADIENT* onCard)
 {
     const CRect r = to.at;
     const unsigned int dark = 0xff000000, light = 0xffffffff;
     KeptRows black(r), white(r);
     if (lens)
     {
-        if (!KeepSoft(use, scene.Over(dark), word, *lens, at, black) || !KeepSoft(use, scene.Over(light), word, *lens, at, white)) return;
+        if (!KeepSoft(use, scene.Over(dark), word, *lens, at, black, onCard) || !KeepSoft(use, scene.Over(light), word, *lens, at, white, onCard)) return;
     }
     else if (!vsfm::made::PaintLayer(use, scene.Over(dark), word, r.left, r.top, r.Width(), r.Height(), black)
         || !vsfm::made::PaintLayer(use, scene.Over(light), word, r.left, r.top, r.Width(), r.Height(), white))
@@ -4495,6 +4699,12 @@ static void LateLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::m
                         else if (!((a *= (float)t[0]) > 0)) continue;
                     }
                     dst[x] = overLate(dst[x], dst[x], add, takes, a, to.isolated, 0.5f); // (nothing of the line is under it that it does not show)
+                    if (to.deep && add[3] > 0)
+                    {
+                        float c[3];
+                        for (int k = 0; k < 3; k++) c[k] = add[k] / add[3] * 255;
+                        to.deep->Put(x, y, to.id, a * add[3], a * add[3], c, dst[x]);
+                    }
                 }
             }
         }
@@ -4518,6 +4728,7 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     CRect seen(0, 0, 0, 0);
     for (int k = 0; k < nclips; k++) seen |= clips[k] & CRect(0, 0, spd.w, spd.h);
     CRect r(box[0], box[1], box[2], box[3]);
+    const Lit3D* const lens3d = lens && lens->mLit.geo ? &lens->mLit : NULL; // the card the line is
     if (lens && !lens->Softens()) lens = NULL;
     if (lens)
     {
@@ -4546,22 +4757,28 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     to.isolated = s_isolated;
     to.share = BlendShare();
     to.film = use.tag->Reads(vsfm::made::pVideo);
-    to.matte = matte;
+    // the matte that is on the card goes through the lens with the layer
+    const MOD_GRADIENT* const onCard = lens && matte && matte->matteCard && matte->matteOwn && matte->matteChan <= 5 ? matte : NULL;
+    to.matte = onCard ? NULL : matte;
+    to.held = matte && matte->matteChan >= MOD_GRADIENT::Front && matte->matteUnder && matte->matteDepth
+              && !(scene.late && to.film && mode == BLEND_NORMAL);
+    to.deep = Rasterizer::DepthOf(spd.bits);
+    if (to.deep) to.id = to.deep->Add(lens3d ? CardPlane(*lens3d) : CardPlane());
     if (scene.late && to.film && mode == BLEND_NORMAL)
     {
-        LateLayer(spd, use, scene, word, to, lens, at);
+        LateLayer(spd, use, scene, word, to, lens, at, onCard);
         return r;
     }
     const bool passed = light >= 0 && to.film && scene.video && mode == BLEND_NORMAL;
     KeptRows bare(passed ? r : CRect(0, 0, 0, 0));
     const unsigned int dark = 0xff000000;
-    if (passed && (lens ? KeepSoft(use, scene.Over(dark), word, *lens, at, bare)
+    if (passed && (lens ? KeepSoft(use, scene.Over(dark), word, *lens, at, bare, onCard)
                         : vsfm::made::PaintLayer(use, scene.Over(dark), word, r.left, r.top, r.Width(), r.Height(), bare)))
         to.bare = &bare.to[0];
     if (lens)
     {
         KeptRows kept(r);
-        if (!KeepSoft(use, scene, word, *lens, at, kept)) return CRect(0, 0, 0, 0);
+        if (!KeepSoft(use, scene, word, *lens, at, kept, onCard)) return CRect(0, 0, 0, 0);
         vsfm::ParallelRows(r.Height(), r.Width(), [&](int r0, int r1)
         {
             float c[4][256];

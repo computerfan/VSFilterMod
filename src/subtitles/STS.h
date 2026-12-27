@@ -193,6 +193,11 @@ struct MOD_BORDERS
     }
 };
 
+class CardPlane;
+class MatteDepth;
+struct MatteHold;
+struct MatteOnto;
+
 class MOD_GRADIENT
 {
 public:
@@ -243,9 +248,16 @@ public:
     int				maskChan;	// \mask: 0 = alpha, 1 = red, green and blue each by their own field
     int				maskOn;		// \mask: 1 = a noise field of the tag's own (the form with numbers alone), 2 = a group's layer
     DWORD			matteName;	// \mask(name,...): the group whose layer is the matte, as a number (GroupNameHash)
-    int				matteChan;	// its channel: 0 opacity, 1 brightness, 2 red, 3 green, 4 blue, 5 red, green and blue each for the line's own
+    enum { Front = 6, Behind = 7, Distance = 8 };
+    int				matteChan;	// its channel: 0 opacity, 1 brightness, 2 red, 3 green, 4 blue, 5 red, green and blue each for the line's own,
+								// 6 and 7 where the line is in front of it or behind, 8 how far away it is (the levels in pixels)
+    bool			matteCard;	// card: it lies on the line's own card, not on the screen
     const DWORD*	matteBits;	// that layer in the frame being drawn, NULL: no such group now (set by Rasterizer::FindMatte)
     int				matteW, matteH;
+    const MatteDepth*	matteDepth;	// how far away what is on that layer is, NULL: not known (set with matteBits)
+    bool			matteUnder;	// that layer is in the picture that is drawn on, or is itself drawn on (set with matteBits)
+    const CardPlane*	matteOwn;	// the line's own card, NULL: it lies on the picture (set where the line is drawn)
+    double			matteFrom[2];	// card: how far a \move has taken the line from its first place, pixels
     int				dither;		// \dither: rounded up or down by an even pattern, not to the nearest level
     const Face*		face;		// from the word's bitmap (columns and rows, from the top) to its glyphs, NULL: not known (set by Rasterizer::Draw)
 
@@ -278,6 +290,11 @@ public:
     double maskLevel(double t) const;
     // the same of \mask(name) alone, at a pixel of the frame
     bool groupMatte(int sx, int sy, double t[3]) const;
+    // the parts of it that are in MatteDepth.cpp: front, behind and z; what lies over the line, for front; card
+    double depthMatte(int x, int y) const;
+    void matteHold(int x, int y, MatteHold& hold) const;
+    bool matteOnto(int x, int y, MatteOnto& onto) const; // behind, z: the same onto the matte's cards. false: nothing of it is seen
+    void cardMatte(int x, int y, double ch[4]) const;
     void basecoords(int tx, int ty, int screen, double& u, double& v);
     DWORD applymask(DWORD c, int tx, int ty);
 };
