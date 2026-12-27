@@ -1361,6 +1361,8 @@ int CWord::Patterned() const
     for(int i = 0; i < 4; i++) if(g.mode[i]) most = max(most, g.mode[i] == 3 && g.noise[i].screen == 1 ? 1 : 2);
     if(g.maskOn == 1) most = max(most, g.mask.screen == 1 ? 1 : 2);
     for(size_t k = 0; g.made && k < g.made->uses.size(); k++) most = max(most, g.made->uses[k].tag->OnWord() ? 2 : 1);
+    // \rays shine from the rim of the letters as they are, and what shines is smeared (DrawRays)
+    if(!most && g.raysK > 0 && g.raysL > 0) most = 2;
     return most;
 }
 #endif

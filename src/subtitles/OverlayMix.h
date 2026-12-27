@@ -434,8 +434,18 @@ public:
 void SetGlowBox(CRect* got);
 void DrawGlows();
 void DropGlows();
+// For \rays, a word that a lens or a move smears: its coverage without them (sharp, at box on the word's bitmap) and
+// with them (bits, the whole bitmap), two bytes a pixel
+struct SmearedCard
+{
+    const byte* sharp;
+    CRect box;
+    const byte* bits;
+    int w, h;
+    const Rasterizer* word;
+};
 void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim,
-              const COverlayLit* Lit, float HK, RECT& out);
+              const COverlayLit* Lit, const SmearedCard* Card, float HK, RECT& out);
 // \group: a group's lines are drawn into a buffer of its own, where blend modes recolour only what the group
 // holds (SetBlendIsolated); CompositeGroup puts the finished group onto dst
 void SetBlendIsolated(bool on);

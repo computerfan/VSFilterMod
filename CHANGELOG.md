@@ -16,6 +16,7 @@ Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps
 - `\mask(name)` also covers [what the script's own tags draw](docs/tags.md#the-layers-of-the-scripts-own-tags) `on layer over` or `on layer behind` the line. Such a layer stayed whole where the letters were hidden. `\mask` with numbers alone is as before.
 - `\bloom`: the glows of lines that follow one another are [drawn as one](docs/tags.md#glow-bloom). A light for each letter now costs little more than one for the whole line.
 - `\dof` and `\shutter` also blur [what is on the letters](docs/tags.md#what-is-on-the-letters-is-blurred-too): gradients, patterns, pictures, light, the edge of a `\kf` and the layers of the script's own tags. These stayed sharp inside blurred letters.
+- `\rays` [keep their light](docs/tags.md#light-rays-rays) on cards that `\dof` or `\shutter` blurs. They got darker with the blur: by about a quarter on large letters with `\shutter(360)`, and by more than half under a strong `\dof`.
 - `\$noise` and `\mask`: with [`screen` 2](docs/tags.md#a-pattern-on-the-letters-screen-2) the pattern is printed on the letters. It scales and turns with them, on `\3d` cards too.
 - `\$noise`, `\mask` and `\$img`: the pattern [no longer shakes](docs/tags.md#a-pattern-on-the-letters-screen-2) on a word that slowly moves up or down. With `screen` 0 it holds still too when the word grows or turns.
 - The script's own tags: `lx`, `ly`, `lw` and `lh`, [a place on the letters](docs/made-tags.md#a-place-on-the-letters).

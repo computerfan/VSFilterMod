@@ -2684,7 +2684,8 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
 // behind; else the point \rays gives, or the line's middle, in the line's colour) the rim's light is drawn outward:
 // every pixel at distance r from the source takes the light on its way back towards the source, from r / Z to r
 // (Z = 1 + length), each bit of it by (u / r)^K du / u, K = 1 + 4 / ln Z, so that the rays fade to 2% at their ends,
-// times r (rays from a thin rim are as bright as from a thick one: divided by the rim's width). It is worked out on a
+// times r (rays from a thin rim are as bright as from a thick one: divided by the rim's width). Letters that a lens or a
+// move smears (Card) send the light of their rim smeared as they are (SmearRim). It is worked out on a
 // polar grid about the source: along each ray, with the light taken as linear between the grid's points, the sum
 // from r / Z to r is one running sum exact for any length, and the rays are independent of each other. The glyphs
 // hide the rays behind them; 1 - exp(-strength x light) is screened onto the video, times HK (the HDR pass), with
@@ -2735,6 +2736,113 @@ namespace
                 m = min(m,src[x+d]);
             }
             dst[x] = face ? max(0.f,face[x]-m) : m;
+        }
+    }
+
+    // The rim of the coverage cov, w x h, none of which is outside the box: what a square of R pixels to each side takes off
+    // it (rows, then columns). It is put into rim, in the box. False: the square is wider than the box, and all of it is rim
+    static bool RaysRim(const float* cov, int w, int h, int bx0, int by0, int bx1, int by1, int R,
+                        std::vector<float>& t1, std::vector<float>& rim)
+    {
+        if (R < 1 || R > (bx1-bx0-1)/2 || R > (by1-by0-1)/2) return false;
+        t1.resize((size_t)w * h);
+        rim.resize((size_t)w * h);
+        const int left = bx0+R, right = bx1-R;
+        const int work = (right-left)*min(R+1,16);
+        const bool avx2 = vsfm::HasAVX2();
+        vsfm::ParallelRows(by1-by0, work, [&](int r0, int r1)
+        {
+            for(int r=by0+r0; r<by0+r1; ++r)
+            {
+                const size_t i = (size_t)r*w+left;
+                RaysMin(cov+i,nullptr,t1.data()+i,right-left,1,R,avx2);
+            }
+        });
+        vsfm::ParallelRows(by1-by0, work, [&](int r0, int r1)
+        {
+            for(int r=by0+r0; r<by0+r1; ++r)
+            {
+                const size_t i = (size_t)r*w;
+                const float* src = cov+i;
+                float* dst = rim.data()+i;
+                if(r<by0+R || r>=by1-R)
+                {
+                    memcpy(dst+bx0,src+bx0,(bx1-bx0)*sizeof(float));
+                    continue;
+                }
+                memcpy(dst+bx0,src+bx0,R*sizeof(float));
+                memcpy(dst+right,src+right,R*sizeof(float));
+                RaysMin(t1.data()+i+left,src+left,dst+left,right-left,w,R,avx2);
+            }
+        });
+        return true;
+    }
+
+    // A lens or a move while the shutter is open smears the light that the rim of the letters sends. The smeared letters have
+    // less of a rim than the letters: a stroke that is thinner than the smear is long is nowhere a whole pixel of coverage
+    // any more. rim, of the coverage cov of the piece that is drawn (cut by its clip, where cut is set), gets back what is
+    // missing: the rim of the letters as they are, smeared, less that of the smeared letters. Without a clip it is the first
+    // of the two then.
+    static void SmearRim(const SmearedCard& card, const RasterizerNfo& info, const float* cov, int bx0, int by0, int bx1, int by1,
+                         int R, bool cut, std::vector<float>& t1, float* rim)
+    {
+        int across, down, part;
+        card.word->SoftReach(info.w, info.h, info.xo, info.yo, across, down, part);
+        CRect all(max(0, info.xo - across - R), max(0, info.yo - down - R), min(card.w, info.xo + info.w + across + R),
+                  min(card.h, info.yo + info.h + down + R));
+        all.left -= all.left % part; // as the overlay was shrunk for a wide lens
+        all.top -= all.top % part;
+        const int W = all.Width(), H = all.Height();
+        const size_t n = (size_t)W * H;
+        const vsfm::BigHeld store = { vsfm::BigAlloc(3 * n * sizeof(float)) };
+        if (!store.p) throw std::bad_alloc();
+        float* const face = (float*)store.p;
+        std::vector<float> got;
+        // both rims, on the same part of the word's bitmap
+        for (int k = 0; k < 2; k++)
+        {
+            const CRect from = k ? all : all & card.box;
+            const byte* const bits = k ? card.bits : card.sharp;
+            const int pitch = k ? card.w : card.box.Width(), ox = k ? 0 : card.box.left, oy = k ? 0 : card.box.top;
+            float* const to = (float*)store.p + n * (1 + k);
+            memset(face, 0, n * sizeof(float));
+            memset(to, 0, n * sizeof(float));
+            int x0 = W, y0 = H, x1 = 0, y1 = 0;
+            for (int y = from.top; y < from.bottom; y++)
+            {
+                const byte* const row = bits + 2 * ((size_t)pitch * (y - oy) - ox);
+                float* const d = face + (size_t)W * (y - all.top) - all.left;
+                int a = from.left, b = from.right;
+                while (a < b && !row[2 * a]) a++;
+                while (b > a && !row[2 * (b - 1)]) b--;
+                if (a >= b) continue;
+                for (int x = a; x < b; x++) d[x] = row[2 * x] / (float)kCovered;
+                x0 = min(x0, a - all.left);
+                x1 = max(x1, b - all.left);
+                y0 = min(y0, y - all.top);
+                y1 = max(y1, y - all.top + 1);
+            }
+            if (x0 >= x1) continue;
+            const float* const edge = RaysRim(face, W, H, x0, y0, x1, y1, R, t1, got) ? got.data() : face;
+            for (int y = y0; y < y1; y++) memcpy(to + (size_t)W * y + x0, edge + (size_t)W * y + x0, (x1 - x0) * sizeof(float));
+        }
+        float* const sent = (float*)store.p + n;
+        const float* const left = sent + n;
+        if (!card.word->Soften(&sent, 1, W, H, all.left, all.top)) throw std::bad_alloc();
+        const float gain = card.word->SoftGain();
+        for (int r = by0; r < by1; r++)
+        {
+            const size_t at = (size_t)W * (info.yo + r - all.top) + info.xo - all.left;
+            const byte* const whole = card.bits + 2 * ((size_t)card.w * (info.yo + r) + info.xo);
+            const float* const c = cov + (size_t)info.w * r;
+            float* const d = rim + (size_t)info.w * r;
+            for (int x = bx0; x < bx1; x++)
+            {
+                if (!(c[x] > 0)) continue;
+                // how much of it the clip leaves
+                const float share = cut ? min(c[x] * kCovered / whole[2 * x], 1.0f) : 1.0f;
+                d[x] = max(0.0f, d[x] + share * (min(sent[at + x] * gain, 1.0f) - left[at + x]));
+            }
         }
     }
 
@@ -2950,7 +3058,7 @@ namespace
 }
 
 void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim,
-              const COverlayLit* Lit, float HK, RECT& out)
+              const COverlayLit* Lit, const SmearedCard* Card, float HK, RECT& out)
 {
     out.left = out.top = out.right = out.bottom = 0;
     const MOD_GRADIENT& m = Info->mod_grad;
@@ -2999,43 +3107,12 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     // the rim: the coverage less its erosion by the rim's width (a square, rows then columns)
     const int R = vsfm::ToInt(m.raysEdge + 0.5f);
     const float* rim = cov.data();
-    // If the square reaches outside the non-zero bounds, erosion is
-    // identically zero. Leave those pixels at their original coverage.
-    if (R >= 1 && R <= (bx1-bx0-1)/2 && R <= (by1-by0-1)/2)
+    if (RaysRim(cov.data(), w, h, bx0, by0, bx1, by1, R, sc.t1, sc.rim)) rim = sc.rim.data();
+    if (Card && R >= 1)
     {
-        std::vector<float>& t1 = sc.t1;
-        std::vector<float>& rm = sc.rim;
-        t1.resize((size_t)w * h);
-        rm.resize((size_t)w * h);
-        const int left = bx0+R, right = bx1-R;
-        const int work = (right-left)*min(R+1,16);
-        const bool avx2 = vsfm::HasAVX2();
-        vsfm::ParallelRows(by1-by0, work, [&](int r0, int r1)
-        {
-            for(int r=by0+r0; r<by0+r1; ++r)
-            {
-                const size_t i = (size_t)r*w+left;
-                RaysMin(cov.data()+i,nullptr,t1.data()+i,right-left,1,R,avx2);
-            }
-        });
-        vsfm::ParallelRows(by1-by0, work, [&](int r0, int r1)
-        {
-            for(int r=by0+r0; r<by0+r1; ++r)
-            {
-                const size_t i = (size_t)r*w;
-                const float* src = cov.data()+i;
-                float* dst = rm.data()+i;
-                if(r<by0+R || r>=by1-R)
-                {
-                    memcpy(dst+bx0,src+bx0,(bx1-bx0)*sizeof(float));
-                    continue;
-                }
-                memcpy(dst+bx0,src+bx0,R*sizeof(float));
-                memcpy(dst+right,src+right,R*sizeof(float));
-                RaysMin(t1.data()+i+left,src+left,dst+left,right-left,w,R,avx2);
-            }
-        });
-        rim = rm.data();
+        if (rim == cov.data()) sc.rim = cov;
+        rim = sc.rim.data();
+        SmearRim(*Card, *Info, cov.data(), bx0, by0, bx1, by1, R, Alpha != NULL, sc.t1, sc.rim.data());
     }
     const float norm = (float)(Kr / (R >= 1 ? R : 4));
 

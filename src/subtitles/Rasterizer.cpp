@@ -3246,7 +3246,18 @@ CRect PieceDraw::Mix(const CRect& limit)
     else COverlayMixer(&info, colour.get()).Draw(body);
     if(!rays) return area;
     CRect got(0, 0, 0, 0);
-    DrawRays(&info, rayColour, alpha, body, limit, lit, rayLight, got);
+    SmearedCard card;
+    if(word.Softens())
+    {
+        const int own = border ? 1 : 0;
+        card.sharp = word.mpSharp + own;
+        card.box = CRect(CPoint(word.mSharpX, word.mSharpY), CSize(word.mSharpW, word.mSharpH));
+        card.bits = word.mpOverlayBuffer + own;
+        card.w = word.mOverlayWidth;
+        card.h = word.mOverlayHeight;
+        card.word = &word;
+    }
+    DrawRays(&info, rayColour, alpha, body, limit, lit, word.Softens() ? &card : NULL, rayLight, got);
     return area | got;
 }
 
