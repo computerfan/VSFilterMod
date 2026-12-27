@@ -38,6 +38,7 @@ SHOWN = dict(
     c=('&H0040FF&', FORE), alpha=('&H80&', LINE), hdr=None, glass=('60', FORE), bloom=('6,1.6,3', FORE),
     rays=('1.6', FORE), blend=('add', FORE.replace('@', r'\1c&H406080&@')), group=('g,add', FORE.replace('@', r'\1c&H406080&@')),
     mask=('30,0,4', FORE), **{'3d': ('', r'{\camera\cpos(200,0,-500)}|{@\an5\pos(320,135)}Words')}, **{'3dsbas': ('1', CARD.replace('@', r'\z400\bord20@'))},
+    motionblur=('360', r'{\an5\move(-600,135,1400,135,0,5000)@}Words'), dblur=('30,32', FORE),
     camera=('', r'{@\cpos(200,0,-500)}|' + CARD.replace('@', '')), cpos=('200,0,-500', CAMERA), ctarget=('90,30,0', CAMERA), croll=('20', CAMERA),
     fov=('80', CAMERA), lens=('4', CAMERA.replace('@', r'\fov80@')), dof=('300,30', CAMERA), shutter=('360', CAMERA.replace('@', r'@\t(\croll300)')),
     light=('', r'{@\lpos(320,60,-200)}|' + CARD.replace('@', '')), ltype=('ambient', LIGHT.replace('@', r'\lint50@')), lpos=('90,60,-300', LIGHT.replace(r'\lpos(320,60,-200)', '')),

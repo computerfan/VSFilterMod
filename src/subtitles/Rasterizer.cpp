@@ -184,7 +184,7 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
 #ifdef _VSMOD
     mLensR = mLensAngle = 0;
     mLensGain = 1;
-    mMotionOn = 0;
+    mMotionOn = Still;
     mSh0 = mSh1 = 0;
     mLensBlades = 0;
     mLit.on = mLit.geo = mLit.castOnly = 0;
@@ -1726,9 +1726,135 @@ void Rasterizer::SpreadPlane(const MotionSteps& s, const T* src, const std::vect
     }, max(16, 2 * R));
 }
 
+// Uniform translation along one axis. Integrate the linearly reconstructed
+// coverage between the shutter endpoints. Each endpoint touches two fractional
+// pixels and a prefix sum, even for a trail hundreds of pixels long.
+static void AxisExposure(byte* pixels, unsigned short* fine, int plane, int w, int h,
+                         bool vertical, double lo, double hi)
+{
+    struct Edge
+    {
+        int k;
+        double a, b;
+        explicit Edge(double pos) : k((int)floor(pos))
+        {
+            const double f = pos - k;
+            b = .5 * f * f;
+            a = .5 + f - b;
+        }
+        double at(const int* sums, int x, int n) const
+        {
+            const int i = x + k;
+            if(i < -1) return 0;
+            if(i >= n) return sums[n];
+            // One zero on either side, including the triangular tails.
+            return sums[i] + a * (sums[i+1] - sums[i]) + b * (sums[i+2] - sums[i+1]);
+        }
+    };
+    const Edge left(-hi), right(-lo);
+    const double scale = 1. / (hi - lo);
+    const int n = vertical ? h : w, step = vertical ? w : 1;
+    vsfm::ParallelRows(vertical ? w : h, n, [&](int first, int end)
+    {
+        static thread_local std::vector<int> work;
+        work.resize(n + 3);
+        int* sums = work.data() + 1;
+        sums[-1] = sums[0] = 0;
+        for(int row = first; row < end; row++)
+        {
+            const int start = vertical ? row : row * w;
+            for(int x = 0, i = start; x < n; x++, i += step)
+                sums[x+1] = sums[x] + pixels[2*i + plane];
+            sums[n+1] = sums[n];
+            if(!sums[n]) continue;
+            for(int x = 0, i = start; x < n; x++, i += step)
+            {
+                const double v = (right.at(sums, x, n) - left.at(sums, x, n)) * scale;
+                pixels[2*i + plane] = (byte)(v + .5);
+                if(fine) fine[i] = (unsigned short)(v * vsfm::kFineUnit + .5);
+            }
+        }
+    }, 32, 65536);
+}
+
+// A small particle needs neither a band queue nor separate scratch allocations.
+// Compute the bilinear taps once per shutter step, shared by all covered pixels.
+static void ParticleExposure(byte* pixels, unsigned short* fine, int plane, int w, int h,
+                             double ax, double ay, double bx, double by, double length)
+{
+    const int n = w * h;
+    float sum[1024];
+    memset(sum, 0, sizeof(float) * n);
+    const int steps = min(64, (int)ceil(length) + 1);
+    struct Tap { int offset; float a, b, c, d; } taps[64];
+    int xlo = 0, ylo = 0, xhi = 0, yhi = 0;
+    for(int j = 0; j < steps; ++j)
+    {
+        const double t = (j + .5) / steps;
+        const double x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
+        const int ix = (int)floor(x), iy = (int)floor(y);
+        xlo = min(xlo, ix); ylo = min(ylo, iy);
+        xhi = max(xhi, ix + 1); yhi = max(yhi, iy + 1);
+        const float u = (float)(x - ix), v = (float)(y - iy);
+        taps[j] = { iy*w + ix, (1-u)*(1-v), u*(1-v), (1-u)*v, u*v };
+    }
+    // MotionReach reserves a guard pixel past both extrema of the path.
+    const float scale = 1.f / steps;
+    for(int y = -ylo; y < h - yhi; y++)
+        for(int x = -xlo; x < w - xhi; x++)
+        {
+            const int i = y*w + x;
+            if(!pixels[2*i + plane]) continue;
+            const float v = pixels[2*i + plane] * scale;
+            for(int j = 0; j < steps; ++j)
+            {
+                const Tap& tap = taps[j];
+                float* p = sum + (i + tap.offset);
+                p[0] += v*tap.a; p[1] += v*tap.b;
+                p[w] += v*tap.c; p[w+1] += v*tap.d;
+            }
+        }
+    for(int i = 0; i < n; i++) pixels[2*i + plane] = (byte)(sum[i] + .5f);
+    if(fine) FineRow(sum, fine, n);
+}
+
+// A straight translation is independent of the pixel's position. The
+// general shutter still handles affine fields and patterns moving with a word.
+bool Rasterizer::FlatExposure(byte* pixels, unsigned short* const precision[2], bool wide) const
+{
+    const int w = mOverlayWidth, h = mOverlayHeight;
+    if(mKeepSharp != 2 &&
+       !mMo[1][1] && !mMo[1][2] && !mMo[1][4] && !mMo[1][5] &&
+       (mSh0 >= 0 || mSh1 <= 0 || (mMo[0][0] == -mMo[1][0] && mMo[0][3] == -mMo[1][3])))
+    {
+        double ax, ay, bx, by;
+        MoveAt(mMo, mSh0, 0, 0, ax, ay);
+        MoveAt(mMo, mSh1, 0, 0, bx, by);
+        const double length = hypot(bx - ax, by - ay);
+        if(length < .25) return true;
+        const bool vertical = ax == 0 && bx == 0;
+        const bool axis = (vertical || (ay == 0 && by == 0)) && max(w, h) <= 32768;
+        if(axis || w*h <= 1024)
+        {
+            for(int k = 0; k < (wide ? 2 : 1); ++k)
+            {
+                if(axis)
+                {
+                    const double a = vertical ? ay : ax, b = vertical ? by : bx;
+                    AxisExposure(pixels, precision[k], k, w, h, vertical, min(a,b), max(a,b));
+                }
+                else ParticleExposure(pixels, precision[k], k, w, h, ax, ay, bx, by, length);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 // \shutter: motion blur of the overlay, its body and its border coverage alike
 void Rasterizer::MotionBlur(byte* pixels, unsigned short* const precision[2])
 {
+    if(mMotionOn == FlatMotion && FlatExposure(pixels,precision,!mWideOutline.empty())) return;
     const int w = mOverlayWidth, h = mOverlayHeight;
     MotionSteps s;
     if(!MotionPlan(w, h, 0, 0, s)) return;

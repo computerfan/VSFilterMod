@@ -285,10 +285,14 @@ protected:
     // \shutter, set by a \3d word (CWord::Transform3D): its move on the frame towards the frame before [0] and after [1],
     // a + b x + c y for x then for y (pixels; x, y relative to its anchor), and when the shutter opens and closes, in
     // frames
-    int mMotionOn;
+    // Flat motion is already in screen space, except for a turn whose
+    // origin is resolved once the first paint supplies the word position.
+    enum MotionKind { Still, CameraMotion, FlatMotion, AboutOrigin };
+    MotionKind mMotionOn;
     float mMo[2][6];
     float mSh0, mSh1;
     double MotionReach(int reach[4]) const;
+    bool FlatExposure(byte* pixels, unsigned short* const precision[2], bool wide) const;
     void MotionBlur(byte* pixels, unsigned short* const precision[2]);
     struct MotionSteps;
     bool MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const;
