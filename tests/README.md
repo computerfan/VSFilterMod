@@ -62,7 +62,7 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_clip_paint.py` | the same for a rectangular `\clip` and `\iclip` |
 | `t_scene_batch.py` | plain lines, then groups and masks among as many lines, in one script |
 | `t_particle_batch.py`, `t_mixed_particles.py`, `t_solid_batch.py` | overlapping drawings and text in script order, with and without batching, across move boundaries, fades and seeks |
-| `t_short_ways.py` | a drawing among hundreds of others, which are drawn a shorter way, has the size it has alone, at a hundred scales |
+| `t_short_ways.py` | a drawing among hundreds of others, which are drawn a shorter way, has the size it has alone, at a hundred scales; and one that crosses the top edge looks the same after a jump as in a script just opened |
 | `t_dynamic_drawings.py`, `t_vector_overrides.py` | animated shapes against the regular parser and painter, including fractional scales, subpixel positions, outlines, shadows and fallback |
 | `t_widen_memo.py` | widened outlines are kept: only for the very same outline and pen |
 | `t_rays_rim.py` | the rim that `\rays` start from, for every radius |

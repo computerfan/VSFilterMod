@@ -1,5 +1,5 @@
 """t_short_ways.py: many drawings on the screen at once are drawn a shorter way. A drawing has to look the same there as
-when it is alone."""
+when it is alone, and the same whichever frame was drawn before."""
 import numpy as np
 from csri import Dll
 W, H = 301, 171; DLL = Dll(); bad = 0
@@ -20,4 +20,11 @@ for scale in range(202, 302):
     if (x != y).any(): off.append(scale)
     assert (x != x[0, 0]).any()
 bad += bool(off); print('BAD' if off else 'ok ', 'a drawing alone and among 260 others, 100 scales; different at', off)
+
+# a turned drawing in the middle rows that crosses the top edge: the same after a jump as in a script just opened
+for tags in (r'\an5\move(261,45,262,-5)', r'\an5\move(150,-9,152,30)', r'\an4\move(20,24,40,-9)', r'\an6\move(193,20,234,-28.6)', r'\an8\move(150,-9,152,30)', r'\an2\move(-9,90,30,92)'):
+    line = r'{%s\fscx131\fscy87\frz18\t(3900,4000,\1c&H71F923&)\p1}m 0 0 b 6 0 6 8 0 8 l 0 0' % tags; off = 0
+    for first, then in ((0.2, 3.8), (3.8, 0.2), (0.2, 3.6), (3.7, 0.4), (0.3, 3.75), (0.1, 3.5)):
+        a, b = script(line), script(line); a.draw(first); off += (a.draw(then) != b.draw(then)).any(); a.close(); b.close()
+    bad += bool(off); print('BAD' if off else 'ok ', tags, 'after a jump; different in', off, 'of 6')
 raise SystemExit(bad)

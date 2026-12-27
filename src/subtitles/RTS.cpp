@@ -7309,6 +7309,14 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
        (!GetAt(entry).effect.IsEmpty() && GetAt(entry).effect != _T("fx")) ||
        str.Find(L"\\p1") < 0 || str.Find(L"\\t(") < 0 || str.Find(L'<') >= 0)
         sub->stableUntil = -1;
+    if(const Effect* way = sub->stableUntil >= 0 && (sub->m_rect.Height() & 1) ? sub->m_effects[EF_MOVE] : NULL)
+    {
+        // Half of an odd height is rounded towards y = 0. So a line in the middle rows turns about another point above it than
+        // below it, and its shape is made anew in every frame if its way goes over y = 0
+        const int align = abs(sub->m_scrAlignment), above = sub->m_relativeTo == 1 ? m_vidrect.top : 0;
+        if(align >= 4 && align <= 6 && min(way->param[2], way->param[4]) + above <= 1 && max(way->param[2], way->param[4]) + above >= -1)
+            sub->stableUntil = -1;
+    }
     if(sub->m_repaint && (sub->m_fShaken || sub->GetCount() != 1 || sub->GetHead()->GetCount() != 1 ||
         sub->GetHead()->GetHead()->m_style.borderStyle != 0 || !GetAt(entry).effect.IsEmpty() ||
         str.IsEmpty() || str[0] != '{' || str.Find(L'{', 1) >= 0 || str.Find(L'<') >= 0))
