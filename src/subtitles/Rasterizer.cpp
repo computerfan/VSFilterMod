@@ -1858,6 +1858,12 @@ void Rasterizer::MotionBlur(byte* pixels, unsigned short* const precision[2])
     const int w = mOverlayWidth, h = mOverlayHeight;
     MotionSteps s;
     if(!MotionPlan(w, h, 0, 0, s)) return;
+    SpreadOverlay(pixels,precision,s,!mWideOutline.empty());
+}
+
+void Rasterizer::SpreadOverlay(byte* pixels, unsigned short* const precision[2], const MotionSteps& s, bool wide)
+{
+    const int w = mOverlayWidth, h = mOverlayHeight;
     // (and eight bytes more: AVX2 reads a row eight bytes at a time)
     byte* const src = (byte*)vsfm::BigAlloc((size_t)w * h + 8);
     if(!src) return;
@@ -1866,7 +1872,7 @@ void Rasterizer::MotionBlur(byte* pixels, unsigned short* const precision[2])
     std::vector<int> first(h), last(h);
     for(int plane = 0; plane < 2; plane++)
     {
-        if(plane == 1 && mWideOutline.empty()) break;
+        if(plane == 1 && !wide) break;
         vsfm::ParallelRows(h, w / 4 + 1, [&](int r0, int r1)
         {
             for(int y = r0; y < r1; y++)
@@ -1884,6 +1890,119 @@ void Rasterizer::MotionBlur(byte* pixels, unsigned short* const precision[2])
             MotionWrite(b, pixels, precision[plane], w, plane, x0, x1, avx2);
         });
     }
+}
+
+// One AVX2 band, with known sharp bounds and no fine coverage. Keep
+// the full overlay coordinates: both the exposure schedule and the first
+// lane of each row depend on them. Only the source scan and storage shrink.
+void Rasterizer::SpreadStamp(const MotionSteps& s, const RECT& ink, int plane)
+{
+    const int w = mOverlayWidth, h = mOverlayHeight;
+    int first[32], last[32], lo = w, hi = 0;
+    byte src[32*32+8];
+    for(int y = ink.top; y < ink.bottom; ++y)
+    {
+        const byte* row = mpOverlayBuffer + 2*y*w;
+        const int a = first[y] = FirstCovered(row,plane,ink.left,ink.right);
+        const int b = last[y] = a < ink.right ? EndCovered(row,plane,a,ink.right) : a;
+        if(a >= b) continue;
+        lo = min(lo,a); hi = max(hi,b);
+        for(int x = a; x < b; x += 8)
+        {
+            const __m128i both = _mm_loadu_si128((const __m128i*)(row+2*x));
+            const __m128i p = plane ? _mm_srli_epi16(both,8) : _mm_and_si128(both,_mm_set1_epi16(255));
+            _mm_storel_epi64((__m128i*)(src+y*w+x),_mm_packus_epi16(p,p));
+        }
+    }
+    if(lo >= hi) return;
+    MotionBand b;
+    b.xb0 = lo - s.RX - 1;
+    b.cwp = hi + s.RX + 9 - b.xb0;
+    b.d0 = max(0, (int)ink.top - s.R);
+    b.d1 = min(h, (int)ink.bottom + s.R);
+    float sum[32+(3*32+10)*32];
+    b.acc = sum+32;
+    std::fill(b.acc,b.acc+(b.d1-b.d0)*b.cwp,0.f);
+    const float wk = 1.f / s.K;
+    const double cx = (4.0+mOffsetX)/8, cy = (4.0+mOffsetY)/8;
+    for(int j = 0; j < s.K; ++j)
+    {
+        const double tau = s.taus[j], t = fabs(tau);
+        const float* m = mMo[tau < 0 ? 0 : 1];
+        for(int y = ink.top; y < ink.bottom; ++y)
+        {
+            if(first[y] >= last[y]) continue;
+            const double Y = y+cy;
+            MotionRow_AVX2(b,src+y*w,first[y],last[y],y,
+                           t*(m[0]+m[1]*cx+m[2]*Y), t*m[1], t*(m[3]+m[4]*cx+m[5]*Y), t*m[4], wk);
+        }
+    }
+    MotionWrite(b,mpOverlayBuffer,nullptr,w,plane,max(0,b.xb0),min(w,b.xb0+b.cwp),true);
+}
+
+void Rasterizer::MotionStamp(bool wide, const RECT& ink)
+{
+    const int w = mOverlayWidth, h = mOverlayHeight;
+    MotionSteps s;
+    if(!MotionPlan(w,h,0,0,s)) return;
+    if(w <= 32 && h <= 32 && vsfm::HasAVX2())
+    {
+        SpreadStamp(s,ink,0);
+        if(wide) SpreadStamp(s,ink,1);
+    }
+    else SpreadOverlay(mpOverlayBuffer,mpFine,s,wide);
+}
+
+// The per-particle shutter runs on both sharp planes. As in Rasterize,
+// Gaussian blur is applied afterwards to the outline, or to the body
+// of a drawing without an outline.
+bool Rasterizer::BlurAfterMotion(bool wide, double blurX, double blurY)
+{
+    const double sigma = max(blurX,blurY);
+    if(sigma <= 0) return true;
+    const int w = mOverlayWidth, h = mOverlayHeight, plane = wide ? 1 : 0;
+    struct Scratch
+    {
+        double sigma = -1;
+        std::unique_ptr<GaussianKernel> kernel;
+        std::vector<int> from, to;
+    };
+    static thread_local Scratch tmp;
+    if(tmp.sigma != sigma)
+    {
+        tmp.kernel.reset(new GaussianKernel(sigma));
+        tmp.sigma = sigma;
+    }
+    const auto& filter = *tmp.kernel;
+    if(w < filter.width || h < filter.width) return true;
+    auto& from = tmp.from;
+    auto& to = tmp.to;
+    from.resize(h); to.resize(h);
+    int left = w, right = 0, top = h, bottom = 0;
+    for(int y = 0; y < h; ++y)
+    {
+        const BYTE* row = mpOverlayBuffer + 2*w*y;
+        from[y] = FirstCovered(row,plane,0,w);
+        to[y] = from[y] < w ? EndCovered(row,plane,from[y],w) : from[y];
+        if(from[y] >= to[y]) continue;
+        top = min(top,y); bottom = y+1;
+        left = min(left,from[y]); right = max(right,to[y]);
+    }
+    if(left >= right) return true;
+    const int direction = !blurX ? 2 : !blurY ? 1 : 0;
+    const int r = filter.width/2;
+    if(!direction && w >= 16 && h <= 32 && r <= 3 && filter.kernel[0] > 0 && vsfm::HasAVX2())
+    {
+        const int x = min(w-16,max(0,left-r));
+        if(min(w,right+r) <= x+16)
+        {
+            vsfm::Blur16_AVX2(mpOverlayBuffer,plane,w,filter,x,top,bottom,h);
+            return true;
+        }
+    }
+    if(!direction && w <= 128 && h <= 128 && filter.width/2 <= vsfm::kBlurTaps && filter.kernel[0] > 0)
+        return vsfm::BlurStamp(mpOverlayBuffer,plane,w,h,filter,from,to);
+    return vsfm::BlurPlane(mpOverlayBuffer,plane,w,h,filter,direction,from,to,nullptr);
 }
 
 // LensBlur's buffers, kept by each thread between calls (a big one, of more than 16 MB, is let go after)
@@ -2267,7 +2386,7 @@ bool Rasterizer::Soften(float* const* planes, int n, int w, int h, int x0, int y
 }
 #endif
 
-bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY, bool fine)
+bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY, bool fine, int stampLimit, bool deferBlur)
 {
     _TrashOverlay();
 
@@ -2352,6 +2471,9 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     mOverlayWidth = ((width + 7) >> 3) + 1;
     mOverlayHeight = ((height + 14) >> 3) + 1; // as MOD_GRADIENT::getmixcolor has it
     mInkHeight = height;
+    // A caller with bounded stamp storage can decline a large bitmap
+    // before allocating it or doing either blur pass.
+    if(stampLimit && (mOverlayWidth > stampLimit || mOverlayHeight > stampLimit)) return false;
 
     // too big a bitmap, or one there is no memory for, is not drawn
     if((double)mOverlayWidth * mOverlayHeight <= vsfm::kMostPixels && mOverlayWidth > 0 && mOverlayHeight > 0)
@@ -2549,12 +2671,21 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
         if(mpSharpFine[1]) memset(mpSharpFine[1], 0, 2 * (size_t)mSharpW * mSharpH);
 #endif
     }
-    else if(fGaussianBlur > 0)
+    else if(fGaussianBlur > 0 && !deferBlur)
     {
         const GaussianKernel filter(fGaussianBlur);
-        if(mOverlayWidth >= filter.width && mOverlayHeight >= filter.width
-           && !vsfm::BlurPlane(mpOverlayBuffer, blurred, mOverlayWidth, mOverlayHeight, filter, direction, from[blurred], to[blurred], mpFine[blurred]))
-            return(false);
+        if(mOverlayWidth >= filter.width && mOverlayHeight >= filter.width)
+        {
+            if(stampLimit && !fine && !direction && mOverlayWidth <= 128 && mOverlayHeight <= 128 &&
+               filter.width/2 <= vsfm::kBlurTaps && filter.kernel[0] > 0)
+            {
+                if(!vsfm::BlurStamp(mpOverlayBuffer, blurred, mOverlayWidth, mOverlayHeight, filter, from[blurred], to[blurred]))
+                    return false;
+            }
+            else if(!vsfm::BlurPlane(mpOverlayBuffer, blurred, mOverlayWidth, mOverlayHeight, filter, direction,
+                                     from[blurred], to[blurred], mpFine[blurred]))
+                return false;
+        }
 #ifdef _VSMOD
         if(mpSharp && mSharpW >= filter.width && mSharpH >= filter.width
            && !vsfm::BlurPlane(mpSharp, blurred, mSharpW, mSharpH, filter, direction, sharpFrom, sharpTo, mpSharpFine[blurred]))

@@ -295,10 +295,32 @@ protected:
     bool FlatExposure(byte* pixels, unsigned short* const precision[2], bool wide) const;
     void MotionBlur(byte* pixels, unsigned short* const precision[2]);
     struct MotionSteps;
+    void SpreadStamp(const MotionSteps& s, const RECT& ink, int plane);
     bool MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const;
     template<class T, class Put>
     void SpreadPlane(const MotionSteps& s, const T* src, const std::vector<int>& first, const std::vector<int>& last, int w, int h,
                      int left, int top, const Put& put) const;
+    void SpreadOverlay(byte* pixels, unsigned short* const precision[2], const MotionSteps& s, bool wide);
+    void MotionStamp(bool wide, const RECT& ink);
+    // Measured before shutter padding. Store with the sharp stamp so the
+    // per-event shutter uses the very same corners as the ordinary path.
+public:
+    struct MotionBox
+    {
+        int x, y, width, height, border;
+        bool wide;
+    };
+protected:
+    MotionBox CaptureMotionBox() const
+    {
+        return {mPathOffsetX,mPathOffsetY,mWidth,mHeight,mWideBorder,!mWideOutline.empty()};
+    }
+    void RestoreMotionBox(const MotionBox& box)
+    {
+        mPathOffsetX = box.x; mPathOffsetY = box.y;
+        mWidth = box.width; mHeight = box.height; mWideBorder = box.border;
+    }
+    bool BlurAfterMotion(bool wide, double blurX, double blurY);
 #endif
 
 private:
@@ -327,7 +349,7 @@ public:
 #endif
     void DeleteOutlines();
     // fine: soft edges are kept finer than the overlay's levels too (\dither)
-    bool Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY, bool fine = false);
+    bool Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY, bool fine = false, int stampLimit = 0, bool deferBlur = false);
     // the column of its bitmap that \kf has come to when t (0..1) of the word is sung: it goes over the letters alone, not
     // over the room beside them that the border, the blur, the lens and the moves take. From Masaiki's fork of VSFilterMod,
     // b65ef900

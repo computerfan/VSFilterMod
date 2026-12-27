@@ -2,6 +2,28 @@
 
 #include "Rasterizer.h"
 
+#if defined(_VSMOD) && !defined(_LUA)
+struct SolidBody
+{
+    const Rasterizer* word = nullptr;
+    CPoint at;
+    CRect clip;
+    DWORD color;
+};
+
+struct ParticleImage
+{
+    const BYTE* src;
+    int x, y, w, h;
+    DWORD color, outline;
+    bool fillOutline;
+    struct Inset { BYTE left, top, right, bottom; } trim = {};
+};
+
+void DrawParticles(SubPicDesc& spd, CRect& bbox, const ParticleImage* images, size_t count, bool dynamic = false);
+void DrawSolidRun(SubPicDesc& spd, CRect& bbox, const SolidBody* bodies, size_t count);
+#endif
+
 // Overlay mixer
 class COverlayGetter
 {

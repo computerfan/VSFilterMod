@@ -52,8 +52,6 @@ class CWord : public Rasterizer
     bool m_motionDirty = false; // re-use the outline even when the trail changes
     CPoint m_p;
     
-    void Transform(CPoint org);
-
     bool CreateOpaqueBox();
     bool CreateBorders();
 
@@ -77,6 +75,7 @@ protected:
     double EyeX() const { return (m_layout > 0 ? m_layout : m_scalex) * 20000.0; }
     double EyeY() const { return (m_layout > 0 ? m_layout : m_scaley) * 20000.0; }
 
+    void Transform(CPoint org);
     virtual bool CreatePath() = 0;
 
 public:
@@ -108,6 +107,7 @@ public:
     // device) and PaintApart does the rest, on any thread. PaintPath is false for a word left to Paint.
     bool m_fNoted;
     bool PaintPath(bool full);
+    bool HasPaintedPath() const { return m_fDrawn; }
     void PaintApart(CPoint p, CPoint org, bool full);
 #ifdef _VSMOD
     // \3d: the frame's camera the word is seen through (-1: drawn flat), where its line puts the word's body and where
@@ -335,7 +335,14 @@ public:
     // Plain colours can change without changing any of the cached outlines.
     struct Repaint
     {
-        struct Step { int start, end; double accel; CStringW tags; };
+        struct Step
+        {
+            int start, end;
+            double accel;
+            CStringW tags;
+            int channel; // -1: parse as usual, 0..3: colour, 4..7: alpha
+            DWORD target;
+        };
         COLORREF colors[4];
         BYTE alpha[4];
         std::unique_ptr<MOD_GRADIENT> paint; // script units, before the first transform
@@ -344,6 +351,19 @@ public:
         bool updateClip = false, invert = false;
     };
     std::unique_ptr<Repaint> m_repaint;
+    // For simple vector drawings only: an interval in which no transform
+    // changes the layout or paint. Move and fade are still evaluated live.
+    int stableFrom = 0, stableUntil = INT_MAX;
+    void NoteTransform(int time, int start, int end)
+    {
+        if(stableUntil < 0) return;
+        if(start < 0 || end <= start) stableUntil = -1;
+        else if(time < start) stableUntil = min(stableUntil,start-1);
+        else if(time >= end) stableFrom = max(stableFrom,end);
+        else stableUntil = -1;
+    }
+    bool m_solidMove = false; // layout follows a translation, only plain paint channels change
+    CPoint m_bodyOffset;
 #endif
     int m_relativeTo;
 
@@ -445,6 +465,13 @@ class CLibassRenderer;
 class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProviderImpl, public ISubStream
 {
     CAtlMap<int, CSubtitle*> m_subtitleCache;
+#ifdef _VSMOD
+    struct DynamicDrawings;
+    std::shared_ptr<DynamicDrawings> m_dynamic;
+    struct ParticleBatch;
+    std::shared_ptr<ParticleBatch> m_particles;
+    bool TryParticles(const STSSegment& active, int segment, int time, double fps, SubPicDesc& spd, CRect& bbox);
+#endif
 
     CScreenLayoutAllocator m_sla;
 
@@ -472,6 +499,11 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     void ParseEffect(CSubtitle* sub, CString str);
     void ParseString(CSubtitle* sub, CStringW str, STSStyle& style);
     void ParsePolygon(CSubtitle* sub, CStringW str, STSStyle& style);
+#ifdef _VSMOD
+    int ReadMovingDrawing(CSubtitle* sub, const CStringW& str, STSStyle& st);
+#endif
+    void ApplyPAR(STSStyle& style) const;
+    void DrawingScaleFor(int relativeTo, double& sx, double& sy) const;
     bool ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate = false, int nested = 0);
     void ParseMadeTag(CSubtitle* sub, const CStringA& name, const std::vector<CStringW>& params, STSStyle& style, bool fAnimate);
 #ifdef _VSMOD

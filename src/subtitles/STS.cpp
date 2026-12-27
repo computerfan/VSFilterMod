@@ -20,6 +20,7 @@
  */
 
 #include "stdafx.h"
+#include <algorithm>
 #include "STS.h"
 #include <atlbase.h>
 #include <atlconv.h>
@@ -1083,7 +1084,8 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
 
     while(file->ReadString(buff) && !fSAMI)
     {
-        if(buff.MakeUpper().Find(L"<SAMI>") >= 0) fSAMI = true;
+        // The format probe visits every line of ASS files too.
+        if(buff.Find(L'<') >= 0 && buff.MakeUpper().Find(L"<SAMI>") >= 0) fSAMI = true;
     }
 
     if(!fSAMI) return(false);
@@ -1499,6 +1501,66 @@ static void DialogueFields(CStringW& buff, int version, int& layer, int& start, 
     end = (((hh2 * 60 + mm2) * 60) + ss2) * 1000 + ms2_div10 * 10;
 }
 
+// ASS v4+ has a fixed prefix. Read its fields without repeatedly moving
+// the whole text to remove a field. Noncanonical numbers, missing fields
+// and unusual whitespace remain with DialogueFields above.
+static bool ReadDialogue(const CStringW& line, CSimpleTextSubtitle& ret, int& place)
+{
+    const wchar_t* p = (LPCWSTR)line + 9;
+    auto skip = [&]() { while(*p == ' ' || *p == '\t') ++p; };
+    auto number = [&](int& n, wchar_t end)
+    {
+        skip();
+        const bool neg = *p == '-';
+        if(neg) ++p;
+        if(*p < '0' || *p > '9') return false;
+        n = 0;
+        do
+        {
+            if(n > 9999999) return false;
+            n = n*10 + *p++ - '0';
+        } while(*p >= '0' && *p <= '9');
+        if(neg) n = -n;
+        return *p++ == end;
+    };
+    auto time = [&](int& ms)
+    {
+        int h,m,s,c;
+        if(!number(h,':') || !number(m,':') || !number(s,'.') || !number(c,',') ||
+           (unsigned)h >= 596 || (unsigned)m >= 60 || (unsigned)s >= 60 || (unsigned)c >= 100) return false;
+        ms = ((h*60+m)*60+s)*1000+c*10;
+        return true;
+    };
+    auto field = [&](CString& value)
+    {
+        skip();
+        if(*p != ',' && iswspace(*p)) return false;
+        const wchar_t* end = wcschr(p, ',');
+        if(!end) return false;
+        if(end > p) value = WToT(CStringW(p,(int)(end-p)));
+        p = end + 1;
+        return true;
+    };
+    int layer, start, end;
+    CString style, actor, effect;
+    CRect margin;
+    int left, right, top;
+    if(!number(layer,',') || !time(start) || !time(end) || !field(style) || !field(actor) ||
+       !number(left,',') || !number(right,',') || !number(top,',') ||
+       !field(effect)) return false;
+    margin.SetRect(left,top,right,top);
+    CStringW text(p);
+    if(!effect.IsEmpty())
+    {
+        const int len = min(effect.GetLength(),text.GetLength());
+        if(effect.Left(len) == WToT(text.Left(len))) effect.Empty();
+    }
+    style.TrimLeft('*');
+    if(!style.CompareNoCase(_T("Default"))) style = _T("Default");
+    ret.Add(text, true, start, end, style, actor, effect, margin, layer, place < INT_MAX ? place++ : INT_MAX);
+    return true;
+}
+
 static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
 {
     bool fRet = false;
@@ -1512,6 +1574,10 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
     {
         buff.Trim();
         if(buff.IsEmpty() || buff.GetAt(0) == ';') continue;
+
+        // Legacy scripts need file->Text to decode style names, actors and effects.
+        if(version == 5 && file->IsUnicode() && !wcsncmp(buff,L"Dialogue:",9) &&
+           ReadDialogue(buff,ret,dialogues)) continue;
 
         CStringW entry;
 
@@ -3076,11 +3142,6 @@ void CSimpleTextSubtitle::Sort(bool fRestoreReadorder)
     CreateSegments();
 }
 
-static int intcomp(const void* i1, const void* i2)
-{
-    return(*((int*)i1) - *((int*)i2));
-}
-
 void CSimpleTextSubtitle::CreateSegments()
 {
     m_segments.RemoveAll();
@@ -3088,6 +3149,7 @@ void CSimpleTextSubtitle::CreateSegments()
     int i, j;
 
     CAtlArray<int> breakpoints;
+    if(GetCount() > 512) breakpoints.SetCount(0, (int)min(GetCount()*2, (size_t)INT_MAX));
 
     for(i = 0; i < GetCount(); i++)
     {
@@ -3096,7 +3158,8 @@ void CSimpleTextSubtitle::CreateSegments()
         breakpoints.Add(stse.end);
     }
 
-    qsort(breakpoints.GetData(), breakpoints.GetCount(), sizeof(int), intcomp);
+    if(!breakpoints.IsEmpty())
+        std::sort(breakpoints.GetData(), breakpoints.GetData() + breakpoints.GetCount());
 
     int* ptr = breakpoints.GetData(), prev = ptr ? *ptr : NULL;
 
@@ -3126,6 +3189,7 @@ void CSimpleTextSubtitle::CreateSegments()
     // how many entries each holds, so that its list is made once, as long as it has to be. Entries past kMostPlaces are
     // not shown
     std::vector<int> count(nseg + 1, 0);
+    std::vector<int> starts(GetCount());
     long long places = 0;
     int shown = 0;
     for(; shown < (int)GetCount(); shown++)
@@ -3133,6 +3197,7 @@ void CSimpleTextSubtitle::CreateSegments()
         const STSEntry& stse = GetAt(shown);
         const int from = first(stse.start), to = max(from, first(stse.end)); // (every end is a border between two)
         if((places += to - from) > vsfm::kMostPlaces) break;
+        starts[shown] = from;
         count[from]++;
         count[to]--;
     }
@@ -3144,7 +3209,7 @@ void CSimpleTextSubtitle::CreateSegments()
     for(i = 0; i < shown; i++)
     {
         const STSEntry& stse = GetAt(i);
-        for(j = first(stse.start); j < nseg && m_segments[j].end <= stse.end; j++)
+        for(j = starts[i]; j < nseg && m_segments[j].end <= stse.end; j++)
             m_segments[j].subs.Add(i);
     }
 
@@ -3213,6 +3278,8 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
     for(ptrdiff_t i = 0; i < nOpenFuncts; i++)
     {
         bool opened = false;
+        if(OpenFuncts[i].open == OpenSubStationAlpha && f->GetLength() > (1<<20))
+            SetCount(0, (int)min(f->GetLength()/160, 65536ULL));
         try { opened = OpenFuncts[i].open(f, *this, CharSet); }
         catch(...) {} // a value missing where there must be one
         if(!opened /*|| !GetCount()*/)
@@ -3248,7 +3315,15 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
 #endif
 #endif
         CWebTextFile f2;
-        if(f2.Open(f->GetFilePath() + _T(".style")))
+        if(f->IsMemory())
+        {
+            // Relative images in a memory script used to resolve beside
+            // the temporary file. Retain the same directory.
+            TCHAR dir[MAX_PATH];
+            DWORD len = GetTempPath(MAX_PATH, dir);
+            if(len && len < MAX_PATH) m_path = dir;
+        }
+        else if(f2.Open(f->GetFilePath() + _T(".style")))
         {
             try { OpenSubStationAlpha(&f2, *this, CharSet); }
             catch(...) {}
