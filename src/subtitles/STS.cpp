@@ -3706,6 +3706,7 @@ void STSStyle::SetDefault()
     // patch m007. symbol rotating
     mod_fontOrient = 0;
     mod_vert = 0;
+    mod_emboldenX = mod_emboldenY = 0;
     // vpatch v001. Orthogonal 2D projection
     mod_ortho = false;
     // vpatch v003. blending mode
@@ -3749,6 +3750,8 @@ bool STSStyle::operator == (STSStyle& s)
            // patch m007. symbol rotating
            && mod_fontOrient == s.mod_fontOrient
            && mod_vert == s.mod_vert
+           && mod_emboldenX == s.mod_emboldenX
+           && mod_emboldenY == s.mod_emboldenY
            // patch m008. distort
            && mod_distort == s.mod_distort
            // patch m011. jitter
@@ -3819,6 +3822,8 @@ void STSStyle::mod_CopyStyleFrom(STSStyle& s)
     // patch m007. symbol rotating
     mod_fontOrient = s.mod_fontOrient;
     mod_vert = s.mod_vert;
+    mod_emboldenX = s.mod_emboldenX;
+    mod_emboldenY = s.mod_emboldenY;
     // patch m008. distort
     mod_distort = s.mod_distort;
     // patch m011. jitter

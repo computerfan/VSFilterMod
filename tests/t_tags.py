@@ -24,7 +24,7 @@ SHOWN = dict(
     bord=('9', FORE), xbord=('9', FORE), ybord=('9', FORE), mbord=('8,&H00FF00&', FORE), mbsoft=('6', FORE.replace('@', r'\mbord(12,&H00FF00&)@')),
     shad=('9', FORE.replace('@', r'\4c&H0000FF&@')), xshad=('9', FORE.replace('@', r'\4c&H0000FF&@')), yshad=('9', FORE.replace('@', r'\4c&H0000FF&@')),
     i=('1', FORE), s=('1', FORE), u=('1', FORE), fe=None, fn=('Times New Roman', FORE), fs=('40', FORE), fsc=('50', FORE), fscx=('50', FORE),
-    fscy=('50', FORE), fsp=('12', FORE), fshp=('12', FORE), fsvp=('12', FORE), vert=None, r=('Bare', r'{\an5\pos(320,135)\fs40@}Words'),
+    fscy=('50', FORE), fsp=('12', FORE), fshp=('12', FORE), fsvp=('12', FORE), vert=None, embolden=('9', FORE), r=('Bare', r'{\an5\pos(320,135)\fs40@}Words'),
     p=('1', FORE.replace('Words', 'm 0 0 l 90 0 90 90')), pbo=('20', FORE.replace('@', r'\p1@').replace('Words', r'm 0 0 l 90 0 90 90{\p0}Words')),
     a=('5', FORE), an=('7', FORE), q=('2', r'{@\an5\pos(320,135)}' + 'Words ' * 9), pos=('200,90', FORE), org=('90,40', FORE.replace('@', r'\frz20@')),
     move=('90,90,500,200', FORE), mover=('300,90,340,200,0,90,10,60', FORE), moves3=('90,90,300,30,500,200', FORE),

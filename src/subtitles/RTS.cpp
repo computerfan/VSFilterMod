@@ -1042,6 +1042,7 @@ void CWord::UseShapedPath(CPoint p)
 {
     m_fShaped = false;
     mPathChanged = true;
+    mFill.way = 0; // it goes round what was drawn
     for(int i = 0; i < 4; i++) mPathBox[i] = 0;
     for(int i = 0; i < mPathPoints; i++)
     {
@@ -1578,6 +1579,10 @@ void CWord::FindFace(CPoint org)
 void CWord::Transform(CPoint org)
 {
 #ifdef _VSMOD
+    mFill.way = 0;
+    if(!isOpaqueBox && (m_style.mod_emboldenX || m_style.mod_emboldenY))
+        vsfm::Emboldened().Move(mpPathTypes, mpPathPoints, mPathPoints, m_style.fontScaleX / 100, m_style.fontScaleY / 100,
+                                m_style.mod_emboldenX * 64, m_style.mod_emboldenY * 64, mFill);
     mFaceOn = false;
     if(m_wantsFace || m_style.mod_grad.wantsFace()) FindFace(org);
     if(m_cam3d >= 0 && m_cam3d < (int)Scene().cams.size())
@@ -6214,6 +6219,15 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             if(!fAnimate && n >= 0 && n <= 2) style.mod_vert = n;
             break;
         }
+        case Tag_embolden:
+        {
+            // one value counts for both. A thousand script pixels are more than any letter's stroke
+            auto most = [](double v) { return max(-1000.0, min(v, 1000.0)); };
+            const double x = most(TagNumber(p)), y = params.GetCount() > 1 && !params[1].IsEmpty() ? most(TagNumber(params[1])) : x;
+            style.mod_emboldenX = !p.IsEmpty() ? CalcAnimation(x, style.mod_emboldenX, fAnimate) : org.mod_emboldenX;
+            style.mod_emboldenY = !p.IsEmpty() ? CalcAnimation(y, style.mod_emboldenY, fAnimate) : org.mod_emboldenY;
+            break;
+        }
         case Tag_z:
         {
             double dst = TagNumber(p) * 80;
@@ -7313,6 +7327,8 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         }
         tmp.mod_verticalSpace *= sub->m_scaley;
         tmp.mod_horizontalSpace *= sub->m_scalex;
+        tmp.mod_emboldenX *= sub->m_scalex;
+        tmp.mod_emboldenY *= sub->m_scaley;
 #endif
 
         if(m_nPolygon)

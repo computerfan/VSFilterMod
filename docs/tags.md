@@ -13,6 +13,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\fsc` `\fscx` `\fscy` | [Font scale](#font-scale) | r1 | r5.3.1-vmod.1 |
 | `\fsvp` `\fshp` | [Moves letters up, or left](#leading) | r1, r5.2.7b | r5.3.1-vmod |
 | `\frs` | [Turns each letter on its baseline](#baseline-obliquity) | r1 |  |
+| `\embolden` | [Thicker or thinner strokes](#thicker-and-thinner-strokes-embolden), upright and level ones separately | r5.3.1-vmod.1 |  |
 | `\vert` | [Vertical text with the font's own letters](#vertical-text-vert), at its full size | r5.3.1-vmod.1 |  |
 | `\z` | [Depth](#z-coordinate) | r1 | r5.3.1-vmod |
 | `\ortho` | [Turns without perspective](#orthogonal-projection) | r5.2.7b |  |
@@ -268,6 +269,110 @@ Character's baseline obliquity. Rotation anchor depends from style definition an
 `{\frs45\frz-45\fsp5}\frs45\frz-45\fsp5`
 
 ![](https://mirrors.vmoe.info/vsfiltermod/doc/img/4.jpg)
+
+### Thicker and thinner strokes: `\embolden`
+
+> New in r5.3.1-vmod.1.
+
+`\embolden(x,y)`, `\embolden<both>`, animatable by `\t`
+
+| Value | Default | Meaning |
+|---|---|---|
+| x | 0 | how many script pixels wider the upright strokes get |
+| y | as x | how many script pixels thicker the level strokes get |
+
+Less than 0 makes them thinner. `\embolden0` gives the font's own letters again.
+
+<!-- shot: anim=0:1.8 w=720 h=200 ms=40 -->
+```ass
+{\an5\pos(360,100)\fnGeorgia\b0\bord0\fs190\t(0,450,\embolden(13,8))\t(450,900,\embolden0)}B{\embolden0\t(110,560,\embolden(13,8))\t(560,1010,\embolden0)}r{\embolden0\t(220,670,\embolden(13,8))\t(670,1120,\embolden0)}e{\embolden0\t(330,780,\embolden(13,8))\t(780,1230,\embolden0)}a{\embolden0\t(440,890,\embolden(13,8))\t(890,1340,\embolden0)}t{\embolden0\t(550,1000,\embolden(13,8))\t(1000,1450,\embolden0)}h{\embolden0\t(660,1110,\embolden(13,8))\t(1110,1560,\embolden0)}e
+```
+
+![A word seven letters long whose strokes get thick and thin again, one letter after another](img/embolden.webp)
+
+Every font has a weight, and between its regular and its bold there is often nothing. Many typefaces also draw level strokes much thinner than upright ones, above all the serif faces for Chinese and Japanese (Song, Mincho). `\embolden` changes the two separately, by any amount.
+
+<!-- shot: cells=embolden cols=3 -->
+```ass
+{\an5\pos(160,73)\fnNoto Serif CJK SC\b0\bord0\fs122\embolden0}永書Rg
+{\an5\pos(160,73)\fnNoto Serif CJK SC\b0\bord0\fs122\embolden(0,3)}永書Rg
+{\an5\pos(160,73)\fnNoto Serif CJK SC\b0\bord0\fs122\embolden(-3,0)}永書Rg
+{\an5\pos(160,73)\fnNoto Serif CJK SC\b0\bord0\fs122\embolden(-3,3)}永書Rg
+{\an5\pos(160,73)\fnNoto Serif CJK SC\b0\bord0\fs122\embolden(4,4)}永書Rg
+{\an5\pos(160,73)\fnNoto Serif CJK SC\b0\bord0\fs122\embolden(-3,3)\frz12}永書Rg
+```
+
+![The same letters without the tag, with thicker level strokes, with thinner upright strokes, with both, with everything thicker, and with both on a turned line](img/embolden-values.png)
+
+- **The numbers are what you measure.** An upright stroke 18 pixels wide is 16 wide with `\embolden(-2,0)`. The change is shared by the two sides of the stroke. `\bord2` is different: it adds 2 pixels on each side.
+- **Slanted strokes and curves** get a part of both values, depending on their direction. A round letter keeps its smooth shape.
+- **The letters stay where they are.** Size, place and spacing are those of the font, so a line does not get longer and does not break elsewhere. Very thick letters can touch: give them room with `\fsp`.
+- **It turns with the letter.** Upright and level are meant as in the line before `\frz`, `\frx`, `\fry`, `\fax` or a [`\3d` card](#cards-and-the-camera-3d-camera) turns it. The last cell shows this.
+- **The size of the letters does not matter.** `\embolden(0,2)` adds 2 script pixels at `\fs40` and at `\fs200`, and `\fscx` and `\fscy` do not stretch them. The video's size changes nothing in the look.
+- **Everything goes by the new shape:** border, shadow, blur, glow, gradients, light rays, glass, mattes, and `body(x,y)` in [the script's own tags](made-tags.md).
+- **Drawings** (`\p`) change in the same way. A hole gets smaller as the shape round it gets thicker.
+- **The box of `BorderStyle: 3`** and the room a line takes stay as they are without the tag.
+- **Vertical text with an `@` font:** Chinese and Japanese letters lie on their side in such a line, and `\frz` sets them up. For them the two values change places.
+
+#### Two fonts in one picture
+
+A translation often stands beside the original in another font. Even at the same size the two can look unlike, because their strokes are not equally thick:
+
+<!-- shot: cells=embolden cols=2 w=480 h=190 bg=photo -->
+```ass
+{\an5\pos(240,52)\fnBIZ UDMincho Medium\b0\bord0\fs62}春の手紙が届く
+{\an5\pos(240,128)\fnNoto Serif CJK SC\b0\bord0\fs84\embolden0}春天的信到了
+{\an5\pos(240,128)\fnNoto Serif CJK SC\b0\bord0\fs84\embolden(0.2,1.5)}春天的信到了
+```
+
+![A Japanese line over a Chinese one on a photo. Left: the Chinese font's level strokes are half as thick. Right: with the tag both lines have the same weight](img/embolden-fonts.png)
+
+The Japanese font has upright strokes of 4.2 pixels and level ones of 3.2. The Chinese font has 4.0 and 1.6. The difference is the value: `\embolden(0.2,1.5)`.
+
+To find such values, enlarge a frame and measure one upright and one level stroke in each font. Take a simple character that both have, such as 十 or 止. Set the size with `\fs` first, because it changes the strokes too. If the text lies on a card that is nearer to the camera, it appears larger. Divide the difference by how much larger.
+
+#### How thin strokes can get
+
+A stroke that would be thinner than nothing is gone. Serifs and dots stay a little longer, because they are thicker:
+
+<!-- shot: cells=embolden cols=4 -->
+```ass
+{\an5\pos(160,73)\fnNoto Serif CJK SC\b0\bord0\fs168\embolden0}永書
+{\an5\pos(160,73)\fnNoto Serif CJK SC\b0\bord0\fs168\embolden(-4,-2)}永書
+{\an5\pos(160,73)\fnNoto Serif CJK SC\b0\bord0\fs168\embolden(-7,-3)}永書
+{\an5\pos(160,73)\fnNoto Serif CJK SC\b0\bord0\fs168\embolden(-10,-5)}永書
+```
+
+![Two characters, with less and less left of their strokes, until only a few dots remain](img/embolden-thin.png)
+
+In small text a stroke is only 1 to 3 pixels wide, so -0.5 is already a lot there.
+
+#### Which way to a bolder text
+
+| | What it does | Good for |
+|---|---|---|
+| Another weight of the font, `\b700` or its name | letters drawn for that weight by the type designer | large changes, if the font has the weight |
+| `\embolden` | moves the outline outwards or inwards | small corrections, one direction alone, thinner strokes, a weight that moves |
+| `\bord` in the colour of the letter | a second layer around the letter | nothing `\embolden` can't do; see-through text shows both layers |
+
+Start from the weight that comes closest, and correct the rest with `\embolden`. Large values look clumsy: small openings close, and corners get heavy.
+
+#### What other programs call this
+
+Font libraries call it emboldening, or synthetic bold. FreeType has [`FT_Outline_EmboldenXY`](https://freetype.org/freetype2/docs/reference/ft2-outline_processing.html) with one strength for each direction, and HarfBuzz [`hb_font_set_synthetic_bold`](https://harfbuzz.github.io/harfbuzz-hb-font.html) with the same two, and a switch to leave the spacing alone. The tag's name and its two values come from there. In After Effects, *Offset Paths* moves an outline by one amount for all directions.
+
+Some variable fonts have the two as controls of their own: `XOPQ` for the thick strokes and `YOPQ` for the thin ones, as in [Roboto Flex](https://fonts.google.com/knowledge/using_type/introducing_parametric_axes).
+
+*Examples*
+
+```ass
+{\embolden(0,1.2)}Thicker level strokes
+{\embolden(-0.6,0.9)}Uprights thinner, level strokes thicker
+{\embolden1.5}A little bolder than the font
+{\t(0,600,\embolden(5,3))}Gets bold
+```
+
+Older builds and other programs leave the tag out and draw the font's own letters.
 
 ### Vertical text: `\vert`
 

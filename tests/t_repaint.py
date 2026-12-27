@@ -28,6 +28,8 @@ tests = [
     r'{\pos(215,90)\c&H118822&\t(0,2000,\1c)}RESET',
     r'{\pos(215,90)' + colors + r'\t(0,2300,\clip(50,0,430,180))}Clip',
     r'{\pos(215,90)' + colors + r'}Two Words',
+    r'{\pos(215,90)\embolden(5,-1)' + colors + r'}Weight',
+    r'{\pos(215,90)' + colors + r'\t(0,2000,\embolden(6))}Weight',
 ]
 
 

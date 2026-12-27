@@ -78,6 +78,8 @@ public:
 #define PT_BSPLINETO 0xfc
 #define PT_BSPLINEPATCHTO 0xfa
 
+#include "Embolden.h"
+
 class RasterizerNfo
 {
 public:
@@ -220,9 +222,11 @@ protected:
         mOverlayWidth = mOverlayHeight = 0;
     }
 #endif
+    vsfm::FillWay mFill; // which way round the outline goes where it is to be filled
 
 private:
     int mWidth, mHeight;
+    int mEdgeTurned; // 1 while the edges of a figure are taken that counts the other way round
 
     typedef std::pair<unsigned __int64, unsigned __int64> tSpan;
     typedef std::vector<tSpan> tSpanBuffer;

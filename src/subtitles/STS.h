@@ -370,6 +370,8 @@ public:
     int mod_fontOrient;
     // \vert: 0 Windows' vertical letters (@), 1 the font's own, 2 and Latin letters upright
     int mod_vert;
+    // \embolden: how much wider the upright strokes are, and how much thicker the level ones
+    double mod_emboldenX, mod_emboldenY;
     // patch m008. distort
     MOD_DISTORT mod_distort;
     // patch m011. jitter

@@ -177,6 +177,7 @@ Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0)
     mTooMuch = false;
     mPathOffsetX = mPathOffsetY = 0;
     mOffsetX = mOffsetY = 0;
+    mEdgeTurned = 0;
 #ifdef _VSMOD
     for(int i = 0; i < 4; i++) mPathBox[i] = 0;
     mPathChanged = false;
@@ -412,7 +413,7 @@ void Rasterizer::_EvaluateLine(int x0, int y0, int x1, int y1)
                 int ix = (int)((xacc + 32768) >> 16);
 
                 mpEdgeBuffer[mEdgeNext].next = mpScanBuffer[iy];
-                mpEdgeBuffer[mEdgeNext].posandflag = ix * 2 + 1;
+                mpEdgeBuffer[mEdgeNext].posandflag = (ix * 2 + 1) ^ mEdgeTurned;
 
                 mpScanBuffer[iy] = mEdgeNext++;
 
@@ -447,7 +448,7 @@ void Rasterizer::_EvaluateLine(int x0, int y0, int x1, int y1)
                 int ix = (int)((xacc + 32768) >> 16);
 
                 mpEdgeBuffer[mEdgeNext].next = mpScanBuffer[iy];
-                mpEdgeBuffer[mEdgeNext].posandflag = ix * 2;
+                mpEdgeBuffer[mEdgeNext].posandflag = (ix * 2) ^ mEdgeTurned;
 
                 mpScanBuffer[iy] = mEdgeNext++;
 
@@ -701,6 +702,13 @@ bool Rasterizer::ScanConvert()
     firstp.x = firstp.y = 0;
     lastp.x = lastp.y = 0;
 
+    // what is filled may be only what goes round one way, as on the screen: a mirrored letter goes the other way round
+    int way = mFill.way;
+    if(way && vsfm::FigureArea(mpPathTypes, mpPathPoints, mPathPoints, mFill.figure) * mFill.area < 0) way = -way;
+    const std::vector<BYTE>* turned = way && !mFill.turned.empty() ? &mFill.turned : NULL;
+    size_t figure = 0;
+    if(turned) mEdgeTurned = (*turned)[0];
+
     for(i = 0; i < mPathPoints; ++i)
     {
         BYTE t = mpPathTypes[i] & ~PT_CLOSEFIGURE;
@@ -710,11 +718,13 @@ bool Rasterizer::ScanConvert()
         case PT_MOVETO:
             if(lastmoveto >= 0 && firstp != lastp)
                 _EvaluateLine(lastp.x, lastp.y, firstp.x, firstp.y);
+            if(turned && i && ++figure < turned->size()) mEdgeTurned = (*turned)[figure];
             lastmoveto = i;
             fFirstSet = false;
             lastp = mpPathPoints[i];
             break;
         case PT_MOVETONC:
+            if(turned && i && ++figure < turned->size()) mEdgeTurned = (*turned)[figure];
             break;
         case PT_LINETO:
             if(mPathPoints - (i - 1) >= 2) _EvaluateLine(i - 1, i);
@@ -735,6 +745,7 @@ bool Rasterizer::ScanConvert()
 
     if(lastmoveto >= 0 && firstp != lastp)
         _EvaluateLine(lastp.x, lastp.y, firstp.x, firstp.y);
+    mEdgeTurned = 0;
 
     // Free the path since we don't need it anymore.
 
@@ -788,6 +799,26 @@ bool Rasterizer::ScanConvert()
         std::vector<int>::iterator itX2 = heap.end(); // begin() + heap.size();
 
         size_t x1, x2;
+
+        // one way alone: the edges that begin it count up from nothing, and the others down
+        if(way)
+        {
+            const int begins = way > 0 ? 0 : 1;
+            for(; itX1 != itX2; ++itX1)
+            {
+                const size_t x = *itX1;
+                if((x & 1) == begins)
+                {
+                    if(++count == 1) x1 = x >> 1;
+                }
+                else if(--count == 0)
+                {
+                    x2 = x >> 1;
+                    if(x2 > x1)
+                        mOutline.push_back(std::pair<__int64, __int64>((y << 32) + x1 + 0x4000000040000000i64, (y << 32) + x2 + 0x4000000040000000i64));
+                }
+            }
+        }
 
         for(; itX1 != itX2; ++itX1)
         {

@@ -71,6 +71,7 @@ enum TagFlags
     T(fshp,     Behind,   Full) \
     T(fsvp,     Behind,   Full) \
     T(vert,     Behind,   Full) \
+    T(embolden, Behind,   Full | Still) \
     T(r,        Behind,   0) \
     T(p,        Behind,   Still) \
     T(pbo,      Behind,   0) \
