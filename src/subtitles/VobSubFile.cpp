@@ -2486,6 +2486,8 @@ STDMETHODIMP CVobSubStream::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fp
 {
     if(spd.bpp != 32) return E_INVALIDARG;
 
+    CAutoLock cAutoLock(&m_csSubPics);
+
     POSITION pos = m_subpics.GetTailPosition();
     for(; pos; m_subpics.GetPrev(pos))
     {
@@ -2501,6 +2503,9 @@ STDMETHODIMP CVobSubStream::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fp
                     m_fCustomPal, m_tridx, m_orgpal, m_cuspal, true)) return E_FAIL;
                 m_img.iIdx = (int)pos;
             }
+
+            // as CVobSubFile::GetFrame (this and the lock from Masaiki/xy-VSFilter@8fc010cd)
+            if(m_fOnlyShowForcedSubs && !m_img.fForced) return E_FAIL;
 
             return __super::Render(spd, bbox);
         }

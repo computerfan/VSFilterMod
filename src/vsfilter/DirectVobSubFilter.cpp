@@ -1315,13 +1315,30 @@ STDMETHODIMP CDirectVobSubFilter::put_Placement(bool fOverridePlacement, int xpe
     return hr;
 }
 
+// the settings of a subtitle of pictures from a DVD, from a file or with the video; NULL: it is another kind
+static CVobSubSettings* VobSubOf(ISubStream* pSubStream)
+{
+    CLSID clsid;
+    if(!pSubStream || FAILED(pSubStream->GetClassID(&clsid))) return NULL;
+    if(clsid == __uuidof(CVobSubFile)) return (CVobSubFile*)pSubStream;
+    if(clsid == __uuidof(CVobSubStream)) return (CVobSubStream*)pSubStream;
+    return NULL;
+}
+
 STDMETHODIMP CDirectVobSubFilter::put_VobSubSettings(bool fBuffer, bool fOnlyShowForcedSubs, bool fReserved)
 {
     HRESULT hr = CDirectVobSub::put_VobSubSettings(fBuffer, fOnlyShowForcedSubs, fReserved);
 
     if(hr == NOERROR)
     {
-//		UpdateSubtitle(false);
+        // the subtitles that are open get it at once, whichever is shown (as in Masaiki/xy-VSFilter@63781996)
+        {
+            CAutoLock cAutolock(&m_csQueueLock);
+            CAutoLock cAutolock2(&m_csSubLock);
+            for(POSITION pos = m_pSubStreams.GetHeadPosition(); pos;)
+                if(CVobSubSettings* pVSS = VobSubOf(m_pSubStreams.GetNext(pos)))
+                    pVSS->m_fOnlyShowForcedSubs = fOnlyShowForcedSubs;
+        }
         InvalidateSubtitle();
     }
 
@@ -1958,25 +1975,15 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
         CLSID clsid;
         pSubStream->GetClassID(&clsid);
 
-        if(clsid == __uuidof(CVobSubFile))
+        if(CVobSubSettings* pVSS = VobSubOf(pSubStream))
         {
-            CVobSubSettings* pVSS = (CVobSubFile*)(ISubStream*)pSubStream;
-
             if(fApplyDefStyle)
             {
                 pVSS->SetAlignment(m_fOverridePlacement, m_PlacementXperc, m_PlacementYperc, 1, 1);
                 pVSS->m_fOnlyShowForcedSubs = m_fOnlyShowForcedVobSubs;
             }
-        }
-        else if(clsid == __uuidof(CVobSubStream))
-        {
-            CVobSubSettings* pVSS = (CVobSubStream*)(ISubStream*)pSubStream;
-
-            if(fApplyDefStyle)
-            {
-                pVSS->SetAlignment(m_fOverridePlacement, m_PlacementXperc, m_PlacementYperc, 1, 1);
-                pVSS->m_fOnlyShowForcedSubs = m_fOnlyShowForcedVobSubs;
-            }
+            else if(m_fOnlyShowForcedVobSubs) // where it is off, "forced subs" in the subtitle's own header counts
+                pVSS->m_fOnlyShowForcedSubs = true;
         }
         else if(clsid == __uuidof(CRenderedTextSubtitle))
         {
