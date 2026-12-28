@@ -33,8 +33,18 @@ const int kSdrWhite = 203;
 
 // coverage: how much of a pixel a line covers, or a clip lets through, in a byte. This is all of it
 const int kCovered = 255;
-// x / 255, rounded, for x up to 255 * 255: a coverage times an opacity
-inline DWORD Of255(DWORD x) { return (x + 128 + ((x + 128) >> 8)) >> 8; }
+
+// a colour over a pixel of the frame: a of 255 parts of the colour and the rest of the pixel, in each channel, rounded once.
+// The frame's fourth channel holds what is left of the video, so the colour's is 0 there. (from Masaiki's VSFilterMod, 02c3f942)
+inline DWORD ColourOver(DWORD pixel, DWORD colour, DWORD a)
+{
+    const DWORD rest = 255 - a;
+    DWORD even = (pixel & 0x00ff00ff) * rest + (colour & 0x00ff00ff) * a + 0x00800080;
+    DWORD odd = ((pixel >> 8) & 0x00ff00ff) * rest + ((colour >> 8) & 0x000000ff) * a + 0x00800080;
+    even = (even + ((even >> 8) & 0x00ff00ff)) >> 8 & 0x00ff00ff;
+    odd = (odd + ((odd >> 8) & 0x00ff00ff)) & 0xff00ff00;
+    return even | odd;
+}
 
 #ifdef _VSMOD // patch m006. moveable vector clip
 // A feathered rectangle is separable. A vector clip alone needs neither table.

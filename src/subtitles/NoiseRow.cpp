@@ -126,41 +126,46 @@ void vsfm::NoiseLevels(const NoiseSpan& n, int count, const unsigned char* cover
     }
 }
 
-// Truncates as MOD_GRADIENT::getmixcolor does. The scalar file permits MSVC to reassociate products, so a result that
-// comes close to an integer is left to it. All weights are in [0,1] and all channels in [0,255].
+// Truncates as MOD_GRADIENT::getmixcolor does. The place of a pixel may come out a little otherwise there, so a result that
+// comes close to an integer is left to it; a channel that is the same in all corners is what it is. All weights are in [0,1]
+// and all channels in [0,255].
 void vsfm::GradientColours(const GradientSpan& g, int count, const unsigned char* coverage, unsigned* out, unsigned char* redo)
 {
     using namespace noise_row;
-    struct Channel { V a,b,c,d; int shift; } channels[4];
-    const V y = all(g.y), iy = sub(all(1),y);
+    struct Channel { V bottom,top,alongBottom,alongTop; int shift; } channels[4]; // the left corners, and the way from each to the right one
+    const V y = all(g.y);
     int used = 0;
+    __m128i still[4];
     for(int j=0; j<4; ++j)
     {
         const unsigned* c = g.corner[j];
-        if(c[0]|c[1]|c[2]|c[3]) channels[used++] = {all(c[0]),all(c[1]),all(c[2]),all(c[3]),j};
+        still[j] = _mm_set1_epi32(c[0]);
+        if(c[0]!=c[1] || c[0]!=c[2] || c[0]!=c[3])
+            channels[used++] = {all(c[2]),all(c[0]),all((double)c[3]-c[2]),all((double)c[1]-c[0]),j};
     }
     const __m128i low = _mm_set1_epi32(255);
-    const __m128i fade = _mm_set1_epi32(255-g.fade);
+    const __m128i fade = _mm_set1_epi32(255-g.fade), half = _mm_set1_epi32(128);
     for(int r=0; r+4<=count; r+=4)
     {
         redo[r/4] = 0;
         const unsigned char* s = coverage+2*r;
         if(!(s[0]|s[2]|s[4]|s[6])) continue;
-        const V x = _mm256_div_pd(add(all(g.begin+r),_mm256_setr_pd(0,1,2,3)),all(g.width)), ix = sub(all(1),x);
-        const V tl=mul(ix,y), tr=mul(x,y), bl=mul(ix,iy), br=mul(x,iy);
-        __m128i value[4] = {};
+        const V x = _mm256_div_pd(add(all(g.begin+r),_mm256_setr_pd(0,1,2,3)),all(g.width));
+        __m128i value[4] = {still[0],still[1],still[2],still[3]};
         V boundary = _mm256_setzero_pd();
         for(int j=0; j<used; ++j)
         {
             const Channel& q = channels[j];
-            const V sum = add(add(mul(q.a,tl),mul(q.b,tr)),add(mul(q.c,bl),mul(q.d,br)));
+            const V bottom = add(q.bottom,mul(q.alongBottom,x)), top = add(q.top,mul(q.alongTop,x));
+            const V sum = add(bottom,mul(sub(top,bottom),y));
             const V rounded = _mm256_round_pd(sum,_MM_FROUND_TO_NEAREST_INT|_MM_FROUND_NO_EXC);
             const V error = _mm256_andnot_pd(all(-0.),sub(sum,rounded));
             boundary = _mm256_or_pd(boundary,_mm256_cmp_pd(error,all(1e-8),_CMP_LT_OQ));
             value[q.shift] = _mm_and_si128(_mm256_cvttpd_epi32(sum),low);
         }
-        const __m128i a = _mm_mullo_epi32(_mm_sub_epi32(low,value[3]),fade);
-        const __m128i ag = _mm_or_si128(_mm_slli_epi32(_mm_and_si128(a,_mm_set1_epi32(0xff00)),16),
+        // Of255
+        const __m128i a = _mm_add_epi32(_mm_mullo_epi32(_mm_sub_epi32(low,value[3]),fade),half);
+        const __m128i ag = _mm_or_si128(_mm_slli_epi32(_mm_srli_epi32(_mm_add_epi32(a,_mm_srli_epi32(a,8)),8),24),
                                        _mm_slli_epi32(value[1],8));
         const __m128i rb = _mm_or_si128(value[0],_mm_slli_epi32(value[2],16));
         _mm_storeu_si128((__m128i*)(out+r),_mm_or_si128(ag,rb));

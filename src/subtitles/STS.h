@@ -31,6 +31,8 @@
 #include "Limits.h"
 
 #define div_255_fast(x) (((x) + 1 + (((x) + 1) >> 8)) >> 8)
+// x / 255, rounded, for x up to 255 * 255: a coverage times an opacity
+inline DWORD Of255(DWORD x) { return (x + 128 + ((x + 128) >> 8)) >> 8; }
 
 typedef enum {TIME, FRAME} tmode; // the meaning of STSEntry::start/end
 

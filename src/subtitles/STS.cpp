@@ -4642,6 +4642,16 @@ void MOD_GRADIENT::gradientRow(int tx, int ty, int i, int count, const BYTE* cov
         if(coverage[2 * r]) out[r] = getmixcolor(tx + r, ty, i);
 }
 
+// a gradient's channel between its four corners, x from the left and y from the bottom. Corners that are the same stay what
+// they are. (from Masaiki's VSFilterMod, 3189c701)
+#pragma float_control(precise, on, push)
+static __declspec(noinline) DWORD CornerMix(int tl, int tr, int bl, int br, double x, double y)
+{
+    const double top = tl + (tr - tl) * x, bottom = bl + (br - bl) * x;
+    return (DWORD)(bottom + (top - bottom) * y) & 0xff;
+}
+#pragma float_control(pop)
+
 DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
 {
     DWORD colorb = 0;
@@ -4652,18 +4662,10 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
         double x = (double)tx / (double)width;
         double y = (double)ty / (double)height;
         for(int j = 0; j < 3; j++)
-        {
-            colorb |= ((DWORD)(((color[i][0] >> (8 * j)) & 0xff) * (1 - x) * y +
-                               ((color[i][1] >> (8 * j)) & 0xff) * x * y +
-                               ((color[i][2] >> (8 * j)) & 0xff) * (1 - y) * (1 - x) +
-                               ((color[i][3] >> (8 * j)) & 0xff) * x * (1 - y)) & 0xff) << (8 * j);
-        }
-        DWORD al = (DWORD)((alpha[i][0] * (1 - x) * y) +
-                           (alpha[i][1] * x * y) +
-                           (alpha[i][2] * (1 - y) * (1 - x)) +
-                           (alpha[i][3] * x * (1 - y))) & 0xff;
-        colorb  |= (((0xff - al) * (0xff - fadalpha)) & 0xff00) << (16);
-        return colorb;
+            colorb |= CornerMix(color[i][0] >> (8 * j) & 0xff, color[i][1] >> (8 * j) & 0xff,
+                                color[i][2] >> (8 * j) & 0xff, color[i][3] >> (8 * j) & 0xff, x, y) << (8 * j);
+        const DWORD al = CornerMix(alpha[i][0], alpha[i][1], alpha[i][2], alpha[i][3], x, y);
+        return colorb | Of255((0xff - al) * (0xff - fadalpha)) << 24;
     }
     // png background
     if(mode[i] == 2)
@@ -4696,7 +4698,7 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
         sampleWrap(im, u + im.xoffset, v + im.yoffset, !turned, ch);
         // (by the opacity of the fill the picture is on, wherever in the line it was set. From Masaiki's fork of
         // VSFilterMod, d7e24cb6)
-        BYTE al = div_255_fast(div_255_fast(ch[3] * (0xff - (alphas[i] & 0xff))) * (0xff - fadalpha));
+        const DWORD al = Of255(ch[3] * (PlainFill(0, alphas[i], fadalpha) >> 24));
         return al << 24 | ch[0] << 16 | ch[1] << 8 | ch[2];
     }
     // procedural fill

@@ -696,9 +696,7 @@ void COverlayMixer::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_bl
     }
     // rounded to nearest, not truncated, which darkened mid tones (as in Masaiki's fork of VSFilterMod, 1d0fc536); so is
     // the coverage times the clip mask below
-    DWORD a = Of255(alpha * (color >> 24));
-    DWORD ia = 256 - a;
-    a += 1;
+    const DWORD a = Of255(alpha * (color >> 24));
 
     DWORD blendColor = passLight(*dst, blendMixColor(dst, &color, mod_blendMode), mod_blendMode, Info->hdrK);
 #ifdef _VSMOD
@@ -706,11 +704,9 @@ void COverlayMixer::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mod_bl
 #else
     const bool share = false;
 #endif
-    const DWORD left = share ? shareAlpha(*dst, blendColor, a - 1) : 0;
+    const DWORD left = share ? shareAlpha(*dst, blendColor, a) : 0;
 
-    *dst = ((((*dst & 0x00ff00ff) * ia + (blendColor & 0x00ff00ff) * a) & 0xff00ff00) >> 8)
-        | ((((*dst & 0x0000ff00) * ia + (blendColor & 0x0000ff00) * a) & 0x00ff0000) >> 8)
-        | ((((*dst >> 8) & 0x00ff0000) * ia) & 0xff000000);
+    *dst = ColourOver(*dst, blendColor, a);
     if (share) *dst = (*dst & 0xffffff) | left;
 }
 
@@ -730,21 +726,20 @@ DWORD COverlayMixer::SafeSubstract(DWORD a, DWORD b)
 }
 
 #ifdef _VSMOD
-// A non-zero constant channel lands on a truncation boundary everywhere.
-// Let the scalar implementation own that case as well as extrapolation.
+// The scalar implementation owns extrapolation.
 bool MOD_GRADIENT::packedGradient(int i, int w, int h) const
 {
-    if(mode[i] != 1 || width < w || height < h || xoffset < 0 || xoffset > width-w) return false;
-    const DWORD* c = color[i];
-    const DWORD changes = (c[0]^c[1]) | (c[0]^c[2]) | (c[0]^c[3]);
-    for(int k=0; k<24; k+=8)
-        if(((c[0]>>k)&255) && !((changes>>k)&255)) return false;
-    const BYTE* a = alpha[i];
-    return !a[0] || a[0]!=a[1] || a[0]!=a[2] || a[0]!=a[3];
+    return mode[i] == 1 && width >= w && height >= h && xoffset >= 0 && xoffset <= width-w;
+}
+
+// ColourOver for sixteen channels: what they come to in 255ths, over 255 and rounded
+static __forceinline __m256i Over255(__m256i sum)
+{
+    return _mm256_mulhi_epu16(_mm256_add_epi16(sum, _mm256_set1_epi16(128)), _mm256_set1_epi16(257));
 }
 
 // The row kernels make ARGB colours. Reproduce
-// PixMix's rounded opacity and asymmetric 256 weights in packed integers.
+// PixMix's rounded opacity and ColourOver in packed integers.
 // Call only for normal unshared fills after checking AVX2. Leave the tail
 // to the caller, so no vector ever reads the following pixel.
 static __forceinline __m128i NoiseFactor8(__m128i a, int factor)
@@ -760,7 +755,7 @@ static __declspec(noinline) int MixNoisePixels(DWORD* dst, const byte* s, const 
 {
     const __m256i zero = _mm256_setzero_si256();
     const __m256i rgb = _mm256_set1_epi32(0xffffff);
-    const __m256i whole = _mm256_set1_epi16(256), one = _mm256_set1_epi16(1);
+    const __m256i whole = _mm256_set1_epi16(255);
     const __m128i low = _mm_set1_epi16(255), half = _mm_set1_epi16(128);
     int x = 0;
     for(; x+8<=count; x+=8)
@@ -785,11 +780,11 @@ static __declspec(noinline) int MixNoisePixels(DWORD* dst, const byte* s, const 
         const __m256i d = _mm256_loadu_si256((const __m256i*)(dst+x));
         const __m256i p = _mm256_add_epi16(
             _mm256_mullo_epi16(_mm256_unpacklo_epi8(d,zero), _mm256_sub_epi16(whole,lo)),
-            _mm256_mullo_epi16(_mm256_unpacklo_epi8(channels,zero), _mm256_add_epi16(lo,one)));
+            _mm256_mullo_epi16(_mm256_unpacklo_epi8(channels,zero), lo));
         const __m256i q = _mm256_add_epi16(
             _mm256_mullo_epi16(_mm256_unpackhi_epi8(d,zero), _mm256_sub_epi16(whole,hi)),
-            _mm256_mullo_epi16(_mm256_unpackhi_epi8(channels,zero), _mm256_add_epi16(hi,one)));
-        _mm256_storeu_si256((__m256i*)(dst+x), _mm256_packus_epi16(_mm256_srli_epi16(p,8),_mm256_srli_epi16(q,8)));
+            _mm256_mullo_epi16(_mm256_unpackhi_epi8(channels,zero), hi));
+        _mm256_storeu_si256((__m256i*)(dst+x), _mm256_packus_epi16(Over255(p),Over255(q)));
     }
     _mm256_zeroupper();
     return x;
@@ -875,7 +870,7 @@ static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, boo
                      const DWORD* matte = nullptr, const int* table = nullptr, int shift = 0)
 {
     if (!Padded && !vsfm::HasAVX2()) return false;
-    const __m256i low = _mm256_set1_epi16(0x00ff), half = _mm256_set1_epi16(128), one = _mm256_set1_epi16(1), whole = _mm256_set1_epi16(256);
+    const __m256i low = _mm256_set1_epi16(0x00ff), half = _mm256_set1_epi16(128);
     const __m256i opacity = _mm256_set1_epi16((short)(color >> 24)), zero = _mm256_setzero_si256();
     const __m256i c = _mm256_unpacklo_epi8(_mm256_set1_epi32((int)(color & 0xffffff)), zero);
     const __m256i lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
@@ -912,9 +907,9 @@ static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, boo
         const __m256i a16 = _mm256_or_si256(a32, _mm256_slli_epi32(a32, 16));
         const __m256i lo = _mm256_unpacklo_epi32(a16, a16), hi = _mm256_unpackhi_epi32(a16, a16);
         const __m256i d = n >= 8 ? _mm256_loadu_si256((const __m256i*)(dst + x)) : _mm256_maskload_epi32((const int*)(dst + x), mask);
-        const __m256i p = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpacklo_epi8(d, zero), _mm256_sub_epi16(whole, lo)), _mm256_mullo_epi16(c, _mm256_add_epi16(lo, one)));
-        const __m256i q = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpackhi_epi8(d, zero), _mm256_sub_epi16(whole, hi)), _mm256_mullo_epi16(c, _mm256_add_epi16(hi, one)));
-        const __m256i r = _mm256_packus_epi16(_mm256_srli_epi16(p, 8), _mm256_srli_epi16(q, 8));
+        const __m256i p = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpacklo_epi8(d, zero), _mm256_sub_epi16(low, lo)), _mm256_mullo_epi16(c, lo));
+        const __m256i q = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpackhi_epi8(d, zero), _mm256_sub_epi16(low, hi)), _mm256_mullo_epi16(c, hi));
+        const __m256i r = _mm256_packus_epi16(Over255(p), Over255(q));
         if (n >= 8) _mm256_storeu_si256((__m256i*)(dst + x), r);
         else _mm256_maskstore_epi32((int*)(dst + x), mask, r);
     }
@@ -1061,8 +1056,8 @@ bool COverlayBorders::DrawSolid(COverlayMixer& mixer)
     {
         s_isolated = isolated;
         const __m128i low = _mm_set1_epi16(255), none = _mm_setzero_si128();
-        const __m256i zero = _mm256_setzero_si256(), one = _mm256_set1_epi16(1);
-        const __m256i rgb = _mm256_set1_epi32(0xffffff), whole = _mm256_set1_epi16(256);
+        const __m256i zero = _mm256_setzero_si256();
+        const __m256i rgb = _mm256_set1_epi32(0xffffff), whole = _mm256_set1_epi16(255);
         const __m256i half = _mm256_set1_epi32(128);
         for(int r=a; r<b; r++)
         {
@@ -1106,10 +1101,10 @@ bool COverlayBorders::DrawSolid(COverlayMixer& mixer)
                 const __m256i d = _mm256_loadu_si256((const __m256i*)(dst+x));
                 col = _mm256_and_si256(col,rgb);
                 const __m256i u = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpacklo_epi8(d,zero),_mm256_sub_epi16(whole,lo)),
-                                                   _mm256_mullo_epi16(_mm256_unpacklo_epi8(col,zero),_mm256_add_epi16(lo,one)));
+                                                   _mm256_mullo_epi16(_mm256_unpacklo_epi8(col,zero),lo));
                 const __m256i v = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpackhi_epi8(d,zero),_mm256_sub_epi16(whole,hi)),
-                                                   _mm256_mullo_epi16(_mm256_unpackhi_epi8(col,zero),_mm256_add_epi16(hi,one)));
-                const __m256i out = _mm256_packus_epi16(_mm256_srli_epi16(u,8),_mm256_srli_epi16(v,8));
+                                                   _mm256_mullo_epi16(_mm256_unpackhi_epi8(col,zero),hi));
+                const __m256i out = _mm256_packus_epi16(Over255(u),Over255(v));
                 _mm256_storeu_si256((__m256i*)(dst+x),out);
             }
             _mm256_zeroupper();
@@ -1496,18 +1491,7 @@ void COverlayMixerSSE2::PixMix(DWORD* dst, DWORD color, BYTE alpha, MOD_BLEND mo
 #endif
     const DWORD left = share ? shareAlpha(*dst, blendColor, palpha) : 0;
 
-    __m128i zero = _mm_setzero_si128();
-    __m128i a = _mm_set1_epi32(((palpha + 1) << 16) | (0x100 - palpha));
-    __m128i d = _mm_unpacklo_epi8(_mm_cvtsi32_si128(*dst), zero);
-    __m128i s = _mm_unpacklo_epi8(_mm_cvtsi32_si128(blendColor), zero);
-    __m128i r = _mm_unpacklo_epi16(d, s);
-
-    r = _mm_madd_epi16(r, a);
-    r = _mm_srli_epi32(r, 8);
-    r = _mm_packs_epi32(r, r);
-    r = _mm_packus_epi16(r, r);
-
-    *dst = (DWORD)_mm_cvtsi128_si32(r);
+    *dst = ColourOver(*dst, blendColor, palpha);
     if (share) *dst = (*dst & 0xffffff) | left;
 }
 
@@ -4532,11 +4516,9 @@ private:
         if (isolated) groupAtop(d, colour & 0xffffff, a, mode, light);
         else
         {
-            const DWORD b = passLight(*d, blendMixColor(d, &colour, mode), mode, light), ia = 256 - a, a1 = a + 1;
+            const DWORD b = passLight(*d, blendMixColor(d, &colour, mode), mode, light);
             const DWORD left = share && modeOnly(mode) ? shareAlpha(*d, b, a) : 0;
-            *d = ((((*d & 0x00ff00ff) * ia + (b & 0x00ff00ff) * a1) & 0xff00ff00) >> 8)
-                | ((((*d & 0x0000ff00) * ia + (b & 0x0000ff00) * a1) & 0x00ff0000) >> 8)
-                | ((((*d >> 8) & 0x00ff0000) * ia) & 0xff000000);
+            *d = ColourOver(*d, b, a);
             if (share && modeOnly(mode)) *d = (*d & 0xffffff) | left;
         }
     }

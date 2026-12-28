@@ -3033,39 +3033,8 @@ bool Rasterizer::Rasterize(int xsub, int ysub, double fBlur, double beReach, dou
 
 ///////////////////////////////////////////////////////////////////////////
 
-static __forceinline void pixmix(DWORD *dst, DWORD color, DWORD alpha, MOD_BLEND mod_blendMode = BLEND_NORMAL)
-{
-    DWORD a = Of255(alpha * (color >> 24));
-    DWORD ia = 256 - a;
-    a += 1;
-
-    //DWORD tmp = (((((*dst >> 8) & 0x00ff0000) * ia) & 0xff000000) >> 24) & 0xFF;
-    *dst = ((((*dst & 0x00ff00ff) * ia + (color & 0x00ff00ff) * a) & 0xff00ff00) >> 8)
-           | ((((*dst & 0x0000ff00) * ia + (color & 0x0000ff00) * a) & 0x00ff0000) >> 8)
-           | ((((*dst >> 8) & 0x00ff0000) * ia) & 0xff000000);
-}
-
 #include <xmmintrin.h>
 #include <emmintrin.h>
-
-static __forceinline void pixmix_sse2(DWORD* dst, DWORD color, DWORD alpha, MOD_BLEND mod_blendMode = BLEND_NORMAL)
-{
-    alpha = Of255(alpha * (color >> 24));
-    color &= 0xffffff;
-
-    __m128i zero = _mm_setzero_si128();
-    __m128i a = _mm_set1_epi32(((alpha + 1) << 16) | (0x100 - alpha));
-    __m128i d = _mm_unpacklo_epi8(_mm_cvtsi32_si128(*dst), zero);
-    __m128i s = _mm_unpacklo_epi8(_mm_cvtsi32_si128(color), zero);
-    __m128i r = _mm_unpacklo_epi16(d, s);
-
-    r = _mm_madd_epi16(r, a);
-    r = _mm_srli_epi32(r, 8);
-    r = _mm_packs_epi32(r, r);
-    r = _mm_packus_epi16(r, r);
-
-    *dst = (DWORD)_mm_cvtsi128_si32(r);
-}
 
 // For CPUID usage in Rasterizer::Draw
 #include "../dsutil/vd.h"
@@ -3660,18 +3629,12 @@ void Rasterizer::FillSolidRect(SubPicDesc& spd, int x, int y, int nWidth, int nH
 #else
 void Rasterizer::FillSolidRect(SubPicDesc& spd, int x, int y, int nWidth, int nHeight, DWORD lColor)
 {
-    bool fSSE2 = !!(g_cpuid.m_flags & CCpuID::sse2);
-
     for(int wy = y; wy < y + nHeight; wy++)
     {
         DWORD* dst = (DWORD*)((BYTE*)spd.bits + spd.pitch * wy) + x;
 
-        if(fSSE2)
-            for(int wt = 0; wt < nWidth; ++wt)
-                pixmix_sse2(&dst[wt], lColor, kCovered);
-        else
-            for(int wt = 0; wt < nWidth; ++wt)
-                pixmix(&dst[wt], lColor, kCovered);
+        for(int wt = 0; wt < nWidth; ++wt)
+            dst[wt] = ColourOver(dst[wt], lColor, lColor >> 24);
     }
 }
 #endif
