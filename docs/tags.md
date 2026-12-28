@@ -514,7 +514,7 @@ Sets z coordinate. It may be signified as a distance from screen to text. It's n
 
 A drawing is written in whole numbers, and `\p` says how many of them make a pixel: 1 at `\p1`, 2 at `\p2`, 4 at `\p3`, 8 at `\p4`, twice as many with every step. A larger number lets a drawing have finer curves. The picture stays the same: a square of 100 at `\p1` is a square of 800 at `\p4`.
 
-With `\frx` and `\fry` it did not stay the same in earlier builds. How strong a perspective is depends on how far away the viewer is, and the filter divided that distance by the scale of the drawing too. A square at `\p4` was seen from an eighth of the distance, so its near side came out far too large. From `\p6` on, every drawing was too small, turned or not, and so was every clip with such a number, as `\clip(6,...)`.
+With `\frx` and `\fry` it did not stay the same in earlier builds. How strong a perspective is depends on how far away the viewer is, and the filter divided that distance by the scale of the drawing too. A square at `\p4` was seen from 1/8 of the distance, so its near side came out far too large. From `\p6` on, every drawing was too small, turned or not, and so was every clip with such a number, as `\clip(6,...)`.
 
 ![The same square turned about its middle at p1 to p6. Above, r5.3.1-vmod: every one has another shape. Below, r5.3.1-vmod.1: all are the same](img/drawing-scale.png)
 
@@ -559,7 +559,7 @@ Distorts text by moving corner pins to specifed relative coordinates. Animatable
 
 ### Boundaries deforming
 
-> Since r1. *Changed in r5.3.1-vmod:* the value is in script pixels, where it was in eighths of a video pixel. The same number now moves the points 8 times as far: divide it by 8 for the old amount. Works on [`\3d` cards](#old-tags-on-a-card) too.
+> Since r1. *Changed in r5.3.1-vmod:* the value is in script pixels, where 1 was 1/8 of a pixel of the video. The same number now moves the points 8 times as far: divide it by 8 for the old amount. Works on [`\3d` cards](#old-tags-on-a-card) too.
 
 `\rnd<arg>`
 
@@ -728,15 +728,15 @@ Everybody who puts smooth pictures into 8 bits does this. Photoshop's gradient t
 
 > *Changed in r5.3.1-vmod.1* for `\move`, `\mover`, `\moves3`, `\moves4` and `\org`. There is nothing to switch on.
 
-The filter puts a line down in eighths of a pixel. For every frame it works out how far the line has come and drops what is less than an eighth. Computers calculate such places with a tiny error, so one that should be 14 eighths may come out as 13.9999999, and then 13 is left.
+The filter puts a line down in steps of 1/8 of a pixel. For every frame it works out how far the line has come and drops what is less than 1/8. Computers calculate such places with a tiny error, so one that should be 14/8 may come out as 13.9999999/8, and then 13/8 is left.
 
 In earlier builds this happened in single frames, and the line twitched:
 
-- A line that a `\move` takes straight across went up by an eighth of a pixel now and then, though its height never changes. With `\moves3` and `\moves4` it did so in about every sixth frame.
+- A line that a `\move` takes straight across went up by 1/8 of a pixel now and then, though its height never changes. With `\moves3` and `\moves4` it did so in about every sixth frame.
 - A line that is turned about a fixed `\org` jumped by up to a third of a pixel, also while it stood still.
-- A `\mover` dropped the rest twice, once for the middle of the circle and once for the way round it. Its steps were uneven, and it jumped by an eighth when it arrived. Once round from 0 to 360 degrees ended beside the place where it began.
+- A `\mover` dropped the rest twice, once for the middle of the circle and once for the way round it. Its steps were uneven, and it jumped by 1/8 of a pixel when it arrived. Once round from 0 to 360 degrees ended beside the place where it began.
 
-Now the tiny error no longer counts, and the rest is dropped once. Lines with `\mover` lie up to an eighth of a pixel beside where they were.
+Now the tiny error no longer counts, and the rest is dropped once. Lines with `\mover` lie up to 1/8 of a pixel beside where they were.
 
 ### Polar move
 
@@ -2371,7 +2371,7 @@ What r5.3.1-vmod draws differently than r5.2.7b, and how to keep the old look:
 | Tag | Before | In r5.3.1-vmod | To keep the old look |
 |---|---|---|---|
 | `\blend(sub)`, `\blend3` | the line minus the picture | the picture minus the line | use `\blend(rsub)` |
-| `\rnd`, `\rndx`, `\rndy`, `\rndz` | eighths of a video pixel | script pixels | divide the value by 8: as rough as before, though the random shape is another one |
+| `\rnd`, `\rndx`, `\rndy`, `\rndz` | 1 is 1/8 of a pixel of the video | 1 is 1 script pixel | divide the value by 8: as rough as before, though the random shape is another one |
 | `\org` with times | the times were far too long | milliseconds | – |
 | `\z`, `\fsvp`, `\fshp`, `\jitter`, `\$img` | video pixels | script pixels | the same where the video has the script's size |
 | `\movevc` with times | the times grew with the video | milliseconds | the same where the video has the script's size |
