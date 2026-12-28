@@ -2939,11 +2939,9 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
 
         w->Paint(CPoint(x, y), org);
 
-        // where the first colour ends and the second begins
-        if(w->m_ktype == 1 && time >= w->m_kstart)
-            sw[3] = w->SungTo(t);
-        else
-            sw[3] = ((int)w->m_style.outlineWidthX >> 3) + w->CardLeft();
+        // where the first colour ends and the second begins: left of everything until the syllable's time comes, so that
+        // nothing of the first is seen (after Masaiki/xy-VSFilter@bf298eaa)
+        sw[3] = time < w->m_kstart ? (DWORD)-0x1000000 : w->SungTo(t);
 
         bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 0, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
         p.x += w->m_width;

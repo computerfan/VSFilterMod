@@ -410,7 +410,6 @@ public:
     // from column x0, row y0 on (which may be outside it). False: there is no memory. SoftReach: how far that takes
     // something, pixels, at most
     bool Softens() const { return mpSharp != NULL; }
-    int CardLeft() const { return mpSharp ? mSharpX : 0; } // where the card without them begins on the bitmap, pixels
     float SoftGain() const { return mLensR >= 0.5f ? mLensGain : 1.0f; }
     bool Soften(float* const* planes, int n, int w, int h, int x0, int y0) const;
     void SoftReach(int w, int h, int x0, int y0, int& across, int& down) const;

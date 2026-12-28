@@ -1,5 +1,5 @@
 r"""t_sweep.py: \kf goes over the letters alone and at one speed, whatever is beside them: a border, a blur, a lens, a move of the camera.
-And a word cut by a clip or by the picture's edge has the colours that it has whole, in every way of drawing it."""
+Before its time a syllable shows nothing of the colour it will have, not even at its left edge. And a word cut by a clip or by the picture's edge has the colours that it has whole, in every way of drawing it."""
 import numpy as np
 from csri import Dll
 from head import head, T
@@ -30,6 +30,17 @@ for tags in ('', r'\blur8', r'\bord4\be3'):
     whole = opened(r'{\an7\pos(160,80)\p1\1c&H0000FF&\3c&H400000&%s}m 0 0 l 320 0 320 80 0 80' % tags)
     say(not (a.draw(4.5, BACK) != whole.draw(4.5, BACK)).any(), 'after its time all of it is in the first colour' + (' with ' + tags if tags else ''))
     for s in (a, b, c, d, whole): s.close()
+
+# a syllable whose time has not come: whatever its first colour is, not a pixel shows it; in its time it is seen
+for sung in (r'\k100', r'\kf100', r'\ko100'):
+    wrong, n = [], 0
+    for tags in ('', r'\bord2', r'\shad3', r'\blur2', r'\be1', r'\bord3\blur1\shad2', r'\frz20', r'\3d\fry20', r'\fscx180', r'\1a&H60&', r'\blend(add)', r'\dither1\blur1', r'\2vc(&HFF00&,&HFFFF&,&HFF00&,&HFFFF&)', r'\2noise(20,1,3)'):
+        for x in (100, 100.4, 100.8):
+            for start in (r'\k100}o{', r'\kt100'):
+                a, b = (opened(r'{\an7\bord0\shad0\fs60\pos(%g,80)' % x + start + sung + tags + first + '}Hill') for first in (r'\1c&HFF&', r'\1c&HFF0000&\1vc(&HFF0000&,&HFF0000&,&HFFFFFF&,&HFFFFFF&)'))
+                off = [int((a.draw(1 + t, BACK) != b.draw(1 + t, BACK)).any(-1).sum()) for t in (.1, .97, 1.9)]; a.close(); b.close(); n += 1
+                if any(off[:2]) or not off[2]: wrong.append((tags, x, off))
+    say(not wrong, r'%s: nothing of its first colour before its time, in %d words%s' % (sung, n, ': ' + str(wrong[:3]) if wrong else ''))
 
 # a word cut to a narrow piece is that piece of the whole word: each way of drawing, at times when the edge is before, in and behind the piece
 WORD = r'{\an5\pos(320.3,120.6)\1c&H3040FF&\2c&H40E060&\3c&H602010&\k0%s\kf400}Sweeping'
