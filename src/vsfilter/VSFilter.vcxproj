@@ -244,6 +244,7 @@
     <ClInclude Include="StyleEditorDialog.h" />
     <ClInclude Include="systray.h" />
     <ClInclude Include="TextInputPin.h" />
+    <ClInclude Include="VapourSynthHost.h" />
     <ClInclude Include="vfr.h" />
     <ClInclude Include="VSFilter.h" />
     <ClInclude Include="resource.h" />

@@ -16,6 +16,7 @@ A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra overr
 | [Moving from Lua](docs/lua-extension.md) | how to write a Lua effect as such a tag, and the page on the old Lua extension |
 | [Beside other renderers](docs/other-filters.md) | what Masaiki's VSFilterMod, xy-VSFilter, libass, MPC-HC and MPC-BE draw differently, and how to write one script for all of them |
 | [What is new](CHANGELOG.md) | the changes of each version |
+| [Optional x64 GPU workers](docs/particle-backends.md) | [Dense moving drawings](docs/particle-backends.md), [noise fills](docs/noise-backends.md) and [timing and pixel checks](tests/README.md#gpu-comparisons). Automatic on eligible x64 workloads with matching helpers installed. DLL alone uses CPU |
 | [Building it](docs/building.md) | from the source, and the libraries in it |
 
 The picture at the top is drawn by the filter itself, from the script [docs/samples/banner.ass](docs/samples/banner.ass).

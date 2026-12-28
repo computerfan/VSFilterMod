@@ -92,6 +92,9 @@
     <ClInclude Include="TextInputPin.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="VapourSynthHost.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="vfr.h">
       <Filter>Header Files</Filter>
     </ClInclude>

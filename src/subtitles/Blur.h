@@ -188,52 +188,103 @@ namespace vsfm
         }
     }
 
-    // A narrow Gaussian whose whole horizontal span fits a single AVX2
-    // register. Keep the same 16-bit intermediate and rounding in both
-    // passes. Outside of the 16 lanes all input and output are zero.
-    inline void Blur16_AVX2(unsigned char* buf, int plane, int w, const GaussianKernel& f,
-                            int x, int top, int bottom, int h)
+    // A small stamp fits one or two vectors across. For widths 24..31
+    // the two spans overlap, with at least eight neighbours on the inner
+    // side of each. Finish both horizontal passes before replacing any
+    // pixels. The overlapping vertical outputs are then identical.
+    template<int Spans, bool Long>
+    inline void BlurStrip_AVX2(unsigned char* buf, int plane, int w, const GaussianKernel& f,
+                               int x, int top, int bottom, int h)
     {
         const int r = f.width/2;
         const __m256i zero = _mm256_setzero_si256(), mask = _mm256_set1_epi16(255);
         const __m256i k01 = _mm256_set1_epi32(WeightPair(f.kernel[r],f.kernel[r+1]));
         const __m256i k23 = _mm256_set1_epi32(WeightPair(r >= 2 ? f.kernel[r+2] : 0,r >= 3 ? f.kernel[r+3] : 0));
-        auto sum = [&](__m256i a, __m256i b, __m256i c, __m256i d, __m256 scale)
+        const __m256i k45 = Long ? _mm256_set1_epi32(WeightPair(f.kernel[r+4],r >= 5 ? f.kernel[r+5] : 0)) : zero;
+        const __m256 first = _mm256_set1_ps((float)kBlurUnit/f.divisor);
+        const __m256 last = _mm256_set1_ps(1.f/((float)kBlurUnit*f.divisor));
+        const __m256i keep = plane ? mask : _mm256_slli_epi16(mask,8);
+        auto sum = [&](__m256i a, __m256i b, __m256i c, __m256i d, __m256i e, __m256i g, __m256 scale)
         {
-            const __m256i lo = _mm256_add_epi32(_mm256_madd_epi16(_mm256_unpacklo_epi16(a,b),k01),
-                                                 _mm256_madd_epi16(_mm256_unpacklo_epi16(c,d),k23));
-            const __m256i hi = _mm256_add_epi32(_mm256_madd_epi16(_mm256_unpackhi_epi16(a,b),k01),
-                                                 _mm256_madd_epi16(_mm256_unpackhi_epi16(c,d),k23));
+            __m256i lo = _mm256_add_epi32(_mm256_madd_epi16(_mm256_unpacklo_epi16(a,b),k01),
+                                           _mm256_madd_epi16(_mm256_unpacklo_epi16(c,d),k23));
+            __m256i hi = _mm256_add_epi32(_mm256_madd_epi16(_mm256_unpackhi_epi16(a,b),k01),
+                                           _mm256_madd_epi16(_mm256_unpackhi_epi16(c,d),k23));
+            if(Long)
+            {
+                lo = _mm256_add_epi32(lo,_mm256_madd_epi16(_mm256_unpacklo_epi16(e,g),k45));
+                hi = _mm256_add_epi32(hi,_mm256_madd_epi16(_mm256_unpackhi_epi16(e,g),k45));
+            }
             return _mm256_packs_epi32(_mm256_cvtps_epi32(_mm256_mul_ps(_mm256_cvtepi32_ps(lo),scale)),
                                       _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_cvtepi32_ps(hi),scale)));
         };
-        const __m256 first = _mm256_set1_ps((float)kBlurUnit/f.divisor);
-        const __m256 last = _mm256_set1_ps(1.f/((float)kBlurUnit*f.divisor));
-        __m256i rows[32+12];
-        __m256i* mid = rows+6;
-        for(int y = 0; y < 6; ++y) mid[top-y-1] = mid[bottom+y] = zero;
-        for(int y = top; y < bottom; ++y)
+        auto input = [&] (const unsigned char* row) {
+            const __m256i p = _mm256_loadu_si256((const __m256i*)row);
+            return plane ? _mm256_srli_epi16(p,8) : _mm256_and_si256(p,mask);
+        };
+        // Output extends r rows past the ink and the vertical taps
+        // read up to another r rows beyond each of those outputs.
+        const int pad = Long ? 10 : 6;
+        __m256i rows[Spans][48+2*pad];
+        for(int k=0; k<Spans; ++k)
         {
-            const __m256i p = _mm256_loadu_si256((const __m256i*)(buf+2*(y*w+x)));
-            const __m256i a = plane ? _mm256_srli_epi16(p,8) : _mm256_and_si256(p,mask);
-            const __m256i l = _mm256_permute2x128_si256(zero,a,0x20);
-            const __m256i u = _mm256_permute2x128_si256(a,zero,0x21);
-            const __m256i b = _mm256_add_epi16(_mm256_alignr_epi8(a,l,14),_mm256_alignr_epi8(u,a,2));
-            const __m256i c = _mm256_add_epi16(_mm256_alignr_epi8(a,l,12),_mm256_alignr_epi8(u,a,4));
-            const __m256i d = _mm256_add_epi16(_mm256_alignr_epi8(a,l,10),_mm256_alignr_epi8(u,a,6));
-            mid[y] = sum(a,b,c,d,first);
+            __m256i* mid = rows[k]+pad;
+            const int base = k ? (std::min)(w-16,x+16) : x;
+            for(int y = 0; y < pad; ++y) mid[top-y-1] = mid[bottom+y] = zero;
+            for(int y = top; y < bottom; ++y)
+            {
+                const unsigned char* row = buf+2*(y*w+base);
+                const __m256i a = input(row);
+                const __m256i l = k ? input(row-16) : _mm256_permute2x128_si256(zero,a,0x20);
+                const __m256i u = k+1 < Spans ? input(row+16) : _mm256_permute2x128_si256(a,zero,0x21);
+                const __m256i b = _mm256_add_epi16(_mm256_alignr_epi8(a,l,14),_mm256_alignr_epi8(u,a,2));
+                const __m256i c = _mm256_add_epi16(_mm256_alignr_epi8(a,l,12),_mm256_alignr_epi8(u,a,4));
+                const __m256i d = _mm256_add_epi16(_mm256_alignr_epi8(a,l,10),_mm256_alignr_epi8(u,a,6));
+                const __m256i e = Long ? _mm256_add_epi16(_mm256_alignr_epi8(a,l,8),_mm256_alignr_epi8(u,a,8)) : zero;
+                const __m256i g = Long ? _mm256_add_epi16(_mm256_alignr_epi8(a,l,6),_mm256_alignr_epi8(u,a,10)) : zero;
+                mid[y] = sum(a,b,c,d,e,g,first);
+            }
         }
-        const __m256i keep = plane ? mask : _mm256_slli_epi16(mask,8);
-        for(int y = (std::max)(0,top-r); y < (std::min)(h,bottom+r); ++y)
+        for(int k=0; k<Spans; ++k)
         {
-            const __m256i b = _mm256_add_epi16(mid[y-1],mid[y+1]);
-            const __m256i c = _mm256_add_epi16(mid[y-2],mid[y+2]);
-            const __m256i d = _mm256_add_epi16(mid[y-3],mid[y+3]);
-            const __m256i v = _mm256_min_epi16(mask,sum(mid[y],b,c,d,last));
-            __m256i* p = (__m256i*)(buf+2*(y*w+x));
-            _mm256_storeu_si256(p,_mm256_or_si256(_mm256_and_si256(_mm256_loadu_si256(p),keep),
-                                                  plane ? _mm256_slli_epi16(v,8) : v));
+            const __m256i* mid = rows[k]+pad;
+            const int base = k ? (std::min)(w-16,x+16) : x;
+            for(int y = (std::max)(0,top-r); y < (std::min)(h,bottom+r); ++y)
+            {
+                const __m256i b = _mm256_add_epi16(mid[y-1],mid[y+1]);
+                const __m256i c = _mm256_add_epi16(mid[y-2],mid[y+2]);
+                const __m256i d = _mm256_add_epi16(mid[y-3],mid[y+3]);
+                const __m256i e = Long ? _mm256_add_epi16(mid[y-4],mid[y+4]) : zero;
+                const __m256i g = Long ? _mm256_add_epi16(mid[y-5],mid[y+5]) : zero;
+                const __m256i v = _mm256_min_epi16(mask,sum(mid[y],b,c,d,e,g,last));
+                __m256i* p = (__m256i*)(buf+2*(y*w+base));
+                _mm256_storeu_si256(p,_mm256_or_si256(_mm256_and_si256(_mm256_loadu_si256(p),keep),
+                                                      plane ? _mm256_slli_epi16(v,8) : v));
+            }
         }
+    }
+
+    inline bool BlurNarrowStamp(unsigned char* buf, int plane, int w, int h, const GaussianKernel& filter,
+                                int left, int right, int top, int bottom)
+    {
+        const int r = filter.width/2;
+        if(w < 16 || h > 48 || r > 5 || !filter.kernel[0] || !HasAVX2()) return false;
+        const int lo = (std::max)(0,left-r), hi = (std::min)(w,right+r);
+        if(hi-lo <= 16)
+        {
+            const int x = (std::min)(w-16,lo);
+            if(r <= 3) BlurStrip_AVX2<1,false>(buf,plane,w,filter,x,top,bottom,h);
+            else BlurStrip_AVX2<1,true>(buf,plane,w,filter,x,top,bottom,h);
+            return true;
+        }
+        if(w >= 24 && hi-lo <= 32)
+        {
+            const int x = (std::max)(0,(std::min)(w-32,lo));
+            if(r <= 3) BlurStrip_AVX2<2,false>(buf,plane,w,filter,x,top,bottom,h);
+            else BlurStrip_AVX2<2,true>(buf,plane,w,filter,x,top,bottom,h);
+            return true;
+        }
+        return false;
     }
 
     // Small two-pass Gaussian for stamps up to 128x128. Same weights,

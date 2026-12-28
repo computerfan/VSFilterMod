@@ -21,6 +21,7 @@
 
 #include "stdafx.h"
 #include "MemSubPic.h"
+#include "../subtitles/Parallel.h"
 
 // color conv
 #define DEFINE_YUV_MATRIX(Kr,Kg,Kb) {                        \
@@ -309,6 +310,7 @@ STDMETHODIMP CMemSubPic::Unlock(RECT* pDirtyRect)
 
     if(IsYUV(m_spd.type))
     {
+        // Keep the current matrix stable until all conversion bands have joined.
         tables.Hold();
         ColorConvInitOther(m_eYCbCrMatrix, m_eYCbCrRange);
 
@@ -369,53 +371,57 @@ STDMETHODIMP CMemSubPic::Unlock(RECT* pDirtyRect)
             || m_spd.type == MSP_NV12 || m_spd.type == MSP_P010 || m_spd.type == MSP_P016
             || m_spd.type == MSP_YV16)
     {
-        for(; top < bottom ; top += m_spd.pitch)
-        {
-            BYTE* s = top;
-            BYTE* e = s + w * 4;
-            for(; s < e; s += 8) // ARGB ARGB -> AxYU AxYV
+        vsfm::ParallelRows(h,w,[&](int first, int last) {
+            for(int row=first; row<last; ++row)
             {
-                if((s[3] + s[7]) < 0x1fe)
+                BYTE* s = top + (ptrdiff_t)row*m_spd.pitch;
+                BYTE* e = s + w * 4;
+                for(; s < e; s += 8) // ARGB ARGB -> AxYU AxYV
                 {
-                    s[1] = (c2y_yb[s[0]] + c2y_yg[s[1]] + c2y_yr[s[2]] + (RANGE[0][3] << 16) + 0x8000) >> 16;
-                    s[5] = (c2y_yb[s[4]] + c2y_yg[s[5]] + c2y_yr[s[6]] + (RANGE[0][3] << 16) + 0x8000) >> 16;
+                    if((s[3] + s[7]) < 0x1fe)
+                    {
+                        s[1] = (c2y_yb[s[0]] + c2y_yg[s[1]] + c2y_yr[s[2]] + (RANGE[0][3] << 16) + 0x8000) >> 16;
+                        s[5] = (c2y_yb[s[4]] + c2y_yg[s[5]] + c2y_yr[s[6]] + (RANGE[0][3] << 16) + 0x8000) >> 16;
 
-                    int scaled_y = (s[1] + s[5] - RANGE[0][3]*2) * cy_cy2;
+                        int scaled_y = (s[1] + s[5] - RANGE[0][3]*2) * cy_cy2;
 
-                    s[0] = Clip[(((((s[0] + s[4]) << 15) - scaled_y) >> 10) * c2y_cu + (RANGE[1][3] << 16) + 0x8000) >> 16];
-                    s[4] = Clip[(((((s[2] + s[6]) << 15) - scaled_y) >> 10) * c2y_cv + (RANGE[2][3] << 16) + 0x8000) >> 16];
-                }
-                else
-                {
-                    s[1] = s[5] = RANGE[0][3];
-                    s[0] = RANGE[1][3], s[4] = RANGE[2][3];
+                        s[0] = Clip[(((((s[0] + s[4]) << 15) - scaled_y) >> 10) * c2y_cu + (RANGE[1][3] << 16) + 0x8000) >> 16];
+                        s[4] = Clip[(((((s[2] + s[6]) << 15) - scaled_y) >> 10) * c2y_cv + (RANGE[2][3] << 16) + 0x8000) >> 16];
+                    }
+                    else
+                    {
+                        s[1] = s[5] = RANGE[0][3];
+                        s[0] = RANGE[1][3], s[4] = RANGE[2][3];
+                    }
                 }
             }
-        }
+        },16,131072);
     }
     else if(m_spd.type == MSP_AYUV || m_spd.type == MSP_YV24)
     {
-        for(; top < bottom ; top += m_spd.pitch)
-        {
-            BYTE* s = top;
-            BYTE* e = s + w * 4;
-            for(; s < e; s += 4) // ARGB -> AYUV
+        vsfm::ParallelRows(h,w,[&](int first, int last) {
+            for(int row=first; row<last; ++row)
             {
-                if(s[3] < 0xff)
+                BYTE* s = top + (ptrdiff_t)row*m_spd.pitch;
+                BYTE* e = s + w * 4;
+                for(; s < e; s += 4) // ARGB -> AYUV
                 {
-                    int y = (c2y_yb[s[0]] + c2y_yg[s[1]] + c2y_yr[s[2]] + (RANGE[0][3] << 16) + 0x8000) >> 16;
-                    int scaled_y = (y - RANGE[0][3]) * cy_cy; // one pixel's luma: its black level once
-                    s[1] = Clip[((((s[0] << 16) - scaled_y) >> 10) * c2y_cu + (RANGE[1][3] << 16) + 0x8000) >> 16];
-                    s[0] = Clip[((((s[2] << 16) - scaled_y) >> 10) * c2y_cv + (RANGE[2][3] << 16) + 0x8000) >> 16];
-                    s[2] = y;
-                }
-                else
-                {
-                    s[0] = RANGE[2][3], s[1] = RANGE[1][3];
-                    s[2] = RANGE[0][3];
+                    if(s[3] < 0xff)
+                    {
+                        int y = (c2y_yb[s[0]] + c2y_yg[s[1]] + c2y_yr[s[2]] + (RANGE[0][3] << 16) + 0x8000) >> 16;
+                        int scaled_y = (y - RANGE[0][3]) * cy_cy; // one pixel's luma: its black level once
+                        s[1] = Clip[((((s[0] << 16) - scaled_y) >> 10) * c2y_cu + (RANGE[1][3] << 16) + 0x8000) >> 16];
+                        s[0] = Clip[((((s[2] << 16) - scaled_y) >> 10) * c2y_cv + (RANGE[2][3] << 16) + 0x8000) >> 16];
+                        s[2] = y;
+                    }
+                    else
+                    {
+                        s[0] = RANGE[2][3], s[1] = RANGE[1][3];
+                        s[2] = RANGE[0][3];
+                    }
                 }
             }
-        }
+        },16,131072);
     }
 
     return S_OK;

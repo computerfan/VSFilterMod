@@ -151,6 +151,47 @@ python tests\bench_avisynth.py bin\avs_frames.exe new.dll --before old.dll --cas
 python tests\bench_pipeline.py old.dll new.dll ffms2.dll --out bin\encode
 ```
 
+## Comparing with computerfan/master
+
+Build the exact reference commit and the candidate with the same compiler, architecture and configuration. Keep a record of the two revisions. Use a separate DLL for the reference even when testing CPU mode. Compare raw pixels before encoding. A difference of one level in one channel is a failure.
+
+```powershell
+$ref = 'reference\VSFilterMod.dll'
+$new = 'candidate\VSFilterMod.dll'
+python -X utf8 tests/check_upstream.py $ref $new > scales.csv
+python -X utf8 tests/check_docs.py $ref $new
+python -X utf8 tests/check_particle_gpu.py $new --reference $ref --mode cpu
+python -X utf8 tests/check_particle_gpu.py $new --reference $ref --require-device
+python -X utf8 tests/check_noise_gpu.py $new --reference $ref --require-device
+# Clear the global and per-effect preferences to exercise automatic detection.
+python -X utf8 tests/check_particle_gpu.py $new --reference $ref --mode default --count 25000 --cases plain scale small still --require-device
+python -X utf8 tests/check_noise_gpu.py $new --reference $ref --modes default cpu --require-device
+```
+
+The scale test covers 11 scenes at several sizes, explicit LayoutRes, nonsequential timestamps and repeated frames. It emphasizes effects whose rendering changed upstream. The worker checks exercise actual device selection and compare every frame against the reference DLL. For systems without the optional GPU backends, omit `--require-device` to test CPU fallback.
+
+## GPU comparisons
+
+Use matching x64 workers beside the DLLs being measured. See [particles](../docs/particle-backends.md) and [noise](../docs/noise-backends.md) for the build steps, backend settings and fault tests. All GPU benchmarks below take an old and a new DLL. Keep the two sets in separate directories. Use a fresh output directory for each clip or host comparison.
+
+```powershell
+$old = 'old\VSFilterMod.dll'
+$new = 'bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll'
+python -X utf8 tests/bench_gpu.py $old $new --out bin/paired --frames 60 --runs 3 --save-ass
+python -X utf8 tests/bench_gpu.py $old $new --out bin/paired --case spin --background ramp --count 12500
+python -X utf8 tests/bench_gpu.py $old $new --out bin/paired --case heavy --modes old_cpu old_auto cpu auto old_vulkan vulkan opengl
+python -X utf8 tests/bench_gpu_clip.py $old $new --out bin/clip --runs 3
+python -X utf8 tests/bench_gpu_hosts.py $old $new --avs bin/avs_frames.exe --engines vs avs --require-device --out bin/hosts
+python -X utf8 tests/bench_gpu_encode.py $old $new ffms2.dll --runs 4 --require-device --out bin/encode-gpu
+python -X utf8 tests/check_planar_hosts.py $old $new --avs bin/avs_frames.exe --out bin/planes.json
+```
+
+- `bench_gpu.py` interleaves native CSRI draws at matched timestamps in shuffled cyclic blocks, compares all output bytes after each group and saves the raw trace, CSV and JSON. Opening, first frame, warm-up, steady frames and seeks are separate. Times include diagnostic writes inside the render call. The throughput is 1,000 divided by mean milliseconds. Use `--size 3840x2160` for UHD or `--ass file.ass --start 400` for a script of your own. The start is in milliseconds. The generated particle script lasts three seconds at 25 fps.
+- `old_cpu` to `cpu` isolates changes to CPU rendering. `cpu` to `auto` measures the effect of enabling the workers in the new build. `old_vulkan` to `vulkan` compares the noise backends directly. A selected backend in an older trace is only a choice. The particle GPU count requires a `render` record. Noise probe frames are tracked separately, as are fills shared with the CPU.
+- `bench_gpu_clip.py` runs each mode in a fresh Windows process with no pre-roll. Windows Job accounting sums CPU time across threads in the host and its workers, including frame setup and logging. It excludes opening the script. CPU milliseconds can exceed elapsed milliseconds. The clip test checks the last frame hash. Use the paired test for every frame.
+- `bench_gpu_hosts.py` runs a 75-frame YUV420P10 clip, verifies each frame's planes in a separate pass, then times sequential retrieval in real hosts. `check_planar_hosts.py` checks the colour matrices, subsampling, bit depths and accuracy settings. Use a Python environment that can import VapourSynth and build the AviSynth+ helper as above. These tests do not include video decoding, presentation or encoding.
+- `bench_gpu_encode.py` compares four complete 75-frame encodes at 25 fps, a clean clip, the old and new CPU paths and the new automatic path. Run four rounds for balanced order. Add `--height 2160` for UHD. It checks every raw frame and the MP4 digest. The timer includes starting FFmpeg and the worker, opening ASS, decoding, blending, x264 and file output. It excludes source creation, indexing and hashing. Use the FFMS2 and FFmpeg setup above.
+
 ## What is not here
 
 The 32-bit filter, memory, whole films, and scripts made to break the filter are tried by hand before a release.

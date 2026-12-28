@@ -196,6 +196,7 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release (MOD)|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug (MOD)|x64'">Create</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="NoiseClient.cpp" />
     <ClCompile Include="NoiseRow.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <EnableEnhancedInstructionSet>AdvancedVectorExtensions</EnableEnhancedInstructionSet>
@@ -247,6 +248,7 @@
     <ClInclude Include="RealTextParser.h" />
     <ClInclude Include="RenderedHdmvSubtitle.h" />
     <ClInclude Include="RTS.h" />
+    <ClInclude Include="NativeBackend.h" />
     <ClInclude Include="SeparableFilter.h" />
     <ClInclude Include="Blur.h" />
     <ClInclude Include="SSF.h" />

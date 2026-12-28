@@ -1604,11 +1604,10 @@ struct Rasterizer::MotionSteps
     double taus[64], dyLo[64], dyHi[64];
 };
 
-// the steps for w x h pixels that lie on the overlay from column x0 and row y0 on; false: it hardly moves. There are as
-// many as the overlay's longest way has pixels, wherever the pixels are
-bool Rasterizer::MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const
+// Shared by CPU bands and compute stamps. Use the original padded
+// overlay corners, even if a caller only stores the occupied rectangle.
+int Rasterizer::MotionSamples() const
 {
-    if(!mMotionOn || w <= 0 || h <= 0) return false;
     double way = 0;
     for(int cy = 0; cy < 2; cy++)
         for(int cx = 0; cx < 2; cx++)
@@ -1621,9 +1620,20 @@ bool Rasterizer::MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const
                                                   : sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
             way = max(way, l);
         }
-    if(way < 0.25) return false;
-    const int K = s.K = max(2, min(64, (int)ceil(way) + 1));
-    for(int j = 0; j < K; j++) s.taus[j] = mSh0 + (mSh1 - mSh0) * (j + 0.5) / K;
+    return way < 0.25 ? 0 : max(2, min(64, (int)ceil(way) + 1));
+}
+
+// the steps for w x h pixels that lie on the overlay from column x0 and row y0 on; false: it hardly moves. There are as
+// many as the overlay's longest way has pixels, wherever the pixels are
+bool Rasterizer::MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const
+{
+    if(!mMotionOn || w <= 0 || h <= 0) return false;
+    const int K = s.K = MotionSamples();
+    if(!K) return false;
+    // The release build hoists the reciprocal. Keep that operation order
+    // explicit for the compute shader, including samples near half a byte.
+    const double inv = 1. / K;
+    for(int j = 0; j < K; j++) s.taus[j] = mSh0 + (mSh1 - mSh0) * (j + 0.5) * inv;
     // the move is affine in the pixel's place, so at most as far as at a corner (and across a pixel more: a step's
     // four pixels)
     double reach = 0, reachX = 0;
@@ -1830,9 +1840,10 @@ static void ParticleExposure(byte* pixels, unsigned short* fine, int plane, int 
     const int steps = min(64, (int)ceil(length) + 1);
     struct Tap { int offset; float a, b, c, d; } taps[64];
     int xlo = 0, ylo = 0, xhi = 0, yhi = 0;
+    const double inv = 1. / steps;
     for(int j = 0; j < steps; ++j)
     {
-        const double t = (j + .5) / steps;
+        const double t = (j + .5) * inv;
         const double x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
         const int ix = (int)floor(x), iy = (int)floor(y);
         xlo = min(xlo, ix); ylo = min(ylo, iy);
@@ -1937,11 +1948,15 @@ void Rasterizer::SpreadOverlay(byte* pixels, unsigned short* const precision[2],
 // One AVX2 band, with known sharp bounds and no fine coverage. Keep
 // the full overlay coordinates: both the exposure schedule and the first
 // lane of each row depend on them. Only the source scan and storage shrink.
+// The padding of a 4K drawing with a small Gaussian often takes a
+// ten-pixel sharp stamp just beyond 32. Keep its short exposure on
+// the same AVX2 path without allocating and scanning a full overlay.
+static const int kStampSide = 48;
 void Rasterizer::SpreadStamp(const MotionSteps& s, const RECT& ink, int plane)
 {
     const int w = mOverlayWidth, h = mOverlayHeight;
-    int first[32], last[32], lo = w, hi = 0;
-    byte src[32*32+8];
+    int first[kStampSide], last[kStampSide], lo = w, hi = 0;
+    byte src[kStampSide*kStampSide+8];
     for(int y = ink.top; y < ink.bottom; ++y)
     {
         const byte* row = mpOverlayBuffer + 2*y*w;
@@ -1962,8 +1977,9 @@ void Rasterizer::SpreadStamp(const MotionSteps& s, const RECT& ink, int plane)
     b.cwp = hi + s.RX + 9 - b.xb0;
     b.d0 = max(0, (int)ink.top - s.R);
     b.d1 = min(h, (int)ink.bottom + s.R);
-    float sum[32+(3*32+10)*32];
-    b.acc = sum+32;
+    // RX <= w; leave room for row() to subtract a positive xb0.
+    float sum[kStampSide+(3*kStampSide+10)*kStampSide];
+    b.acc = sum+kStampSide;
     std::fill(b.acc,b.acc+(b.d1-b.d0)*b.cwp,0.f);
     const float wk = 1.f / s.K;
     const double cx = (4.0+mOffsetX)/8, cy = (4.0+mOffsetY)/8;
@@ -1987,7 +2003,7 @@ void Rasterizer::MotionStamp(bool wide, const RECT& ink)
     const int w = mOverlayWidth, h = mOverlayHeight;
     MotionSteps s;
     if(!MotionPlan(w,h,0,0,s)) return;
-    if(w <= 32 && h <= 32 && vsfm::HasAVX2())
+    if(w <= kStampSide && h <= kStampSide && vsfm::HasAVX2())
     {
         SpreadStamp(s,ink,0);
         if(wide) SpreadStamp(s,ink,1);
@@ -2032,16 +2048,8 @@ bool Rasterizer::BlurAfterMotion(bool wide, double blurX, double blurY)
     }
     if(left >= right) return true;
     const int direction = !blurX ? 2 : !blurY ? 1 : 0;
-    const int r = filter.width/2;
-    if(!direction && w >= 16 && h <= 32 && r <= 3 && filter.kernel[0] > 0 && vsfm::HasAVX2())
-    {
-        const int x = min(w-16,max(0,left-r));
-        if(min(w,right+r) <= x+16)
-        {
-            vsfm::Blur16_AVX2(mpOverlayBuffer,plane,w,filter,x,top,bottom,h);
-            return true;
-        }
-    }
+    if(!direction && vsfm::BlurNarrowStamp(mpOverlayBuffer,plane,w,h,filter,left,right,top,bottom))
+        return true;
     if(!direction && w <= 128 && h <= 128 && filter.width/2 <= vsfm::kBlurTaps && filter.kernel[0] > 0)
         return vsfm::BlurStamp(mpOverlayBuffer,plane,w,h,filter,from,to);
     return vsfm::BlurPlane(mpOverlayBuffer,plane,w,h,filter,direction,from,to,nullptr);
