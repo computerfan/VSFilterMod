@@ -49,6 +49,7 @@ Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps
 - SRT files with [times without milliseconds](docs/install.md#caption-files-srt), or with a blank line and a number inside a caption, open. After Masaiki ([Masaiki/xy-VSFilter#71](https://github.com/Masaiki/xy-VSFilter/pull/71))
 - SRT and SAMI: `<font color="#000000">` is black, no longer white, and `</font>` goes back to [the `<font>` around it](docs/install.md#caption-files-srt). After Masaiki ([Masaiki/xy-VSFilter#71](https://github.com/Masaiki/xy-VSFilter/pull/71))
 - A script that is [saved while the video is open](docs/install.md#a-script-that-is-saved-while-it-is-open) stays on screen until the new one can be read. In players, one bad save took it away until the video was opened again. `TextSubMod` also notices scripts that are saved under another name and renamed, as Aegisub does it. After Masaiki ([ff4b51ed](https://github.com/Masaiki/VSFilterMod/commit/ff4b51edb0c67b39c7e8cd75a53881bb8391a0b8), [172896bb](https://github.com/Masaiki/VSFilterMod/commit/172896bbe3fed34c271fff01be725b389f71c745))
+- `vfr` of `TextSubMod` and `MaskSubMod`: [timecode files](docs/install.md#timecode-files) that begin with `# timestamp format` are read, and one that is missing or has mistakes stops with an error message. A missing file ended the program. After Masaiki ([Masaiki/xy-VSFilter#72](https://github.com/Masaiki/xy-VSFilter/pull/72))
 
 ## r5.3.1-vmod (2026-12-25)
 

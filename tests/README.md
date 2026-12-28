@@ -114,6 +114,7 @@ Most of these need an older build as well, and all are run by hand. Keep its DLL
 | `check_random.py` | random scripts, drawn forwards and back: every byte has to be the same on both builds. With one build it holds the frames after jumps against the same script opened anew |
 | `check_docs.py` | every example of the docs and every script in `docs/samples` on two builds |
 | `check_vapoursynth.py` | random scripts on YUV clips with 8, 10 and 16 bits and on RGB clips, drawn by both builds in VapourSynth, each as an ordinary picture and as the two passes of an HDR render |
+| `check_files.py` | what `TextSubMod` does with [a script that is saved](../docs/install.md#a-script-that-is-saved-while-it-is-open) and with [timecode files](../docs/install.md#timecode-files), good and bad, in VapourSynth, on one build |
 | `check_low_commit.py` | the scenes of `t_short.py` again and again with little memory, on one build: here a try that ends the program counts as a fault as well |
 | `plane_bits.cpp` | taking 10-bit and 16-bit rows apart and putting them together again, a program of its own |
 | `bench_avisynth.py`, `avs_frames.cpp` | frames as AviSynth+ gets them, in 4:2:0, 4:2:2 and 4:4:4 with 8, 10 and 16 bits: whether both builds give the same bytes, and with `--bench` the time of a frame |
@@ -137,7 +138,7 @@ python tests\check_docs.py old.dll new.dll
 
 The first draws 1,000 scripts of one to five lines. `--lens` looks at most of them through a camera with `\dof` or `\shutter`. `--masks` puts cards into groups and lets the lines read them with every form of `\mask`. `--apertures` blurs them by `\dof` with every width and shape, even and soft. Another `--seed` makes other scripts, and the same one always makes the same. A script that comes out differently is written to `bin\random`, and `--first` with its number and `--cases 1` draws it alone. Where a change is meant to alter pictures, `check_docs.py` names the examples that did.
 
-`check_vapoursynth.py` needs VapourSynth, of the same kind (64-bit) as the builds, and takes the path of its `vspipe.exe` as `--vspipe` where that is not on the PATH.
+`check_vapoursynth.py` needs VapourSynth, of the same kind (64-bit) as the builds, and takes the path of its `vspipe.exe` as `--vspipe` where that is not on the PATH. `check_files.py` needs it too, and takes the `python.exe` that VapourSynth belongs to as `--python`.
 
 `bench.py` starts a new process for each case, size and round, draws twelve frames to warm up and then times 64 (`--ass`, `--start` and `--fps` take a script of your own). The table has the middle time (P50) and the time that 95 of 100 frames keep (P95). Close other programs, and look at the rounds one by one before you put a small difference down to the code.
 

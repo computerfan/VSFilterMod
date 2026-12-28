@@ -24,12 +24,18 @@
 #ifndef VFR_H
 #define VFR_H
 
+#include <math.h>
+
 class VFRTranslator
 {
 public:
-    virtual double TimeStampFromFrameNumber(int n) = 0;
+    virtual ~VFRTranslator() {}
+    virtual double TimeStampFromFrameNumber(int n) = 0; // in seconds
+    // The same in the units of REFERENCE_TIME, rounded: a time a hair below a whole one would fall before a line that begins there
+    long long TicksFromFrameNumber(int n) { return llround(10000000 * TimeStampFromFrameNumber(n)); }
 };
 
+// NULL: the file is not there, or is no timecode file of version 1 or 2, or something in it cannot be
 VFRTranslator *GetVFRTranslator(const char *vfrfile);
 
 #endif

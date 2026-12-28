@@ -119,12 +119,45 @@ It takes RGB24, and YUV 4:2:0, 4:2:2 and 4:4:4 with 8, 10 or 16 bits (`YUV420P8`
 |---|---|---|
 | `charset` | 1 | character set of scripts that are not Unicode, for what [no style names](#the-encoding-of-a-script) |
 | `fps` | the clip's | frame rate for scripts timed in frames |
-| `vfr` | – | a timecode file, for a variable frame rate |
+| `vfr` | – | a [timecode file](#timecode-files), for a variable frame rate |
 | `utf8` | false | AviSynth: `file` is written in UTF-8, not in the system's code page |
 | `accurate` | false | more exact colours at 10 and 16 bits, about twice as slow. In AviSynth: r5.3.1-vmod |
 | `blend_video` | false | *(r5.3.1-vmod)* blend modes, glass, bloom and rays see the video. Needs an RGB clip (RGB32 in AviSynth) |
 | `hdr` | 0 | *(r5.3.1-vmod)* draws one of the passes of an [HDR render](hdr.md#burning-into-a-video): 203 or more the light that colours have beyond white, where the number is the brightest light the script names, in cd/m², -1 what the lines hide |
 | `renderer` | `"vsfiltermod"` | *(r5.3.1-vmod)* `"libass"`: [libass](#libass) draws the script |
+
+### Timecode files
+
+AviSynth and VapourSynth number the frames of a clip, and reckon with one frame rate. In a video with a variable frame rate, as phones and screen recorders make it, the frames don't come evenly, so the subtitles would drift away from the sound. A timecode file says when each frame is shown. `mkvextract` writes one from a Matroska file:
+
+```cmd
+mkvextract video.mkv timestamps_v2 0:times.txt
+```
+
+```
+TextSubMod("song.ass", vfr="times.txt")
+```
+
+There are two kinds. Version 2 has the time of every frame, in milliseconds:
+
+```
+# timestamp format v2
+0
+41.708
+83.417
+```
+
+Version 1 has a frame rate for the whole clip, and others for some stretches of it (first frame, last frame, rate), in their order:
+
+```
+# timecode format v1
+Assume 23.976
+100,199,29.97
+```
+
+The first line may say `timecode` or `timestamp`, which mean the same. Blank lines, and what stands behind a `#`, are passed over. When the clip is longer than a file of version 2, it goes on with the length of the last frame.
+
+> *Changed in r5.3.1-vmod.1.* A file that is not there, or that cannot be read, stops with an error message. Before, a missing file ended the program, and one with mistakes was passed over or gave wrong times. Files that begin with `# timestamp format`, or that have remarks in them, are read. After Masaiki ([Masaiki/xy-VSFilter#72](https://github.com/Masaiki/xy-VSFilter/pull/72)).
 
 ### The colours on a YUV clip
 

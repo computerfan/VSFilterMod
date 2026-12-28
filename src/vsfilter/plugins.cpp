@@ -973,7 +973,7 @@ private:
             if (!vfr)
                 timestamp = (REFERENCE_TIME)(10000000i64 * n / fps);
             else
-                timestamp = (REFERENCE_TIME)(10000000 * vfr->TimeStampFromFrameNumber(n));
+                timestamp = vfr->TicksFromFrameNumber(n);
 
             if (blend_video && dst.type == MSP_RGB32)
                 RenderDirect(dst, timestamp, fps);
@@ -998,7 +998,7 @@ private:
             if (!vfr)
                 timestamp = (REFERENCE_TIME)(10000000i64 * n / fps);
             else
-                timestamp = (REFERENCE_TIME)(10000000 * vfr->TimeStampFromFrameNumber(n));
+                timestamp = vfr->TicksFromFrameNumber(n);
 
             CComPtr<ISubPic> sub;
             CRect r;
@@ -1076,7 +1076,14 @@ AVSValue __cdecl TextSubCreateGeneral(AVSValue args, void* user_data, IScriptEnv
 #endif
     VFRTranslator *vfr = 0;
     if(args[4].Defined())
+    {
         vfr = GetVFRTranslator(args[4].AsString());
+#ifdef _VSMOD
+        if(!vfr) env->ThrowError("TextSubMod: Can't read the timecodes \"%s\"", args[4].AsString());
+#else
+        if(!vfr) env->ThrowError("TextSub: Can't read the timecodes \"%s\"", args[4].AsString());
+#endif
+    }
 
     bool utf8 = false;
     if (args[5].Defined())
@@ -1124,7 +1131,14 @@ AVSValue __cdecl MaskSubCreate(AVSValue args, void* user_data, IScriptEnvironmen
 #endif
     VFRTranslator *vfr = 0;
     if(args[6].Defined())
+    {
         vfr = GetVFRTranslator(args[6].AsString());
+#ifdef _VSMOD
+        if(!vfr) env->ThrowError("MaskSubMod: Can't read the timecodes \"%s\"", args[6].AsString());
+#else
+        if(!vfr) env->ThrowError("MaskSub: Can't read the timecodes \"%s\"", args[6].AsString());
+#endif
+    }
 
     bool utf8 = false;
     if (args[7].Defined())
@@ -1378,7 +1392,7 @@ namespace VapourSynth {
         {
             const REFERENCE_TIME timestamp = !d->vfr ?
                 static_cast<REFERENCE_TIME>(10000000i64 * n / d->fps) :
-                static_cast<REFERENCE_TIME>(10000000 * d->vfr->TimeStampFromFrameNumber(n));
+                static_cast<REFERENCE_TIME>(d->vfr->TicksFromFrameNumber(n));
             CFilter* filter = d->textsub ? static_cast<CFilter*>(d->textsub) : static_cast<CFilter*>(d->vobsub);
             if(d->vi->format->colorFamily==cmYUV)
             {
@@ -1473,7 +1487,14 @@ namespace VapourSynth {
 
         const char * vfr = vsapi->propGetData(in, "vfr", 0, &err);
         if (!err)
+        {
             d.vfr = GetVFRTranslator(vfr);
+            if (!d.vfr) {
+                vsapi->setError(out, (filterName + ": can't read the timecodes " + vfr).c_str());
+                vsapi->freeNode(d.node);
+                return;
+            }
+        }
 
         if (!d.vi->fpsNum && fps <= 0.f && !d.vfr) {
             vsapi->setError(out, (filterName + ": variable framerate clip must have fps or vfr specified").c_str());
