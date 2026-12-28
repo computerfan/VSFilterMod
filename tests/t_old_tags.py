@@ -138,8 +138,8 @@ try:
     # a gradient on one of the two fills leaves the other one as it is
     G2 = r'\2vc(%s)' % ','.join(['&H00FF00&'] * 4); G1 = r'\1vc(%s)' % ','.join(['&H00FF00&'] * 4)
     for one, t in ((r'\1c&HFF0000&', 1), (r'\t(0,500,\1c&HFF0000&)', 1), (r'\t(0,2000,\1c&HFF0000&)', 1), (r'\t(0,500,\1a&H80&)', 1), (r'\1img(%s,3,4)' % png['marks'], 1), (r'\1vc(&HFF0000&,&H0000FF&,&HFF0000&,&H0000FF&)', 1)):
-        n = [off(at(one + g, t), at(one, t)) for g in (G2, r'\2va(&H40&,&H40&,&H40&,&H40&)', r'\t(0,1000,%s)' % G2)]; two = one.replace(r'\1', r'\2') + r'\kt900\k9' # (not sung yet; the box's first column has the other fill)
-        n += [off(at(two + g, t)[:, 61:], at(two, t)[:, 61:]) for g in (G1, r'\1va(&H40&,&H40&,&H40&,&H40&)')]
+        n = [off(at(one + g, t), at(one, t)) for g in (G2, r'\2va(&H40&,&H40&,&H40&,&H40&)', r'\t(0,1000,%s)' % G2)]; two = one.replace(r'\1', r'\2') + r'\kt900\k9' # (not sung yet)
+        n += [off(at(two + g, t), at(two, t)) for g in (G1, r'\1va(&H40&,&H40&,&H40&,&H40&)')]
         say(not any(n), '%s beside a gradient on the other fill: %s pixels off' % (re.sub(r'\([^)]*_(\w+?)_\d+\.png', r'(\1.png', one), n))
     n = np.abs(at(r'\t(0,500,\1c&HFF0000&)\t(500,1500,%s)' % G1, 1) - at(r'\1c&H7F7F00&', 1)).max(); say(n <= 1, r'a \t to a gradient begins at the colour that a \t before it brought: %d level off half way' % n)
 
@@ -151,6 +151,13 @@ try:
     n = off(at(r'\1c&H8080FF&\t(1000,3000,\1img(%s))' % png['other'], .5), at(r'\1c&H8080FF&', .5)), off(at(r'\1c&H8080FF&\t(1000,3000,\1img(%s))' % png['other'], 2), at(r'\1img(%s)' % png['other'], 2)); say(not any(n), r'a colour before the \t, an image from its start: %d and %d pixels off' % n)
     n = off(at(I % (png['marks'], 20, 10) + r'\t(1000,3000,\1img(%s_not_there.png,0,0))' % png['marks'], 2), at(I % (png['marks'], 20, 10), 2)); say(not n, r'an image that is not there, in a \t, changes nothing: %d pixels off' % n)
     a, b = (at(r'\1img(%s,0,0)\t(1000,3000,\1img(%s,0,0))' % (png['marks'], png['marks']), t) for t in (.5, 2)); say(not off(a, b), r'a \t to where it is already: %d pixels off' % off(a, b))
+
+    # a \t that has not begun changes nothing: not an image or a noise under a gradient, not where a \jitter stands; and once it has begun it does
+    J = r'\jitter(6,6,6,6,40,%s)'; V, A = r'\1vc(&HFF&,&HFF00&,&HFF0000&,&HFFFF&)', r'\1va(&H00&,&HC0&,&H40&,&HFF&)'
+    for old, new in [(o, g) for o in (r'\1img(%s)' % png['marks'], r'\1noise(20,1,3)', r'\1c&H8080FF&', V, A) for g in (V.replace('FF00&', '80FF&'), A.replace('C0', '20'))] + [(r'\1noise(20,1,3)', r'\1img(%s)' % png['marks']), (r'\2img(%s)\kt900\k9' % png['marks'], V.replace('1vc', '2vc')),
+                     (r'\bord9\3noise(20,1,3)', V.replace('1vc', '3vc')), (r'\shad9\4noise(20,1,3)', A.replace('1va', '4va')), (J % 11, J % 19), (J % 11, r'\jitter(9,9,9,9,40,11)'), (J % 11, r'\jitter(6,6,6,6,900,11)'), ('', J % 11)]:
+        s = r'{\pos(60,40)\p1%s\t(1000,2000,%s)}' % (old, new) + B; plain = r'{\pos(60,40)\p1%s}' % old + B
+        n = [off(draw(s, t=t), draw(plain, t=t)) for t in (.02, .5, .99, 2.5)]; say(not any(n[:3]) and n[3] > 200, r'%s, %s from 1 s on: %s pixels off before, %d after' % (*(re.sub(r'\([^)]*_(\w+?)_\d+\.png', r'(\1.png', q) or 'nothing' for q in (old, new)), n[:3], n[3]))
 
     # an image that is moved by a part of a pixel is mixed from two of its columns; the first column of a repeat stands alone
     row = lambda x: [int(v) for v in at(r'\1img(%s,0,0)\t(0,2000,\1img(%s,%d,0))' % (png['tile'], png['tile'], 2 * x), 1)[90, 68:77, 0]] if x else [int(v) for v in at(I % (png['tile'], 0, 0), 1)[90, 68:77, 0]]

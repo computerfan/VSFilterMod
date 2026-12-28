@@ -564,6 +564,7 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     double CalcAnimation(double dst, double src, bool fAnimate);
     // a colour's channel or an alpha on its way: where a curve takes a \t beyond its ends, kept from 0 to top
     double CalcChannel(double dst, double src, bool fAnimate, double top = 255);
+    bool Waits(bool fAnimate, bool atOnce) const;
 #ifdef _VSMOD
     void SetColourLight(STSStyle& style, const STSStyle& org, int i, const CStringW& p, bool fAnimate);
 #endif

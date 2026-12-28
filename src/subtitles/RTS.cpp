@@ -4716,7 +4716,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 // one. (from Masaiki's VSFilterMod, 3189c701 and 35318367)
                 MOD_PNGIMAGE& im = style.mod_grad.b_images[i];
                 bool named = false;
-                if(params.Given(0) && !(fAnimate && m_time < m_animStart))
+                if(params.Given(0) && !Waits(fAnimate, true))
                 {
                     MOD_PNGIMAGE other;
                     if(!LoadModImage(params[0], other)) break; // the tag does nothing without its image
@@ -5330,7 +5330,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         {
             const int i = tag.id - Tag_1vc;
 
-            if(params.Enough(4))
+            if(params.Enough(4) && !Waits(fAnimate, style.mod_grad.mode[i] > 1))
             {
                 style.mod_grad.begin(i, style.colors[i], style.alpha[i]);
                 DWORD c;
@@ -5355,7 +5355,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         {
             const int i = tag.id - Tag_1va;
 
-            if(params.Enough(4))
+            if(params.Enough(4) && !Waits(fAnimate, style.mod_grad.mode[i] > 1))
             {
                 style.mod_grad.begin(i, style.colors[i], style.alpha[i]);
                 int a;
@@ -5761,7 +5761,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 #ifdef _VSMOD // patch m011. jitter
         case Tag_jitter: // {\jitter(left,right,up,down,period,[seed])}
         {
-            if(params.Enough(4))
+            if(params.Enough(4) && !Waits(fAnimate, false))
             {
                 CRect& o = style.mod_jitter.offset; // in eighths of a pixel of the video, or of LayoutRes
                 LONG* v[4] = {&o.left, &o.right, &o.top, &o.bottom};
@@ -5774,7 +5774,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     const double period = CalcAnimation(min(TagNumber(params[4]) * 10000, 2e9), style.mod_jitter.period, fAnimate);
                     style.mod_jitter.period = max(1, vsfm::ToInt(period + 0.5));
                 }
-                if(params.Given(5))
+                if(params.Given(5) && !Waits(fAnimate, true))
                     style.mod_jitter.seed = wcstol(params[5], NULL, 10);
                 sub->m_camJitter = style.mod_jitter; // for a \camera line
             }
@@ -6486,6 +6486,14 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
     }
 
     return(dst);
+}
+
+// Whether a tag in a \t has to wait, since the \t has not begun. at once: it is one that changes at the \t's beginning, not
+// on the way (a picture gives way to a gradient, another seed). What goes from one value to another doesn't wait where
+// a curve stands behind the \t: the curve has a value before its beginning too
+bool CRenderedTextSubtitle::Waits(bool fAnimate, bool atOnce) const
+{
+    return fAnimate && m_time < m_animStart && (atOnce || !m_animCurve);
 }
 
 double CRenderedTextSubtitle::CalcChannel(double dst, double src, bool fAnimate, double top)
