@@ -10,8 +10,8 @@ Several programs draw ASS subtitles. They agree on most tags, and a plain script
 |---|---|---|
 | Vmoe mod r5.3.1-vmod.1 | the coming release | this filter |
 | Vmoe mod r5.3.1-vmod | [the release](https://github.com/computerfan/VSFilterMod/releases/tag/r5.3.1-vmod) of 2026-12-25 | this filter |
-| Masaiki's VSFilterMod r5.3.1 | [the release](https://github.com/Masaiki/VSFilterMod/releases/tag/r5.3.1) of 2026-07-20 | Aegisub, players, AviSynth, VapourSynth |
 | Masaiki's VSFilterMod, branch `main` | after that release, [1837efae](https://github.com/Masaiki/VSFilterMod/commit/1837efae) | builds of the newest source |
+| Masaiki's VSFilterMod r5.3.1 | [the release](https://github.com/Masaiki/VSFilterMod/releases/tag/r5.3.1) of 2026-07-20 | Aegisub, players, AviSynth, VapourSynth |
 | Masaiki's xy-VSFilter | branch `xysubfilter_libass`, [17ed3411](https://github.com/Masaiki/xy-VSFilter/commit/17ed3411) | Aegisub, players, AviSynth |
 | pinterf's xy-VSFilter | [3.2.0.810](https://github.com/pinterf/xy-VSFilter) | Aegisub, players, AviSynth |
 | libass | [0.17.5](https://github.com/libass/libass) | mpv, VLC, FFmpeg, Aegisub |
@@ -26,13 +26,13 @@ This filter is built on Masaiki's VSFilterMod. Tags that VSFilterMod has are mea
 
 Where the two versions differ, each has a column. In r5.3.1-vmod.1 `\blur`, `\frx` and `\fry` count as in the branch `main` of Masaiki's VSFilterMod, xy-VSFilter and libass, and `LayoutRes` is read. Fractions, full turns, images, gradients and see-through colours are as in the branch `main` too. [Karaoke before its time](#a-syllable-before-its-time), a `\t` that has not begun and two [settings in players](#settings-in-a-player) are as in Masaiki's xy-VSFilter bbedd976. r5.3.1-vmod passes `LayoutRes` over. It counts `\frx` and `\fry` in script pixels, and `\blur` too where the script has `ScaledBorderAndShadow: yes`. [What a new version draws differently](tags.md#old-scripts) is listed with the tags.
 
-### Masaiki's VSFilterMod r5.3.1
-
-The last release of Masaiki's VSFilterMod. It doesn't read `LayoutRes`, and it drops the fractions of several tags.
-
 ### Masaiki's VSFilterMod, branch `main`
 
 The source of Masaiki's VSFilterMod after the release r5.3.1. It reads `LayoutRes`, keeps fractions, turns drawings at `\p2` and up as those at `\p1`, and moves `\kf` evenly. Its eye for `\frx` and `\fry` now stands at a distance in pixels of the video, as in xy-VSFilter and libass. So a turned line leans more than in r5.3.1 on a video larger than its script. Masaiki lists what old scripts may have to change in [his guide](https://github.com/Masaiki/xy-VSFilter/blob/xysubfilter_libass/docs/vsfiltermod.md).
+
+### Masaiki's VSFilterMod r5.3.1
+
+The last release of Masaiki's VSFilterMod. It doesn't read `LayoutRes`, and it drops the fractions of several tags.
 
 ### Masaiki's xy-VSFilter
 
@@ -66,11 +66,11 @@ Both have a renderer inside that goes back to VSFilter, without VSFilterMod's ta
 
 Masaiki's xy-VSFilter is drawn here with its setting for xy-VSFilter. With the other two it gives the same pictures as the branch `main` of Masaiki's VSFilterMod and as libass.
 
-| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
+| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's VSFilterMod r5.3.1 | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
 |---|---|---|---|---|---|---|---|---|---|
 | `\blur` with `ScaledBorderAndShadow: yes` | video | script | video | video | video | video | video | script | video |
 | `\blur` without `ScaledBorderAndShadow: yes` | video | video | video | video | video | video | video | script | video |
-| eye of `\frx`, `\fry` | video | script | script | video | video | video | video | script | script |
+| eye of `\frx`, `\fry` | video | script | video | script | video | video | video | script | script |
 | `\bord`, `\shad` with `ScaledBorderAndShadow: yes` | script | script | script | script | script | script | script | script | script |
 | `\bord`, `\shad` without `ScaledBorderAndShadow: yes` | video | video | video | video | video | video | video | video | video |
 | `\be` | video | video | video | video | video | video | video | video | video |
@@ -81,27 +81,27 @@ Masaiki's xy-VSFilter is drawn here with its setting for xy-VSFilter. With the o
 
 [`LayoutResX` and `LayoutResY`](tags.md#the-size-a-script-was-made-for-layoutresx-layoutresy) in the header name the size of the video that a script was made for. What counts in pixels of the video then counts in pixels of that size. Vmoe mod r5.3.1-vmod, Masaiki's VSFilterMod r5.3.1 and MPC-BE don't read the two keys, so nothing changes there. What follows them in the others:
 
-| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
+| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's VSFilterMod r5.3.1 | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
 |---|---|---|---|---|---|---|---|---|---|
-| `\blur` | yes | no | no | yes | yes | yes | yes | yes | no |
-| eye of `\frx`, `\fry` on letters | yes | no | no | yes | yes | yes | yes | yes | no |
-| eye of `\frx`, `\fry` on drawings | yes | no | no | yes | yes | yes | yes | no | no |
-| `\bord`, `\shad` without `ScaledBorderAndShadow: yes` | yes | no | no | yes | yes | yes | yes | no | no |
-| `\be` | yes, by more passes | no | no | yes, by more passes | yes, by more passes | yes, by more passes | no | no | no |
-| width of letters on a video that is stored narrower than shown | yes | no | no | yes | yes | yes | yes | no | no |
-| speed of `Banner;` with a small delay | yes | no | no | yes | yes | yes | yes | no | no |
-| `\fsvp`, `\jitter` | yes | no: script pixels | no: pixels of the video | yes | – | – | – | – | – |
-| `\rnd`, `\rndx`, `\rndy`, `\rndz` | yes | no: script pixels | no: pixels of the video | yes | – | – | – | – | – |
+| `\blur` | yes | no | yes | no | yes | yes | yes | yes | no |
+| eye of `\frx`, `\fry` on letters | yes | no | yes | no | yes | yes | yes | yes | no |
+| eye of `\frx`, `\fry` on drawings | yes | no | yes | no | yes | yes | yes | no | no |
+| `\bord`, `\shad` without `ScaledBorderAndShadow: yes` | yes | no | yes | no | yes | yes | yes | no | no |
+| `\be` | yes, by more passes | no | yes, by more passes | no | yes, by more passes | yes, by more passes | no | no | no |
+| width of letters on a video that is stored narrower than shown | yes | no | yes | no | yes | yes | yes | no | no |
+| speed of `Banner;` with a small delay | yes | no | yes | no | yes | yes | yes | no | no |
+| `\fsvp`, `\jitter` | yes | no: script pixels | yes | no: pixels of the video | – | – | – | – | – |
+| `\rnd`, `\rndx`, `\rndy`, `\rndz` | yes | no: script pixels | yes | no: pixels of the video | – | – | – | – | – |
 
 Borders and shadows with `ScaledBorderAndShadow: yes` stay in script pixels in all of them. One key without the other, or a 0, counts as none.
 
 A plate turned by `\frx60` shows what this does. The script has 640x360, the video 1280x720, and the numbers say how long the far edge is, in percent of the near one:
 
-| In the header | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 |
+| In the header | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's VSFilterMod r5.3.1 | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 |
 |---|---|---|---|---|---|---|---|
-| nothing | 34 | 61 | 61 | 34 | 34 | 34 | 34 |
+| nothing | 34 | 61 | 34 | 61 | 34 | 34 | 34 |
 | `LayoutRes` of 640x360, the size of the script | 61 | 61 | 61 | 61 | 61 | 61 | 61 |
-| `LayoutRes` of 1280x720, the size of the video | 34 | 61 | 61 | 34 | 34 | 34 | 34 |
+| `LayoutRes` of 1280x720, the size of the video | 34 | 61 | 34 | 61 | 34 | 34 | 34 |
 
 So a script that names its `LayoutRes` leans the same in every renderer that reads it. Without the keys it depends on the renderer. Give both the size of `PlayRes`, and blur and perspective stay as they are on a video of the script's size, on every video.
 
@@ -109,9 +109,9 @@ So a script that names its `LayoutRes` leans the same in every renderer that rea
 
 A drawing at `\p2` has twice the points of the same drawing at `\p1`, and should look like it.
 
-| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
+| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's VSFilterMod r5.3.1 | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
 |---|---|---|---|---|---|---|---|---|---|
-| `\frx`, `\fry` on `\p2` and up | as `\p1` | too strong | too strong | as `\p1` | as `\p1` | as `\p1` | as `\p1` | too strong | too strong |
+| `\frx`, `\fry` on `\p2` and up | as `\p1` | too strong | as `\p1` | too strong | as `\p1` | as `\p1` | as `\p1` | too strong | too strong |
 
 The plate from above, on a video of the script's size, has a far edge of 61 percent at `\p1`. In r5.3.1 and r5.3.1-vmod it is 35 percent at `\p2` and 18 at `\p4`. Where a script has to look right there too, write turned drawings at `\p1`.
 
@@ -119,10 +119,10 @@ The plate from above, on a video of the script's size, has a far edge of 61 perc
 
 A turn of 360 degrees should bring a line back to where it was. Two of the versions below turn with 3.1415 for pi, and each full turn ends 0.0106 degrees short. A few turns don't show. Many do, because the gap adds up: after a million degrees it is 29.5 degrees.
 
-| You write | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
+| You write | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's VSFilterMod r5.3.1 | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
 |---|---|---|---|---|---|---|---|---|---|
-| `\frz360` | 360 degrees | 359.99 degrees | 359.99 degrees | 360 degrees | 360 degrees | 360 degrees | 360 degrees | 360 degrees | 360 degrees |
-| `\frx1000000`, 2777 turns and 280 degrees | as `\frx280` | as `\frx250.5` | as `\frx250.5` | as `\frx280` | as `\frx280` | as `\frx280` | as `\frx280` | as `\frx280` | as `\frx280` |
+| `\frz360` | 360 degrees | 359.99 degrees | 360 degrees | 359.99 degrees | 360 degrees | 360 degrees | 360 degrees | 360 degrees | 360 degrees |
+| `\frx1000000`, 2777 turns and 280 degrees | as `\frx280` | as `\frx250.5` | as `\frx280` | as `\frx250.5` | as `\frx280` | as `\frx280` | as `\frx280` | as `\frx280` | as `\frx280` |
 
 Effects that let letters whirl sometimes hold such angles, and a script made with one kind of renderer then shows its letters turned to other places in the other kind. To bring one over, change every angle of `\frx`, `\fry` and `\frz` in it, those inside a `\t` too:
 
@@ -131,12 +131,12 @@ Effects that let letters whirl sometimes hold such angles, and a script made wit
 
 ## Fractions
 
-| You write | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
+| You write | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's VSFilterMod r5.3.1 | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
 |---|---|---|---|---|---|---|---|---|---|
-| `\fs60.5` | 60.5 | 60 | 60 | 60.5 | 60.5 | 60.5 | 60.5 | 60 | 60 |
-| `\k12.5` | 12.5 | 12 | 12 | 12.5 | 12.5 | 12.5 | 12.5 | 12 | 12 |
-| `\be1.5` | 1.5 | 1 | 1 | 1.5 | 1.5 | 1.5 | 2 | 1 | 1 |
-| `\clip(20.5,…)` | 20.5 | 20 | 20 | 20.5 | 20.5 | 21 | 20 | 20 | 20 |
+| `\fs60.5` | 60.5 | 60 | 60.5 | 60 | 60.5 | 60.5 | 60.5 | 60 | 60 |
+| `\k12.5` | 12.5 | 12 | 12.5 | 12 | 12.5 | 12.5 | 12.5 | 12 | 12 |
+| `\be1.5` | 1.5 | 1 | 1.5 | 1 | 1.5 | 1.5 | 2 | 1 | 1 |
+| `\clip(20.5,…)` | 20.5 | 20 | 20.5 | 20 | 20.5 | 21 | 20 | 20 | 20 |
 
 `\pos`, `\bord`, `\fsp` and `\blur` take fractions in all of them. So does `\move`; there the branch `main` of Masaiki's VSFilterMod is more exact by up to 1/8 of a pixel than Vmoe mod and r5.3.1.
 
@@ -152,10 +152,10 @@ A line is there from its start on, and gone on the frame of its end. Aegisub ask
 
 400 lines, asked for as Aegisub does, each at the very time it starts and at the very time it ends:
 
-| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 |
+| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's VSFilterMod r5.3.1 | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 |
 |---|---|---|---|---|---|---|
-| not there yet on their first frame | 0 | 32 | 32 | 0 | 0 | 32 |
-| still there on the frame of their end | 0 | 26 | 26 | 0 | 0 | 26 |
+| not there yet on their first frame | 0 | 32 | 0 | 32 | 0 | 32 |
+| still there on the frame of their end | 0 | 26 | 0 | 26 | 0 | 26 |
 
 What moves is 1 ms behind on those frames as well.
 
@@ -167,9 +167,9 @@ This touches only lines that start or end exactly on a frame, as those of effect
 
 Until its time comes, a syllable has the colour of `\2c`. The first column of its letters, one pixel wide, should have it too:
 
-| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | Masaiki's xy-VSFilter bbedd976 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
+| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's VSFilterMod r5.3.1 | Masaiki's xy-VSFilter bbedd976 | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
 |---|---|---|---|---|---|---|---|---|---|---|
-| first column of a syllable that has not begun, with `\k`, `\kf` or `\ko` | `\2c` | `\1c`, depending on the word's place | `\1c`, depending on the word's place | `\1c`, depending on the word's place | `\1c`, depending on the word's place | `\2c` | `\2c` | `\2c` | `\2c` | `\2c` |
+| first column of a syllable that has not begun, with `\k`, `\kf` or `\ko` | `\2c` | `\1c`, depending on the word's place | `\1c`, depending on the word's place | `\1c`, depending on the word's place | `\2c` | `\1c`, depending on the word's place | `\2c` | `\2c` | `\2c` | `\2c` |
 
 Where the column is in `\1c`, a thin line stands at the left edge of the word. It does so when the letter begins in the left part of a pixel: at `\fs64` in 3 of 8 places between two pixels, at `\fs160` in 4 of 8. [Vmoe mod r5.3.1-vmod.1](tags.md#before-a-syllable-is-sung) has the fix of Masaiki's xy-VSFilter ([Masaiki/xy-VSFilter#82](https://github.com/Masaiki/xy-VSFilter/pull/82)).
 
@@ -177,7 +177,7 @@ Where the column is in `\1c`, a thin line stands at the left edge of the word. I
 
 ## Tags that are read in another way
 
-| You write | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
+| You write | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's VSFilterMod r5.3.1 | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
 |---|---|---|---|---|---|---|---|---|---|
 | `\t(0,1000,\clip(…)\fscx200)` | both tags move | both tags move | both tags move | both tags move | both tags move | the bracket of `\clip` ends the `\t`, and `\fscx200` counts at once | the bracket of `\clip` ends the `\t`, and `\fscx200` counts at once | both tags move | both tags move |
 | `\fsc200` | both scales are 200 | both scales are 200 | both scales are 200 | both scales are 200 | back to the scales of the style | back to the scales of the style | back to the scales of the style | back to the scales of the style | back to the scales of the style |
@@ -197,28 +197,28 @@ Letters more than about 500 pixels high on the video are drawn by Vmoe mod r5.3.
 
 xy-VSFilter, libass, MPC-HC and MPC-BE don't know gradients (`\1vc`, `\1va`), images (`\1img`), `\rnd`, `\jitter`, `\distort`, `\mover`, `\moves3`, `\z`, `\frs` or `\fsvp`. Masaiki's xy-VSFilter knows them when its compatibility is set to VSFilterMod. This filter has them all, and counts some of them in another unit:
 
-| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae |
+| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's VSFilterMod r5.3.1 |
 |---|---|---|---|---|
-| 1 in `\rnd`, `\rndx`, `\rndy`, `\rndz` | 1/8 of a pixel of the video, or of `LayoutRes` | 1 script pixel | 1/8 of a pixel of the video | 1/8 of a pixel of the video, or of `LayoutRes` |
+| 1 in `\rnd`, `\rndx`, `\rndy`, `\rndz` | 1/8 of a pixel of the video, or of `LayoutRes` | 1 script pixel | 1/8 of a pixel of the video, or of `LayoutRes` | 1/8 of a pixel of the video |
 | 1 in `\z` on a flat line, seen from 312.5 | 1.25 | 1.25 | 1.25 | 1.25 |
-| 1 in `\jitter`, `\fsvp` | 1 pixel of the video, or of `LayoutRes` | 1 script pixel | 1 pixel of the video | 1 pixel of the video, or of `LayoutRes` |
+| 1 in `\jitter`, `\fsvp` | 1 pixel of the video, or of `LayoutRes` | 1 script pixel | 1 pixel of the video, or of `LayoutRes` | 1 pixel of the video |
 | `\1img` to `\4img` | grow with the video | grow with the video | keep the size of the file | keep the size of the file |
-| see-through parts of a `\1img` inside a border | show the video | show the border's colour | show the border's colour | show the video |
-| `\1img(file,40,0)\t(0,1000,\1img(file))` at its end | the offset is 0,0 | the offset is still 40,0 | the offset is still 40,0 | the offset is 0,0 |
-| `\1img(a.png)\t(0,1000,\1img(b.png))` | `b.png` from the start of the `\t` on | `a.png` all the time | `a.png` all the time | `b.png` from the start of the `\t` on |
+| see-through parts of a `\1img` inside a border | show the video | show the border's colour | show the video | show the border's colour |
+| `\1img(file,40,0)\t(0,1000,\1img(file))` at its end | the offset is 0,0 | the offset is still 40,0 | the offset is 0,0 | the offset is still 40,0 |
+| `\1img(a.png)\t(0,1000,\1img(b.png))` | `b.png` from the start of the `\t` on | `a.png` all the time | `b.png` from the start of the `\t` on | `a.png` all the time |
 | `\1img(file)\t(1000,2000,\1vc(…))` before the `\t` begins | the image | the plain colour of `\1c` | the plain colour of `\1c` | the plain colour of `\1c` |
 | `\jitter(5,5,5,5,40,11)\t(1000,2000,\jitter(5,5,5,5,40,19))` before the `\t` begins | shakes by the seed 11 | shakes by the seed 19 | shakes by the seed 19 | shakes by the seed 19 |
-| `\1img(file)\2vc(…)` | the image | the plain colour | the plain colour | the image |
-| `\t(0,500,\1c&HFF0000&)\2vc(…)` at its end | blue | the colour from before the `\t` | the colour from before the `\t` | blue |
-| place of a `\1img` at `\blur4`, beside its place without a blur | 6 pixels left and 6 down | 13 pixels left and 13 down | 13 pixels left and 13 down | 6 pixels left and 6 down |
-| `\1vc` from black to white at `\blur4` on a box 200 pixels wide, 12 pixels inside its left and right edges | 21 and 229 | 27 and 223 | 27 and 223 | 21 and 229 |
+| `\1img(file)\2vc(…)` | the image | the plain colour | the image | the plain colour |
+| `\t(0,500,\1c&HFF0000&)\2vc(…)` at its end | blue | the colour from before the `\t` | blue | the colour from before the `\t` |
+| place of a `\1img` at `\blur4`, beside its place without a blur | 6 pixels left and 6 down | 13 pixels left and 13 down | 6 pixels left and 6 down | 13 pixels left and 13 down |
+| `\1vc` from black to white at `\blur4` on a box 200 pixels wide, 12 pixels inside its left and right edges | 21 and 229 | 27 and 223 | 21 and 229 | 27 and 223 |
 | a repeated `\1img` between two pixels, where it begins again | its first column | its last and first column mixed | its first column | its first column |
-| `\1vc` with 4 equal colours, beside `\1c` with that colour | 0 levels off | up to 1 level of 255 off | up to 1 level of 255 off | 0 levels off |
-| white at `\1a&H80&` over a grey of 128 | 191 | 192 | 192 | 191 |
+| `\1vc` with 4 equal colours, beside `\1c` with that colour | 0 levels off | up to 1 level of 255 off | 0 levels off | up to 1 level of 255 off |
+| white at `\1a&H80&` over a grey of 128 | 191 | 192 | 191 | 192 |
 
 For the pictures this is a choice of this filter, made in r5.3.1-vmod: a picture keeps its size beside the letters when the video is larger than the script. In r5.3.1-vmod the same was done to `\rnd`, `\rndx`, `\rndy` and `\rndz`, and there a 1 is 8 times as much on a video of the script's size too. [Vmoe mod r5.3.1-vmod.1](tags.md#what-rnd-counts-in) counts as Masaiki's VSFilterMod does, and a seed gives the same shape in both.
 
-![Five uses of old tags in four versions, side by side. Ten syllables of \k12.5 and then an exclamation mark, at 1.22 s: the mark is sung already in Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1, and not yet in Vmoe mod r5.3.1-vmod.1 and the branch main. A plate turned by \frx1000000 stands upside down in the first two and upright in the others. Letters filled with a striped image inside a red border: the gaps between the stripes are red in the first two and show the video in the others. A box with an image and a soft edge: the bar in the image stands farther left in the first two. An image whose offset goes to none in a \t: it stays moved in the first two and is back at its place in the others.](img/other-filters-tags.png)
+![Five uses of old tags in four versions, side by side. Ten syllables of \k12.5 and then an exclamation mark, at 1.22 s: the mark is sung already in Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1, and not yet in Vmoe mod r5.3.1-vmod.1 and the branch main. A plate turned by \frx1000000 stands upside down in r5.3.1-vmod and r5.3.1, and upright in r5.3.1-vmod.1 and the branch main. Letters filled with a striped image inside a red border: the gaps between the stripes are red in r5.3.1-vmod and r5.3.1, and show the video in the other two. A box with an image and a soft edge: the bar in the image stands farther left in r5.3.1-vmod and r5.3.1. An image whose offset goes to none in a \t: it stays moved in r5.3.1-vmod and r5.3.1, and is back at its place in the other two.](img/other-filters-tags.png)
 
 - **Images inside a border.** A letter hides the part of its border that lies under it, as far as the letter is opaque. With an image as its fill, Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1 hide nothing where the image is see-through, and the border's colour fills the letter. In [Vmoe mod r5.3.1-vmod.1](tags.md#see-through-parts-inside-a-border) and the branch `main` the image counts as `\1a` does: `\1c&H00FF00&\1a&H7F&` and an image of that green at half strength give one picture.
 - **Under a blur.** A blur needs room around the letter, and images and gradients are laid over the letter with that room, from its corner on. `\blur4` reaches 6 pixels to each side. Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1 keep 13 pixels of room for it, twice as much as it fills. [Vmoe mod r5.3.1-vmod.1](tags.md#an-image-under-a-blur) and the branch `main` keep the 6. So a blurred letter shows another part of its image there, and a little more of the two end colours of a gradient. Without a blur they lie in one place in all versions.
@@ -237,7 +237,7 @@ Every tag marked with r5.3.1-vmod or later on the page of [all tags](tags.md) is
 
 The filters for DirectShow players share settings that come from VSFilter. These do different things:
 
-| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter bbedd976 | pinterf's xy-VSFilter 3.2.0.810 |
+| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's VSFilterMod r5.3.1 | Masaiki's xy-VSFilter bbedd976 | pinterf's xy-VSFilter 3.2.0.810 |
 |---|---|---|---|---|---|---|
 | *Only show forced subtitles*, for DVD subtitles in a pair of files or inside an MKV | the forced ones, at once | all of them | all of them | all of them | the forced ones, at once | all of them |
 | *Vertical padding* to 4:3, for a film of 640x272 | a frame of 640x480, the film in its middle | the frame stays 640x272, and the subtitles stand too far left | the frame stays 640x272, and the subtitles stand too far left | the frame stays 640x272, and the subtitles stand too far left | a frame of 640x480, the film in its middle | a frame of 640x480, the film in its middle |
