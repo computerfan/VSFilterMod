@@ -26,6 +26,21 @@
 
 #include <math.h>
 
+// The time of frame n in units of 100 ns, to the nearest. A clip of num frames in den seconds is counted in whole numbers, so
+// that a line which starts on a frame is there with it. named: the rate the user gave, 0 or less without one; one that is the
+// clip's own as far as a float can hold it is the clip's own
+inline long long TicksOfFrame(int n, float named, long long num, long long den)
+{
+    const bool known = num > 0 && den > 0;
+    if(known && num <= (1LL << 39) && den <= (1LL << 32) && (!(named > 0) || named == (float)num / den))
+    {
+        const long long at = n * den; // seconds, times num
+        return at / num * 10000000 + (at % num * 10000000 + num / 2) / num;
+    }
+    const double fps = named > 0 ? named : known ? (double)num / den : 0;
+    return fps > 0 ? llround(10000000.0 * n / fps) : 0;
+}
+
 class VFRTranslator
 {
 public:

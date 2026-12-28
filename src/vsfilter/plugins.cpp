@@ -971,7 +971,7 @@ private:
             REFERENCE_TIME timestamp;
 
             if (!vfr)
-                timestamp = (REFERENCE_TIME)(10000000i64 * n / fps);
+                timestamp = TicksOfFrame(n, m_fps, vi.fps_numerator, vi.fps_denominator);
             else
                 timestamp = vfr->TicksFromFrameNumber(n);
 
@@ -996,7 +996,7 @@ private:
             REFERENCE_TIME timestamp;
 
             if (!vfr)
-                timestamp = (REFERENCE_TIME)(10000000i64 * n / fps);
+                timestamp = TicksOfFrame(n, m_fps, vi.fps_numerator, vi.fps_denominator);
             else
                 timestamp = vfr->TicksFromFrameNumber(n);
 
@@ -1391,7 +1391,7 @@ namespace VapourSynth {
         try
         {
             const REFERENCE_TIME timestamp = !d->vfr ?
-                static_cast<REFERENCE_TIME>(10000000i64 * n / d->fps) :
+                static_cast<REFERENCE_TIME>(TicksOfFrame(n, d->fps, d->vi->fpsNum, d->vi->fpsDen)) :
                 static_cast<REFERENCE_TIME>(d->vfr->TicksFromFrameNumber(n));
             CFilter* filter = d->textsub ? static_cast<CFilter*>(d->textsub) : static_cast<CFilter*>(d->vobsub);
             if(d->vi->format->colorFamily==cmYUV)

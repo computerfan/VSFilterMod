@@ -222,8 +222,10 @@ CSRIAPI void csri_render(csri_inst *inst, struct csri_frame *frame, double time)
     }
     spd.vidrect = inst->video_rect;
 
+    // to the nearest tick: cut off, a time that is a hair short of a line's start would lie before the line. (from Masaiki's
+    // VSFilterMod, 206e4ea4)
     RECT bbox; // what was drawn on; the video stays where it is
-    inst->rts->Render(spd, (REFERENCE_TIME)(time * 10000000), framerate, bbox);
+    inst->rts->Render(spd, llround(vsfm::Bounded(time) * 10000000), framerate, bbox);
 }
 
 // Lines as they come out of a Matroska file (csri.stream.ass): the script opened is the file's header, and each packet
