@@ -304,8 +304,12 @@ struct Client : Channel<Header>
             return nullptr;
         }
 
-        // Time the actual CPU implementation during commissioning, not an
-        // estimate from core count. Let the two devices work concurrently.
+        // Overlapping the full CPU reference with the device can hide a
+        // fast renderer on a shared-memory GPU. Use the last verification
+        // to measure it alone before switching to CPU or starting WGL.
+        const unsigned k = backend-1;
+        const bool separate = probe && requested == Both && b.samples[k] == 1 &&
+            (canTryGL ? b.device[k]*2 >= b.cpu : b.device[k]*10 >= b.cpu*9);
         std::unique_ptr<DWORD[]> ref;
         if(probe)
         {
@@ -315,11 +319,13 @@ struct Client : Channel<Header>
         hdr->success = 0;
         hdr->backend = backend;
         hdr->data[1] = h-tail;
+        if(separate) Log("isolate", backend, b.cpu, b.device[k]);
         const int64_t start = Now();
-        if(!Submit()) { Fail(); return nullptr; }
+        if(!Submit() || (separate && !Completed())) { Fail(); return nullptr; }
         int64_t cpu = 0;
         if(probe || tail)
         {
+            const int64_t before = separate ? Now() : start;
             const int firstRow = probe ? 0 : h-tail;
             DWORD* target = probe ? ref.get() : static_cast<DWORD*>(Output(hdr));
             ParallelRows(h-firstRow, w, [&](int lo, int hi) {
@@ -331,16 +337,15 @@ struct Client : Channel<Header>
                         g.noiseRow(x, h-1-y, slot, min(256, w-x), a+2*x, row+x);
                 }
             }, 4, 2048);
-            cpu = Now()-start;
+            cpu = Now()-before;
         }
 
-        if(!Completed())
+        if(!separate && !Completed())
         {
             Fail();
             return nullptr;
         }
         const int64_t elapsed = (probe ? hdr->finished : Now()) - start;
-        const unsigned k = backend-1;
         if(!hdr->success || elapsed <= 0)
         {
             Log("error", backend);

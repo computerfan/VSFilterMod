@@ -116,7 +116,8 @@ def child(dll, mode, cycles):
                         time.sleep(.1)  # let the worker enter the simulated driver
                     if i == 0 and count > 1 and mode != 'cpu':
                         time.sleep(.55)
-                    if i == 4 and mode == 'default' and fault in ('different', 'status', 'slow-vk', 'no-gl'):
+                    if i == 4 and mode == 'default' and fault in ('different', 'status', 'slow-vk', 'no-gl',
+                                                                  'probe-different', 'vulkan-runtime'):
                         time.sleep(.6)  # second backend starts in the background
             finally:
                 track.close()
@@ -194,7 +195,8 @@ def main():
         faults = ['startup', 'throw', 'status', 'different', 'timeout', 'late-throw', 'late-status', 'late-timeout']
         cases = [('reference', '')] + [(api, f) for api in ('vulkan', 'opengl') for f in faults]
         cases.extend([('default', 'runtime'), ('default', 'entry'), ('vulkan', 'hold'), ('vulkan', 'hold-init')])
-        cases.extend(('default', f) for f in ('different', 'status', 'slow-vk', 'no-gl'))
+        cases.extend(('default', f) for f in ('different', 'status', 'slow-vk', 'no-gl',
+                                                'probe-different', 'probe-timeout', 'vulkan-runtime'))
     else:
         assert b'VSFM_TEST_FAULT' not in args.dll.read_bytes(), 'test-only fault injection in release binary'
     for mode, fault in cases:
@@ -241,6 +243,18 @@ def main():
         if fault:
             result['fault'] = fault
             for effect in (['noise'] if mode == 'opengl' else ['particles', 'noise']):
+                if fault == 'vulkan-runtime':
+                    assert 'VSFM particles unavailable ' in trace and not result['particle_gpu'], trace
+                    assert 'VSFM noise verified backend=1' not in trace and result['gl_checked'] >= 2, trace
+                    continue
+                if fault.startswith('probe-'):
+                    assert f'VSFM {effect} isolate ' in trace, trace
+                    tag = 'mismatch' if fault == 'probe-different' else 'fallback'
+                    assert trace.count(f'VSFM {effect} {tag} ') == 1, (fault, trace)
+                    assert not result['particle_gpu'] and 'VSFM noise render backend=1' not in trace, trace
+                    if fault == 'probe-different':
+                        assert result['deferred_gl'] == 1 and result['gl_checked'] >= 2, trace
+                    continue
                 if mode == 'default' and fault in ('different', 'status', 'slow-vk', 'no-gl'):
                     if effect == 'noise':
                         assert result['deferred_gl'] == 1, (fault, trace)

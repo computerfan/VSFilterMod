@@ -349,9 +349,7 @@
         {
             if(!supported[i])
             {
-                device.Log("unsupported");
-                // Avoid rebuilding a known unsuitable batch on every frame.
-                if(device.automatic) device.current->cooldown = 12;
+                device.Unsupported();
                 return false;
             }
             device.bounds |= areas[i];
@@ -362,8 +360,7 @@
         if(device.bounds.IsRectEmpty()) return false;
         if(!device.Bin(spd.w,spd.h))
         {
-            device.Log("unsupported");
-            if(device.automatic) device.current->cooldown = 12;
+            device.Unsupported();
             return false;
         }
         deviceFirst = first;

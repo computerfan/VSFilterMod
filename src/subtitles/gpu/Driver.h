@@ -23,7 +23,8 @@ struct SystemLibrary
     explicit SystemLibrary(const wchar_t* file)
     {
 #ifdef VSFM_GPU_FAULT_TEST
-        if(missing("runtime")) file = L"VSFM-missing-graphics-runtime.dll";
+        if(missing("runtime") || (missing("vulkan-runtime") && !lstrcmpiW(file, L"vulkan-1.dll")))
+            file = L"VSFM-missing-graphics-runtime.dll";
 #endif
         module = LoadLibraryExW(file, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!module) throw std::runtime_error("graphics runtime unavailable");

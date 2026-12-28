@@ -35,7 +35,9 @@ To turn off both effects on the GPU, set all three backend variables to `cpu` an
 
 ## Checking the result
 
-Startup runs in the background while the CPU paints. For each motion, job count and frame area class, the first three requests are checked byte for byte against CPU output. Changing shader or exposure method triggers another check. The automatic choice requires a best GPU time over 10% below the best CPU time, including job preparation, transfers and readback. Otherwise the next 120 eligible runs stay on the CPU. Three successive runs above 1.4 times the CPU baseline suspend GPU use for 90 runs. These checks only cover the tested frames and driver.
+Startup runs in the background while the CPU paints. For each motion, job count and frame area class, the first three requests are checked byte for byte against CPU output. If the first concurrent comparison favours the CPU, automatic mode can time a later check with the GPU finishing before the CPU reference starts. The `isolate` trace gives the earlier timings. The next `verified` record gives the new sample. Changing shader or exposure method triggers another check. The automatic choice requires a best GPU time over 10% below the best CPU time, including job preparation, transfers and readback. Otherwise the next 120 eligible runs stay on the CPU. Three successive runs above 1.4 times the CPU baseline suspend GPU use for 90 runs. These checks only cover the tested frames and driver.
+
+After the GPU has rendered successfully, a single unsupported batch goes to the CPU without discarding the profile. The next eligible batch can use the GPU immediately. Two consecutive misses, or an unsupported batch before the first GPU result, still pause retries for 12 eligible runs.
 
 | Trace | Meaning |
 |---|---|

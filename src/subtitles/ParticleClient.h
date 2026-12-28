@@ -19,6 +19,7 @@ struct Client : gpu::Channel<Packet>
     struct Profile {
         int64_t cpu = 0, gpu = 0;
         unsigned samples = 0, slow = 0, cooldown = 0, checked = 0;
+        bool rendered = false;
     } profiles[2][3][2], *current = nullptr;
     bool available = false, automatic = false, trace = false, disabled = false;
     int64_t freq = 0, start = 0, prepared = 0;
@@ -48,6 +49,16 @@ struct Client : gpu::Channel<Packet>
         Log(reason);
         disabled = true;
         Close();
+    }
+
+    void Unsupported()
+    {
+        Log("unsupported");
+        // A single frame at a cut or seek can exceed the mask budget.
+        // Keep a proven profile for the next attempt, but back off on
+        // consecutive misses or a batch that has never rendered.
+        if(automatic && !current->rendered) current->cooldown = 12;
+        current->rendered = false;
     }
 
     bool Ready(int moving)
@@ -309,11 +320,16 @@ struct Client : gpu::Channel<Packet>
         const unsigned shader = config.side==MaxSide ? 4 : 2*config.rotated + (config.side==LargeSide);
         const unsigned methods = (variants | 1u) << (4*shader);
         const bool probe = p.samples<3 || (methods & ~p.checked);
+        // A full CPU reference running beside the GPU can starve the
+        // driver thread or share its memory bandwidth. Retry without
+        // that overlap while the initial samples favour the CPU.
+        const bool separate = automatic && p.samples>0 && p.samples<3 && p.gpu*10>=p.cpu*9;
+        if(separate) Log("isolate",p.cpu,p.gpu);
         const int64_t t = Now();
         Background(spd);
         hdr->config = config;
         hdr->success = 0;
-        if(!Submit()) { Fail("fallback"); cpu(); return; }
+        if(!Submit() || (separate && !Completed())) { Fail("fallback"); cpu(); return; }
 
         int64_t reference = 0;
         if(probe)
@@ -323,7 +339,7 @@ struct Client : gpu::Channel<Packet>
             catch(...) { Fail("allocation"); throw; }
             reference = Now()-before;
         }
-        if(!Completed() || hdr->success!=1 ||
+        if((!separate && !Completed()) || hdr->success!=1 ||
            hdr->finished<t || hdr->finished>Now())
         {
             Fail("fallback");
@@ -362,6 +378,7 @@ struct Client : gpu::Channel<Packet>
         }
         else
         {
+            p.rendered = true;
             Log("render",p.cpu,duration);
             if(automatic)
             {

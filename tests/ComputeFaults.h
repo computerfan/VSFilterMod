@@ -40,8 +40,12 @@ struct ComputeFaults
         if(preparing(packet)) return (strcmp(name, "no-gl") || !vkNoise(packet)) && draw();
         if(vkNoise(packet) && (!strcmp(name, "slow-vk") || !strcmp(name, "no-gl"))) Sleep(125);
         const bool late = !strncmp(name, "late-", 5);
-        if(++calls != (late ? 5u : 1u)) return draw();
-        const char* action = name + (late ? 5 : 0);
+        const bool probe = !strncmp(name, "probe-", 6);
+        // Make the concurrent sample uncompetitive, then fail while
+        // the caller waits before starting the second CPU reference.
+        if(probe && !calls) Sleep(150);
+        if(++calls != (late ? 5u : probe ? 2u : 1u)) return draw();
+        const char* action = name + (late ? 5 : probe ? 6 : 0);
         if(!strcmp(action, "throw")) throw std::runtime_error("test dispatch");
         if(!strcmp(action, "status")) return false;
         // Finish after the host's timeout to test retained packet ownership.
