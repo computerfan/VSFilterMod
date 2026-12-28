@@ -1626,12 +1626,12 @@ void CWord::Transform(CPoint org)
     const double xzoomf = EyeX();
     const double yzoomf = EyeY();
 
-    double caz = cos((3.1415 / 180) * m_style.fontAngleZ);
-    double saz = sin((3.1415 / 180) * m_style.fontAngleZ);
-    double cax = cos((3.1415 / 180) * m_style.fontAngleX);
-    double sax = sin((3.1415 / 180) * m_style.fontAngleX);
-    double cay = cos((3.1415 / 180) * m_style.fontAngleY);
-    double say = sin((3.1415 / 180) * m_style.fontAngleY);
+    double caz = cos((CAM_PI / 180) * m_style.fontAngleZ);
+    double saz = sin((CAM_PI / 180) * m_style.fontAngleZ);
+    double cax = cos((CAM_PI / 180) * m_style.fontAngleX);
+    double sax = sin((CAM_PI / 180) * m_style.fontAngleX);
+    double cay = cos((CAM_PI / 180) * m_style.fontAngleY);
+    double say = sin((CAM_PI / 180) * m_style.fontAngleY);
 
 #ifdef _VSMOD
     // \rnd: how far each point of the outline may go, in 64ths of a pixel of the frame; 1000 script pixels at most
