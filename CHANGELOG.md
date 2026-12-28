@@ -24,6 +24,7 @@ Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps
 - There is no thin dark line any more between letters and their [`\rays`](docs/tags.md#light-rays-rays), and letters that `\shutter` smears are not grey in them.
 - `\rays` [keep their light](docs/tags.md#light-rays-rays) on cards that `\dof` or `\shutter` blurs. They got darker with the blur: by about a quarter on large letters with `\shutter(360)`, and by more than half under a strong `\dof`.
 - `\$noise` and `\mask`: with [`screen` 2](docs/tags.md#a-pattern-on-the-letters-screen-2) the pattern is printed on the letters. It scales and turns with them, on `\3d` cards too.
+- `\blur`, `\xblur`, `\yblur` [count in pixels of the video again](docs/tags.md#what-blur-counts-in), whatever `ScaledBorderAndShadow` says, as in Masaiki's VSFilterMod, xy-VSFilter and libass. In r5.3.1-vmod they counted in script pixels with `ScaledBorderAndShadow: yes`, and scripts had other glows than everywhere else. Nothing changes where the video has the script's size.
 - `\$noise`, `\mask` and `\$img`: the pattern [no longer shakes](docs/tags.md#a-pattern-on-the-letters-screen-2) on a word that slowly moves up or down. With `screen` 0 it holds still too when the word grows or turns.
 - The script's own tags: `lx`, `ly`, `lw` and `lh`, [a place on the letters](docs/made-tags.md#a-place-on-the-letters).
 - The script's own tags: `samples 8` gives [smooth edges](docs/made-tags.md#smooth-edges-and-colours) to patterns made with `<` or `? :`.
@@ -56,7 +57,7 @@ These draw differently now. [Old scripts](docs/tags.md#old-scripts) says how to 
 - `\blend(sub)` takes the line from the picture. What it did before is `\blend(rsub)`.
 - `\rnd`, `\rndx`, `\rndy` and `\rndz` count in script pixels, 8 times as far as before.
 - The times in `\org(x1,y1,x2,y2,t1,t2)` are milliseconds.
-- `\z`, `\fsvp`, `\fshp`, `\jitter`, `\$img`, and `\movevc` with times follow the script's size. So do `\blur`, `\xblur` and `\yblur` in scripts with `ScaledBorderAndShadow: yes`. Nothing changes where the video has the script's size.
+- `\z`, `\fsvp`, `\fshp`, `\jitter`, `\$img`, and `\movevc` with times follow the script's size. So do `\blur`, `\xblur` and `\yblur` in scripts with `ScaledBorderAndShadow: yes` (taken back in r5.3.1-vmod.1). Nothing changes where the video has the script's size.
 - A plain colour beside a gradient, an image or a pattern is drawn now: `\1c` after `\1vc`, or the karaoke colour beside `\1vc`, `\1img` or `\1noise`. Older builds left those letters out. And a colour reached by `\t` on a gradient is no longer blue for red. [What changed](docs/tags.md#a-plain-colour-beside-a-gradient).
 - AviSynth and VapourSynth: a script that says `YCbCr Matrix: None` is drawn on a YUV clip with [the clip's own matrix](docs/install.md#the-colours-on-a-yuv-clip): BT.709 on HD video and BT.2020 on UHD, where it was BT.601. Scripts that name a matrix, and scripts without the line, are drawn as before.
 - SSF scripts (`.ssf`) are not opened any more.

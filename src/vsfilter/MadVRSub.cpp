@@ -149,6 +149,7 @@ class CMadVROsd : public IOsdRenderCallback
         bool hdr;
         int ww, wh;                       // the window
         CRect film;                       // the film in it
+        CSize video;                      // the size of the film itself, as it is stored; zeros: madVR did not say
         std::vector<DWORD> orig, pic;     // the film's picture, and that with the script on it: alpha set where that changed it
         std::vector<BYTE> left;           // how much of the film still shows in a pixel, 255: all of it; within `touched`
         CRect touched, box;               // where the script drew; where something changed
@@ -162,12 +163,12 @@ class CMadVROsd : public IOsdRenderCallback
         double ms;                        // how long it took
         int frames;                       // how many frames after the one it was asked at could have it first
 
-        Drawing() : id(0), gen(0), rt(0), fps(25), hdr(false), ww(0), wh(0), film(0, 0, 0, 0), touched(0, 0, 0, 0), box(0, 0, 0, 0), changed(0), made(false), apart(false), clean(false), reads(false), ms(0), frames(1) {}
+        Drawing() : id(0), gen(0), rt(0), fps(25), hdr(false), ww(0), wh(0), film(0, 0, 0, 0), video(0, 0), touched(0, 0, 0, 0), box(0, 0, 0, 0), changed(0), made(false), apart(false), clean(false), reads(false), ms(0), frames(1) {}
         int w() const { return film.Width(); }
         int h() const { return film.Height(); }
         bool Fits(const Drawing& d) const
         {
-            return id && provider == d.provider && gen == d.gen && hdr == d.hdr && ww == d.ww && wh == d.wh && film == d.film;
+            return id && provider == d.provider && gen == d.gen && hdr == d.hdr && ww == d.ww && wh == d.wh && film == d.film && video == d.video;
         }
         void Clear()
         {
@@ -185,6 +186,7 @@ class CMadVROsd : public IOsdRenderCallback
             std::swap(ww, d.ww);
             std::swap(wh, d.wh);
             std::swap(film, d.film);
+            std::swap(video, d.video);
             orig.swap(d.orig);
             pic.swap(d.pic);
             left.swap(d.left);
@@ -301,10 +303,11 @@ class CMadVROsd : public IOsdRenderCallback
     {
         ISubPicProvider* p;
         CRenderedTextSubtitle* rts;
-        Held(ISubPicProvider* provider, bool late, bool blank = false) : p(provider), rts(Text(provider))
+        Held(ISubPicProvider* provider, CSize video, bool late, bool blank = false) : p(provider), rts(Text(provider))
         {
             p->Lock();
             if(!rts) return;
+            rts->SetVideoSize(video);
             rts->m_share = true;
             rts->m_late = late;
             rts->m_blank = blank;
@@ -345,7 +348,7 @@ class CMadVROsd : public IOsdRenderCallback
         spd.bits = bits;
         spd.vidrect = CRect(0, 0, w, h);
         RECT bbox = {0, 0, 0, 0};
-        Held held(p, ahead, D.apart);
+        Held held(p, D.video, ahead, D.apart);
         // (what other providers draw is not known to be right on an empty picture)
         D.reads = !held.rts;
         if(!D.apart || held.rts) p->Render(spd, D.rt, D.fps, bbox);
@@ -496,7 +499,7 @@ class CMadVROsd : public IOsdRenderCallback
         spd.bits = m_drawn.data();
         spd.vidrect = CRect(0, 0, w, h);
 
-        Held held(p, ahead);
+        Held held(p, D.video, ahead);
         CRenderedTextSubtitle* const rts = held.rts;
         if(rts && (m_hdrTag.provider != p || m_hdrTag.gen != gen))
         {
@@ -806,6 +809,7 @@ class CMadVROsd : public IOsdRenderCallback
         D.ww = at.ww;
         D.wh = at.wh;
         D.film = at.film;
+        D.video = at.video;
     }
 
     // The picture for m_work to be drawn on. The film's has to be fetched from the graphics card, which stops until all
@@ -1157,6 +1161,8 @@ public:
         // the film is larger than the window (zoomed, up to twice the window's area), it is drawn on a picture of the
         // film's size, of which the window shows a part; larger still, on the part that shows.
         at.film = CRect(*activeVideoRect);
+        if(!m_info || FAILED(m_info->GetSize("originalVideoSize", &at.video)) || at.video.cx <= 0 || at.video.cy <= 0)
+            at.video = CSize(0, 0);
         const CRect seen = at.film & CRect(0, 0, w, h);
         if(seen.IsRectEmpty()) return CALLBACK_INFO_DISPLAY;
         if(at.film != seen && (__int64)at.film.Width() * at.film.Height() > 2 * (__int64)w * h) at.film = seen;
@@ -1229,6 +1235,7 @@ public:
                 m_next.ww = w;
                 m_next.wh = h;
                 m_next.film = at.film;
+                m_next.video = at.video;
                 m_next.touched.SetRectEmpty();
                 m_next.changed = 0;
             }

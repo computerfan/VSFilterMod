@@ -190,7 +190,7 @@ LayoutResY: 1080
 |---|---|---|
 | border, added borders ([`\mbord`](lettering.md#borders)) and shadow, in a script without `ScaledBorderAndShadow: yes` | pixels of the video | pixels of `LayoutRes` |
 | the same, with `ScaledBorderAndShadow: yes` | script pixels | script pixels |
-| `\blur`, `\xblur`, `\yblur` | script pixels with `ScaledBorderAndShadow: yes`, or else pixels of the video | pixels of `LayoutRes`, with or without it |
+| `\blur`, `\xblur`, `\yblur` ([more](#what-blur-counts-in)) | pixels of the video, with or without `ScaledBorderAndShadow: yes` | pixels of `LayoutRes`, with or without it |
 | perspective of `\frx`, `\fry` and `\z` on a flat line: how far away the eye is | 20 000 / 64 = 312.5 script pixels | 312.5 pixels of `LayoutRes` |
 | letters, where the video is stored narrower than it is shown (a DVD of 720x480, shown at 16:9) | as wide as if it were not | as wide as on the video the script was made for |
 | speed of `Banner;` and `Scroll up;` with a small delay | at most one pixel of the video in a millisecond | at most one pixel of `LayoutRes` in a millisecond |
@@ -210,6 +210,14 @@ One script with `PlayResX: 640`, `PlayResY: 360` and without `ScaledBorderAndSha
 **When it doesn't hold.** `LayoutRes` stands for the whole picture. If bars were cut off the video, or added, the picture has another shape, and the letters would be drawn too wide or too narrow. Such a script needs its places moved anyway; change `PlayRes` and `LayoutRes` together then.
 
 **Who else reads them.** libass (since 0.17, so mpv and VLC too where they are built with it), pinterf's xy-VSFilter (since 3.2.0.809) and MPC-HC. The libass developers [proposed the keys](https://github.com/libass/libass/pull/641), because a script could not say which video its borders and blurs were meant for, and no program could work it out afterwards.
+
+### What `\blur` counts in
+
+`ScaledBorderAndShadow` speaks of borders and shadows, and that is all it changes. `\blur4` is a blur of 4 pixels of the video with either value of it. On a video twice as large as the script, the letters and a scaled border are twice as large, and the blur is still 4 pixels, so the glow looks half as wide beside them. xy-VSFilter, libass and Masaiki's VSFilterMod count the same way, so a script has the same soft edges in all of them. For a blur that grows with the video, name `LayoutRes`.
+
+Beside [madVR](install.md#mpc-be-and-other-directshow-players) the filter draws at the size of the window instead of the size of the video. It still counts blurs in pixels of the video itself, so a glow keeps its width beside the letters when the window grows.
+
+> *Changed in r5.3.1-vmod.1.* In r5.3.1-vmod `\blur`, `\xblur` and `\yblur` counted in script pixels where the script had `ScaledBorderAndShadow: yes`. No other version of VSFilterMod did, and neither did xy-VSFilter or libass, so the same script had other glows there. Only videos of another size than the script are concerned.
 
 ## Letters: size, place and outline
 
@@ -572,7 +580,7 @@ Another seed gives another shape. The number is hexadecimal. Since r1.
 
 ### Directional blur
 
-> Since r5.2.7b. *Changed in r5.3.1-vmod:* scales with the video when the script has `ScaledBorderAndShadow: yes`, as `\blur` does. *Changed in r5.3.1-vmod.1:* counts in pixels of [`LayoutRes`](#the-size-a-script-was-made-for-layoutresx-layoutresy) where the script names it.
+> Since r5.2.7b. *Changed in r5.3.1-vmod.1:* counts in pixels of the video again, or of [`LayoutRes`](#the-size-a-script-was-made-for-layoutresx-layoutresy) where the script names it, [as `\blur` does](#what-blur-counts-in). In r5.3.1-vmod it counted in script pixels with `ScaledBorderAndShadow: yes`.
 
 `\xblur<arg>`
 
@@ -2318,6 +2326,7 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 
 | Tag | Before | In r5.3.1-vmod.1 | To keep the old look |
 |---|---|---|---|
+| `\blur`, `\xblur`, `\yblur` in a script with `ScaledBorderAndShadow: yes`, on a video of another size than the script | script pixels in r5.3.1-vmod, pixels of the video in all builds before it | pixels of the video ([more](#what-blur-counts-in)) | for the look of r5.3.1-vmod, give `LayoutResX` and `LayoutResY` the size of `PlayRes` |
 | `\fscx`, `\fscy` with a fraction | the fraction was cut off | it counts ([more](#font-scale)) | leave the fraction out |
 | letters larger than about 300 to 512 pixels, depending on the font | not drawn, or folded over | whole ([more](#very-large-letters)) | leave the line out |
 | `\clip`, `\iclip` with a drawing | one pixel of the video too high | where the drawing is ([more](#where-a-vector-clip-cuts)) | move the drawing up by one pixel |
@@ -2343,7 +2352,7 @@ What r5.3.1-vmod draws differently than r5.2.7b, and how to keep the old look:
 | `\org` with times | the times were far too long | milliseconds | – |
 | `\z`, `\fsvp`, `\fshp`, `\jitter`, `\$img` | video pixels | script pixels | the same where the video has the script's size |
 | `\movevc` with times | the times grew with the video | milliseconds | the same where the video has the script's size |
-| `\blur`, `\xblur`, `\yblur` | video pixels | script pixels with `ScaledBorderAndShadow: yes` | the same where the video has the script's size |
+| `\blur`, `\xblur`, `\yblur` | video pixels | script pixels with `ScaledBorderAndShadow: yes`; [taken back in r5.3.1-vmod.1](#what-blur-counts-in) | the same where the video has the script's size |
 | opaque box (`BorderStyle: 3`) with `\frx`, `\fry` or `\z` | came apart from its text | turns with its text | – |
 | a plain colour beside `\$vc`, `\$img` or `\$noise`: `\1c` after `\1vc`, the karaoke colour beside a gradient, an image or a pattern | those letters were not drawn | drawn in the plain colour ([what changed](#a-plain-colour-beside-a-gradient)) | hide them: `\1a&HFF&` or `\2a&HFF&` |
 | `\t` with `\c` or `\1c` to `\4c` on a gradient | went to the colour with red and blue changed over | goes to the colour | write the colour with its red and blue changed over |

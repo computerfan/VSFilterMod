@@ -82,7 +82,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
         CStringW drawing;
         bool valid = false;
         STSStyle base;
-        double sx, sy, basX, basY;
+        double sx, sy, basX, basY, blurX, blurY;
         CPoint video;
 
         bool Init(CRenderedTextSubtitle& owner, int idx, LPCWSTR path)
@@ -104,6 +104,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
             if(!(sx > 0 && sx <= 16 && sy > 0 && sy <= 16)) return false;
             basX = owner.m_fScaledBAS ? sx : 1;
             basY = owner.m_fScaledBAS ? sy : 1;
+            owner.BlurScale(blurX, blurY);
             video = base.relativeTo == 1 ? owner.m_vidrect.TopLeft() : CPoint(0,0);
             return true;
         }
@@ -215,8 +216,8 @@ struct CRenderedTextSubtitle::DynamicDrawings
 
             const double bx = st.outlineWidthX * (8*s.basX), by = st.outlineWidthY * (8*s.basY);
             const double dx = st.shadowDepthX * (8*s.basX), dy = st.shadowDepthY * (8*s.basY);
-            path.blurX = st.fGaussianBlurX*s.basX;
-            path.blurY = st.fGaussianBlurY*s.basY;
+            path.blurX = st.fGaussianBlurX*s.blurX;
+            path.blurY = st.fGaussianBlurY*s.blurY;
             if(!(bx >= 0 && by >= 0 && bx <= 64 && by <= 64 &&
                  dx >= -512 && dy >= -512 && dx <= 512 && dy <= 512 &&
                  path.blurX >= 0 && path.blurX <= 12 && path.blurY >= 0 && path.blurY <= 12 &&

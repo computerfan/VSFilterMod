@@ -483,6 +483,7 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
 
     CSize m_size;
     CRect m_vidrect;
+    CSize m_videoSize; // SetVideoSize
 
     // temp variables, used when parsing the script
     int m_time, m_delay;
@@ -511,6 +512,8 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
 #endif
     void ApplyPAR(STSStyle& style) const;
     void DrawingScaleFor(int relativeTo, double& sx, double& sy) const;
+    // the size on the picture of what \blur counts in: a pixel of the video
+    void BlurScale(double& x, double& y) const;
     bool ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate = false, int nested = 0);
     void ParseMadeTag(CSubtitle* sub, const CStringA& name, const std::vector<CStringW>& params, STSStyle& style, bool fAnimate);
 #ifdef _VSMOD
@@ -597,6 +600,10 @@ public:
 
 public:
     bool Init(CSize size, CRect vidrect); // will call Deinit()
+    // How large the video itself is, where the picture it is drawn on shows it in another size (beside madVR). Zeros:
+    // the picture is the video. Called under the lock of the provider
+    void SetVideoSize(CSize video);
+    CSize GetVideoSize() const { return m_videoSize; }
     void Deinit();
 
     DECLARE_IUNKNOWN

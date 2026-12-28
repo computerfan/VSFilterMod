@@ -1,6 +1,7 @@
 r"""t_layout.py: LayoutResX and LayoutResY in the header: what counts in pixels of the video then counts in pixels of that size. Scripts with the two
 keys against scripts without them that have to give the same picture, the same script on videos of several sizes, a video stored narrower than it
 is shown, lines that scroll, and headers that say nothing of use."""
+import re
 import numpy as np
 from csri import Dll
 
@@ -27,9 +28,10 @@ LOOKS = [('a border and a shadow', r'\bord5\shad4'), (r'\mbord', r'\bord3\mbord(
          (r'\frz, \fax and \fsp', r'\frz30\fax0.3\fsp5'), ('a drawing', r'\frx50\bord4\p1'), ('a card', r'\3d1\fry40\bord3\blur2'), (r'\bloom and \rays', r'\bloom(20,1)\rays(1.2,2.5,2)'), ('a tag of its own', r'\frz20\~my~a()')]
 def text(tags): return (WORD % tags).replace('Word', 'm 0 0 l 160 0 160 90 0 90') if r'\p1' in tags else WORD % tags
 
-# where the script's own size is named, a script with ScaledBorderAndShadow: yes has it all already
+# where the script's own size is named, a script with ScaledBorderAndShadow: yes has it all already but the blur, which it has to write in pixels of the video
+def blurs(tags, k): return re.sub(r'(\\[xy]?blur)([\d.]+)', lambda m: '%s%g' % (m[1], float(m[2]) * k), tags)
 for name, tags in LOOKS:
-    n = [off(draw(times(P, k), text(tags), layout=P), draw(times(P, k), text(tags))) for k in (1, 1.5, 2, 3)]
+    n = [off(draw(times(P, k), text(tags), layout=P), draw(times(P, k), text(blurs(tags, k)))) for k in (1, 1.5, 2, 3)]
     say(not any(n), 'the size of PlayRes, %s: %s pixels other than without the keys, at 1, 1.5, 2 and 3 times the size' % (name, n))
 n = off(draw(times(P, 2), text(r'\frx30'), layout=P, style='Box'), draw(times(P, 2), text(r'\frx30'), style='Box')); say(not n, 'the size of PlayRes, a box behind the text: %d' % n)
 
@@ -41,10 +43,20 @@ for k in (1, 2, 3):
     v = times(P, k); L = times(P, 2)
     n = off(draw(v, text(r'\bord8\shad6'), layout=L, bas='no'), draw(v, text(r'\bord4\shad3'))); say(not n, 'twice PlayRes, no, a border and a shadow of 8 and 6 against 4 and 3 script pixels, %d times: %d' % (k, n))
     n = off(draw(v, text(r'\bord4\mbord(6,&HFFFFFF&,4,&H20C0F0&)\mbsoft(2,1)'), layout=L, bas='no'), draw(v, text(r'\bord2\mbord(3,&HFFFFFF&,2,&H20C0F0&)\mbsoft(1,.5)'))); say(not n, 'twice PlayRes, no, added borders of twice the width, %d times: %d' % (k, n))
-    n = [off(draw(v, text(r'\bord4' + s), layout=L, bas='yes'), draw(v, text(r'\bord4\blur3'))) for s in (r'\blur6', r'\xblur6\yblur6')]; say(not any(n), r'twice PlayRes, yes, \blur6 against 3 script pixels, %d times: %s' % (k, n))
+    n = [off(draw(v, text(r'\bord4' + s), layout=L, bas='yes'), draw(v, text(r'\bord4\blur%d' % (3 * k)))) for s in (r'\blur6', r'\xblur6\yblur6')]; say(not any(n), r'twice PlayRes, yes, \blur6 against 3 script pixels, %d times: %s' % (k, n))
     a = draw(v, r'{\pos(192,108)\frx50\fry20\bord4}Word', layout=L); b = draw(v, r'{\pos(384,216)\frx50\fry20\bord8}Word', play=L, fs=140); say(not off(a, b), 'twice PlayRes, perspective against a script written at that size, %d times: %d' % (k, off(a, b)))
     a = draw(v, r'{\pos(192,108)\frx50\bord4\p1}m 0 0 l 160 0 160 90 0 90', layout=L); b = draw(v, r'{\pos(384,216)\frx50\bord8\p1}m 0 0 l 320 0 320 180 0 180', play=L); say(not off(a, b), '... of a drawing: %d' % off(a, b))
 a, b = (draw(P, r'{\pos(192,108)\frx50\p%d}m 0 0 l %d 0 %d %d 0 %d' % (p, 160 * m, 160 * m, 90 * m, 90 * m), layout=times(P, 2)) for p, m in ((1, 1), (3, 4))); say(not off(a, b), r'\p1 and \p3 are seen from the same place: %d' % off(a, b))
+
+# Without the keys a blur is so many pixels of the video, whatever ScaledBorderAndShadow says, as in Masaiki's VSFilterMod, xy-VSFilter and libass. The
+# spread of the edge of a box is the standard deviation of the blur, less what the filter cuts off at its ends; the letters are as with the other value
+def spread(p, k): e = np.abs(np.diff(p[108 * k, :192 * k, 0].astype(float))); x = np.arange(len(e)); m = (e * x).sum() / e.sum(); return float(np.sqrt((e * (x - m) ** 2).sum() / e.sum()))
+for tag, s in ((r'\blur4', 4), (r'\xblur4', 4), (r'\blur1.5', 1.5)):
+    line = r'{\pos(192,108)%s\p1}m 0 0 l 200 0 200 120 0 120' % tag; w = {(b, k): spread(draw(times(P, k), line, bas=b), k) for b in ('yes', 'no') for k in (1, 2, 3)}
+    say(max(w.values()) - min(w.values()) < .05 and .7 * s < w['yes', 1] <= 1.05 * s, r'%s without the keys: an edge of %s pixels at 1, 2 and 3 times the size, ScaledBorderAndShadow yes and no' % (tag, ' '.join('%.2f' % x for x in w.values())))
+    m = [spread(draw(times(P, k), line, layout=P), k) / k for k in (1, 2, 3)]; say(max(m) - min(m) < .12 * s, '... with the size of PlayRes named: %s times the size' % ' '.join('%.2f' % x for x in m))
+for name, tags in ((r'\blur', r'\blur4'), (r'\xblur and \yblur', r'\xblur6\yblur3'), (r'\t(\blur)', r'\blur1\t(0,2000,\blur9)'), ('a card', r'\3d1\fry40\blur3')):
+    n = [off(draw(times(P, k), text(tags), bas='yes'), draw(times(P, k), text(tags), bas='no')) for k in (1, 2, 3)]; say(not any(n), 'without the keys, %s: %s pixels between ScaledBorderAndShadow yes and no' % (name, n))
 
 # the same script on a small and a large video looks the same
 def shrink(p, k): h, w = p.shape[0] // k, p.shape[1] // k; return p.reshape(h, k, w, k, 3).mean((1, 3))

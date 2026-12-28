@@ -3590,6 +3590,7 @@ CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOve
 {
     m_libass = s_useLibass ? new CLibassRenderer() : NULL;
     m_size = CSize(0, 0);
+    m_videoSize = CSize(0, 0);
     m_hdrPass = 0;
     m_share = false;
     m_late = false;
@@ -3671,6 +3672,20 @@ void CRenderedTextSubtitle::OnChanged()
 #endif
 
     m_sla.Empty();
+}
+
+void CRenderedTextSubtitle::SetVideoSize(CSize video)
+{
+    if(video.cx <= 0 || video.cy <= 0) video = CSize(0, 0);
+    if(video == m_videoSize) return;
+    m_videoSize = video;
+    Deinit(); // lines laid out before have the old size in them
+}
+
+void CRenderedTextSubtitle::BlurScale(double& x, double& y) const
+{
+    x = m_videoSize.cx > 0 ? m_size.cx / (m_videoSize.cx * 8.0) : 1;
+    y = m_videoSize.cy > 0 ? m_size.cy / (m_videoSize.cy * 8.0) : 1;
 }
 
 bool CRenderedTextSubtitle::Init(CSize size, CRect vidrect)
@@ -7262,10 +7277,14 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     double par = sub->m_layouty > 0 ? sub->m_layoutx / sub->m_layouty : 1;
     const bool named = sub->m_layouty > 0 && par > 0.01 && par < 100; // (no picture is of such a shape)
     if(!named) par = 1, sub->m_layoutx = sub->m_layouty = 0;
-    // what a border or a shadow counts in, and a blur
+    // what a border or a shadow counts in
     const double borderx = m_fScaledBAS ? sub->m_scalex : named ? sub->m_layoutx : 1;
     const double bordery = m_fScaledBAS ? sub->m_scaley : named ? sub->m_layouty : 1;
-    const double blurx = named ? sub->m_layoutx : borderx, blury = named ? sub->m_layouty : bordery;
+    // ... and a blur: pixels of the video, whatever ScaledBorderAndShadow says, as in the other VSFilterMods, xy-VSFilter
+    // and libass; of LayoutRes where the script names it
+    double blurx, blury;
+    BlurScale(blurx, blury);
+    if(named) blurx = sub->m_layoutx, blury = sub->m_layouty;
 
     m_animStart = m_animEnd = 0;
     m_animAccel = 1;
@@ -7352,7 +7371,6 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         tmp.outlineWidthY *= bordery * 8;
         tmp.shadowDepthX *= borderx * 8;
         tmp.shadowDepthY *= bordery * 8;
-        // blur follows ScaledBorderAndShadow as the border does, unless the script names its LayoutRes
         tmp.fGaussianBlurX *= blurx;
         tmp.fGaussianBlurY *= blury;
         if(par != 1 && !m_nPolygon)
@@ -7594,7 +7612,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         if(m_libass)
         {
             vsfm::Held held(m_renderLock);
-            hr = m_libass->Render(*this, spd, rt, fps, m_hdrPass != 0, bbox);
+            hr = m_libass->Render(*this, spd, rt, fps, m_hdrPass != 0, bbox, m_videoSize);
         }
         else hr = RenderFrame(spd, rt, fps, bbox);
     }

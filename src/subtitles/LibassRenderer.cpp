@@ -151,7 +151,7 @@ static void Quiet(int, const char*, va_list, void*)
 
 CLibassRenderer::CLibassRenderer()
     : m_library(NULL), m_renderer(NULL), m_track(NULL), m_fromText(false), m_stale(true), m_given(0), m_inText(0)
-    , m_again(false), m_frame(0, 0), m_video(0, 0, 0, 0)
+    , m_again(false), m_frame(0, 0), m_video(0, 0, 0, 0), m_storage(0, 0)
 {
 }
 
@@ -379,7 +379,7 @@ static void Blend(const SubPicDesc& spd, const ASS_Image* p, bool black, CRect& 
 }
 
 HRESULT CLibassRenderer::Render(CSimpleTextSubtitle& sts, SubPicDesc& spd, REFERENCE_TIME rt, double fps, bool black,
-                                RECT& bbox)
+                                RECT& bbox, CSize film)
 {
     CRect box(0, 0, 0, 0);
     bbox = box;
@@ -396,13 +396,16 @@ HRESULT CLibassRenderer::Render(CSimpleTextSubtitle& sts, SubPicDesc& spd, REFER
 
     const CSize frame(spd.w, spd.h);
     const CRect video(spd.vidrect);
-    if(frame != m_frame || video != m_video)
+    // libass counts blurs in pixels of the video itself
+    const CSize storage = film.cx > 0 ? film : video.Size();
+    if(frame != m_frame || video != m_video || storage != m_storage)
     {
         ass_set_frame_size(m_renderer, frame.cx, frame.cy);
         ass_set_margins(m_renderer, video.top, frame.cy - video.bottom, video.left, frame.cx - video.right);
-        ass_set_storage_size(m_renderer, video.Width(), video.Height());
+        ass_set_storage_size(m_renderer, storage.cx, storage.cy);
         m_frame = frame;
         m_video = video;
+        m_storage = storage;
     }
 
     for(const ASS_Image* p = ass_render_frame(m_renderer, m_track, rt / 10000, NULL); p; p = p->next)

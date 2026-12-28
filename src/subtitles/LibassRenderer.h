@@ -29,6 +29,7 @@ class CLibassRenderer
 
     CSize m_frame;
     CRect m_video;
+    CSize m_storage;
 
     bool Start();
     void Stop();
@@ -53,6 +54,7 @@ public:
     void Forget();
 
     // The frame at rt onto spd, as CRenderedTextSubtitle::Render draws: S_OK if something was drawn, within bbox.
-    // black: every picture in black (what the HDR pass asks of lines without light of their own).
-    HRESULT Render(CSimpleTextSubtitle& sts, SubPicDesc& spd, REFERENCE_TIME rt, double fps, bool black, RECT& bbox);
+    // black: every picture in black (what the HDR pass asks of lines without light of their own). film: the size of the
+    // video itself, where spd shows it in another; zeros: it is that of spd.
+    HRESULT Render(CSimpleTextSubtitle& sts, SubPicDesc& spd, REFERENCE_TIME rt, double fps, bool black, RECT& bbox, CSize film);
 };
