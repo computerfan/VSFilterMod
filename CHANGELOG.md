@@ -122,6 +122,7 @@ Large scripts also open faster, and several scripts are drawn at the same time i
 
 ### Fixed
 
+- The default style in DirectVobSub's settings keeps its angle about the Y axis, and whether it is placed on the video or on the window. Both were lost when it was saved.
 - An opaque box (`BorderStyle: 3`) turns with its text
 - Of a line's two fills, the letters sung and those to come, one can be plain while the other is a gradient (`\$vc`), an image or a pattern; `\1c` after `\1vc` ends the gradient; `\t` to a colour on a gradient keeps red as red. All three are faults of the first VSFilterMod
 - A turned line with `\jitter` is drawn the same wherever playing starts
