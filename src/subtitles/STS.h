@@ -271,6 +271,8 @@ public:
     float light(int i, int j) const { return vhdr[i][j] > 0 ? vhdr[i][j] : hdr[i]; }
 
     void clear();
+    // fill i becomes a gradient, whose corners have its colour and its opacity so far. The other fills stay what they are
+    void begin(int i, DWORD plain, BYTE level);
     // whether a tag of the script paints this fill (0: the body, 2: the border, 3: the shadow)
     bool isMade(int fill) const;
     bool allAt(int fill, DWORD plain, BYTE level) const;

@@ -5328,6 +5328,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 
             if(params.Enough(4))
             {
+                style.mod_grad.begin(i, style.colors[i], style.alpha[i]);
                 DWORD c;
                 for(int j = 0; j < 4; j++)
                 {
@@ -5343,18 +5344,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                                                  | ((int)CalcChannel(c & 0xff00, style.mod_grad.color[i][j] & 0xff00, fAnimate, 0xff00)) & 0xff00
                                                  | ((int)CalcChannel((c & 0xff) << 16, style.mod_grad.color[i][j] & 0xff0000, fAnimate, 0xff0000)) & 0xff0000;
                 }
-                if (style.mod_grad.mode[i] == 0)
-                {
-                    for (int j = 0; j < 4; j++)
-                    {
-                        style.mod_grad.alpha[i][j] = style.alpha[i];
-                    }
-                }
-                //if (!fAnimate)
-                style.mod_grad.mode[i] = 1;
-
-                if (i == 0 || i == 1)
-                    style.mod_grad.mode[0] = style.mod_grad.mode[1] = 1;
             }
             break;
         }
@@ -5364,6 +5353,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 
             if(params.Enough(4))
             {
+                style.mod_grad.begin(i, style.colors[i], style.alpha[i]);
                 int a;
                 for(int j = 0; j < 4; j++)
                 {
@@ -5371,18 +5361,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     a = wcstol(CStringW(params[j]).Trim(L"&H"), NULL, 16);
                     style.mod_grad.alpha[i][j] = (int)CalcChannel(a, style.mod_grad.alpha[i][j], fAnimate);
                 }
-                if(style.mod_grad.mode[i] == 0)
-                {
-                    for(int j = 0; j < 4; j++)
-                    {
-                        style.mod_grad.color[i][j] = revcolor(style.colors[i]);
-                    }
-                }
-                //if (!fAnimate)
-                style.mod_grad.mode[i] = 1;
-
-                if (i == 0 || i == 1)
-                    style.mod_grad.mode[0] = style.mod_grad.mode[1] = 1;
             }
             break;
         }

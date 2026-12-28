@@ -4450,6 +4450,19 @@ static double noiseField(const MOD_NOISE& n, double dx, double dy, double dz)
     return n.type == 1 ? 1 - fabs(f) * 2.4 : f * 0.9 + 0.5;
 }
 
+// (from Masaiki's VSFilterMod, 3189c701)
+void MOD_GRADIENT::begin(int i, DWORD plain, BYTE level)
+{
+    if(mode[i] == 1) return;
+    mode[i] = 1;
+    for(int j = 0; j < 4; j++)
+    {
+        color[i][j] = revcolor(plain);
+        alpha[i][j] = level;
+        vhdr[i][j] = 0;
+    }
+}
+
 // whether a fill has this one transparency (0: opaque, 255: not to be seen) all over; plain: that of its plain colour. (from
 // Masaiki's VSFilterMod, 3189c701 and 35318367)
 bool MOD_GRADIENT::allAt(int fill, DWORD plain, BYTE level) const
