@@ -53,7 +53,9 @@ for i, k in enumerate(SCRIPTS):
         for room, p in P:
             o, e = p.communicate()
             if p.returncode in (0xC00000FD, 0xC0000017, 0xC000012D): died += 1; continue     # Windows had no memory for a thread's stack: no program can help that
-            assert p.returncode == 0, (p.returncode, e.decode('utf-8', 'replace')[-600:])
+            assert p.returncode == 0, (
+                f'{k}, {room} extra bytes, exit 0x{p.returncode & 0xffffffff:08X}, '
+                f'reproduce with t_short.py {i} {room}', e.decode('utf-8', 'replace')[-600:])
             one, two = map(int, o.split()); short += one > 0; whole += one == 0; wrong += two > 0
             if two: at.append((room >> 10, two))
     ok = not wrong and short > 0; bad += not ok
