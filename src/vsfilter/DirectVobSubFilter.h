@@ -75,7 +75,7 @@ class CDirectVobSubFilter
     bool AdjustFrameSize(CSize& s);
 
 protected:
-    void GetOutputSize(int& w, int& h, int& arx, int& ary);
+    void GetOutputSize(int& w, int& h, int& arx, int& ary) override;
     HRESULT Transform(IMediaSample* pIn);
 
 public:
@@ -155,7 +155,7 @@ protected:
 
     /* ResX2 */
     CAutoVectorPtr<BYTE> m_pTempPicBuff;
-    HRESULT Copy(BYTE* pSub, BYTE* pIn, CSize sub, CSize in, int bpp, const GUID& subtype, DWORD black, bool fInterleavedChroma = false);
+    HRESULT Copy(BYTE* pSub, BYTE* pIn, CSize sub, CSize in, int bpp, const GUID& subtype, DWORD black, bool fInterleavedChroma = false, int step = 2);
 
     // segment start time, absolute time
     CRefTime m_tPrev;

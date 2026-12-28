@@ -259,9 +259,9 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
         in.cy >>= 1;
         BYTE* pSubU = pSubV + (sub.cx * bpp >> 3) * sub.cy;
         BYTE* pInU = pInV + (in.cx * bpp >> 3) * in.cy;
-        if(FAILED(Copy(pSubV, pInV, sub, in, bpp, mt.subtype, 0x80808080)))
+        if(FAILED(Copy(pSubV, pInV, sub, in, bpp, mt.subtype, 0x80808080, false, 1)))
             return E_FAIL;
-        if(FAILED(Copy(pSubU, pInU, sub, in, bpp, mt.subtype, 0x80808080)))
+        if(FAILED(Copy(pSubU, pInU, sub, in, bpp, mt.subtype, 0x80808080, false, 1)))
             return E_FAIL;
     }
     else if(fNV12 || fP010)

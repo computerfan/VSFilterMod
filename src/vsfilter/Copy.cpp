@@ -321,7 +321,7 @@ void Scale2x(const GUID& subtype, BYTE* d, int dpitch, BYTE* s, int spitch, int 
                     mm1 = _mm_slli_epi64(mm1, 16);				//psllq	mm1, 16
                     mm1 = _mm_and_si128(mm1, mm6);				//pand	mm1, mm6	// mm1 = 00y300y200000000
                     mm1 = _mm_or_si128(mm1, mm0);				//por	mm1, mm0	// mm1 = 00y300y200y200y1
-                    mm0 = _mm_unpacklo_epi8(mm0, mm0);			//punpcklwd mm0, mm0	// mm0 = 00y200y200y100y1
+                    mm0 = _mm_unpacklo_epi16(mm0, mm0);			//punpcklwd mm0, mm0	// mm0 = 00y200y200y100y1
                     mm0 = _mm_adds_epi16(mm0, mm1);				//paddw	mm0, mm1
                     mm0 = _mm_srli_epi16(mm0, 1);				//psrlw	mm0, 1		// mm0 = (mm0 + mm1) / 2
                     mm1 = _mm_move_epi64(mm2);					//movq	mm1, mm2
@@ -329,7 +329,7 @@ void Scale2x(const GUID& subtype, BYTE* d, int dpitch, BYTE* s, int spitch, int 
                     mm1 = _mm_adds_epi16(mm1, mm2);				//paddw	mm1, mm2
                     mm1 = _mm_srli_epi16(mm1, 1);				//psrlw	mm1, 1		// mm1 = (mm1 + mm2) / 2
                     mm1 = _mm_slli_epi64(mm1, 8);				//psllw	mm1, 8
-                    mm1 = _mm_or_si128(mm0, mm1);				//por		mm0, mm1	// mm0 = (v1+v2)/2|(y2+y3)/2|(u1+u2)/2|y2|v1|(y1+y2)/2|u1|y1
+                    mm0 = _mm_or_si128(mm0, mm1);				//por		mm0, mm1	// mm0 = (v1+v2)/2|(y2+y3)/2|(u1+u2)/2|y2|v1|(y1+y2)/2|u1|y1
                     *(size_t*)d1 = (size_t)_mm_cvtsi128_si64(mm0);		//movq	[edi], mm0
                 }
             }
@@ -622,7 +622,18 @@ void Scale2x(const GUID& subtype, BYTE* d, int dpitch, BYTE* s, int spitch, int 
 #endif
 }
 
-HRESULT CDirectVobSubFilter::Copy(BYTE* pSub, BYTE* pIn, CSize sub, CSize in, int bpp, const GUID& subtype, DWORD black, bool fInterleavedChroma)
+// A part of a border: the four bytes of black over and over, cut where the part ends
+static void FillBorder(BYTE* p, DWORD black, int bytes)
+{
+    memsetd(p, black, bytes);
+    memcpy(p + (bytes & ~3), &black, bytes & 3);
+}
+
+// Puts the picture into the middle of a larger one, with black around it: one plane of it at a time. It begins at a column
+// that step divides: 2 for whole pairs of pixels, 1 for the planes of U and V, which are half as wide as Y's.
+// (the whole border, and U and V in their places beside Y, after Masaiki/xy-VSFilter@06e711de)
+HRESULT CDirectVobSubFilter::Copy(BYTE* pSub, BYTE* pIn, CSize sub, CSize in, int bpp, const GUID& subtype, DWORD black,
+                                  bool fInterleavedChroma, int step)
 {
     int wIn = in.cx, hIn = in.cy, pitchIn = wIn * bpp >> 3;
     int wSub = sub.cx, hSub = sub.cy, pitchSub = wSub * bpp >> 3;
@@ -630,13 +641,12 @@ HRESULT CDirectVobSubFilter::Copy(BYTE* pSub, BYTE* pIn, CSize sub, CSize in, in
 
     if(fScale2x) wIn <<= 1, hIn <<= 1;
 
-    int left = ((wSub - wIn) >> 1)&~1;
+    int left = ((wSub - wIn) >> 1) / step * step;
     int mid = wIn;
-    int right = left + ((wSub - wIn) & 1);
 
     int dpLeft = left * bpp >> 3;
     int dpMid = mid * bpp >> 3;
-    int dpRight = right * bpp >> 3;
+    int dpRight = pitchSub - dpLeft - dpMid;
 
     ASSERT(wSub >= wIn);
 
@@ -647,7 +657,7 @@ HRESULT CDirectVobSubFilter::Copy(BYTE* pSub, BYTE* pIn, CSize sub, CSize in, in
 
         for(; i < j; i++, pSub += pitchSub)
         {
-            memsetd(pSub, black, dpLeft + dpMid + dpRight);
+            FillBorder(pSub, black, pitchSub);
         }
 
         j += hIn;
@@ -663,17 +673,17 @@ HRESULT CDirectVobSubFilter::Copy(BYTE* pSub, BYTE* pIn, CSize sub, CSize in, in
 
             for(ptrdiff_t k = min(j, hSub); i < k; i++, pIn += pitchIn, pSub += pitchSub)
             {
-                memsetd(pSub, black, dpLeft);
-                memsetd(pSub + dpLeft + dpMid, black, dpRight);
+                FillBorder(pSub, black, dpLeft);
+                FillBorder(pSub + dpLeft + dpMid, black, dpRight);
             }
         }
         else
         {
             for(ptrdiff_t k = min(j, hSub); i < k; i++, pIn += pitchIn, pSub += pitchSub)
             {
-                memsetd(pSub, black, dpLeft);
+                FillBorder(pSub, black, dpLeft);
                 memcpy(pSub + dpLeft, pIn, dpMid);
-                memsetd(pSub + dpLeft + dpMid, black, dpRight);
+                FillBorder(pSub + dpLeft + dpMid, black, dpRight);
             }
         }
 
@@ -681,7 +691,7 @@ HRESULT CDirectVobSubFilter::Copy(BYTE* pSub, BYTE* pIn, CSize sub, CSize in, in
 
         for(; i < j; i++, pSub += pitchSub)
         {
-            memsetd(pSub, black, dpLeft + dpMid + dpRight);
+            FillBorder(pSub, black, pitchSub);
         }
     }
 
