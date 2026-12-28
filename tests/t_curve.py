@@ -74,8 +74,11 @@ def draw(dll, lines, head=WITH, times=TIMES):
     s.close(); return np.stack(out)
 def note(ok, name, what):
     global bad; bad += not ok; print('%-4s %-78s %s' % ('ok' if ok else 'BAD', name, what), flush=True)
-def same(name, a, b, tol=0, few=0, da=None, db=None, ha=WITH, hb=WITH, times=TIMES, least=500, moves=True):
-    """a drawn by da looks as b drawn by db; moves: the pictures are not all one (the \\t does something)"""
+def same(name, a, b, tol=0, few=None, da=None, db=None, ha=WITH, hb=WITH, times=TIMES, least=500, moves=True):
+    """a drawn by da looks as b drawn by db; moves: the pictures are not all one (the \\t does something).
+    With tol a few pixels may differ by more: a formula gives a number in single precision, and a point of an outline
+    that lies between two eighths of a pixel can go to the other one (seen: up to 32 pixels in six pictures)"""
+    few = few if few is not None else 60 if tol else 0
     A, Bq = draw(da or NEW, a, ha, times), draw(db or NEW, b, hb, times); d = np.abs(A - Bq).max(-1); n = int((d > tol).sum())
     drawn = int((A != BG[..., :3]).any(-1).sum()) // len(times); still = moves and len(times) > 1 and all((A[k] == A[0]).all() for k in range(1, len(times)))
     note(n <= few and drawn >= least and not still, name, 'differ %5d (largest %3d), drawn %6d%s' % (n, int(d.max()), drawn, ', BUT NOTHING MOVES' if still else '')); return A

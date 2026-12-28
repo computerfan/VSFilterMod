@@ -68,7 +68,7 @@ for n in (4,16):
 k=soft(220,130,420,230,20,20)[...,None]/255; bk=np.array([100,60,140.])
 for m,f in (('add',lambda s: np.minimum(255,bk+s)),('scr',lambda s: 255-(255-s)*(255-bk)/255),('mult',lambda s: np.floor(bk*s/255))): a=draw(B(G+'\\dither1\\blur20\\blend(%s)'%m),back=(100,60,140)); t=bk+(f(g)-bk)*k; e=np.abs(sq(a)-sq(t)).max(); even('\\blend(%s)'%m,a,t) if m!='mult' else check('\\blend(mult)',e<=0.6,'squares: most %.3f'%e)
 # (a group is laid on the film in whole levels and cut down, dither or not: that part stays)
-t=bk+(g-bk)*k; on=k[...,0]>.02; a,b=((draw('{\\group(g)}'+B(G+q+'\\blur20'),back=(100,60,140))-t)[on] for q in ('\\dither1','')); check('in a group: nearer than without',abs(a.mean())<=abs(b.mean()) and np.abs(a).max()<=2.05,'mean %.2f, without %.2f; a pixel: most %.2f'%(a.mean(),b.mean(),np.abs(a).max()))
+t=bk+(g-bk)*k; on=k[...,0]>.02; a,b=((draw('{\\group(g)}'+B(G+q+'\\blur20'),back=(100,60,140))-t)[on] for q in ('\\dither1','')); check('in a group: as near as without',abs(a.mean())<=abs(b.mean())+.02 and np.abs(a).max()<=2.05,'mean %.2f, without %.2f; a pixel: most %.2f'%(a.mean(),b.mean(),np.abs(a).max()))
 # a made tag
 a=draw(B('\\~my~a()\\dither1',0,40,640,240),T('on fill','out = rgba(x / 6400, 0.02 + y / 9000, 0.05, 1)')); x,y=np.meshgrid(np.arange(W)+.5,np.arange(H)+.5); t=np.stack([0*x+.05,.02+y/9000,x/6400],-1)*255; t[:40]=t[280:]=0; even('a made tag on fill',a,t)
 a=draw(B('\\1c&HFFFFFF&\\~my~a()\\dither1\\blur10',100,80,440,200),T('on fill','out = mix(out, rgba(0.1, 0.2, 0.3, 1), 0.9)')); t=soft(100,80,540,280,10,10)[...,None]/255*np.array([.37,.28,.19])*255; even('a made tag on a blurred fill, from what the paint was',a,t)

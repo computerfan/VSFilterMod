@@ -1,6 +1,6 @@
 """Check what TextSubMod does with the files it is given, in VapourSynth: the script is read again when it is saved, in place or under
 another name that is then renamed; a file that cannot be read changes nothing; timecode files give every frame its time, and one that
-cannot be used stops with an error.
+cannot be used stops with an error; without one, a line is there with the frame it starts on, at every usual frame rate.
 
     python tests/check_files.py new.dll --python C:/VapourSynth/python.exe
 
@@ -42,6 +42,19 @@ TIMES = [
     ('v1, a section backwards', '# timecode format v1\nAssume 20\n9,0,10\n', 'no'), ('v1, sections that overlap', '# timecode format v1\nAssume 20\n0,9,10\n5,19,10\n', 'no'), ('v1, half a section', '# timecode format v1\nAssume 20\n0,9\n', 'no'),
 ]
 
+# frames a second as VapourSynth has them, and as a user may name them: lines that start on the very time of a frame
+RATES = [(24000, 1001, 0), (24, 1, 0), (25, 1, 0), (30000, 1001, 0), (30, 1, 0), (48000, 1001, 0), (50, 1, 0), (60000, 1001, 0), (60, 1, 0), (120, 1, 0), (24000, 1001, 24000 / 1001), (25, 1, 25), (30, 1, 24)]
+
+
+def starts(num, den):
+    """frames, the first after 400 and none beside another, whose times are whole hundredths of a second, and those times"""
+    r = []
+    for n in range(400, 2000000):
+        if n * den * 100 % num == 0 and (not r or n * den * 100 // num > r[-1][1] + 5): r.append((n, n * den * 100 // num))
+        if len(r) == 250: break
+    return r
+
+
 # run by VapourSynth's own Python, once for each job
 JOB = r'''
 import os, sys, time
@@ -55,6 +68,10 @@ try:
     if kind == 'times':
         c = clip(60, file=name + '.ass', **({'vfr': name + '.txt'} if len(sys.argv) > 5 else {}))
         print('RESULT', next((n for n in range(60) if row(c.get_frame(n))[9] > 128), 'none'))
+    elif kind == 'starts':
+        num, den, named, frames = int(sys.argv[5]), int(sys.argv[6]), float(sys.argv[7]), [int(x) for x in open(name + '.txt').read().split()]
+        c = core.vsfm.TextSubMod(core.std.BlankClip(width=320, height=180, format=vs.RGB24, length=frames[-1] + 2, fpsnum=num, fpsden=den, color=[0, 0, 0]), file=name + '.ass', **({'fps': named} if named else {}))
+        print('RESULT', sum(row(c.get_frame(n))[9] < 128 for n in frames), 'and', sum(row(c.get_frame(n - 1))[9] > 128 for n in frames))
     else:
         c = clip(100000, file=name); n = 0
         os.chdir('..')                                          # the name stays the one it was, wherever the program goes
@@ -89,6 +106,16 @@ def main():
             return (got.startswith('no ') and 'timecodes' in got if want == 'no' else got == str(want)), '%s: %s (expected %s)' % (name, got, want)
         with ThreadPoolExecutor(3) as pool:
             for r in pool.map(times, range(len(TIMES))): say(*r)
+
+        def rate(i):
+            num, den, named = RATES[i]; at = starts(int(named) if named and den == 1 else num, den); (home / ('r%d.txt' % i)).write_text(' '.join(str(n) for n, _ in at))
+            clock = lambda c: '%d:%02d:%02d.%02d' % (c // 360000, c // 6000 % 60, c // 100 % 60, c % 100)
+            (home / ('r%d.ass' % i)).write_text(HEAD % '' + ''.join('Dialogue: 0,%s,%s,A,,0,0,0,,{\\an7\\pos(0,0)\\p1}m 0 0 l 40 0 40 180 0 180\n' % (clock(c), clock(c + 1)) for _, c in at))
+            r = subprocess.run([a.python, str(job), dll, 'starts', str(home), 'r%d' % i, str(num), str(den), repr(named)], capture_output=True)
+            out = r.stdout.decode('utf-8', 'replace').strip(); got = out.split('RESULT ')[-1] if 'RESULT ' in out else 'ended with code %d %s' % (r.returncode, r.stderr.decode('utf-8', 'replace')[-200:])
+            return got == '0 and 0', '%d lines on frames of %d/%d a second%s: %s late and early' % (len(at), num, den, ', fps=%g' % named if named else '', got)
+        with ThreadPoolExecutor(3) as pool:
+            for r in pool.map(rate, range(len(RATES))): say(*r)
 
         def reload(kind):
             d = home / kind; d.mkdir(); s = d / 'a.ass'; s.write_text(bar(0)); r = []
