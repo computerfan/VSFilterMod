@@ -223,8 +223,9 @@ def main():
         if args.require_device and not should_skip:
             if errors or (case == 'fallback' and not hits('unsupported')):
                 raise AssertionError((case, 'expected device or unsupported workload'))
-            if case != 'fallback' and (hits('verified') < 3*args.instances or
-                                       (args.mode == 'vulkan' and hits('render') < args.instances)):
+            # One instance at a time has the device, and the others draw on the processor.
+            if case != 'fallback' and (hits('verified') < 3 or (args.mode == 'vulkan' and not hits('render')) or
+                                       hits('busy') < args.instances-1):
                 raise AssertionError((case, 'device was not exercised'))
         writer.writerow((case, args.mode, args.instances, int(proc.stdout), hits('ready-direct'),
                          hits('ready-staged'), hits('verified'), hits('render'), hits('unsupported'), errors))

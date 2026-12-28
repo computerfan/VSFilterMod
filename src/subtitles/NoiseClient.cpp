@@ -32,6 +32,7 @@ struct Profile
     unsigned cooldown = 0;
     unsigned pair = 0, splitSlow = 0;
     bool togetherOff = false;
+    bool settled = false; // the processor draws these fills: no device is needed for them
     double fraction = 0;
 
     unsigned Pick(unsigned available, bool automatic, bool& probe) const
@@ -106,8 +107,10 @@ static bool Parameters(uint32_t* p, MOD_GRADIENT& g, int slot, int w, int h)
 struct Client : Channel<Header>
 {
     unsigned ready = 0, requested = Cpu;
+    unsigned barred = 0; // backends whose colours were wrong
+    unsigned known = 0;  // those that were ready when the session ended for want of work
     bool started = false, trace = false, dead = false, split = false;
-    bool canTryGL = false;
+    bool canTryGL = false, waiting = false;
     int64_t freq = 0;
     Profile profile[3][2][3];
     Profile* watch = nullptr;
@@ -140,16 +143,64 @@ struct Client : Channel<Header>
     bool Start(unsigned mode)
     {
         requested = mode;
-        if(!Open(Effect::Noise, mode)) return false;
-        Log("launch", mode);
-        return true;
+        const bool opened = Open(Effect::Noise, mode & ~barred);
+        if(opened) Log("launch", mode);
+        else if(busy && !waiting) Log("busy", Cpu); // another script has the card: the processor draws this one
+        waiting = !opened && busy;
+        return opened;
     }
 
     void Fail()
     {
+        // (a session that has just ended for want of work is no failure)
+        if(Expired()) return Rest();
         Log("fallback", Cpu);
         dead = true;
         Close();
+    }
+
+    // The session ended for want of work. What is known of the processor stays; a device is measured and checked anew.
+    void Rest()
+    {
+        Log("released", ready);
+        Close();
+        known |= ready;
+        ready = 0;
+        started = canTryGL = false;
+        watch = nullptr;
+        for(auto& area : profile) for(auto& warp : area) for(Profile& b : warp)
+            if(!b.settled) b = Profile();
+    }
+
+    Profile& Kind(const MOD_NOISE& n, int w, int h)
+    {
+        return profile[w*h <= 524288 ? 0 : w*h <= 2359296 ? 1 : 2]
+                      [n.warp != 0][n.octaves == 1 ? 0 : n.octaves <= 3 ? 1 : 2];
+    }
+
+    void Tidy()
+    {
+        if(Expired()) Rest();
+    }
+
+    bool Waits() const { return waiting; }
+
+    // Without a session: this fill waits for one, unless the processor was found to be the better one for its kind
+    void Resume(MOD_GRADIENT& g, int slot, int w, int h, const BYTE* src, ptrdiff_t step)
+    {
+        uint32_t parameters[Params];
+        if(!Dense(src, step, w, h) || !Parameters(parameters, g, slot, w, h)) return;
+        Profile& b = Kind(g.noise[slot], w, h);
+        if(!b.settled)
+        {
+            if(!Start(requested) && !busy) dead = true;
+        }
+        else if(b.cooldown) b.cooldown--;
+        else if(requested == Both && b.cpu)
+        {
+            watch = &b;
+            cpuStart = Now();
+        }
     }
 
     void TryGL()
@@ -167,6 +218,7 @@ struct Client : Channel<Header>
     {
         rejected = true;
         ready &= ~backend;
+        barred |= backend;
         if(canTryGL) TryGL();
         else if(!ready) Fail();
     }
@@ -213,7 +265,7 @@ struct Client : Channel<Header>
         const int64_t elapsed = Now()-cpuStart;
         int64_t fastest = INT64_MAX;
         for(unsigned i=0; i<2; i++)
-            if((ready & (1u<<i)) && b.samples[i]) fastest = min(fastest,b.device[i]);
+            if(((ready | known) & ~barred & (1u<<i)) && b.samples[i]) fastest = min(fastest,b.device[i]);
         if(fastest == INT64_MAX) return;
         const bool slow = elapsed > freq/250 && elapsed*10 > b.cpu*22 && elapsed*2 > fastest*3;
         b.slow = slow ? b.slow+1 : 0;
@@ -271,10 +323,14 @@ struct Client : Channel<Header>
 
     const DWORD* Draw(MOD_GRADIENT& g, int slot, int w, int h, const BYTE* src, ptrdiff_t step)
     {
+        if(Expired()) Rest();
+        if(!hdr)
+        {
+            Resume(g, slot, w, h, src, step);
+            return nullptr;
+        }
         if(!Ready() || !Dense(src, step, w, h) || !Parameters(hdr->data, g, slot, w, h)) return nullptr;
-        const MOD_NOISE& n = g.noise[slot];
-        Profile& b = profile[w*h <= 524288 ? 0 : w*h <= 2359296 ? 1 : 2]
-                            [n.warp != 0][n.octaves == 1 ? 0 : n.octaves <= 3 ? 1 : 2];
+        Profile& b = Kind(g.noise[slot], w, h);
         // Skip WGL setup and the extra CPU probes when verified Vulkan
         // already takes less than half the CPU time. A slower workload,
         // a rejected device or a request for split rendering can retry.
@@ -287,6 +343,7 @@ struct Client : Channel<Header>
         bool probe = false;
         unsigned backend = b.Pick(ready, requested == Both, probe);
         const int tail = probe ? 0 : Tail(b, backend, w, h);
+        b.settled = !backend;
         if(!probe && backend != b.last)
         {
             b.last = backend;
@@ -303,6 +360,8 @@ struct Client : Channel<Header>
             }
             return nullptr;
         }
+
+        Touch();
 
         // Overlapping the full CPU reference with the device can hide a
         // fast renderer on a shared-memory GPU. Use the last verification
@@ -396,6 +455,13 @@ struct Client : Channel<Header>
 
 Host::~Host() { delete client; }
 
+void Host::Tidy()
+{
+    if(!client || !TryAcquireSRWLockExclusive(&lock)) return;
+    client->Tidy();
+    ReleaseSRWLockExclusive(&lock);
+}
+
 Fill::~Fill()
 {
     if(!host) return;
@@ -417,7 +483,7 @@ const DWORD* Fill::Get(MOD_GRADIENT& g, int slot, int w, int h, const BYTE* src,
         uint32_t parameters[Params];
         if(!Dense(src,step,w,h) || !Parameters(parameters,g,slot,w,h)) return nullptr;
         std::unique_ptr<Client> c(new(std::nothrow) Client);
-        if(!c || !c->Start(mode))
+        if(!c || (!c->Start(mode) && !c->Waits()))
         {
             if(c) c->Log("unavailable", mode);
             host->disabled = true;

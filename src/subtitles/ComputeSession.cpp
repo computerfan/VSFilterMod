@@ -19,6 +19,8 @@ struct Pending
 {
     volatile LONG stalled = 0;
     volatile LONG closing = 0;
+    volatile LONG open = 0; // 1: some script has the session of this effect
+    volatile LONG wanted = 0; // 1: another one would have liked it since it was opened
 };
 
 static Pending& Counts(Effect kind)
@@ -90,6 +92,11 @@ struct Session::State
     HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HMODULE dll = nullptr;
     Effect effect;
+    volatile LONG open = 1; // this one is the session that Pending::open tells of
+    enum { Idle, Given, Over };
+    volatile LONG phase = Idle; // the host gives work, or the thread ends for want of it, never both
+    volatile LONG64 touched = Now();
+    int64_t second;
     bool timedOut = false, closing = false, recycle = false;
     unsigned requested;
     void* memory;
@@ -101,10 +108,14 @@ struct Session::State
         : effect(kind), requested(mode),
           memory(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))
     {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        second = f.QuadPart;
     }
 
     ~State()
     {
+        GiveBack();
         if(memory) VirtualFree(memory, 0, MEM_RELEASE);
         if(stop) CloseHandle(stop);
         if(work) CloseHandle(work);
@@ -118,15 +129,38 @@ struct Session::State
         if(!InterlockedDecrement(&refs)) delete this;
     }
 
+    // Another script may have the session from here on
+    void GiveBack()
+    {
+        if(InterlockedExchange(&open, 0)) InterlockedExchange(&Counts(effect).open, 0);
+    }
+
+    // How long the thread still waits for work, in milliseconds
+    DWORD Rest() const
+    {
+        const int64_t patience = InterlockedCompareExchange(&Counts(effect).wanted, 0, 0) ? WaitedTime : IdleTime;
+        const int64_t left = patience-(Now()-touched)*1000/second;
+        return left <= 0 ? 0 : (DWORD)left;
+    }
+
     bool Next(bool window)
     {
         const HANDLE waits[] = {stop, work};
-        if(!window) return WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0+1;
         // The private WGL window belongs to this thread. Keep it responsive
         // to broadcasts without ever pumping the editor's own message queue.
         for(;;)
         {
-            const DWORD w = MsgWaitForMultipleObjectsEx(2, waits, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            const DWORD rest = (std::min)(Rest(), 500ul); // (another script may come to want it meanwhile)
+            const DWORD w = !window ? WaitForMultipleObjects(2, waits, FALSE, rest)
+                : MsgWaitForMultipleObjectsEx(2, waits, rest, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if(w == WAIT_TIMEOUT)
+            {
+                if(Rest()) continue;
+                // Nothing to draw for so long. If work comes at this very moment, it is done.
+                if(InterlockedCompareExchange(&phase, Over, Idle) == Idle) return false;
+                InterlockedExchange64(&touched, Now());
+                continue;
+            }
             if(w != WAIT_OBJECT_0+2) return w == WAIT_OBJECT_0+1;
             MSG m;
             if(PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
@@ -152,6 +186,8 @@ struct Session::State
             packet.success = draw();
 #endif
             packet.finished = Now();
+            InterlockedExchange64(&touched, packet.finished);
+            InterlockedExchange(&phase, Idle);
             if(!SetEvent(done)) return;
         }
     }
@@ -222,6 +258,7 @@ struct Session::State
         // callback, forced thread termination or host-wide error handler.
         try { s->Run(); }
         catch(...) {}
+        s->GiveBack(); // its device is gone by now
         s->Release();
         FreeLibraryAndExitThread(dll, 0);
     }
@@ -232,10 +269,15 @@ void* Session::StartThread(Effect effect, unsigned requested)
     // A one-frame edit can close before startup is polled even once.
     // Allow overlapping cleanup, but bound repeated abandoned starts.
     Pending& pending = Counts(effect);
+    busy = false;
     if(state || InterlockedCompareExchange(&pending.stalled, 0, 0) ||
        InterlockedCompareExchange(&pending.closing, 0, 0) >= 2) return nullptr;
+    busy = InterlockedCompareExchange(&pending.open, 1, 0) != 0;
+    InterlockedExchange(&pending.wanted, busy);
+    if(busy) return nullptr;
     const size_t bytes = effect == Effect::Noise ? MapBytes : particles::MapBytes;
     std::unique_ptr<State> s(new(std::nothrow) State(effect, requested, bytes));
+    if(!s) InterlockedExchange(&pending.open, 0);
     if(!s || !s->stop || !s->work || !s->done || !s->memory) return nullptr;
     // VirtualAlloc supplies zeroed, page-aligned storage. Start the lifetime
     // of the trivial packet before handing it to either thread.
@@ -264,7 +306,18 @@ void* Session::StartThread(Effect effect, unsigned requested)
 
 bool Session::Submit()
 {
-    return state && SetEvent(state->work);
+    return state && InterlockedCompareExchange(&state->phase, State::Given, State::Idle) == State::Idle &&
+        SetEvent(state->work);
+}
+
+void Session::Touch()
+{
+    if(state) InterlockedExchange64(&state->touched, Now());
+}
+
+bool Session::Expired() const
+{
+    return state && InterlockedCompareExchange(&state->phase, 0, 0) == State::Over;
 }
 
 DWORD Session::Wait(DWORD milliseconds, int64_t frequency)
@@ -290,6 +343,8 @@ void Session::Stop(bool recycle)
     state->recycle = recycle && !state->timedOut && !rejected;
     InterlockedIncrement(&Counts(state->effect).closing);
     state->closing = true;
+    // A script that is opened again right after can start at once, and take over the device this one leaves.
+    state->GiveBack();
     SetEvent(state->stop);
     CloseHandle(thread);
     thread = nullptr;

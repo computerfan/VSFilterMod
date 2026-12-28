@@ -13,6 +13,7 @@
     void UploadStamps()
     {
         using namespace vsfm::particles;
+        if(!device.atlasWords) records.clear(); // the device is another one
         const size_t known = records.size();
         if(known == stamps.size()) return;
         records.resize(stamps.size());

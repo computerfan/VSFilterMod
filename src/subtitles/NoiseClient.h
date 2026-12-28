@@ -12,6 +12,7 @@ struct Host
     Client* client = nullptr;
     bool allowed = false; // by the setting of the script's host
     bool disabled = false;
+    void Tidy(); // for every frame: a session that ended for want of work leaves its buffers here
     ~Host();
     Host() = default;
     Host(const Host&) = delete;

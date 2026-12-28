@@ -8797,6 +8797,11 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 
     m_frames++;
 
+#if VSFM_NATIVE_GPU
+    m_scene->gpu.Tidy();
+    if(m_dynamic) m_dynamic->Tidy();
+#endif
+
     FrameDraw frame(*this, spd, rt, fps);
     if(!frame.TakeLines()) return S_FALSE;
     if(frame.particlesOnly)

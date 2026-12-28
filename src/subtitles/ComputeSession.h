@@ -33,16 +33,25 @@ bool Reuse(Effect effect, Compute& fresh, bool mapped);
 
 // One host producer and one driver thread. A signal hands off the private
 // buffers. The thread never has pointers to the host frame or renderer.
+//
+// There is one session for each effect in the whole plugin, however many scripts, or copies of one, draw at once: a
+// player has several threads that draw frames ahead, and a device takes 100 to 200 MB. Whoever comes first has it, and
+// the others draw on the processor meanwhile. A session that gets no work for IdleTime, or for WaitedTime while another
+// script would like to have it, ends by itself, on its own thread, and the next one that has work may begin.
 class Session
 {
     struct State;
     State* state = nullptr;
     HANDLE thread = nullptr;
 protected:
+    static constexpr DWORD IdleTime = 20000, WaitedTime = 3000; // ms
     int64_t launch = 0;
     bool rejected = false;
+    bool busy = false; // the last start was refused because another script has the session
     void* StartThread(Effect effect, unsigned requested);
     bool Submit();
+    void Touch();         // work is being prepared: the time without work counts from here
+    bool Expired() const; // it ended for want of work; what was in the buffers of the device is gone
     DWORD Wait(DWORD milliseconds, int64_t frequency);
     DWORD PollStartup(int64_t frequency) { return Wait(0, frequency); }
     bool Completed() { return Wait(500, 0) == WAIT_OBJECT_0; }

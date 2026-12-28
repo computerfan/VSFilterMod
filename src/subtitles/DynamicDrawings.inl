@@ -674,6 +674,13 @@ struct CRenderedTextSubtitle::DynamicDrawings
         complete = !mixed && used==n && n<=maxHints;
     }
 
+    void Tidy()
+    {
+#if VSFM_NATIVE_SURFACE && VSFM_LINE_MOTION
+        device.Tidy();
+#endif
+    }
+
     bool Prepare(const SubPicDesc& spd, CRenderedTextSubtitle& owner, const LSub* order, int n, int t, double fps, const ParticleBatch* mixed)
     {
         // Bound storage across seeks. No stamp can be evicted while a frame

@@ -19,10 +19,26 @@ struct Client : gpu::Channel<Packet>
     struct Profile {
         int64_t cpu = 0, gpu = 0;
         unsigned samples = 0, slow = 0, cooldown = 0, checked = 0;
+        unsigned lost = 0, good = 0; // how often the processor was chosen; draws on the card since
         bool rendered = false;
+
+        // The processor draws the next runs of this kind: four times as many each time, up to about a thousand times.
+        // The device then ends for want of work, and is not started again and again for scenes it is no help with.
+        void Rest(unsigned runs)
+        {
+            cooldown = runs << 2*(std::min)(lost,5u);
+            ++lost;
+            good = 0;
+        }
+        void Again()
+        {
+            const unsigned n = lost;
+            *this = Profile();
+            lost = n;
+        }
     } profiles[2][3][2], *current = nullptr;
     bool allowed = false; // by the setting of the script's host
-    bool available = false, automatic = false, trace = false, disabled = false;
+    bool available = false, automatic = false, trace = false, disabled = false, waiting = false;
     int64_t freq = 0, start = 0, prepared = 0;
     Config config{};
     CRect bounds;
@@ -48,8 +64,27 @@ struct Client : gpu::Channel<Packet>
     void Fail(const char* reason)
     {
         Log(reason);
-        disabled = true;
+        // (a session that has just ended for want of work is no failure)
+        disabled = !Expired();
+        Reset();
+    }
+
+    // Without a device. The owner sends the stamps again when atlasWords is 0.
+    void Reset()
+    {
         Close();
+        available = false;
+        atlasWords = synced = 0;
+        for(auto& motion : profiles) for(auto& count : motion) for(Profile& p : count)
+            if(!p.cooldown) p.Again();
+    }
+
+    // Called for every frame: a session that ended for want of work leaves its buffers here.
+    void Tidy()
+    {
+        if(!Expired()) return;
+        Log("released");
+        Reset();
     }
 
     void Unsupported()
@@ -58,7 +93,7 @@ struct Client : gpu::Channel<Packet>
         // A single frame at a cut or seek can exceed the mask budget.
         // Keep a proven profile for the next attempt, but back off on
         // consecutive misses or a batch that has never rendered.
-        if(automatic && !current->rendered) current->cooldown = 12;
+        if(automatic && !current->rendered) current->Rest(12);
         current->rendered = false;
     }
 
@@ -86,8 +121,10 @@ struct Client : gpu::Channel<Packet>
         if(available) return true;
         if(!hdr)
         {
-            if(!Open(gpu::Effect::Drawings,1)) Fail("unavailable");
-            else Log("launch");
+            if(Open(gpu::Effect::Drawings,1)) Log("launch");
+            else if(!busy) Fail("unavailable");
+            else if(!waiting) Log("busy"); // another script has the card: the processor draws this frame
+            waiting = busy;
             return false;
         }
         const DWORD status = PollStartup(freq);
@@ -115,14 +152,16 @@ struct Client : gpu::Channel<Packet>
     bool Begin(int w, int h, int count, int moving)
     {
         if(count<4096 || (unsigned)count>MaxJobs || w<=0 || h<=0 ||
-           (unsigned)w>MaxWidth || (unsigned)h>MaxHeight || !Ready(moving)) return false;
-        current = &profiles[moving!=0][count<16384 ? 0 : count<49152 ? 1 : 2][w*h>2359296];
-        Profile& p = *current;
+           (unsigned)w>MaxWidth || (unsigned)h>MaxHeight) return false;
+        Profile& p = profiles[moving!=0][count<16384 ? 0 : count<49152 ? 1 : 2][w*h>2359296];
         if(p.cooldown)
         {
-            if(!--p.cooldown) p = Profile();
+            if(!--p.cooldown) p.Again();
             return false;
         }
+        if(!Ready(moving)) return false;
+        current = &p;
+        Touch();
         start = Now();
         prepared = 0;
         variants = 0;
@@ -373,7 +412,7 @@ struct Client : gpu::Channel<Packet>
             Log("verified",reference,duration);
             if(++p.samples==3)
             {
-                if(automatic && p.gpu*10>=p.cpu*9) p.cooldown = 120;
+                if(automatic && p.gpu*10>=p.cpu*9) p.Rest(120);
                 Log(p.cooldown ? "cpu" : "selected",p.cpu,p.gpu);
             }
         }
@@ -384,7 +423,8 @@ struct Client : gpu::Channel<Packet>
             if(automatic)
             {
                 p.slow = duration*10>p.cpu*14 ? p.slow+1 : 0;
-                if(p.slow>=3) { p.cooldown = 90; Log("slow",p.cpu,duration); }
+                if(++p.good>=1000) p.lost = 0;
+                if(p.slow>=3) { p.Rest(90); Log("slow",p.cpu,duration); }
             }
         }
     }
