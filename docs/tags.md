@@ -11,7 +11,8 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | Tag | What it does | Since | Changed |
 |---|---|---|---|
 | `\fsc` `\fscx` `\fscy` | [Font scale](#font-scale) | r1 | r5.3.1-vmod.1 |
-| `\fs` | [Very large letters](#very-large-letters) are drawn with every font | ASS | r5.3.1-vmod.1 |
+| `\fs` | [Very large letters](#very-large-letters) are drawn with every font, and [fractions count](#fractions-in-fs-k-and-clip) | ASS | r5.3.1-vmod.1 |
+| `\frx` `\fry` `\frz` | [Full turns](#full-turns-frx-fry-frz) end where they began; [where the eye stands](#where-the-eye-of-frx-and-fry-stands) | ASS | r5.3.1-vmod.1 |
 | `\fsvp` `\fshp` | [Moves letters up, or left](#leading) | r1, r5.2.7b | r5.3.1-vmod |
 | `\frs` | [Turns each letter on its baseline](#baseline-obliquity) | r1 |  |
 | `\embolden` | [Thicker or thinner strokes](#thicker-and-thinner-strokes-embolden), upright and level ones separately | r5.3.1-vmod.1 |  |
@@ -19,7 +20,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\z` | [Depth](#z-coordinate) | r1 | r5.3.1-vmod |
 | `\ortho` | [Turns without perspective](#orthogonal-projection) | r5.2.7b |  |
 | `\distort` | [Moves the corners](#distortion) | r1 |  |
-| `\rnd` `\rndx` `\rndy` `\rndz` `\rnds` | [Roughens the outline](#boundaries-deforming) | r1 | r5.3.1-vmod |
+| `\rnd` `\rndx` `\rndy` `\rndz` `\rnds` | [Roughens the outline](#boundaries-deforming) | r1 | r5.3.1-vmod, r5.3.1-vmod.1 |
 | `\motionblur` `\dblur` | [Flat line motion blur](#flat-line-motion-blur) | r5.3.1-vmod.1 |  |
 | `\bord` `\shad` | [The shadow of a very thin border](#the-shadow-of-a-very-thin-border) stays | ASS | r5.3.1-vmod.1 |
 | `\xblur` `\yblur` | [Blurs in one direction](#directional-blur) | r5.2.7b | r5.3.1-vmod |
@@ -42,9 +43,10 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\stagger` | [Moves or reveals letters one after another](lettering.md#staggered-letters) | r5.3.1-vmod.1 |  |
 | `\movevc` | [Moves the clip](#moveable-vector-clip) | r1 | r5.3.1-vmod |
 | `\p2` and up | [Drawings turned in perspective](#drawings-in-perspective-p2-and-up) | VSFilter | r5.3.1-vmod.1 |
-| `\clip` `\iclip` with a drawing | [Cut at the pixels they name](#where-a-vector-clip-cuts) | VSFilter | r5.3.1-vmod.1 |
+| `\clip` `\iclip` | [Fractions count](#fractions-in-fs-k-and-clip); with a drawing, they [cut at the pixels they name](#where-a-vector-clip-cuts) | ASS | r5.3.1-vmod.1 |
 | `\org` with 4 or 6 values | [Moves the origin](#moving-origin) | r1 | r5.3.1-vmod |
 | `\pos(x,y,z)` | [Position with depth](#position-with-depth) | r5.3.1-vmod |  |
+| `\k` `\kf` `\K` `\ko` | [Fractions count](#fractions-in-fs-k-and-clip) | ASS | r5.3.1-vmod.1 |
 | `\kf` `\K` | [The edge between sung and unsung goes over the letters alone](#the-edge-of-a-sung-syllable-kf) | VSFilter | r5.3.1-vmod.1 |
 | `\~vmoe~curve(formula)` | [A formula for the way a `\t`, a move or a fade goes](#the-way-a-t-goes-vmoecurve): slower at its ends, too far and back, a spring, steps | r5.3.1-vmod |  |
 
@@ -52,7 +54,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 
 | Tag | What it does | Since | Changed |
 |---|---|---|---|
-| `\$vc` `\$va` | [Gradient between four corners](#gradients) | r1 | r5, r5.2.7b, r5.3.1-vmod |
+| `\$vc` `\$va` | [Gradient between four corners](#gradients) | r1 | r5, r5.2.7b, r5.3.1-vmod, r5.3.1-vmod.1 |
 | `\$img` | [Image as fill](#images-instead-of-color-fills) | r1 | r5, r5.3.1-vmod, r5.3.1-vmod.1 |
 | `\$noise` | [Moving pattern as fill](#moving-pattern-noise) | r5.3.1-vmod | r5.3.1-vmod.1 |
 
@@ -259,6 +261,26 @@ Similar to aggregate \fscx<scale>\fscy<scale>. Animatable by \t.
 *Example*
 
 `\fsc200` — make the text double size.
+
+### Fractions in `\fs`, `\k` and `\clip`
+
+> *Changed in r5.3.1-vmod.1.*
+
+What stands behind the point counts, as in the branch `main` of Masaiki's VSFilterMod and in Masaiki's xy-VSFilter. Earlier builds cut it off. What other renderers do is [on a page of its own](other-filters.md#fractions).
+
+| Tag | Before | From r5.3.1-vmod.1 |
+|---|---|---|
+| `\fs60.5` | letters of 60 | letters of 60.5. `\fs+2.5` and `\fs-2.5` change the size by a quarter |
+| ten syllables of `\k12.5` (`\kf`, `\K`, `\ko` and `\kt` alike) | 1200 ms. Each lost half a hundredth of a second, and the line ran ahead of the song more and more | 1250 ms |
+| `\clip(20.5,…)` with four numbers, and `\iclip`, on a video four times as large as the script | begins at pixel 80 | begins at pixel 82 |
+
+The edge of such a clip always lies between two pixels of the video. On a video of the script's size `\clip(20.5,…)` therefore still begins at pixel 20. In a `\t` the edge now goes pixel by pixel over a larger video, where it went in steps of a whole script pixel.
+
+To keep the old look, leave the fractions out.
+
+A syllable may also have no length, as with `\k0`. It now changes its colour at its own time. In `{\k100}ka{\k0}ra{\k100}oke` the `ra` changes after one second, together with `oke`. Earlier builds changed it with the syllable before it, at the start, and so do libass and pinterf's xy-VSFilter. The same went wrong with a word right behind a `\kt`: `{\kt80}la` now changes after 0.8 seconds. To keep the old look of a `\k0`, take the tag out.
+
+> The changes come from Masaiki ([15e80fd2](https://github.com/Masaiki/VSFilterMod/commit/15e80fd2207886bd904879c62cadcce59bfa971d), [ce542141](https://github.com/Masaiki/VSFilterMod/commit/ce54214179a406939804dd6cd5bbfcea14d757c8), [32e5327a](https://github.com/Masaiki/VSFilterMod/commit/32e5327a8668baead4ec523601d0f6e7894f713f), [a3c2d7a4](https://github.com/Masaiki/VSFilterMod/commit/a3c2d7a4af828887fd8df3577979e90f3faa3575), [df21ee52](https://github.com/Masaiki/VSFilterMod/commit/df21ee523802fefb24ba1d186513a24e1651bcdb)).
 
 ### Very large letters
 
@@ -492,6 +514,18 @@ To make a single digit stand in a line with `\vert1`, write it full-width (`１`
 - **Measuring in Aegisub.** Karaoke templates and other automation scripts ask Windows how wide a text is, so for an `@` font they get the small size. Measure with the font's name without the `@`: a full-width letter is as wide as it is high.
 - `\r` ends it, and so does `\vert0`. A style cannot hold it, so each line needs the tag.
 
+### Full turns: `\frx`, `\fry`, `\frz`
+
+> *Changed in r5.3.1-vmod.1.*
+
+`\frz360` brings a line back to where it was. Earlier builds turned with 3.1415 for pi, so every full turn ended 0.0106 degrees short. That is nothing in one turn, but it adds up: `\frx1000000` is 2777 turns and 280 degrees, and stood at 250.5.
+
+It also shows on a line that is far from its `\org`: at 1000 pixels from it, a full turn ended a fifth of a pixel beside the start.
+
+Effects that let letters whirl sometimes hold angles of many thousand degrees. Made with an earlier build and judged by eye, such a letter now stops at another angle. To get the old one back, multiply every angle of `\frx`, `\fry` and `\frz` in the script by 0.99997050745, those inside a `\t` too. The script then stops at the same angles in xy-VSFilter and libass too, which [turn by the exact number](other-filters.md#full-turns).
+
+> The change comes from Masaiki ([15e80fd2](https://github.com/Masaiki/VSFilterMod/commit/15e80fd2207886bd904879c62cadcce59bfa971d)).
+
 ### Z coordinate
 
 > Since r1. *Changed in r5.3.1-vmod:* follows the script's size. On a [`\3d`](#cards-and-the-camera-3d-camera) line it is the depth in the scene, [in script pixels](#old-tags-on-a-card).
@@ -499,6 +533,16 @@ To make a single digit stand in a line with `\vert1`, write it full-width (`１`
 `\z<arg>`
 
 Sets z coordinate. It may be signified as a distance from screen to text. It's noticeable in case of using \frx and \fry tags. Animatable by \t.
+
+**What a 1 is.** On a flat line a 1 is 1.25 pixels away from the viewer, on a [`\3d` card](#old-tags-on-a-card) 1 script pixel. The 1.25 has been there since r1: the filter counts in 1/64 pixels, and the tag multiplies its number by 80. A flat line is seen [from 312.5 pixels](#where-the-eye-of-frx-and-fry-stands) in front of its `\org`, so `\z250` puts it twice as far away, and it gets half as large:
+
+| | `\z-125` | `\z0` | `\z100` | `\z250` | `\z1000` |
+|---|---|---|---|---|---|
+| size of a flat line | 200% | 100% | 71% | 50% | 20% |
+
+It shrinks towards its `\org`, which is its `\pos` where the line has no `\org`. These sizes are the same on a video of any size, and for drawings at every `\p`.
+
+[`\pos(x,y,z)`](#position-with-depth) sets the same number.
 
 *Example*
 
@@ -537,7 +581,7 @@ With `\frx` and `\fry` it did not stay the same in earlier builds. How strong a 
 | its widest row up to r5.3.1-vmod | 264 | 392 | 690 | 498 | 248 | 124 |
 | from r5.3.1-vmod.1 | 264 | 264 | 264 | 264 | 264 | 264 |
 
-`\rnd` and `\jitter` were divided as well. They move a drawing as far as letters now, at every `\p`.
+`\jitter` was divided as well, and in r5.3.1-vmod also `\rnd`. They move a drawing as far as letters now, at every `\p`.
 
 #### Depth of a drawing on a card
 
@@ -573,7 +617,7 @@ Distorts text by moving corner pins to specifed relative coordinates. Animatable
 
 ### Boundaries deforming
 
-> Since r1. *Changed in r5.3.1-vmod:* the value is in script pixels, where 1 was 1/8 of a pixel of the video. The same number now moves the points 8 times as far: divide it by 8 for the old amount. Works on [`\3d` cards](#old-tags-on-a-card) too.
+> Since r1. *Changed in r5.3.1-vmod:* works on [`\3d` cards](#old-tags-on-a-card) too. *Changed in r5.3.1-vmod.1:* 1 is [1/8 of a pixel](#what-rnd-counts-in) again. In r5.3.1-vmod it was a whole script pixel.
 
 `\rnd<arg>`
 
@@ -597,11 +641,40 @@ Moves border points on random number of pixels from (-arg,arg) interval in selec
 
 ![](https://mirrors.vmoe.info/vsfiltermod/doc/img/9.jpg)
 
+#### What `\rnd` counts in
+
+The text above says pixels, but a 1 is **1/8 of a pixel of the video**: `\rnd8` moves a point by up to 1 pixel to either side. The filter keeps the points of an outline in 1/64 pixels, and the tag multiplies its number by 8, where 64 would make a pixel. It has been so since r1. Scripts with `\rnd` were made by eye with it, so it stays.
+
+| Tag | Moves each point | By up to |
+|---|---|---|
+| `\rndx8` | to the left or right | 1 pixel |
+| `\rndy8` | up or down | 1 pixel |
+| `\rndz8` | towards the viewer or away | 1 pixel, as much as `\z0.8` |
+| `\rnd8` | in all three directions | 1 pixel in each |
+
+![The word Vmoe at \rnd0, 4, 8, 16 and 32, and at \rndx32, \rndy32 and \rndz32, on a video of the script's size](img/rnd-units.png)
+
+`\rndz` shows less than the other two. A point that is nearer to the viewer or farther away moves along the line from `\org` to that point, and the farther from `\org`, the more: by up to 3 pixels with `\rndz80`, 100 pixels away from it. A line that is not turned has its `\org` where its `\pos` is.
+
+- **The size of the video.** These are pixels of the video, so on a video twice as large as the script the letters are twice as large and just as rough in pixels, which looks half as rough. For an effect that keeps its size beside the letters, name [`LayoutResX` and `LayoutResY`](#the-size-a-script-was-made-for-layoutresx-layoutresy) in the header. A 1 is then 1/8 of one of their pixels.
+- **Fractions** count in steps of 1/8: `\rnd0.5` is 1/16 of a pixel.
+- **Drawings** are moved as far as letters, at every `\p`, and so are the words on a `\3d` card.
+- **In a `\t`** the points don't glide outwards. Each jumps from one side to the other now and then as the number changes: about 7 times between `\rnd0` and `\rnd4`, twice between `\rnd4` and `\rnd20`, and not at all above that. The outline crackles at small values and gets calmer at larger ones.
+- **Large values.** The random numbers end at 32767, and that is enough up to `\rnd20`. Above it the points go farther to the right and down than to the left and up, and from `\rnd41` on they go to the right and down only: `\rndx80` moves every point by 4.9 to 10 pixels to the right. A `\pos` that is a few pixels less brings the word back.
+
+| Version | 1 is |
+|---|---|
+| r1 to r5.3.1 | 1/8 of a pixel of the video |
+| r5.3.1-vmod | 1 script pixel: 8 times as far on a video of the script's size, with other random shapes |
+| from r5.3.1-vmod.1 | 1/8 of a pixel of the video, or of `LayoutRes`, as in the branch `main` of Masaiki's VSFilterMod |
+
+A script made with r5.3.1-vmod gets as rough as it was when each of its values is multiplied by 8: `\rnd1.5` becomes `\rnd12`. Scripts made with an older version need no change.
+
 ### Seed for `\rnd`
 
 `\rnds<seed>`
 
-Another seed gives another shape. The number is hexadecimal. Since r1.
+Another seed gives another shape. The number is hexadecimal. Since r1. The same seed and the same `\rnd` give the shape that Masaiki's VSFilterMod r5.3.1 gives. Only r5.3.1-vmod draws other shapes.
 
 ### The shadow of a very thin border
 
@@ -868,7 +941,14 @@ Moves the point the line turns about, as `\move` moves the line. Since r1. *Chan
 
 `\pos(x,y,z)`, line
 
-`\pos` and `\z` in one.
+`\pos` and `\z` in one: `\pos(100,60,250)` is `\pos(100,60)\z250`, [in the same unit](#z-coordinate).
+
+| In the script | What happens |
+|---|---|
+| `\pos(100,60,250)\z0`, `\z0\pos(100,60,250)` | the later of the two sets the depth |
+| `\z250\pos(100,60)` | the depth stays 250. A `\pos` with two values leaves it as it is |
+| `\pos(100,60)\pos(100,60,250)` | the second `\pos` is passed over, its depth as well. The first one in a line counts, as in ASS |
+| `\t(\pos(100,60,250))` | nothing. Use `\t(\z250)` |
 
 For a move in depth, put `\z` in a `\t` beside the `\move`: `{\3d\move(100,100,500,300)\t(\z600)}` takes the card across and 600 pixels deeper at the same time.
 
@@ -1114,7 +1194,7 @@ The letters of a line have two fills: the colour of `\1c`, and the colour of `\2
 
 Builds up to r5.2.7b had two faults here. Both are as old as the tags: they are in the source of 2016.
 
-- **The plain one of the two fills was not drawn.** It seldom showed, because `\1vc` and `\2vc` quietly make both fills gradients, the other one a gradient of its one colour. It showed when a plain colour came *after* the gradient, and beside an image or a pattern, which do no such thing.
+- **The plain one of the two fills was not drawn.** It seldom showed, because `\1vc` and `\2vc` quietly made both fills gradients (up to r5.3.1-vmod), the other one a gradient of its one colour. It showed when a plain colour came *after* the gradient, and beside an image or a pattern, which do no such thing.
 - **A colour reached by `\t` on a gradient had its red and blue changed over.** `\t(\1c&H2040FF&)` on a fill with a gradient moves the four corners to that colour. They went to `&HFF4020&` instead, blue for red.
 
 | In the script | Up to r5.2.7b | From r5.3.1-vmod |
@@ -1148,11 +1228,30 @@ Each line as a build up to r5.2.7b draws it, on the left, and as it is drawn now
 | `\1noise(…)` or `\1img(…)` with karaoke | `\2vc(&H909090&,&H909090&,&H909090&,&H909090&)` before it | neither fill is plain |
 | `\t(\1c&H2040FF&)` on a gradient | `\t(\1vc(&H2040FF&,&H2040FF&,&H2040FF&,&H2040FF&))` | the corners are named, and `\1vc` reads them the right way round |
 
-A gradient of one colour comes out a level or two darker than the plain colour, in every build.
+#### A gradient to the level
+
+> *Changed in r5.3.1-vmod.1.*
+
+A gradient whose four corners are the same is that colour, to the last of the 255 levels: `\1vc` with four times `&H4080C0&` looks as `\1c&H4080C0&`, at any opacity. Earlier builds drew it up to a level or two darker, so a line that went from a gradient of one colour to the plain colour changed a little at that moment.
+
+`\1vc` and `\2vc`, `\1va` and `\2va` each change their own fill now, and leave the other one alone. In earlier builds a gradient on one of the two made the other one a gradient as well, and that one forgot what had been done to it:
+
+| In the script | Before | From r5.3.1-vmod.1 |
+|---|---|---|
+| `\1img(sky.png)\2vc(…)` | the image was gone, and the letters had the plain colour | the image stays |
+| `\t(0,500,\1c&HFF0000&)\2vc(…)` | the letters kept the colour from before the `\t` | they go to blue |
+| `\t(0,500,\1a&H80&)\2vc(…)` | the letters stayed opaque | they get see-through |
+| `\t(0,500,\1c&HFF0000&)\t(500,1500,\1vc(…))` | the gradient began at the colour from before the first `\t` | it begins at blue |
+
+For the old look, write the image or the `\t` out of the line.
+
+See-through gradients inside a border, and gradients under a blur, changed in the same way as images did: see [there](#see-through-parts-inside-a-border).
+
+> The changes come from Masaiki ([3189c701](https://github.com/Masaiki/VSFilterMod/commit/3189c7012c256ee77c58aa38b23beb79b96e5300)).
 
 ### Images instead of color fills
 
-> Since r1. *Changed in r5:* absolute paths and file names in any language. *Changed in r5.3.1-vmod:* [turns and scales](#turning-and-scaling-an-image), counts in script pixels, looks beside the script first, and opens no files on a network (`\\server\...`). *Changed in r5.3.1-vmod.1:* the image stays in place on a word that moves up or down, and has [the opacity of its fill](#the-opacity-of-an-image).
+> Since r1. *Changed in r5:* absolute paths and file names in any language. *Changed in r5.3.1-vmod:* [turns and scales](#turning-and-scaling-an-image), counts in script pixels, looks beside the script first, and opens no files on a network (`\\server\...`). *Changed in r5.3.1-vmod.1:* the image stays in place on a word that moves up or down, and has [the opacity of its fill](#the-opacity-of-an-image). Inside a border its [see-through parts show the video](#see-through-parts-inside-a-border), it lies [where the blur begins](#an-image-under-a-blur), and [a `\t` can bring another image](#an-image-inside-a-t).
 
 `\$img(path_to_png_file[,xoffset,yoffset])`
 
@@ -1181,6 +1280,66 @@ Earlier builds let only an `\1a` or `\alpha` *behind* the image count:
 | `\4img(...)` in a style with the shadow colour `&H80000000` | opaque | half see-through |
 
 To keep an image opaque in such a line, write the opacity behind it: `\1img(...)\1a&H00&`.
+
+#### See-through parts inside a border
+
+> *Changed in r5.3.1-vmod.1.*
+
+A letter hides the part of its border that lies under it, as far as the letter is opaque. An image now counts here as `\1a` does: where it is see-through, you see the video through the letter. Earlier builds took every image for opaque, hid nothing, and the border's colour filled the letter where the image let it through.
+
+| In the script | Before, inside the letter | From r5.3.1-vmod.1 |
+|---|---|---|
+| an image without a see-through pixel | the image | the image |
+| see-through stripes, `\bord6\3c&H0000FF&` | red | the video |
+| an image at half strength, `\bord6\3c&H0000FF&` | half image, half red | half image, half video, as a plain colour at `\1a&H80&` |
+
+The same holds for a gradient with `\1va`, and for the shadow under such a letter. A gradient that is opaque in all four corners, `\1va(&H00&,&H00&,&H00&,&H00&)`, is drawn as a plain opaque letter. In earlier builds every `\1va` cut the border away under the letter, and a faint seam was left between the two.
+
+*Example*
+
+`{\bord6\3c&H0000FF&\1img(stripes.png)}Stripes`
+
+To have the border's colour behind the image again, put the line there twice: below, on a lower layer, with `\1c` in the colour of the border, and above it the one with the image and `\bord0`.
+
+#### An image under a blur
+
+> *Changed in r5.3.1-vmod.1.*
+
+A blur needs room around the letter, and images and gradients are laid over the letter with that room, from its lower left corner on. That room is now as wide as the blur reaches. Earlier builds kept twice as much, so a blurred letter showed another part of its image.
+
+| | Room, in pixels of the video | Before |
+|---|---|---|
+| `\blur1` | 1 | 4 |
+| `\blur2` | 3 | 7 |
+| `\blur4` | 6 | 13 |
+| `\blur8` | 12 | 25 |
+
+The image starts that far to the left of the letter, and below it. A gradient has its corner colours at the rim of the room: with a gradient from black to white at `\blur4`, a box 200 pixels wide has 21 and 229 at 12 pixels inside its left and right edges, and no longer 27 and 223.
+
+Two other things go by the same room. A layer of [the script's own tags](made-tags.md) goes round it, so at `\blur8` it ends 13 pixels sooner on each side, with a `reach` or without. And the band of a [`\shine`](lettering.md) crosses a blurred letter a few pixels beside where it did.
+
+An image placed by eye on a blurred letter now lies a little farther right and higher. To bring it back, add the difference to both offsets: at `\blur4`, `\1img(file,7,7)` in place of `\1img(file)`.
+
+The number is not the same for every blur because the room is counted in whole pixels: it is half of three times the blur, with the rest cut off.
+
+#### An image inside a `\t`
+
+> *Changed in r5.3.1-vmod.1.*
+
+A `\t` moves the offsets of an image, `\1img(sky.png,0,0)\t(0,2000,\1img(sky.png,200,0))`. Two things are new:
+
+- **Another image.** The image that is named in the `\t` takes the place of the one before when the `\t` starts, at once and without a crossfade. Earlier builds passed over the name: with `\1img(day.png)\t(1000,1000,\1img(night.png))` it stayed day, and a line that had an image only inside a `\t` never got one.
+- **Offsets that are left out** are 0,0 in a `\t`, as they are everywhere else. The image moves there evenly. Earlier builds left it where it was.
+
+So write the offsets with every name, `\1img(file,x,y)`, and in a `\t` name the image that you want to see. An image that is not found changes nothing.
+
+#### Where an image begins again
+
+> *Changed in r5.3.1-vmod.1.*
+
+An image smaller than its letter is repeated. On a letter that stands between two pixels, r5.3.1-vmod mixed the last column of the image with the first one wherever the image begins again, and at the left edge of the letter too. An image whose two sides don't fit had a thin line there. Now the first column stands there alone, as before r5.3.1-vmod, and the same holds for its rows.
+
+> What is said in these four parts comes from Masaiki ([371d455c](https://github.com/Masaiki/VSFilterMod/commit/371d455ca121a908edf581527c5c1bea013eb766), [3189c701](https://github.com/Masaiki/VSFilterMod/commit/3189c7012c256ee77c58aa38b23beb79b96e5300), [35318367](https://github.com/Masaiki/VSFilterMod/commit/3531836702509cef43abf1c44c290fc0122148a6)).
 
 ### Turning and scaling an image
 
@@ -1330,6 +1489,16 @@ Blend_modes_2.png ([source](https://en.wikipedia.org/wiki/Blend_modes#/media/Fil
 {\fshp-960\fsvp600}difference\N6
 ```
 ![img000064](https://user-images.githubusercontent.com/6381290/179327134-14e7f0f2-5a15-4e0b-bec3-ade3405d923e.png)
+
+### A see-through colour, to the level
+
+> *Changed in r5.3.1-vmod.1.*
+
+A colour at a given opacity is mixed with the picture and rounded once, to the nearest level. White at `\1a&H80&` over a grey of 128 is 191. Earlier builds had 192, because they weighed the two with 256 parts that didn't add up exactly. One level can't be seen, but it can be measured, and many see-through lines on top of each other add such levels up.
+
+It holds for plain colours, gradients, images and patterns. xy-VSFilter and libass draw the same value.
+
+> The change comes from Masaiki ([02c3f942](https://github.com/Masaiki/VSFilterMod/commit/02c3f94255a11c9f08d987517af33ab869dc7f07)).
 
 ### More blend modes
 
@@ -2361,7 +2530,11 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 
 | Tag | Before | In r5.3.1-vmod.1 | To keep the old look |
 |---|---|---|---|
+| `\blur`, `\xblur`, `\yblur`, `\be` | rounded down, and in visible steps | about 3 levels of 255 brighter, without the steps ([more](#soft-edges-without-steps)) | – |
 | `\blur`, `\xblur`, `\yblur` in a script with `ScaledBorderAndShadow: yes`, on a video of another size than the script | script pixels in r5.3.1-vmod, pixels of the video in all builds before it | pixels of the video ([more](#what-blur-counts-in)) | for the look of r5.3.1-vmod, give `LayoutResX` and `LayoutResY` the size of `PlayRes` |
+| `\$noise`, `\mask` with numbers, `\$img` | the pattern shook a little under a moving word | it holds still, up to a pixel or two beside its old place ([more](#a-pattern-on-the-letters-screen-2)) | – |
+| `\mask(name)` on a line with a layer of the script's own | the layer stayed whole | the matte covers it too ([more](#the-layers-of-the-scripts-own-tags)) | draw the layer with a line of its own, without the `\mask` |
+| patterns, gradients and pictures on cards under `\dof` or `\shutter` | stayed sharp inside blurred letters | blurred with the letters ([more](#what-is-on-the-letters-is-blurred-too)) | bring the card closer to the `focus`, or make the `aperture` smaller |
 | `\fscx`, `\fscy` with a fraction | the fraction was cut off | it counts ([more](#font-scale)) | leave the fraction out |
 | letters larger than about 300 to 512 pixels, depending on the font | not drawn, or folded over | whole ([more](#very-large-letters)) | leave the line out |
 | `\clip`, `\iclip` with a drawing | one pixel of the video too high | where the drawing is ([more](#where-a-vector-clip-cuts)) | move the drawing up by one pixel |
@@ -2369,9 +2542,19 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | `\fsvp`, `\fshp`, `\jitter` on a video of another size than the script | script pixels in r5.3.1-vmod, pixels of the video in all builds before it | pixels of the video ([more](#what-be-fsvp-and-jitter-count-in)) | for the look of r5.3.1-vmod, give `LayoutResX` and `LayoutResY` the size of `PlayRes` |
 | `\be`, `\jitter` with a fraction | the fraction was cut off | it counts ([more](#what-be-fsvp-and-jitter-count-in)). `\jitter(1.2,1.2,1.2,1.2)` shakes a little farther than by 1, and to other places | leave the fraction out |
 | `\be9` and up | the soft edge was cut off close to the letters | it has one pixel more room, and from `\be25` on two ([more](#what-be-fsvp-and-jitter-count-in)) | – |
+| `\fs`, `\k`, `\kf`, `\ko`, and `\clip`, `\iclip` with four numbers, with a fraction | the fraction was cut off | it counts ([more](#fractions-in-fs-k-and-clip)) | leave the fraction out |
+| `\frx`, `\fry`, `\frz` with angles of many turns | each turn ended 0.0106 degrees short | full turns ([more](#full-turns-frx-fry-frz)) | multiply the angles by 0.99997050745 |
+| `\$img`, `\$vc`, `\$va` with `\blur` | laid over the letter with twice the room that the blur needs | with the room it needs: an image lies farther right and higher, by 3 pixels at `\blur1`, 7 at `\blur4`, 13 at `\blur8` ([more](#an-image-under-a-blur)) | add these pixels to both offsets |
+| `\1img` with see-through parts, `\1va`, inside a border | the border's colour showed through | the video shows ([more](#see-through-parts-inside-a-border)) | a line in the border's colour below |
+| `\k0`, and a word right behind `\kt` | changed with the syllable before it | changes at its own time ([more](#fractions-in-fs-k-and-clip)) | take the `\k0` out |
+| `\1img`, or `\1c`, `\1a` in a `\t`, before a `\2vc` or `\2va`, and the other way round | the gradient on one fill undid them on the other | both are there ([more](#a-gradient-to-the-level)) | take them out |
+| `\$img` inside a `\t`, with the name of another image | the name was passed over | the other image, from the start of the `\t` on ([more](#an-image-inside-a-t)) | name the first image there |
+| `\$img` inside a `\t`, without offsets | stayed where it was | goes to 0,0 ([more](#an-image-inside-a-t)) | write the offsets |
+| see-through colours, and `\$vc` with four equal colours | up to a level or two off | exact ([more](#a-see-through-colour-to-the-level)) | – |
 | `\frx`, `\fry` on a drawing at `\p2` to `\p5` | a perspective that is far too strong | as at `\p1` ([more](#drawings-in-perspective-p2-and-up)) | – |
 | drawings at `\p6` and up, `\clip(6,...)` and up | too small: 62 percent at 6, half of that with every step | as large as written ([more](#drawings-in-perspective-p2-and-up)) | write the drawing smaller |
-| `\rnd`, `\jitter` on a drawing at `\p2` and up | divided by the scale of the drawing | as far as letters | divide the value by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |
+| `\rnd`, `\rndx`, `\rndy`, `\rndz` | 1 was 1 script pixel in r5.3.1-vmod | 1 is 1/8 of a pixel of the video, as from r1 to r5.3.1 ([more](#what-rnd-counts-in)) | multiply the values of a script made with r5.3.1-vmod by 8 |
+| `\jitter` on a drawing at `\p2` and up | divided by the scale of the drawing | as far as letters | divide the value by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |
 | `\z` and `\pos(x,y,z)` on a drawing at `\p2` and up with `\3d` | divided by the scale of the drawing | script pixels ([more](#depth-of-a-drawing-on-a-card)) | divide the depth by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |
 | `\kf` on letters with a border or a blur | too fast, and through early | at one speed over the letters ([more](#the-edge-of-a-sung-syllable-kf)) | – |
 | `\moves3`, `\moves4` whose first two points are the same | stood still, then jumped | follows the path ([more](#spline-move)) | `\pos` |
@@ -2388,7 +2571,7 @@ What r5.3.1-vmod draws differently than r5.2.7b, and how to keep the old look:
 | Tag | Before | In r5.3.1-vmod | To keep the old look |
 |---|---|---|---|
 | `\blend(sub)`, `\blend3` | the line minus the picture | the picture minus the line | use `\blend(rsub)` |
-| `\rnd`, `\rndx`, `\rndy`, `\rndz` | 1 is 1/8 of a pixel of the video | 1 is 1 script pixel | divide the value by 8: as rough as before, though the random shape is another one |
+| `\rnd`, `\rndx`, `\rndy`, `\rndz` | 1 is 1/8 of a pixel of the video | 1 is 1 script pixel; [taken back in r5.3.1-vmod.1](#what-rnd-counts-in) | use r5.3.1-vmod.1 |
 | `\org` with times | the times were far too long | milliseconds | – |
 | `\z`, `\$img` | video pixels | script pixels | the same where the video has the script's size |
 | `\fsvp`, `\fshp`, `\jitter` | video pixels | script pixels; [taken back in r5.3.1-vmod.1](#what-be-fsvp-and-jitter-count-in) | the same where the video has the script's size |

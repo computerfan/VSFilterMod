@@ -159,6 +159,16 @@ The first line may say `timecode` or `timestamp`, which mean the same. Blank lin
 
 > *Changed in r5.3.1-vmod.1.* A file that is not there, or that cannot be read, stops with an error message. Before, a missing file ended the program, and one with mistakes was passed over or gave wrong times. Files that begin with `# timestamp format`, or that have remarks in them, are read. After Masaiki ([Masaiki/xy-VSFilter#72](https://github.com/Masaiki/xy-VSFilter/pull/72)).
 
+### The frame a line starts on
+
+> *Changed in r5.3.1-vmod.1.*
+
+A line is there from its start on, and gone on the frame of its end. For a clip with one frame rate, `TextSubMod` works out the time of each frame from its number and the clip's rate. Both are whole numbers, as 24000/1001, and the time is rounded to the nearest 1/10000 of a millisecond. A line that starts exactly on a frame is there with that frame.
+
+Earlier builds kept the rate as a rounded number and cut the time off. Some of these frames came out a millisecond early, and the line was one frame late. Of 250 lines that start on a frame it happened to 32 at 25 frames per second, and to 178 at 24000/1001, where only one frame in 240 lies on a whole hundredth of a second. Aegisub asks for a frame by its time in seconds, and there the same happened to 32 of 400 lines. Aegisub's side of it was found by Masaiki ([206e4ea4](https://github.com/Masaiki/VSFilterMod/commit/206e4ea4cca1b6d39228b05232aa720c5dd49530)).
+
+This touches effects made frame by frame, whose lines start and end on frames. Scripts whose lines start between two frames look as before.
+
 ### The colours on a YUV clip
 
 A script writes its colours as red, green and blue. A YUV clip stores brightness and colour apart, and there is more than one rule for getting from one to the other, called the matrix: BT.601 for SD video, BT.709 for HD, BT.2020 for UHD. Drawn with another matrix than the video's, the colours come out a little off, most of all the reds and greens.

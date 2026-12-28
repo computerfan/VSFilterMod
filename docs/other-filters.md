@@ -24,7 +24,7 @@ All but the two players drew the same test scripts, and their pictures were meas
 
 This filter is built on Masaiki's VSFilterMod. Tags that VSFilterMod has are meant to look here as they do there, and what is new has tags of its own. A few old tags count in another unit here, by choice: see [the tags of VSFilterMod](#the-tags-of-vsfiltermod).
 
-Where the two versions differ, each has a column. In r5.3.1-vmod.1 `\blur`, `\frx` and `\fry` count as in the branch `main` of Masaiki's VSFilterMod, xy-VSFilter and libass, and `LayoutRes` is read. r5.3.1-vmod passes `LayoutRes` over. It counts `\frx` and `\fry` in script pixels, and `\blur` too where the script has `ScaledBorderAndShadow: yes`. [What a new version draws differently](tags.md#old-scripts) is listed with the tags.
+Where the two versions differ, each has a column. In r5.3.1-vmod.1 `\blur`, `\frx` and `\fry` count as in the branch `main` of Masaiki's VSFilterMod, xy-VSFilter and libass, and `LayoutRes` is read. Fractions, full turns, images, gradients and see-through colours are as in the branch `main` too. r5.3.1-vmod passes `LayoutRes` over. It counts `\frx` and `\fry` in script pixels, and `\blur` too where the script has `ScaledBorderAndShadow: yes`. [What a new version draws differently](tags.md#old-scripts) is listed with the tags.
 
 ### Masaiki's VSFilterMod r5.3.1
 
@@ -91,7 +91,7 @@ Masaiki's xy-VSFilter is drawn here with its setting for xy-VSFilter. With the o
 | width of letters on a video that is stored narrower than shown | yes | no | no | yes | yes | yes | yes | no | no |
 | speed of `Banner;` with a small delay | yes | no | no | yes | yes | yes | yes | no | no |
 | `\fsvp`, `\jitter` | yes | no: script pixels | no: pixels of the video | yes | – | – | – | – | – |
-| `\rnd`, `\rndx`, `\rndy` | no: script pixels | no: script pixels | no: pixels of the video | yes | – | – | – | – | – |
+| `\rnd`, `\rndx`, `\rndy`, `\rndz` | yes | no: script pixels | no: pixels of the video | yes | – | – | – | – | – |
 
 Borders and shadows with `ScaledBorderAndShadow: yes` stay in script pixels in all of them. One key without the other, or a 0, counts as none.
 
@@ -115,16 +115,53 @@ A drawing at `\p2` has twice the points of the same drawing at `\p1`, and should
 
 The plate from above, on a video of the script's size, has a far edge of 61 percent at `\p1`. In r5.3.1 and r5.3.1-vmod it is 35 percent at `\p2` and 18 at `\p4`. Where a script has to look right there too, write turned drawings at `\p1`.
 
+## Full turns
+
+A turn of 360 degrees should bring a line back to where it was. Two of the versions below turn with 3.1415 for pi, and each full turn ends 0.0106 degrees short. A few turns don't show. Many do, because the gap adds up: after a million degrees it is 29.5 degrees.
+
+| You write | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
+|---|---|---|---|---|---|---|---|---|---|
+| `\frz360` | 360 degrees | 359.99 degrees | 359.99 degrees | 360 degrees | 360 degrees | 360 degrees | 360 degrees | 360 degrees | 360 degrees |
+| `\frx1000000`, 2777 turns and 280 degrees | as `\frx280` | as `\frx250.5` | as `\frx250.5` | as `\frx280` | as `\frx280` | as `\frx280` | as `\frx280` | as `\frx280` | as `\frx280` |
+
+Effects that let letters whirl sometimes hold such angles, and a script made with one kind of renderer then shows its letters turned to other places in the other kind. To bring one over, change every angle of `\frx`, `\fry` and `\frz` in it, those inside a `\t` too:
+
+- made with Vmoe mod r5.3.1-vmod or Masaiki's VSFilterMod r5.3.1, to be shown with exact turns: multiply by 0.99997050745 (3.1415 divided by pi)
+- the other way round: divide by it
+
 ## Fractions
 
 | You write | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
 |---|---|---|---|---|---|---|---|---|---|
-| `\fs60.5` | 60 | 60 | 60 | 60.5 | 60.5 | 60.5 | 60.5 | 60 | 60 |
-| `\k12.5` | 12 | 12 | 12 | 12.5 | 12.5 | 12.5 | 12.5 | 12 | 12 |
+| `\fs60.5` | 60.5 | 60 | 60 | 60.5 | 60.5 | 60.5 | 60.5 | 60 | 60 |
+| `\k12.5` | 12.5 | 12 | 12 | 12.5 | 12.5 | 12.5 | 12.5 | 12 | 12 |
 | `\be1.5` | 1.5 | 1 | 1 | 1.5 | 1.5 | 1.5 | 2 | 1 | 1 |
-| `\clip(20.5,…)` | 20 | 20 | 20 | 20.5 | 20.5 | 21 | 20 | 20 | 20 |
+| `\clip(20.5,…)` | 20.5 | 20 | 20 | 20.5 | 20.5 | 21 | 20 | 20 | 20 |
 
-`\pos`, `\bord`, `\fsp` and `\blur` take fractions in all of them.
+`\pos`, `\bord`, `\fsp` and `\blur` take fractions in all of them. So does `\move`; there the branch `main` of Masaiki's VSFilterMod is more exact by up to 1/8 of a pixel than Vmoe mod and r5.3.1.
+
+What a lost fraction does:
+
+- **`\k`** loses it at every syllable, so a line runs ahead more and more. Ten syllables of `\k12.5` last 1250 ms with the fractions and 1200 ms without.
+- **`\fs`** draws letters up to 1 script pixel smaller. A size that grows in a `\t` is not cut, and grows evenly everywhere.
+- **`\clip`** with four numbers moves its edges by up to 1 script pixel. That shows on a video larger than the script: at 4 times the size, `\clip(20.5,…)` begins at pixel 80 or at pixel 82. On a video of the script's size an edge always lies on a whole pixel.
+
+## The first frame of a line
+
+A line is there from its start on, and gone on the frame of its end. Aegisub asks a filter for a frame by its time in seconds. A computer holds some of these numbers, as 4216.48, a hair too small. A filter that cuts such a time to whole milliseconds gets 4216.479, and the line that starts at 4216.48 is not there yet. One that rounds it gets the right one.
+
+400 lines, asked for as Aegisub does, each at the very time it starts and at the very time it ends:
+
+| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 |
+|---|---|---|---|---|---|---|
+| not there yet on their first frame | 0 | 32 | 32 | 0 | 0 | 32 |
+| still there on the frame of their end | 0 | 26 | 26 | 0 | 0 | 26 |
+
+What moves is 1 ms behind on those frames as well.
+
+`TextSubMod` works out the time from the number of the frame and the frame rate, and can lose the same millisecond. In a video of 25 frames per second 21 of 300 such lines came one frame late in Vmoe mod r5.3.1-vmod and in both versions of Masaiki's VSFilterMod. In Vmoe mod r5.3.1-vmod.1 [none did](install.md#the-frame-a-line-starts-on).
+
+This touches only lines that start or end exactly on a frame, as those of effects made frame by frame. Let them start and end 1/100 of a second earlier, and the lost millisecond no longer matters.
 
 ## Tags that are read in another way
 
@@ -138,6 +175,8 @@ For the first one, put the clip last, `\t(0,1000,\fscx200\clip(…))`, or give e
 
 A renderer that doesn't know a tag may take it for a shorter one that it knows. xy-VSFilter and libass read `\rnd20` as `\r` with a style `nd20`, and the line goes back to its own style. Masaiki's VSFilterMod, xy-VSFilter and libass read `\blend(…)` as `\b`, and the letters lose their bold. [The full form](tags.md#the-full-form-vmoetag), `\~vmoe~blend(…)`, keeps clear of that.
 
+A `\k0` syllable, as in `{\k100}ka{\k0}ra`, changes at its own time, after a second, in Vmoe mod r5.3.1-vmod.1, the branch `main` of Masaiki's VSFilterMod and Masaiki's xy-VSFilter. In Vmoe mod r5.3.1-vmod, Masaiki's VSFilterMod r5.3.1, pinterf's xy-VSFilter and libass it changes with the syllable before it. Without the `\k0` it does so in all of them.
+
 `\kf` on letters with a border or a blur goes over them evenly in Vmoe mod r5.3.1-vmod.1, the branch `main` of Masaiki's VSFilterMod, xy-VSFilter and libass. In Vmoe mod r5.3.1-vmod, Masaiki's VSFilterMod r5.3.1, MPC-HC and MPC-BE it runs ahead.
 
 Letters more than about 500 pixels high on the video are drawn by Vmoe mod r5.3.1-vmod.1 and libass. Vmoe mod r5.3.1-vmod, Masaiki's VSFilterMod and xy-VSFilter leave them out.
@@ -148,12 +187,34 @@ xy-VSFilter, libass, MPC-HC and MPC-BE don't know gradients (`\1vc`, `\1va`), im
 
 | | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae |
 |---|---|---|---|---|
-| 1 in `\rnd`, `\rndx`, `\rndy` | 1 script pixel | 1 script pixel | 1/8 of a pixel of the video | 1/8 of a pixel of the video, or of `LayoutRes` |
-| 1 in `\rndz` | 1 pixel of the video, or of `LayoutRes` | 1 script pixel | 1/8 of a pixel of the video | 1/8 of a pixel of the video, or of `LayoutRes` |
+| 1 in `\rnd`, `\rndx`, `\rndy`, `\rndz` | 1/8 of a pixel of the video, or of `LayoutRes` | 1 script pixel | 1/8 of a pixel of the video | 1/8 of a pixel of the video, or of `LayoutRes` |
+| 1 in `\z` on a flat line, seen from 312.5 | 1.25 | 1.25 | 1.25 | 1.25 |
 | 1 in `\jitter`, `\fsvp` | 1 pixel of the video, or of `LayoutRes` | 1 script pixel | 1 pixel of the video | 1 pixel of the video, or of `LayoutRes` |
 | `\1img` to `\4img` | grow with the video | grow with the video | keep the size of the file | keep the size of the file |
+| see-through parts of a `\1img` inside a border | show the video | show the border's colour | show the border's colour | show the video |
+| `\1img(file,40,0)\t(0,1000,\1img(file))` at its end | the offset is 0,0 | the offset is still 40,0 | the offset is still 40,0 | the offset is 0,0 |
+| `\1img(a.png)\t(0,1000,\1img(b.png))` | `b.png` from the start of the `\t` on | `a.png` all the time | `a.png` all the time | `b.png` from the start of the `\t` on |
+| `\1img(file)\2vc(…)` | the image | the plain colour | the plain colour | the image |
+| `\t(0,500,\1c&HFF0000&)\2vc(…)` at its end | blue | the colour from before the `\t` | the colour from before the `\t` | blue |
+| place of a `\1img` at `\blur4`, beside its place without a blur | 6 pixels left and 6 down | 13 pixels left and 13 down | 13 pixels left and 13 down | 6 pixels left and 6 down |
+| `\1vc` from black to white at `\blur4` on a box 200 pixels wide, 12 pixels inside its left and right edges | 21 and 229 | 27 and 223 | 27 and 223 | 21 and 229 |
+| a repeated `\1img` between two pixels, where it begins again | its first column | its last and first column mixed | its first column | its first column |
+| `\1vc` with 4 equal colours, beside `\1c` with that colour | 0 levels off | up to 1 level of 255 off | up to 1 level of 255 off | 0 levels off |
+| white at `\1a&H80&` over a grey of 128 | 191 | 192 | 192 | 191 |
 
-For `\rnd`, `\rndx`, `\rndy` and the pictures this is a choice of this filter, made in r5.3.1-vmod: an effect keeps its size beside the letters when the video is larger than the script. On a video of the script's size only `\rnd`, `\rndx`, `\rndy` and `\rndz` differ. Write them 8 times as large for Masaiki's VSFilterMod.
+For the pictures this is a choice of this filter, made in r5.3.1-vmod: a picture keeps its size beside the letters when the video is larger than the script. In r5.3.1-vmod the same was done to `\rnd`, `\rndx`, `\rndy` and `\rndz`, and there a 1 is 8 times as much on a video of the script's size too. [Vmoe mod r5.3.1-vmod.1](tags.md#what-rnd-counts-in) counts as Masaiki's VSFilterMod does, and a seed gives the same shape in both.
+
+![Five uses of old tags in four versions, side by side. Ten syllables of \k12.5 and then an exclamation mark, at 1.22 s: the mark is sung already in Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1, and not yet in Vmoe mod r5.3.1-vmod.1 and the branch main. A plate turned by \frx1000000 stands upside down in the first two and upright in the others. Letters filled with a striped image inside a red border: the gaps between the stripes are red in the first two and show the video in the others. A box with an image and a soft edge: the bar in the image stands farther left in the first two. An image whose offset goes to none in a \t: it stays moved in the first two and is back at its place in the others.](img/other-filters-tags.png)
+
+- **Images inside a border.** A letter hides the part of its border that lies under it, as far as the letter is opaque. With an image as its fill, Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1 hide nothing where the image is see-through, and the border's colour fills the letter. In [Vmoe mod r5.3.1-vmod.1](tags.md#see-through-parts-inside-a-border) and the branch `main` the image counts as `\1a` does: `\1c&H00FF00&\1a&H7F&` and an image of that green at half strength give one picture.
+- **Under a blur.** A blur needs room around the letter, and images and gradients are laid over the letter with that room, from its corner on. `\blur4` reaches 6 pixels to each side. Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1 keep 13 pixels of room for it, twice as much as it fills. [Vmoe mod r5.3.1-vmod.1](tags.md#an-image-under-a-blur) and the branch `main` keep the 6. So a blurred letter shows another part of its image there, and a little more of the two end colours of a gradient. Without a blur they lie in one place in all versions.
+- **Seams.** An image smaller than its letter is repeated. Where the letter stands between two pixels, Vmoe mod r5.3.1-vmod mixes the last column of the image with the first one at every seam, and at the left edge of the letter too. [Vmoe mod r5.3.1-vmod.1](tags.md#where-an-image-begins-again) and both of Masaiki's versions show the first column there.
+- **Offsets inside a `\t`.** Outside a `\t`, all versions put an image named without offsets at 0,0, even where an earlier tag gave it others. [Vmoe mod r5.3.1-vmod.1](tags.md#an-image-inside-a-t) and the branch `main` read the tag inside a `\t` in the same way, and the image moves there evenly. Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1 leave it where it was. Give an image its offsets wherever you name it, `\1img(file,0,0)`, and all versions agree.
+- **Another image inside a `\t`.** Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1 pass over the name, so an image that is named only inside a `\t` never shows. In [Vmoe mod r5.3.1-vmod.1](tags.md#an-image-inside-a-t) and the branch `main` it takes the place of the one before when the `\t` starts, at once and without a crossfade. For all versions, end the line there and begin a new one with the other image.
+- **Two fills.** A karaoke line has a fill for what is sung and one for what is not. In Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1 a gradient on one of them takes an image off the other one, and the colour that a `\t` gave it. In [Vmoe mod r5.3.1-vmod.1](tags.md#a-gradient-to-the-level) and the branch `main` each has its own.
+- **One level.** The last two rows can be measured, not seen. xy-VSFilter and libass draw the white at 191 too.
+
+More than 2,300 pairs of old tags were drawn in Vmoe mod r5.3.1-vmod.1 and in the branch `main`, on letters and on a drawing, on a video of the script's size, and more than 3,000 random lines with several tags and syllables. Beside what this page lists, no pixel differed by more than 34 levels of 255, and at most 76 pixels of a picture by more than 12. The most came from `\distort`. Blurred edges are 1 or 2 levels apart, because this filter [rounds them later](tags.md#soft-edges-without-steps).
 
 Every tag marked with r5.3.1-vmod or later on the page of [all tags](tags.md) is there in this filter only, and so are `\blend`, `\ortho`, `\fshp`, `\xblur` and `\yblur`.
 
@@ -165,4 +226,6 @@ Every tag marked with r5.3.1-vmod or later on the page of [all tags](tags.md) is
 4. Put a `\clip` last inside a `\t`.
 5. Write turned drawings at `\p1`.
 6. Set both scales with `\fscx` and `\fscy`, not with `\fsc`.
-7. Leave out the tags of the section above, or offer a second script or a hardsub.
+7. Keep the angles of `\frx`, `\fry` and `\frz` within a few turns.
+8. Start and end a line 1/100 of a second before a frame, not on it.
+9. Leave out the tags of the section above, or offer a second script or a hardsub. Where only the versions of VSFilterMod have to agree, name the offsets in every `\1img`.
