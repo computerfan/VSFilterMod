@@ -154,6 +154,11 @@
       <WholeProgramOptimization>false</WholeProgramOptimization>
     </ClCompile>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(VSFMEnableGPU)'=='false'">
+    <ClCompile>
+      <PreprocessorDefinitions>VSFM_DISABLE_GPU;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="BaseSub.cpp" />
     <ClCompile Include="CCDecoder.cpp" />
@@ -195,6 +200,12 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug (MOD)|Win32'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release (MOD)|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug (MOD)|x64'">Create</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="NoiseClient.cpp" Condition="'$(VSFMEnableGPU)'!='false'" />
+    <ClCompile Include="ComputeSession.cpp" Condition="'$(VSFMEnableGPU)'!='false'">
+      <PreprocessorDefinitions Condition="'$(VSFMGpuFaultTest)'=='true'">VSFM_GPU_FAULT_TEST;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <FloatingPointModel>Precise</FloatingPointModel>
     </ClCompile>
     <ClCompile Include="NoiseRow.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -247,10 +258,20 @@
     <ClInclude Include="RealTextParser.h" />
     <ClInclude Include="RenderedHdmvSubtitle.h" />
     <ClInclude Include="RTS.h" />
+    <ClInclude Include="NativeBackend.h" />
     <ClInclude Include="SeparableFilter.h" />
     <ClInclude Include="Blur.h" />
     <ClInclude Include="SSF.h" />
     <ClInclude Include="stdafx.h" />
+    <ClInclude Include="ComputeSession.h" />
+    <ClInclude Include="NoiseClient.h" />
+    <ClInclude Include="NoiseProtocol.h" />
+    <ClInclude Include="ParticleClient.h" />
+    <ClInclude Include="ParticleProtocol.h" />
+    <ClInclude Include="gpu\Driver.h" />
+    <ClInclude Include="gpu\ShaderIds.h" />
+    <ClInclude Include="gpu\Noise.h" />
+    <ClInclude Include="gpu\Drawings.h" />
     <ClInclude Include="NoiseShared.h" />
     <ClInclude Include="StillNoise.h" />
     <ClInclude Include="STS.h" />

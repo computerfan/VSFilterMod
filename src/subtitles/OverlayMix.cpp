@@ -10,6 +10,7 @@
 #include "Parallel.h"
 #include "BigBlocks.h"
 #include "SeparableFilter.h"
+#include "NoiseClient.h"
 #include "Limits.h"
 #include <climits>
 
@@ -738,7 +739,7 @@ static __forceinline __m256i Over255(__m256i sum)
     return _mm256_mulhi_epu16(_mm256_add_epi16(sum, _mm256_set1_epi16(128)), _mm256_set1_epi16(257));
 }
 
-// The row kernels make ARGB colours. Reproduce
+// Both CPU rows and optional GPU fills supply ARGB colours. Reproduce
 // PixMix's rounded opacity and ColourOver in packed integers.
 // Call only for normal unshared fills after checking AVX2. Leave the tail
 // to the caller, so no vector ever reads the following pixel.
@@ -1427,6 +1428,27 @@ void COverlayMixer::Draw(bool Body)
     const bool span = g && g->mode[slot] == 3 && g->noise[slot].screen != 2 &&
         g->noise[slot].scale >= 40 && g->noise[slot].type != 2 &&
         g->noise[slot].octaves >= 1 && g->noise[slot].octaves <= 6 && vsfm::HasAVX2();
+#if VSFM_NATIVE_GPU
+    vsfm::gpu::Fill device;
+    const DWORD* gpu = span ? device.Get(*g, slot, W, H, base, (ptrdiff_t)2 * Info->overlayp) : nullptr;
+    if (gpu)
+    {
+        vsfm::ParallelRows(H, W, [&](int r0, int r1) {
+            s_isolated = iso;
+            for (int r=r0; r<r1; r++)
+            {
+                const DWORD* row = gpu + (size_t)r * W;
+                const byte* s = base + (ptrdiff_t)2 * Info->overlayp * r;
+                DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
+                const int done = Info->mod_blendMode == BLEND_NORMAL && !shares(Info)
+                    ? MixNoisePixels(dst, s, row, W) : 0;
+                for (int x=done; x<W; x++)
+                    if (s[2*x]) PixMix(&dst[x], row[x], s[2*x], Info->mod_blendMode);
+            }
+        }, 4, 2048);
+        return;
+    }
+#endif
 #endif
     auto rows = [&](int r0, int r1)
     {

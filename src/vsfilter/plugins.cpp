@@ -1580,6 +1580,8 @@ namespace VapourSynth {
     }
 }
 
+#include "VapourSynthHost.h"
+
 }
 
 UINT_PTR CALLBACK OpenHookProc(HWND hDlg, UINT uiMsg, WPARAM wParam, LPARAM lParam)

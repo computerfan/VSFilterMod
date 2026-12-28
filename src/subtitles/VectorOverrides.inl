@@ -104,7 +104,7 @@ struct VectorOverrides : VectorCursor
             if(!nested && Take('}'))
             {
                 if(Take('{')) continue;
-                return moving && geometry && drawing && *p == 'm' && p[1] == ' ' &&
+                return moving && (geometry || (batch && shutter>0)) && drawing && *p == 'm' && p[1] == ' ' &&
                        !wcspbrk(p,L"{<\\");
             }
             if(!Take('\\')) return false;

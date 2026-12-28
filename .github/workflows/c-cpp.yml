@@ -75,5 +75,9 @@ jobs:
         python-version: '3.12'
     - name: numpy
       run: python -m pip install numpy zstandard
+    - name: check packaged GPU resources and CPU fallback
+      run: |
+        python tools/compute/bake.py --check
+        python -X utf8 tests/check_single_dll.py dist/x64/VSFilterMod.dll
     - name: test
       run: python tests/run.py dist/x64/VSFilterMod.dll

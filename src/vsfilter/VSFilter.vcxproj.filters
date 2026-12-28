@@ -92,6 +92,9 @@
     <ClInclude Include="TextInputPin.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="VapourSynthHost.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="vfr.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -118,6 +121,9 @@
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="VSFilter.rc">
+      <Filter>Resource Files</Filter>
+    </ResourceCompile>
+    <ResourceCompile Include="ComputeShaders.rc">
       <Filter>Resource Files</Filter>
     </ResourceCompile>
     <ResourceCompile Include="VSFilterMod.rc">

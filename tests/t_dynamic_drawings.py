@@ -180,6 +180,39 @@ def check_motion(dll):
         for track in tracks:
             track.close()
 
+def check_plain_shutter(dll):
+    # No geometry transform. Decimal movement and shadows prevent this
+    # from entering the simpler ParticleBatch grammar.
+    info = header.replace('1920','640').replace('1080','360')
+    lines = []
+    for i in range(337):
+        x,y = i*31%647-3,i*59%357-5
+        dx,dy = (i*73)%153-76,(i*47)%89-44
+        if i%4==0: dy = 0
+        if i%4==1: dx = 0
+        tags = (r'\motionblur(%d)\move(%d.125,%d.25,%d.625,%d.75,11,961)'
+                r'\an%d\bord0.5\blur1.2\shad1.125\1c&H%06X&\1a&H45&\4a&H75&\fad(65,125)') % (
+                    [90,180,270,360,720][i%5],x,y,x+dx,y+dy,i%9+1,i*83283%16777216)
+        if i%6==2:
+            tags += r'\t(90,615,\1a&HF8&\3c&H8D3535&)'
+        if i%11==2:
+            tags += r'\frz45\org(224.125,185.25)'
+        lines.append('Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,fx,{'
+                     +tags+r'\p1}m 0 0 l 3 0 3 2 0 2 0 0')
+    src = info+'\n'.join(lines)
+    tracks = [dll.open(t.encode('utf-8-sig'),None,853,479)
+              for t in (src.replace(r'{\motionblur',r'{\be0\motionblur'),src)]
+    try:
+        for ms in (0,1,10,11,12,65,105,609,815,950,961,981,999,380,65):
+            x,y = [s.draw(ms/1000.) for s in tracks]
+            assert np.array_equal(x,y),('plain shutter',ms,np.sum(x!=y))
+            if ms==105: assert np.ptp(x[:,:,0])
+        print('ok unscaled shutter drawings and colour-only transforms')
+    finally:
+        for track in tracks:
+            track.close()
+
+
 if __name__=='__main__':
     dll=Dll()
     for args in [(2,'yes',960,540),(5,'no',641,381),(7,'yes',640,360),(9,'yes',417,245)]:
@@ -188,3 +221,4 @@ if __name__=='__main__':
     check_rounding(dll)
     check_masks(dll)
     check_motion(dll)
+    check_plain_shutter(dll)

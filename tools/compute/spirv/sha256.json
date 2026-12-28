@@ -1,0 +1,19 @@
+{
+  "glsl": {
+    "noise.comp": "0a7691d3bbb9697f963d13d6cad093e8cc8dee8ad5a3d248628a1efdda97130e",
+    "composite.comp": "8627f3087102867450305bb902ba6edb61d10cae919dbf974ba9661a26030db7",
+    "expose.comp": "dde59478952256fcc87ab0fc70ee85dadb35cbe7da2245df5e8969c284d552f0",
+    "exposure.inc": "82c986dbaa48746de281c9764be84cbfcd156bf5c1c51e245ba45594d4bb55a8",
+    "packet.glsl": "a33c7bfab3c7b4459ded2ed65906b8a2701c9e11f266dbb11e41d2203d432a8b",
+    "pair.inc": "2844e861de7530336d53e98e1c8670194b5c2a35c53c603ed11a94203edcb82f"
+  },
+  "spirv": {
+    "noise": "a6965db357da8f328104d9d89476cfb1a1dcd11ef4730a4299c6ebf3d955433c",
+    "expose": "d49fb333b7cbe3f441826a5842bdd4dfd822014ae1e9cc0a7e542d1d32dbb314",
+    "composite": "cbda75632647939e49ff78723950f49875815a8ca3657a02441a8b0fb6635da4",
+    "exposeLarge": "f1be9ffc9bff3e3f74d2eba4e387deaf63f69590717daeadf79abac9ddcad3d5",
+    "exposeRotated": "0d74227cafcc7dc74087f21c3f139e751f3825cbaf7b5c40a294b8c2d67c4707",
+    "exposeSmallRotated": "4da39bdc1b198c6fb61e502cd32b3951fb443cb922a1725d0748becdfaf9b40e",
+    "exposeExtended": "0a5fb8d3ab035c36a82f7bcf9248b49b9c7b0910472132e4d9e818f254c26ff7"
+  }
+}

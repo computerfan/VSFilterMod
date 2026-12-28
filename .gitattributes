@@ -18,3 +18,6 @@
 *.PDF	 diff=astextplain
 *.rtf	 diff=astextplain
 *.RTF	 diff=astextplain
+
+# Compiled shader resources must be byte-identical across checkouts.
+*.spv binary

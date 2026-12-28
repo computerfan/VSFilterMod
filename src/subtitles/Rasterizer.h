@@ -20,6 +20,7 @@
  */
 
 #pragma once
+#include "NativeBackend.h"
 
 #include <vector>
 #include "..\SubPic\ISubPic.h"
@@ -310,6 +311,7 @@ protected:
     double MotionReach(int reach[4]) const;
     bool FlatExposure(byte* pixels, unsigned short* const precision[2], bool wide) const;
     void MotionBlur(byte* pixels, unsigned short* const precision[2]);
+    int MotionSamples() const;
     struct MotionSteps;
     void SpreadStamp(const MotionSteps& s, const RECT& ink, int plane);
     bool MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const;

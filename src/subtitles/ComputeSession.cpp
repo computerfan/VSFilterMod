@@ -1,0 +1,302 @@
+#include "NativeBackend.h"
+#if VSFM_NATIVE_GPU
+#define NOMINMAX
+#define VSFM_EMBEDDED_COMPUTE
+#include "ComputeSession.h"
+#include "gpu/Drawings.h"
+#include "gpu/Noise.h"
+#include <new>
+#ifdef VSFM_GPU_FAULT_TEST
+#include "../../tests/ComputeFaults.h"
+#endif
+
+namespace vsfm {
+namespace gpu {
+
+// Reopening a script must not keep spawning threads into an unresponsive
+// driver. Once the late call and its teardown return, new scenes may retry.
+struct Pending
+{
+    volatile LONG stalled = 0;
+    volatile LONG closing = 0;
+};
+
+static Pending& Counts(Effect kind)
+{
+    static Pending pending[2];
+    return pending[kind == Effect::Noise ? 1 : 0];
+}
+
+// Editors can close and reopen the same script for every change. Reuse
+// only an idle logical device, never a queue in use or a scene's resources.
+// A slot borrows the waiting worker's stack under its lock. No global
+// destructor, timer callback, new thread or Vulkan call under that lock.
+struct IdleDevice
+{
+    SRWLOCK lock = SRWLOCK_INIT;
+    CONDITION_VARIABLE changed = CONDITION_VARIABLE_INIT;
+    Compute* device = nullptr;
+    bool mapped = false;
+
+    void Offer(Compute& old, bool direct)
+    {
+        AcquireSRWLockExclusive(&lock);
+        if(!device)
+        {
+            mapped = direct;
+            device = &old;
+            // An early or spurious wake just expires the offer. A new
+            // offer can replace this one before the old thread resumes.
+            SleepConditionVariableSRW(&changed, &lock, 800, 0);
+            if(device == &old) device = nullptr;
+        }
+        ReleaseSRWLockExclusive(&lock);
+    }
+
+    bool Take(Compute& fresh, bool direct)
+    {
+        AcquireSRWLockExclusive(&lock);
+        const bool taken = device && direct == mapped && fresh.takeDevice(*device);
+        if(taken)
+        {
+            device = nullptr;
+            WakeAllConditionVariable(&changed);
+        }
+        ReleaseSRWLockExclusive(&lock);
+        return taken;
+    }
+};
+
+static IdleDevice& Slot(Effect effect)
+{
+    // Separate device requirements, one idle slot per effect per plugin.
+    static IdleDevice slots[2];
+    return slots[effect == Effect::Noise ? 1 : 0];
+}
+
+bool Reuse(Effect effect, Compute& fresh, bool mapped)
+{
+    return Slot(effect).Take(fresh, mapped);
+}
+
+// The scene and the driver thread each own a reference. A timeout or a
+// closing host releases the scene immediately. Even a delayed driver can
+// only touch this allocation, which also outlives any Vulkan host import.
+struct Session::State
+{
+    volatile LONG refs = 1;
+    HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE work = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HMODULE dll = nullptr;
+    Effect effect;
+    bool timedOut = false, closing = false, recycle = false;
+    unsigned requested;
+    void* memory;
+#ifdef VSFM_GPU_FAULT_TEST
+    std::unique_ptr<ComputeFaults> faults;
+#endif
+
+    State(Effect kind, unsigned mode, size_t bytes)
+        : effect(kind), requested(mode),
+          memory(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))
+    {
+    }
+
+    ~State()
+    {
+        if(memory) VirtualFree(memory, 0, MEM_RELEASE);
+        if(stop) CloseHandle(stop);
+        if(work) CloseHandle(work);
+        if(done) CloseHandle(done);
+        if(timedOut) InterlockedDecrement(&Counts(effect).stalled);
+        if(closing) InterlockedDecrement(&Counts(effect).closing);
+    }
+
+    void Release()
+    {
+        if(!InterlockedDecrement(&refs)) delete this;
+    }
+
+    bool Next(bool window)
+    {
+        const HANDLE waits[] = {stop, work};
+        if(!window) return WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0+1;
+        // The private WGL window belongs to this thread. Keep it responsive
+        // to broadcasts without ever pumping the editor's own message queue.
+        for(;;)
+        {
+            const DWORD w = MsgWaitForMultipleObjectsEx(2, waits, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if(w != WAIT_OBJECT_0+2) return w == WAIT_OBJECT_0+1;
+            MSG m;
+            if(PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
+            {
+                if(m.message == WM_QUIT) return false;
+                DispatchMessageW(&m);
+            }
+        }
+    }
+
+    static bool NeedsWindow(const particles::Packet&) { return false; }
+    static bool NeedsWindow(const Header& packet) { return (packet.available & OpenGL) != 0; }
+
+    template<class Packet, class Draw>
+    void Serve(Packet& packet, Draw draw)
+    {
+        if(!SetEvent(done)) return;
+        while(Next(NeedsWindow(packet)))
+        {
+#ifdef VSFM_GPU_FAULT_TEST
+            packet.success = faults->run(packet, draw);
+#else
+            packet.success = draw();
+#endif
+            packet.finished = Now();
+            if(!SetEvent(done)) return;
+        }
+    }
+
+    void Retire(Compute& device, bool mapped)
+    {
+        // A failed channel closes without offering its device. Wait for
+        // the host's stop before reading the final disposition. Drop the
+        // entire packet before the bounded wait on this worker thread.
+        if(WaitForSingleObject(stop, 0) != WAIT_OBJECT_0 || !recycle || !device.releaseWork()) return;
+        if(!VirtualFree(memory, 0, MEM_RELEASE)) return;
+        memory = nullptr;
+        // No unbounded driver call is pending while the slot is idle.
+        InterlockedDecrement(&Counts(effect).closing);
+        Slot(effect).Offer(device, mapped);
+        InterlockedIncrement(&Counts(effect).closing);
+    }
+
+    void Run()
+    {
+        if(WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
+#ifdef VSFM_GPU_FAULT_TEST
+        faults.reset(new ComputeFaults);
+#endif
+        const bool mapped = !Compute::useStaging();
+        if(effect == Effect::Drawings)
+        {
+            auto& packet = *static_cast<particles::Packet*>(memory);
+            particles::Drawings renderer;
+            packet.available = 0;
+            renderer.init(&packet, mapped);
+            packet.available |= renderer.direct ? 3 : 1;
+            Serve(packet, [&] { return renderer.run(packet); });
+            Retire(renderer.vk, mapped);
+        }
+        else
+        {
+            auto& packet = *static_cast<Header*>(memory);
+            Noise noise(mapped);
+            for(unsigned k=0; k<2; k++)
+            {
+                if(WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
+                if((requested & (1u<<k)) && noise.prepare(k, &packet))
+                {
+                    packet.available |= 1u<<k;
+                    break;
+                }
+            }
+            if(packet.available & Both)
+                Serve(packet, [&] {
+                    if(!packet.prepare) return noise.draw(packet);
+                    // Only initialize WGL on this thread. The renderer keeps
+                    // using CPU colours until the second candidate is ready.
+                    if(packet.prepare != OpenGL || requested != Both ||
+                       (packet.available & OpenGL) || !noise.prepare(1, &packet)) return false;
+                    packet.available |= OpenGL;
+                    return true;
+                });
+            if(Compute* idle = noise.idleDevice()) Retire(*idle, mapped);
+        }
+    }
+
+    static DWORD WINAPI Entry(void* arg)
+    {
+        State* s = static_cast<State*>(arg);
+        HMODULE dll = s->dll;
+        // A failed initialization/dispatch signals thread exit. No renderer
+        // callback, forced thread termination or host-wide error handler.
+        try { s->Run(); }
+        catch(...) {}
+        s->Release();
+        FreeLibraryAndExitThread(dll, 0);
+    }
+};
+
+void* Session::StartThread(Effect effect, unsigned requested)
+{
+    // A one-frame edit can close before startup is polled even once.
+    // Allow overlapping cleanup, but bound repeated abandoned starts.
+    Pending& pending = Counts(effect);
+    if(state || InterlockedCompareExchange(&pending.stalled, 0, 0) ||
+       InterlockedCompareExchange(&pending.closing, 0, 0) >= 2) return nullptr;
+    const size_t bytes = effect == Effect::Noise ? MapBytes : particles::MapBytes;
+    std::unique_ptr<State> s(new(std::nothrow) State(effect, requested, bytes));
+    if(!s || !s->stop || !s->work || !s->done || !s->memory) return nullptr;
+    // VirtualAlloc supplies zeroed, page-aligned storage. Start the lifetime
+    // of the trivial packet before handing it to either thread.
+    if(effect == Effect::Noise) ::new(s->memory) Header{};
+    else
+    {
+        auto packet = ::new(s->memory) particles::Packet;
+        packet->version = particles::Protocol;
+        packet->prepare = 0;
+    }
+    // Take an actual module reference before scheduling any background code.
+    // FreeLibraryAndExitThread drops it atomically with thread exit.
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                           reinterpret_cast<LPCWSTR>(&State::Entry), &s->dll)) return nullptr;
+    InterlockedIncrement(&s->refs);
+    launch = Now();
+    thread = CreateThread(nullptr, 0, &State::Entry, s.get(), 0, nullptr);
+    if(!thread)
+    {
+        FreeLibrary(s->dll);
+        return nullptr;
+    }
+    state = s.release();
+    return state->memory;
+}
+
+bool Session::Submit()
+{
+    return state && SetEvent(state->work);
+}
+
+DWORD Session::Wait(DWORD milliseconds, int64_t frequency)
+{
+    if(!state) return WAIT_FAILED;
+    const HANDLE waits[] = {state->done, thread};
+    const DWORD status = WaitForMultipleObjects(2, waits, FALSE, milliseconds);
+    if(status == WAIT_TIMEOUT && (milliseconds || Now()-launch > 10*frequency))
+    {
+        if(!state->timedOut)
+        {
+            state->timedOut = true;
+            InterlockedIncrement(&Counts(state->effect).stalled);
+        }
+        return WAIT_FAILED;
+    }
+    return status;
+}
+
+void Session::Stop(bool recycle)
+{
+    if(!state) return;
+    state->recycle = recycle && !state->timedOut && !rejected;
+    InterlockedIncrement(&Counts(state->effect).closing);
+    state->closing = true;
+    SetEvent(state->stop);
+    CloseHandle(thread);
+    thread = nullptr;
+    state->Release();
+    state = nullptr;
+}
+
+}
+}
+#endif

@@ -31,6 +31,14 @@ call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build
 msbuild VSFilterMod.sln /m /t:Rebuild "/p:Configuration=Release (MOD)" /p:Platform=Win32
 ```
 
+The default x64 build needs no Vulkan SDK. To build a CPU-only x64 DLL, rebuild the solution with `/p:VSFMEnableGPU=false`.
+
+```bat
+msbuild VSFilterMod.sln /m /t:Rebuild "/p:Configuration=Release (MOD)" /p:Platform=x64 /p:VSFMEnableGPU=false
+```
+
+This omits the Vulkan and OpenGL compute clients and their shader resources. The CPU optimizations and host interfaces remain available. Omit the property and rebuild to restore automatic selection. Win32 always uses CPU rendering.
+
 The results:
 
 - `bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll`
@@ -109,3 +117,9 @@ zlib is the C files of its release, unchanged. `ZLIB.RC` and `ZLIB.DEF` are `zli
 Zstandard and XZ Embedded are their decoders alone, unchanged: of Zstandard the folders `lib/common` and `lib/decompress` of the release, built without the formats from before 1.0; of XZ Embedded the files for LZMA2 with CRC32 and CRC64, built to open a whole stream in one call. The switches are in `zstd.vcxproj` and `xz.vcxproj`.
 
 WebAssembly Micro Runtime is cut down to what running a module needs: no threads, no files, no sockets, no WASI. The 64-bit filter uses its Fast JIT with AsmJit, the 32-bit one its fast interpreter. Its Fast JIT is made for Linux; the changes that make it work on Windows, and those that keep its machine code from being writable while it runs, are marked `VSFilterMod` or `_WIN32` in the code. `src/wamr/vsfm` holds the few functions the filter calls. What a module may contain is decided before that, in `src/subtitles/MadeCode.cpp`.
+
+## Compute resources
+
+The normal x64 build embeds seven precompiled Vulkan shaders and one OpenGL source in `VSFilterMod.dll`. The Windows SDK supplies OpenGL declarations. `tools/compute/headers` contains the Khronos Vulkan 1.0 and 1.1 declarations and the host-memory extension, extracted from header version 350 under Apache 2.0. The filter resolves entry points at runtime. Win32 stays CPU-only.
+
+Run `python tools/compute/bake.py --check` to check the GLSL and SPIR-V hashes without any GPU SDK. To change a shader, set `VULKAN_SDK` to the Vulkan SDK directory containing glslc, spirv-val and glslangValidator and run `python tools/compute/bake.py`. Commit the shader sources, binaries and updated hashes together. The `--verify` option recompiles into a temporary directory and compares the resulting bytes. Different compiler versions may produce different bytes. Use `--headers` only when updating the bundled Vulkan declarations, then review the header diff and licence.
