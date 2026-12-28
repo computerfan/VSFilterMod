@@ -154,6 +154,11 @@
       <WholeProgramOptimization>false</WholeProgramOptimization>
     </ClCompile>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(VSFMEnableGPU)'=='false'">
+    <ClCompile>
+      <PreprocessorDefinitions>VSFM_DISABLE_GPU;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="BaseSub.cpp" />
     <ClCompile Include="CCDecoder.cpp" />
@@ -196,8 +201,8 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release (MOD)|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug (MOD)|x64'">Create</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="NoiseClient.cpp" />
-    <ClCompile Include="ComputeSession.cpp">
+    <ClCompile Include="NoiseClient.cpp" Condition="'$(VSFMEnableGPU)'!='false'" />
+    <ClCompile Include="ComputeSession.cpp" Condition="'$(VSFMEnableGPU)'!='false'">
       <PreprocessorDefinitions Condition="'$(VSFMGpuFaultTest)'=='true'">VSFM_GPU_FAULT_TEST;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <FloatingPointModel>Precise</FloatingPointModel>

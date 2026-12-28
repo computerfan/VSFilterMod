@@ -22,7 +22,7 @@ from check_particle_gpu import shutter
 from csri import Dll
 
 
-def check_resources(dll):
+def check_resources(dll, cpu_only):
     """Verify the packaged bytes even on Windows CI machines without a GPU."""
     root = Path(__file__).resolve().parents[1] / 'tools'
     kernel = C.WinDLL('kernel32', use_last_error=True)
@@ -46,6 +46,9 @@ def check_resources(dll):
         paths.append(root / 'noise/noise.comp')
         for index, path in enumerate(paths, 31001):
             res = kernel.FindResourceW(handle, index, 10)  # RT_RCDATA
+            if cpu_only:
+                assert not res and C.get_last_error() in (1813, 1814), f'expected no {path.name} resource'
+                continue
             if not res:
                 raise AssertionError(f'missing {path.name}')
             size = kernel.SizeofResource(handle, res)
@@ -178,6 +181,7 @@ def main():
     ap.add_argument('dll', type=Path)
     ap.add_argument('--reference', type=Path)
     ap.add_argument('--require-device', action='store_true')
+    ap.add_argument('--cpu-only', action='store_true', help='check a /p:VSFMEnableGPU=false build')
     ap.add_argument('--cycles', type=int, default=4)
     ap.add_argument('--faults', action='store_true', help='use only with a VSFMGpuFaultTest build')
     ap.add_argument('--child', help=argparse.SUPPRESS)
@@ -186,7 +190,9 @@ def main():
         return child(args.dll.resolve(), args.child, args.cycles)
     if args.cycles < 1:
         ap.error('use at least one unload cycle')
-    check_resources(args.dll)
+    if args.cpu_only and (args.require_device or args.faults):
+        ap.error('--cpu-only is incompatible with --require-device and --faults')
+    check_resources(args.dll, args.cpu_only)
     expected = None
     cases = [(m, '') for m in ['reference', 'cpu', 'default', 'no-vulkan', 'staging', 'reuse', 'close']]
     if args.faults:
@@ -285,7 +291,7 @@ def main():
                     assert f'VSFM {effect} render ' in trace, (mode, fault, trace)
         else:
             assert ' mismatch ' not in trace, (mode, trace)
-        if mode == 'cpu':
+        if mode == 'cpu' or args.cpu_only:
             assert 'VSFM particles' not in trace and 'VSFM noise' not in trace
         if mode == 'no-vulkan':
             assert not result['particle_gpu'] and 'VSFM noise verified backend=1' not in trace

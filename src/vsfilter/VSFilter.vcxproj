@@ -280,7 +280,7 @@
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug (MOD)|x64'">true</ExcludedFromBuild>
     </ResourceCompile>
     <ResourceCompile Include="VSFilterMod.rc" />
-    <ResourceCompile Include="ComputeShaders.rc" Condition="'$(Platform)'=='x64'" />
+    <ResourceCompile Include="ComputeShaders.rc" Condition="'$(Platform)'=='x64' and '$(VSFMEnableGPU)'!='false'" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\BaseClasses\baseclasses.vcxproj">
