@@ -942,6 +942,11 @@ bool CWord::CreateBorders()
     return CreateWidenedRegion((int)(m_style.outlineWidthX + 0.5), (int)(m_style.outlineWidthY + 0.5));
 }
 
+bool CWord::HasBorder() const
+{
+    return (int)(m_style.outlineWidthX + 0.5) > 0 || (int)(m_style.outlineWidthY + 0.5) > 0;
+}
+
 void CWord::Paint(CPoint p, CPoint org)
 {
 #ifdef _VSMOD
@@ -2809,7 +2814,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
             {
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw,
                                 w->m_ktype > 0 || w->m_style.alpha[0] < 0xff,
-                                (w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0) && !(w->m_ktype == 2 && time < w->m_kstart), 3, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
+                                w->HasBorder(time), 3, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
             }
             else if(w->m_style.borderStyle == 1 && w->m_pOpaqueBox)
             {
@@ -2836,7 +2841,7 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
 
-        if(w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0 && !(w->m_ktype == 2 && time < w->m_kstart))
+        if(w->HasBorder(time))
         {
             const int x = w->m_anchor.x, y = w->m_anchor.y;
             DWORD aoutline = w->m_style.alpha[2];
@@ -8322,7 +8327,7 @@ void FrameDraw::TakeCasters()
                 c.ax = w->m_anchor.x;
                 c.ay = w->m_anchor.y;
                 c.space = w->m_litSpace;
-                c.border = w->m_style.borderStyle == 0 && w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0;
+                c.border = w->m_style.borderStyle == 0 && w->HasBorder();
                 c.opacity = (0xFF - w->m_style.alpha[0]) / 255.0f;
                 for(int q = 0; q < 3; q++)
                 {

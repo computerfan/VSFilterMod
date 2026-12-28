@@ -224,7 +224,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
                  st.fontScaleX > 0 && st.fontScaleX <= 2000 && st.fontScaleY > 0 && st.fontScaleY <= 2000))
                 return false;
             path.bx = (int)(bx+0.5); path.by = (int)(by+0.5);
-            path.outline = bx + by > 0;
+            path.outline = path.bx > 0 || path.by > 0; // (as CWord::HasBorder)
             // ParseStr, Compact and MakeLines for a single \p1 word with
             // zero baseline. The border contributes to width, not height.
             const int w = ScaledSize(st.fontScaleX,width);

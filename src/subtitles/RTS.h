@@ -106,6 +106,11 @@ public:
 
     void Paint(CPoint p, CPoint org);
 
+    // whether the word has a border of its own at that time: one that rounds to nothing leaves no outline, and the shadow is the
+    // body's then (from Masaiki, 1837efae)
+    bool HasBorder() const;
+    bool HasBorder(int time) const { return !(m_ktype == 2 && time < m_kstart) && HasBorder(); }
+
     // Painting many words at once (see CRenderedTextSubtitle::Render): while a frame is only walked, Paint notes
     // where a word is first painted. PaintPath then makes the outlines one at a time (they come from the one GDI
     // device) and PaintApart does the rest, on any thread. PaintPath is false for a word left to Paint.

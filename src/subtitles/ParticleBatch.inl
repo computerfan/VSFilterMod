@@ -167,7 +167,7 @@ struct CRenderedTextSubtitle::ParticleBatch
             align = b.align; blur = b.blur; bord = b.bord; noShadow = b.noShadow;
             rgb = base.colors[0]; alpha = base.alpha[0];
             border = base.colors[2]; borderAlpha = base.alpha[2];
-            outlined = st.outlineWidthX + st.outlineWidthY > 0;
+            outlined = w->HasBorder();
             fillOutline = !st.alpha[1];
             offset = sub->m_relativeTo == 1 ? origin : CPoint(0,0);
             const int alignment = sub->m_scrAlignment;

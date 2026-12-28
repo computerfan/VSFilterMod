@@ -21,6 +21,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\distort` | [Moves the corners](#distortion) | r1 |  |
 | `\rnd` `\rndx` `\rndy` `\rndz` `\rnds` | [Roughens the outline](#boundaries-deforming) | r1 | r5.3.1-vmod |
 | `\motionblur` `\dblur` | [Flat line motion blur](#flat-line-motion-blur) | r5.3.1-vmod.1 |  |
+| `\bord` `\shad` | [The shadow of a very thin border](#the-shadow-of-a-very-thin-border) stays | ASS | r5.3.1-vmod.1 |
 | `\xblur` `\yblur` | [Blurs in one direction](#directional-blur) | r5.2.7b | r5.3.1-vmod |
 | `\blur` `\be` | [Soft edges without steps](#soft-edges-without-steps) | VSFilter | r5.3.1-vmod.1 |
 | `\dither` | [Fine noise in place of the last steps](#fine-noise-instead-of-steps-dither), for glows, gradients and fades | r5.3.1-vmod.1 |  |
@@ -577,6 +578,16 @@ Moves border points on random number of pixels from (-arg,arg) interval in selec
 `\rnds<seed>`
 
 Another seed gives another shape. The number is hexadecimal. Since r1.
+
+### The shadow of a very thin border
+
+A line with a border throws the shadow of letter and border together. Without a border, the shadow is that of the letter alone. A border thinner than a sixteenth of a pixel of the video cannot be drawn, so it counts as no border.
+
+```
+{\bord4\shad5\t(0,1000,\bord0)}the border goes, the shadow stays
+```
+
+> *Changed in r5.3.1-vmod.1.* Such a thin border was not drawn, but the filter still waited for it to throw the shadow. The shadow was missing with `\bord0.05`, and in the last frames of a `\t(\bord0)` it went out and came back. The fix comes from Masaiki ([1837efae](https://github.com/Masaiki/VSFilterMod/commit/1837efae13e789c9bab901022ba8984508ef4d6b)).
 
 ### Directional blur
 
@@ -2338,6 +2349,7 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | `\moves3`, `\moves4` whose first two points are the same | stood still, then jumped | follows the path ([more](#spline-move)) | `\pos` |
 | `\mover`, `\moves3`, `\moves4` on cards that pass one another | the first place said which card is in front | the place of the moment says it ([more](#cards-and-the-camera-3d-camera)) | give the cards layers |
 | borders, blurs, `\frx`, `\fry` in a script with `LayoutResX` and `LayoutResY` | the two keys were passed over | drawn as on a video of that size ([more](#the-size-a-script-was-made-for-layoutresx-layoutresy)) | take the two keys out |
+| `\shad` with a border thinner than a sixteenth of a pixel, as at the end of `\t(\bord0)` | no shadow | the shadow of the letters ([more](#the-shadow-of-a-very-thin-border)) | `\shad0` there |
 | `\rays` | a thin dark line round the letters | no line ([more](#light-rays-rays)) | – |
 | `\dof` with a blur wider than 20 pixels | made on a smaller picture, with a jump at 20, 40, 60 pixels | at full size up to 60 pixels, without jumps ([more](#wide-blurs-at-full-size)) | – |
 | `\rays` on a card under `\dof` or `\shutter` | lost light where the card was blurred | as bright as on a sharp card ([more](#light-rays-rays)) | a lower strength |

@@ -45,6 +45,7 @@ Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps
 - `LayoutResX`, `LayoutResY` in the header: new, [the size of the video the script was made for](docs/tags.md#the-size-a-script-was-made-for-layoutresx-layoutresy). Borders, blurs and perspective then look the same on a video of any size, as in libass and xy-VSFilter. Scripts without the two keys are drawn as before.
 - Scripts in UTF-8 [need no mark at their start any more](docs/install.md#the-encoding-of-a-script) (a byte order mark, BOM). Without it their letters were garbled.
 - HDR video: a script's own tag that shows the video, as hot air over a fire, [keeps the light of the lamps in it](docs/hdr.md#what-holds-for-both). They were cut to white there.
+- `\shad`: the shadow no longer goes out for a moment [when the border gets very thin](docs/tags.md#the-shadow-of-a-very-thin-border), as at the end of `\t(\bord0)`. The fix comes from Masaiki ([1837efae](https://github.com/Masaiki/VSFilterMod/commit/1837efae13e789c9bab901022ba8984508ef4d6b)).
 
 ## r5.3.1-vmod (2026-12-25)
 
