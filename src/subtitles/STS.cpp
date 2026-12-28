@@ -4069,6 +4069,7 @@ MOD_PNGIMAGE::MOD_PNGIMAGE()
     vidx = vidy = 1;
 
     pointer = NULL;
+    solid = clear = false;
 }
 
 // read embedded graphics: as far as the data goes, and no further (a picture that says it is longer is not loaded)
@@ -4189,6 +4190,17 @@ bool MOD_PNGIMAGE::processData(png_structp png_ptr, double room)
     height = (int)h;
     bpp = (int)(rowbytes / w);
     pointer = rows;
+    int least = 255, most = bpp == 4 ? 0 : 255;
+    if(bpp == 4)
+        for(int y = 0; y < height && (least == 255 || most == 0); y++)
+            for(int x = 0; x < width; x++)
+            {
+                const int a = rows[y][4 * x + 3];
+                least = min(least, a);
+                most = max(most, a);
+            }
+    solid = least == 255;
+    clear = most == 0;
     return true;
 }
 
@@ -4438,6 +4450,23 @@ static double noiseField(const MOD_NOISE& n, double dx, double dy, double dz)
     return n.type == 1 ? 1 - fabs(f) * 2.4 : f * 0.9 + 0.5;
 }
 
+// whether a fill has this one transparency (0: opaque, 255: not to be seen) all over; plain: that of its plain colour. (from
+// Masaiki's VSFilterMod, 3189c701 and 35318367)
+bool MOD_GRADIENT::allAt(int fill, DWORD plain, BYTE level) const
+{
+    if(mode[fill] == 1)
+    {
+        const BYTE* a = alpha[fill];
+        return a[0] == level && a[1] == level && a[2] == level && a[3] == level;
+    }
+    if(mode[fill] == 2 && b_images[fill].pointer)
+    {
+        if(plain >= 255 || b_images[fill].clear) return level == 255;
+        return b_images[fill].solid && plain == level;
+    }
+    return plain == level;
+}
+
 bool MOD_GRADIENT::isMade(int fill) const
 {
     for(size_t k = 0; made && k < made->uses.size(); k++)
@@ -4487,7 +4516,6 @@ void MOD_GRADIENT::clear()
     subpixx = 0;
     subpixy = 0;
     fadalpha = 0xFF;
-    bodyIsGradAlpha = false;
     clipDiff = 0;
     scrLeft = 0;
     scrBottom = 0;

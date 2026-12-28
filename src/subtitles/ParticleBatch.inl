@@ -156,7 +156,7 @@ struct CRenderedTextSubtitle::ParticleBatch
             CWord* w = line->GetHead();
             const STSStyle& st = w->m_style;
             if(st.borderStyle || st.shadowDepthX || st.shadowDepthY || st.fBlur || st.mod_grad.dither ||
-               st.mod_grad.mode[2] || st.mod_grad.bodyIsGradAlpha || st.mod_grad.madeHoles() ||
+               st.mod_grad.mode[2] || st.mod_grad.madeHoles() ||
                st.mod_grad.mode[0] || st.mod_grad.mode[1] || st.mod_grad.maskOn || st.mod_grad.raysK ||
                st.mod_blendMode != BLEND_NORMAL || st.mod_jitter.enabled || st.fontAngleX ||
                st.fontAngleY || st.fontAngleZ || w->mLit.on) return false;

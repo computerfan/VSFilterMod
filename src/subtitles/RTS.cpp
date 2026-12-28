@@ -2812,7 +2812,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
             if(w->m_style.borderStyle == 0)
             {
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw,
-                                w->m_ktype > 0 || w->m_style.alpha[0] < 0xff,
+                                w->m_ktype > 0 || !w->m_style.mod_grad.allAt(0, w->m_style.alpha[0], 0xff),
                                 w->HasBorder(time), 3, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
             }
             else if(w->m_style.borderStyle == 1 && w->m_pOpaqueBox)
@@ -2858,8 +2858,9 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
 
             if(w->m_style.borderStyle == 0)
             {
-                const bool underBody = !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha
-                                    && !w->m_style.mod_grad.bodyIsGradAlpha && !w->m_style.mod_grad.madeHoles();
+                // what is see-through in a fill shows the video and not the border's colour
+                const MOD_GRADIENT& g = w->m_style.mod_grad;
+                const bool underBody = !alpha && g.allAt(0, w->m_style.alpha[0], 0) && g.allAt(1, w->m_style.alpha[1], 0) && !g.madeHoles();
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, underBody, true, 2, w->m_style.mod_grad, mod_vc, w->m_style.mod_blendMode);
             }
             else if(w->m_style.borderStyle == 1 && w->m_pOpaqueBox)
@@ -5380,10 +5381,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 //if (!fAnimate)
                 style.mod_grad.mode[i] = 1;
 
-                if (i == 0 || i == 1) {
+                if (i == 0 || i == 1)
                     style.mod_grad.mode[0] = style.mod_grad.mode[1] = 1;
-                    style.mod_grad.bodyIsGradAlpha = true;
-                }
             }
             break;
         }

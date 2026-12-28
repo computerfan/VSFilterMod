@@ -101,6 +101,7 @@ public:
     png_byte bit_depth;
 
     png_bytep*	pointer;
+    bool	solid, clear; // all of its pixels are opaque; none can be seen
 
     MOD_PNGIMAGE();
 
@@ -208,7 +209,6 @@ public:
     COLORREF	alphas[4]; // a
     COLORREF	color[4][4]; // vc (rgb is reverted to style.colors)
     BYTE		alpha[4][4]; // va
-    bool        bodyIsGradAlpha;
     int		mode[4];
 
 // for renderer
@@ -273,6 +273,7 @@ public:
     void clear();
     // whether a tag of the script paints this fill (0: the body, 2: the border, 3: the shadow)
     bool isMade(int fill) const;
+    bool allAt(int fill, DWORD plain, BYTE level) const;
     // whether something of it is printed on the glyphs, so that the way back to them is needed
     bool wantsFace() const;
     // whether one paints the body so that something may show through it

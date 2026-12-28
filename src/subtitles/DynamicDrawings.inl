@@ -98,7 +98,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
                base.mod_rand.X || base.mod_rand.Y || base.mod_rand.Z ||
                base.fontAngleX || base.fontAngleY || base.fontAngleZ || base.fontShiftX || base.fontShiftY ||
                base.scrAlignment < 1 || base.scrAlignment > 9 ||
-               g.dither || g.raysK || g.maskOn || g.made || g.bodyIsGradAlpha || g.wantsFace() ||
+               g.dither || g.raysK || g.maskOn || g.made || g.wantsFace() ||
                g.mode[0] || g.mode[1] || g.mode[2] || g.mode[3]) return false;
             owner.DrawingScaleFor(base.relativeTo,sx,sy);
             if(!(sx > 0 && sx <= 16 && sy > 0 && sy <= 16)) return false;
