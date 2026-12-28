@@ -37,7 +37,7 @@ The default x64 build needs no Vulkan SDK. To build a CPU-only x64 DLL, rebuild 
 msbuild VSFilterMod.sln /m /t:Rebuild "/p:Configuration=Release (MOD)" /p:Platform=x64 /p:VSFMEnableGPU=false
 ```
 
-This omits the Vulkan and OpenGL compute clients and their shader resources. The CPU optimizations and host interfaces remain available. Omit the property and rebuild to restore automatic selection. Win32 always uses CPU rendering.
+This leaves out what draws [on the graphics card](graphics-card.md), with its shaders. The 32-bit filter never has it.
 
 The results:
 
@@ -89,6 +89,8 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | `src/libass` | libass and the libraries it needs |
 | `src/wamr` | WebAssembly Micro Runtime, which runs the programs of [points](made-tags.md#points-tags-with-a-program) |
 | `src/zlib`, `src/zstd`, `src/xz` | the three decoders that open [packed lines](packed-lines.md); zlib reads PNG pictures as well |
+| `src/subtitles/gpu`, `tools/compute`, `tools/noise`, `tools/particles` | drawing [on the graphics card](graphics-card.md): the calls to the driver, and the shaders |
+| `vapoursynth/sdk` | the headers of VapourSynth's API 3 and API 4 |
 | `docs` | these pages |
 
 ## Libraries
@@ -107,6 +109,8 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | zlib | 1.4 | zlib | `src/zlib` |
 | Zstandard | 1.6.0 | BSD, or GPLv2 | `src/zstd` |
 | XZ Embedded | 2026-11-20 (`52f2742`) | 0BSD | `src/xz` |
+| Vulkan headers | 350 | Apache 2.0 | `tools/compute/headers` |
+| VapourSynth headers | R82 | LGPL 2.1 or later | `vapoursynth` |
 
 The list of the characters that stand in vertical text, `src/subtitles/VerticalTable.h`, is made from Unicode 15.1 (Unicode License v3, `src/subtitles/LICENSE-UNICODE`).
 

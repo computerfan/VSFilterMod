@@ -110,6 +110,7 @@ If the letters of an old script are still wrong, look at the `Encoding` of its s
 |---|---|
 | `General\RenderAhead` | how many frames are drawn at once. By default a quarter of the processor's threads, 2 to 8. The video then has to come as RGB32. 0: off. The video can then stay NV12, P010 or P016, with all its 10 or 16 bits and with what it says of its HDR mastering, but blend modes, glass, bloom and rays do not see it |
 | `General\MadVR` | 0: do not draw beside madVR |
+| `General\GPU` | *(r5.3.1-vmod.1)* 1: [the graphics card](graphics-card.md) may draw particles and noise. For Aegisub too, and in the 64-bit filter only |
 | `Text\Libass` | 1: [libass](#libass) draws the scripts |
 
 ## AviSynth and VapourSynth
@@ -119,7 +120,7 @@ If the letters of an old script are still wrong, look at the `Encoding` of its s
 ```
 LoadPlugin("VSFilterMod.dll")
 TextSubMod(clip, string file, int charset, float fps, string vfr, bool utf8,
-           bool accurate, bool blend_video, float hdr, string renderer)
+           bool accurate, bool blend_video, float hdr, string renderer, bool gpu)
 VobSub(clip, string file, bool utf8, bool accurate)
 MaskSubMod(string file, int width, int height, float fps, int length,
            int charset, string vfr, bool utf8, bool accurate)
@@ -137,11 +138,14 @@ MaskSubMod("song.ass", 1920, 1080, 23.976, 5000).FlipVertical()
 
 ```
 core.vsfm.TextSubMod(clip clip, string file[, int charset, float fps, string vfr,
-                     int accurate=0, int blend_video=0, float hdr=0, string renderer])
+                     int accurate=0, int blend_video=0, float hdr=0, string renderer,
+                     int gpu=0])
 core.vsfm.VobSub(clip clip, string file[, int accurate=0])
 ```
 
 It takes RGB24, and YUV 4:2:0, 4:2:2 and 4:4:4 with 8, 10 or 16 bits (`YUV420P8` to `YUV444P16`). *(4:2:2 and 4:4:4: r5.3.1-vmod)*
+
+VapourSynth talks to its filters in one of two ways, API 3 and API 4. The filter knows both, under the same names, and VapourSynth takes the newer one that it knows. *(API 4: r5.3.1-vmod.1, by qwe7989199 ([#11](https://github.com/computerfan/VSFilterMod/pull/11)))*
 
 ### Parameters
 
@@ -155,6 +159,7 @@ It takes RGB24, and YUV 4:2:0, 4:2:2 and 4:4:4 with 8, 10 or 16 bits (`YUV420P8`
 | `blend_video` | false | *(r5.3.1-vmod)* blend modes, glass, bloom and rays see the video. Needs an RGB clip (RGB32 in AviSynth) |
 | `hdr` | 0 | *(r5.3.1-vmod)* draws one of the passes of an [HDR render](hdr.md#burning-into-a-video): 203 or more the light that colours have beyond white, where the number is the brightest light the script names, in cd/m², -1 what the lines hide |
 | `renderer` | `"vsfiltermod"` | *(r5.3.1-vmod)* `"libass"`: [libass](#libass) draws the script |
+| `gpu` | false | *(r5.3.1-vmod.1)* [the graphics card](graphics-card.md) may draw particles and noise, where it is faster. 64-bit only |
 
 ### Timecode files
 

@@ -13,10 +13,10 @@ A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra overr
 | [All tags](docs/tags.md) | with pictures, since which version each one is there, and what draws differently in old scripts |
 | [Tags a script brings itself](docs/made-tags.md) | how to write one, as formulas or as a small program, with [samples](docs/samples/README.md): smoke, ink, sand, water, melting and dissolving letters |
 | [Packed lines](docs/packed-lines.md) | a large script made four to five times smaller, and still an ASS file that goes into Matroska |
+| [Drawing on the graphics card](docs/graphics-card.md) | particles and noise drawn faster by the graphics card, how to switch it on, and what it needs |
 | [Moving from Lua](docs/lua-extension.md) | how to write a Lua effect as such a tag, and the page on the old Lua extension |
 | [Beside other renderers](docs/other-filters.md) | what Masaiki's VSFilterMod, xy-VSFilter, libass, MPC-HC and MPC-BE draw differently, and how to write one script for all of them |
 | [What is new](CHANGELOG.md) | the changes of each version |
-| [Windows x64 GPU acceleration](docs/particle-backends.md) | [Dense moving drawings](docs/particle-backends.md), [noise fills](docs/noise-backends.md) and [timing and pixel checks](tests/README.md#gpu-comparisons). Automatic with the single x64 DLL and a supported graphics driver. CPU fallback is built in |
 | [Building it](docs/building.md) | from the source, and the libraries in it |
 
 The picture at the top is drawn by the filter itself, from the script [docs/samples/banner.ass](docs/samples/banner.ass).
