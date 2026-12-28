@@ -63,7 +63,7 @@ def child(dll, mode, cycles):
     kernel = C.WinDLL('kernel32', use_last_error=True)
     kernel.GetModuleHandleW.argtypes = [C.c_wchar_p]
     kernel.GetModuleHandleW.restype = C.c_void_p
-    here = Path.cwd()
+    here = Path.cwd().resolve()  # Match the resolved DLL path even when TEMP uses an 8.3 alias.
     # Keep only the standard OS search directories. Never change the user's
     # loader, graphics settings, cache or installed driver.
     system = Path(os.environ['SystemRoot'])
