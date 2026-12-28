@@ -888,7 +888,7 @@ static thread_local std::vector<WordPaint>* s_paintNotes = NULL;
 CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley)
     : m_style(style), m_str(str)
     , m_width(0), m_ascent(0), m_descent(0)
-    , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
+    , m_ktype(ktype), m_kstart(kstart), m_kend(kend), m_opensSyllable(false)
     , m_scalex(scalex), m_scaley(scaley), m_eyex(1), m_eyey(1), m_par(1)
     , m_fDrawn(false), m_p(INT_MAX, INT_MAX), m_fNoted(false)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
@@ -921,7 +921,7 @@ bool CWord::Append(CWord* w)
 {
     if(!(m_style == w->m_style)
        || m_fLineBreak || w->m_fLineBreak
-       || w->m_kstart != w->m_kend || m_ktype != w->m_ktype) return(false);
+       || w->m_opensSyllable || w->m_kstart != w->m_kend || m_ktype != w->m_ktype) return(false);
 
     m_fWhiteSpaceChar = m_fWhiteSpaceChar && w->m_fWhiteSpaceChar;
     m_str += w->m_str;
@@ -3795,6 +3795,17 @@ void CRenderedTextSubtitle::ParseEffect(CSubtitle* sub, CString str)
     }
 }
 
+// A syllable may have no length, as with \k0 or behind a \kt. Its first word still changes at its own time, and not with the
+// word before. (from Masaiki's VSFilterMod, df21ee52)
+void CRenderedTextSubtitle::AddWord(CSubtitle* sub, CWord* w)
+{
+    if(!w) return;
+    w->m_opensSyllable = m_syllableOpened;
+    m_syllableOpened = false;
+    sub->m_words.AddTail(w);
+    m_kstart = m_kend;
+}
+
 void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& style)
 {
     if(!sub) return;
@@ -3812,28 +3823,16 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& 
 
         if(i < j)
         {
-            if(CWord* w = DNew CText(style, str.Mid(i, j - i), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
-            {
-                sub->m_words.AddTail(w);
-                m_kstart = m_kend;
-            }
+            AddWord(sub, DNew CText(style, str.Mid(i, j - i), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley));
         }
 
         if(c == '\n')
         {
-            if(CWord* w = DNew CText(style, CStringW(), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
-            {
-                sub->m_words.AddTail(w);
-                m_kstart = m_kend;
-            }
+            AddWord(sub, DNew CText(style, CStringW(), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley));
         }
         else if(c == ' ' || c == '\x00A0')
         {
-            if(CWord* w = DNew CText(style, CStringW(c), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
-            {
-                sub->m_words.AddTail(w);
-                m_kstart = m_kend;
-            }
+            AddWord(sub, DNew CText(style, CStringW(c), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley));
         }
 
         i = j + 1;
@@ -3852,11 +3851,7 @@ void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, CStringW str, STSStyle&
 {
     if(!sub || !str.GetLength() || !m_nPolygon) return;
 
-    if(CWord* w = DNew CPolygon(style, str, m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley, m_polygonBaselineOffset, DrawingScale(m_nPolygon)))
-    {
-        sub->m_words.AddTail(w);
-        m_kstart = m_kend;
-    }
+    AddWord(sub, DNew CPolygon(style, str, m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley, m_polygonBaselineOffset, DrawingScale(m_nPolygon)));
 }
 
 // whether s begins with p: what !s.Find(p) asks, without searching the rest of s
@@ -6482,6 +6477,7 @@ void CRenderedTextSubtitle::EndSyllable(double ticks)
 {
     m_kticks = llround(max(-2e13, min(2e13, ticks)));
     m_kend = (int)(m_kticks / 10000);
+    m_syllableOpened = true;
 }
 
 void CRenderedTextSubtitle::AddSyllable(int type, const CStringW& length)
@@ -7306,6 +7302,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     m_animEased = 0;
     m_ktype = m_kstart = m_kend = 0;
     m_kticks = 0;
+    m_syllableOpened = false;
     m_nPolygon = 0;
     m_polygonBaselineOffset = 0;
 #ifdef _VSMOD // patch m004. gradient colors

@@ -96,6 +96,7 @@ public:
     bool isOpaqueBox;
 
     int m_ktype, m_kstart, m_kend;
+    bool m_opensSyllable; // the first word behind a \k: it is not joined to the word before, not even when it has no length
 
     int m_width, m_ascent, m_descent;
 
@@ -520,6 +521,8 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     REFERENCE_TIME m_kticks; // where the last syllable ends, in 100 ns: m_kend with its fraction
     void EndSyllable(double ticks);
     void AddSyllable(int type, const CStringW& length);
+    bool m_syllableOpened; // a \k has been read, and no word since
+    void AddWord(CSubtitle* sub, CWord* w);
     int m_nPolygon;
     int m_polygonBaselineOffset;
     STSStyle *m_pStyleOverride; // the app can decide to use this style instead of a built-in one
