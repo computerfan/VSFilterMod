@@ -26,6 +26,14 @@ A script can be too heavy to be drawn for every frame. The video then goes on at
 - Glass shows the video as it was when its drawing began, a few frames earlier.
 - On pause, and when stepping frame by frame, every frame gets its own exact drawing.
 
+## A script that is saved while it is open
+
+You can leave the video open while you work on a script. The filter looks whether the file has changed, and reads it again: in players when *Auto-reload* is on in its settings, in AviSynth and VapourSynth always. Frames that an AviSynth or VapourSynth cache still holds keep the old lines until they are drawn anew.
+
+While the file cannot be read, as when a program has written only half of it, the script that was read before stays. The next good save takes its place.
+
+> *Changed in r5.3.1-vmod.1.* In players, a script that could not be read once was gone until the video was opened again. `TextSubMod` missed scripts that are saved under another name first and then renamed, as Aegisub does it. Both after Masaiki ([ff4b51ed](https://github.com/Masaiki/VSFilterMod/commit/ff4b51edb0c67b39c7e8cd75a53881bb8391a0b8), [172896bb](https://github.com/Masaiki/VSFilterMod/commit/172896bbe3fed34c271fff01be725b389f71c745)). `TextSubMod` now also finds a script again that was given without its folder.
+
 ## Caption files: SRT
 
 An SRT file is a list of captions: a number, a line with two times, and the text.

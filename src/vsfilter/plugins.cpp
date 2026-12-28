@@ -118,11 +118,15 @@ public:
 class CFilter : public CAMThread, public CCritSec
 {
 private:
-    CString m_fn;
+    CString m_fn, m_path; // as it was given, and with its folder: AviSynth is in another one later
+    FILETIME m_written; // when the file was written that was read last
 
 protected:
     float m_fps;
-    CCritSec m_csSubLock;
+    CCritSec m_csSubLock; // what is drawn, and with what
+    CRenderedTextSubtitle* m_rts; // the script, when it is one
+    int m_CharSet;
+    bool m_libass; // drawn by libass
     CComPtr<ISubPicQueue> m_pSubPicQueue;
     CComPtr<ISubPicProvider> m_pSubPicProvider;
     DWORD_PTR m_SubPicProviderId;
@@ -133,7 +137,8 @@ protected:
 
 public:
     CFilter() : m_fps(-1), m_SubPicProviderId(0), m_script_selected_yuv(CSimpleTextSubtitle::YCbCrMatrix_AUTO),
-        m_script_selected_range(CSimpleTextSubtitle::YCbCrRange_AUTO), m_video_matrix_wanted(false)
+        m_script_selected_range(CSimpleTextSubtitle::YCbCrRange_AUTO), m_video_matrix_wanted(false),
+        m_written(), m_rts(NULL), m_CharSet(DEFAULT_CHARSET), m_libass(false)
     {
         CAMThread::Create();
     }
@@ -164,15 +169,47 @@ public:
         CAutoLock cAutoLock(this);
         return m_fn;
     }
-    void SetFileName(CString fn)
+    CString Path()
+    {
+        CAutoLock cAutoLock(this);
+        return m_path;
+    }
+    // written: LastWrite of the file, asked before it was read
+    void SetFileName(CString fn, FILETIME written = FILETIME())
     {
         CAutoLock cAutoLock(this);
         m_fn = fn;
+        m_path = fn.IsEmpty() ? fn : FullPath(fn);
+        m_written = written;
+    }
+    static CString FullPath(const CString& fn)
+    {
+        const DWORD n = GetFullPathName(fn, 0, NULL, NULL);
+        if(!n) return fn;
+        CString path;
+        const DWORD m = GetFullPathName(fn, n, path.GetBuffer(n), NULL);
+        path.ReleaseBuffer(m < n ? m : 0);
+        return path.IsEmpty() ? fn : path;
+    }
+    // 0: there is no such file
+    static FILETIME LastWrite(const CString& fn)
+    {
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        return GetFileAttributesEx(fn, GetFileExInfoStandard, &info) ? info.ftLastWriteTime : FILETIME();
+    }
+
+    void TakeMatrix(const CRenderedTextSubtitle* rts)
+    {
+        CAutoLock cAutoLock(this);
+        m_script_selected_yuv = rts->m_eYCbCrMatrix;
+        m_script_selected_range = rts->m_eYCbCrRange;
+        m_video_matrix_wanted = rts->m_fYCbCrNone;
     }
 
     bool Picture(int type, int width, int height, REFERENCE_TIME rt,
                  CComPtr<ISubPic>& pSubPic, CRect& r)
     {
+        CAutoLock cAutoLock(&m_csSubLock);
         if(!m_pSubPicProvider)
             return(false);
 
@@ -229,6 +266,7 @@ public:
     // the picture kept for the frame drawn last may lack something
     void Forget()
     {
+        CAutoLock cAutoLock(&m_csSubLock);
         m_pSubPicQueue = NULL;
         m_SubPicProviderId = 0;
     }
@@ -238,6 +276,7 @@ public:
     // AviSynth keeps RGB frames bottom-up, so the rows are walked from the last one up.
     bool RenderDirect(SubPicDesc& dst, REFERENCE_TIME rt, float fps)
     {
+        CAutoLock cAutoLock(&m_csSubLock);
         if(!m_pSubPicProvider)
             return(false);
 
@@ -254,75 +293,84 @@ public:
         return(SUCCEEDED(hr));
     }
 
-    DWORD ThreadProc()
+private:
+    // The script as its file is now, beside the one that is drawn, which stays until the new one is whole: a file that cannot
+    // be read (yet) changes nothing (from Masaiki, 172896bb)
+    void ReloadText(const CString& path)
     {
-        SetThreadPriority(m_hThread, THREAD_PRIORITY_LOWEST);
-
-        CAtlArray<HANDLE> handles;
-        handles.Add(GetRequestHandle());
-
-        CString fn = GetFileName();
-        CFileStatus fs;
-        fs.m_mtime = 0;
-        CFileGetStatus(fn, fs);
-
-        while(1)
+        CComPtr<ISubPicProvider> provider;
+        CRenderedTextSubtitle* rts = NULL;
+        const long refused = vsfm::Refused();
+        bool opened = false;
+        try
         {
-            DWORD i = WaitForMultipleObjects(handles.GetCount(), handles.GetData(), FALSE, 1000);
+            rts = new CRenderedTextSubtitle(&m_csSubLock);
+            provider = (ISubPicProvider*)rts;
+            rts->UseLibass(m_libass);
+            opened = rts->Open(path, m_CharSet);
+        }
+        catch(...) { vsfm::NoteThrown(); }
 
-            if(WAIT_OBJECT_0 == i)
-            {
-                Reply(S_OK);
-                break;
-            }
-            else if(WAIT_OBJECT_0 + 1 >= i && i <= WAIT_OBJECT_0 + handles.GetCount())
-            {
-                if(FindNextChangeNotification(handles[i - WAIT_OBJECT_0]))
-                {
-                    CFileStatus fs2;
-                    fs2.m_mtime = 0;
-                    CFileGetStatus(fn, fs2);
+        CAutoLock cAutoLock(&m_csSubLock);
+        if(!m_rts || path != Path()) return; // another file is open by now
+        if(vsfm::Refused() != refused)
+        {
+            // there is no room for both: the old one goes first
+            provider = NULL;
+            rts = m_rts;
+            try { opened = rts->Open(path, m_CharSet); }
+            catch(...) { vsfm::NoteThrown(); }
+        }
+        else if(opened)
+        {
+            rts->m_hdrPass = m_rts->m_hdrPass;
+            m_rts = rts;
+            m_pSubPicProvider = provider;
+        }
+        if(!opened) return;
+        TakeMatrix(rts);
+        Forget();
+    }
 
-                    if(fs.m_mtime < fs2.m_mtime)
-                    {
-                        fs.m_mtime = fs2.m_mtime;
+    // Reads the file again when it is another than the one that was read last. Its time alone tells, not the notices of
+    // Windows: a file that is written under another name and then renamed gives none of a write
+    void ReloadIfChanged(int& waited)
+    {
+        CString path;
+        FILETIME read;
+        {
+            CAutoLock cAutoLock(this);
+            path = m_path;
+            read = m_written;
+        }
+        if(path.IsEmpty()) return;
+        const FILETIME now = LastWrite(path);
+        if(!CompareFileTime(&now, &read) || !(now.dwLowDateTime | now.dwHighDateTime)) return; // the same, or gone
 
-                        if(CComQIPtr<ISubStream> pSubStream = m_pSubPicProvider)
-                        {
-                            CAutoLock cAutoLock(&m_csSubLock);
-                            pSubStream->Reload();
-                        }
-                    }
-                }
-            }
-            else if(WAIT_TIMEOUT == i)
-            {
-                CString fn2 = GetFileName();
+        // somebody is still writing it. One who never closes it is not waited for longer than that
+        const HANDLE h = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if(h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        else if(++waited < 20) return;
+        waited = 0;
 
-                if(fn != fn2)
-                {
-                    CPath p(fn2);
-                    p.RemoveFileSpec();
-                    HANDLE h = FindFirstChangeNotification(p, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE);
-                    if(h != INVALID_HANDLE_VALUE)
-                    {
-                        fn = fn2;
-                        handles.SetCount(1);
-                        handles.Add(h);
-                    }
-                }
-            }
-            else // if(WAIT_ABANDONED_0 == i || WAIT_FAILED == i)
-            {
-                break;
-            }
+        if(m_rts) ReloadText(path);
+        else if(CComQIPtr<ISubStream> pSubStream = m_pSubPicProvider)
+        {
+            CAutoLock cAutoLock(&m_csSubLock);
+            pSubStream->Reload();
+            Forget();
         }
 
-        m_hThread = 0;
+        CAutoLock cAutoLock(this);
+        if(path == m_path) m_written = now; // whether it could be read or not: the next time it changes
+    }
 
-        for(ptrdiff_t i = 1; i < handles.GetCount(); i++)
-            FindCloseChangeNotification(handles[i]);
-
+    DWORD ThreadProc()
+    {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        int waited = 0;
+        while(WaitForSingleObject(GetRequestHandle(), 500) == WAIT_TIMEOUT) ReloadIfChanged(waited);
+        Reply(S_OK);
         return 0;
     }
 };
@@ -337,13 +385,15 @@ public:
 
     bool Open(CString fn)
     {
+        CAutoLock cAutoLock(&m_csSubLock);
         SetFileName(_T(""));
         m_pSubPicProvider = NULL;
 
+        const FILETIME written = LastWrite(fn);
         if(CVobSubFile* vsf = new CVobSubFile(&m_csSubLock))
         {
             m_pSubPicProvider = (ISubPicProvider*)vsf;
-            if(vsf->Open(CString(fn))) SetFileName(fn);
+            if(vsf->Open(CString(fn))) SetFileName(fn, written);
             else m_pSubPicProvider = NULL;
         }
 
@@ -353,12 +403,6 @@ public:
 
 class CTextSubFilter : virtual public CFilter
 {
-    int m_CharSet;
-
-protected:
-    CRenderedTextSubtitle* m_rts; // the script, when it is one
-    bool m_libass; // drawn by libass
-
 public:
     // hdr, the brightest light of the script in cd/m2, 203 (SDR white) or more: the HDR pass, which holds the light of
     // the lines beyond SDR white, as a part of hdr - 203; below 0: the occluder pass; 0: an ordinary render. Gives what
@@ -375,9 +419,10 @@ public:
     }
 
     CTextSubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET, float fps = -1, bool libass = false)
-        : m_CharSet(CharSet), m_rts(NULL), m_libass(libass)
     {
         m_fps = fps;
+        m_CharSet = CharSet;
+        m_libass = libass;
         if(!fn.IsEmpty()) TryOpen([&] { Open(fn, CharSet); });
     }
 
@@ -388,9 +433,13 @@ public:
 
     bool Open(CString fn, int CharSet = DEFAULT_CHARSET)
     {
+        CAutoLock cAutoLock(&m_csSubLock);
         SetFileName(_T(""));
         m_pSubPicProvider = NULL;
+        m_rts = NULL;
+        m_CharSet = CharSet;
 
+        const FILETIME written = LastWrite(fn);
         if(!m_pSubPicProvider)
         {
             if(CRenderedTextSubtitle* rts = new CRenderedTextSubtitle(&m_csSubLock))
@@ -399,11 +448,9 @@ public:
                 m_pSubPicProvider = (ISubPicProvider*)rts;
                 if(rts->Open(CString(fn), CharSet))
                 {
-                    SetFileName(fn);
+                    SetFileName(fn, written);
                     m_rts = rts;
-                    m_script_selected_yuv = rts->m_eYCbCrMatrix;
-                    m_script_selected_range = rts->m_eYCbCrRange;
-                    m_video_matrix_wanted = rts->m_fYCbCrNone;
+                    TakeMatrix(rts);
                 }
                 else m_pSubPicProvider = NULL;
             }

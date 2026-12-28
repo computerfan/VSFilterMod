@@ -23,6 +23,7 @@
 #include <math.h>
 #include <time.h>
 #include "DirectVobSubFilter.h"
+#include "..\subtitles\Refused.h"
 #include "MadVRSub.h"
 #include "TextInputPin.h"
 #include "DirectVobSubPropPage.h"
@@ -1819,15 +1820,21 @@ void CDirectVobSubFilter2::OutputConnected()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool CDirectVobSubFilter::Open()
+bool CDirectVobSubFilter::Open(bool reload)
 {
     AFX_MANAGE_STATE(AfxGetStaticModuleState());
 
     CAutoLock cAutolock(&m_csQueueLock);
 
-    m_pSubStreams.RemoveAll();
-
-    m_frd.files.RemoveAll();
+    // Kept apart until all are open (from Masaiki, ff4b51ed)
+    CInterfaceList<ISubStream> streams;
+    CAtlList<CString> files;
+    const long refused = vsfm::Refused();
+    if(!reload)
+    {
+        m_pSubStreams.RemoveAll();
+        m_frd.files.RemoveAll();
+    }
 
     CAtlArray<CString> paths;
 
@@ -1844,7 +1851,7 @@ bool CDirectVobSubFilter::Open()
 
     for(ptrdiff_t i = 0; i < ret.GetCount(); i++)
     {
-        if(m_frd.files.Find(ret[i].fn))
+        if(files.Find(ret[i].fn))
             continue;
 
         CComPtr<ISubStream> pSubStream;
@@ -1855,7 +1862,7 @@ bool CDirectVobSubFilter::Open()
             if(pVSF && pVSF->Open(ret[i].fn) && pVSF->GetStreamCount() > 0)
             {
                 pSubStream = pVSF.Detach();
-                m_frd.files.AddTail(ret[i].fn.Left(ret[i].fn.GetLength() - 4) + _T(".sub"));
+                files.AddTail(ret[i].fn.Left(ret[i].fn.GetLength() - 4) + _T(".sub"));
             }
         }
 
@@ -1871,16 +1878,25 @@ bool CDirectVobSubFilter::Open()
             if(pRTS && pRTS->Open(ret[i].fn, DEFAULT_CHARSET) && pRTS->GetStreamCount() > 0)
             {
                 pSubStream = pRTS.Detach();
-                m_frd.files.AddTail(ret[i].fn + _T(".style"));
+                files.AddTail(ret[i].fn + _T(".style"));
             }
+            else if(reload && m_frd.files.Find(ret[i].fn))
+                return false;
         }
 
         if(pSubStream)
         {
-            m_pSubStreams.AddTail(pSubStream);
-            m_frd.files.AddTail(ret[i].fn);
+            streams.AddTail(pSubStream);
+            files.AddTail(ret[i].fn);
         }
     }
+
+    if(reload && vsfm::Refused() != refused) return false; // some of their lines may be missing
+
+    m_pSubStreams.RemoveAll();
+    m_pSubStreams.AddTailList(&streams);
+    m_frd.files.RemoveAll();
+    m_frd.files.AddTailList(&files);
 
     for(ptrdiff_t i = 0; i < m_pTextInput.GetCount(); i++)
     {
@@ -2239,7 +2255,9 @@ DWORD CDirectVobSubFilter::ThreadProc()
                     if(CFileGetStatus(m_frd.files.GetNext(pos), status)
                        && m_frd.mtime[i] != status.m_mtime)
                     {
-                        Open();
+                        const long refused = vsfm::Refused();
+                        // no room for the old ones and the new: the old ones go first
+                        if(!Open(true) && vsfm::Refused() != refused) Open();
                         SetupFRD(paths, handles);
                         break;
                     }

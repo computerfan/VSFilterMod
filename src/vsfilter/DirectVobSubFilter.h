@@ -169,7 +169,8 @@ protected:
     // don't set the "hide subtitles" stream until we are finished with loading
     bool m_fLoading;
 
-    bool Open();
+    // reload: what is there stays when a script of it cannot be read now, as one that an editor is still writing
+    bool Open(bool reload = false);
 
     int FindPreferedLanguage(bool fHideToo = true);
     void UpdatePreferedLanguages(CString lang);
