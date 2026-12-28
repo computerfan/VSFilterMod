@@ -64,10 +64,10 @@ typedef enum {
 class MOD_RANDOM
 {
 public:
-    // in 64ths of a script pixel
-    int X;
-    int Y;
-    int Z;
+    // in 64ths of a pixel of the video, or of one of LayoutRes where the script names it
+    double X;
+    double Y;
+    double Z;
     int Seed; // random seed
 
     bool operator == (MOD_RANDOM& mr);

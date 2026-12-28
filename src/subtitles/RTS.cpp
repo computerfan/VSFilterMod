@@ -1168,6 +1168,27 @@ static bool Solve3(const double A0[3][3], const double b0[3], double x[3])
     return true;
 }
 
+// \rnd: how far each point of an outline goes, x, y and z in turn, in 64ths of a pixel of the picture; by 1000 pixels at
+// most. The numbers are those that VSFilterMod has always had, so a seed gives the shape that it gave: hundredths of a
+// 64th, by rand(). They are drawn for four points at a time, the last of the four first, and also for those that the last
+// four don't have. rand() ends at 32767: above \rnd20.4 it does not reach the other side, and the points go one way more
+// than the other, above \rnd41 that way alone
+static std::vector<float> Scatter(const MOD_RANDOM& random, size_t points, double scalex, double scaley, double scalez)
+{
+    auto whole = [](double v) { return v > 0 ? floor(min(v, 64000.0)) : 0.0; };
+    const double way[3] = {whole(random.X) * 100, whole(random.Y) * 100, whole(random.Z) * 100};
+    const float scale[3] = {(float)scalex, (float)scaley, (float)scalez};
+    std::vector<float> to;
+    srand(random.Seed);
+    if(way[0] == 0 && way[1] == 0 && way[2] == 0) return to;
+    to.resize((points + 3) / 4 * 12);
+    for(size_t four = 0; four < to.size(); four += 12)
+        for(int place = 9; place >= 0; place -= 3)
+            for(int k = 0; k < 3; k++)
+                if(way[k] > 0) to[four + place + k] = (float)(way[k] - rand() % (int)(way[k] * 2 + 1)) * 0.01f * scale[k];
+    return to;
+}
+
 // \3d: the word is a flat card in the scene, turned by \frx \fry \frz about \org, at the depth \pos(x,y,z) or \z gives
 // it (script pixels), seen through the frame's camera Scene().cams[m_cam3d]. Its points end up relative to m_anchor, where
 // its line puts the word's body.
@@ -1212,12 +1233,7 @@ void CWord::Transform3D(CPoint org)
     const double d1x = m_style.mod_distort.pointsx[0], d1y = m_style.mod_distort.pointsy[0];
     const double d2x = m_style.mod_distort.pointsx[1], d2y = m_style.mod_distort.pointsy[1];
     const double d3x = m_style.mod_distort.pointsx[2], d3y = m_style.mod_distort.pointsy[2];
-    auto most = [](double r) { return r > 0 ? min(r, 64000.0) : 0.0; };
-    const double xrnd = most(m_style.mod_rand.X) * m_scalex;
-    const double yrnd = most(m_style.mod_rand.Y) * m_scaley;
-    const double zrnd = most(m_style.mod_rand.Z) * (m_scalex + m_scaley) / 2;
-    auto chance = [](double r) { return r > 0 ? r * (1 - 2.0 * rand() / RAND_MAX) : 0.0; };
-    srand(m_style.mod_rand.Seed);
+    const std::vector<float> scatter = Scatter(m_style.mod_rand, mPathPoints, m_eyex, m_eyey, DepthScale());
 
     const size_t n = mPathPoints;
     std::vector<double> pc(n * 3); // the points as the camera sees them
@@ -1233,9 +1249,13 @@ void CWord::Transform3D(CPoint org)
             x = dminx + (d1x * u + d3x * v + (d2x - d1x - d3x) * u * v) * dxsz;
             y = dminy + (d1y * u + d3y * v + (d2y - d1y - d3y) * u * v) * dysz;
         }
-        x += chance(xrnd);
-        y += chance(yrnd);
-        const double zr = chance(zrnd); // out of the card's plane, before it is turned
+        double zr = 0; // out of the card's plane, before it is turned
+        if(!scatter.empty())
+        {
+            x += scatter[3 * i];
+            y += scatter[3 * i + 1];
+            zr = scatter[3 * i + 2];
+        }
         const double _x = x;
         x = scalex * (x + m_style.fontShiftX * y) + ax - ox;
         y = scaley * (y + m_style.fontShiftY * _x) + ay - oy;
@@ -1634,17 +1654,11 @@ void CWord::Transform(CPoint org)
     double say = sin((CAM_PI / 180) * m_style.fontAngleY);
 
 #ifdef _VSMOD
-    // \rnd: how far each point of the outline may go, in 64ths of a pixel of the frame; 1000 script pixels at most
-    auto most = [](double r) { return r > 0 ? min(r, 64000.0) : 0.0; };
-    double xrnd = most(m_style.mod_rand.X) * m_scalex;
-    double yrnd = most(m_style.mod_rand.Y) * m_scaley;
-    double zrnd = most(m_style.mod_rand.Z) * DepthScale();
-    auto chance = [](double r) { return r > 0 ? r * (1 - 2.0 * rand() / RAND_MAX) : 0.0; };
+    const std::vector<float> scatter = Scatter(m_style.mod_rand, mPathPoints, m_eyex, m_eyey, DepthScale());
     const double depth = m_style.mod_z * DepthScale();
 
     bool ortho = m_style.mod_ortho;
 
-    srand(m_style.mod_rand.Seed);
     // CPUID from VDub
     bool fSSE2 = !!(g_cpuid.m_flags & CCpuID::sse2);
 
@@ -1786,33 +1800,12 @@ void CWord::Transform(CPoint org)
             }
 
             // randomize
-            if(xrnd!=0 || yrnd!=0 || zrnd!=0)
+            if(!scatter.empty())
             {
-                __declspec(align(16)) float rx[4], ry[4], rz[4]; 
-                for(int k = 3; k >= 0; k--) // the first point lies in the highest place
-                {
-                    rx[k] = chance(xrnd);
-                    ry[k] = chance(yrnd);
-                    rz[k] = chance(zrnd);
-                }
-
-                if(xrnd!=0)
-                {
-                    __m128 __rx = _mm_load_ps(rx);
-                    __pointx = _mm_add_ps(__pointx, __rx);
-                }
-
-                if(yrnd!=0)
-                {
-                    __m128 __ry = _mm_load_ps(ry);
-                    __pointy = _mm_add_ps(__pointy, __ry);
-                }
-
-                if(zrnd!=0)
-                {
-                    __m128 __rz = _mm_load_ps(rz);
-                    __pointz = _mm_add_ps(__pointz, __rz);
-                }
+                const float* r = &scatter[12 * i]; // of the four points the first lies in the highest place
+                __pointx = _mm_add_ps(__pointx, _mm_set_ps(r[0], r[3], r[6], r[9]));
+                __pointy = _mm_add_ps(__pointy, _mm_set_ps(r[1], r[4], r[7], r[10]));
+                __pointz = _mm_add_ps(__pointz, _mm_set_ps(r[2], r[5], r[8], r[11]));
             }
 
             // scale and shift
@@ -1962,9 +1955,12 @@ void CWord::Transform(CPoint org)
             }
 
             // patch m003. random text points
-            x += chance(xrnd);
-            y += chance(yrnd);
-            z += chance(zrnd);
+            if(!scatter.empty())
+            {
+                x += scatter[3 * i];
+                y += scatter[3 * i + 1];
+                z += scatter[3 * i + 2];
+            }
 #else
             z = 0;
 #endif
@@ -6029,28 +6025,28 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         case Tag_rndx:
         {
-            double dst = TagNumber(p) * 64;
+            double dst = TagNumber(p) * 8; // 1/8 of a pixel
             double nx = CalcAnimation(dst, style.mod_rand.X, fAnimate);
             style.mod_rand.X = !p.IsEmpty() ? nx : org.mod_rand.X;
             break;
         }
         case Tag_rndy:
         {
-            double dst = TagNumber(p) * 64;
+            double dst = TagNumber(p) * 8;
             double nx = CalcAnimation(dst, style.mod_rand.Y, fAnimate);
             style.mod_rand.Y = !p.IsEmpty() ? nx : org.mod_rand.Y;
             break;
         }
         case Tag_rndz:
         {
-            double dst = TagNumber(p) * 64;
+            double dst = TagNumber(p) * 8;
             double nx = CalcAnimation(dst, style.mod_rand.Z, fAnimate);
             style.mod_rand.Z = !p.IsEmpty() ? nx : org.mod_rand.Z;
             break;
         }
         case Tag_rnd:
         {
-            double dst = TagNumber(p) * 64;
+            double dst = TagNumber(p) * 8;
             style.mod_rand.X = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.X, fAnimate) : org.mod_rand.X;
             style.mod_rand.Y = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.Y, fAnimate) : org.mod_rand.Y;
             style.mod_rand.Z = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.Z, fAnimate) : org.mod_rand.Z;
