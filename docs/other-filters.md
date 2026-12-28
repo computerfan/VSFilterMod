@@ -24,7 +24,7 @@ All but the two players drew the same test scripts, and their pictures were meas
 
 This filter is built on Masaiki's VSFilterMod. Tags that VSFilterMod has are meant to look here as they do there, and what is new has tags of its own. A few old tags count in another unit here, by choice: see [the tags of VSFilterMod](#the-tags-of-vsfiltermod).
 
-Where the two versions differ, each has a column. In r5.3.1-vmod.1 `\blur`, `\frx` and `\fry` count as in the branch `main` of Masaiki's VSFilterMod, xy-VSFilter and libass, and `LayoutRes` is read. Fractions, full turns, images, gradients and see-through colours are as in the branch `main` too. r5.3.1-vmod passes `LayoutRes` over. It counts `\frx` and `\fry` in script pixels, and `\blur` too where the script has `ScaledBorderAndShadow: yes`. [What a new version draws differently](tags.md#old-scripts) is listed with the tags.
+Where the two versions differ, each has a column. In r5.3.1-vmod.1 `\blur`, `\frx` and `\fry` count as in the branch `main` of Masaiki's VSFilterMod, xy-VSFilter and libass, and `LayoutRes` is read. Fractions, full turns, images, gradients and see-through colours are as in the branch `main` too. [Karaoke before its time](#a-syllable-before-its-time), a `\t` that has not begun and two [settings in players](#settings-in-a-player) are as in Masaiki's xy-VSFilter bbedd976. r5.3.1-vmod passes `LayoutRes` over. It counts `\frx` and `\fry` in script pixels, and `\blur` too where the script has `ScaledBorderAndShadow: yes`. [What a new version draws differently](tags.md#old-scripts) is listed with the tags.
 
 ### Masaiki's VSFilterMod r5.3.1
 
@@ -163,6 +163,18 @@ What moves is 1 ms behind on those frames as well.
 
 This touches only lines that start or end exactly on a frame, as those of effects made frame by frame. Let them start and end 1/100 of a second earlier, and the lost millisecond no longer matters.
 
+## A syllable before its time
+
+Until its time comes, a syllable has the colour of `\2c`. The first column of its letters, one pixel wide, should have it too:
+
+| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | Masaiki's xy-VSFilter bbedd976 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
+|---|---|---|---|---|---|---|---|---|---|---|
+| first column of a syllable that has not begun, with `\k`, `\kf` or `\ko` | `\2c` | `\1c`, depending on the word's place | `\1c`, depending on the word's place | `\1c`, depending on the word's place | `\1c`, depending on the word's place | `\2c` | `\2c` | `\2c` | `\2c` | `\2c` |
+
+Where the column is in `\1c`, a thin line stands at the left edge of the word. It does so when the letter begins in the left part of a pixel: at `\fs64` in 3 of 8 places between two pixels, at `\fs160` in 4 of 8. [Vmoe mod r5.3.1-vmod.1](tags.md#before-a-syllable-is-sung) has the fix of Masaiki's xy-VSFilter ([Masaiki/xy-VSFilter#82](https://github.com/Masaiki/xy-VSFilter/pull/82)).
+
+![Two cases in four versions, side by side. The word Hill before its time, white, with its left edge enlarged: a red column stands there in Vmoe mod r5.3.1-vmod and in both versions of Masaiki's VSFilterMod, and none in Vmoe mod r5.3.1-vmod.1. A box with a striped image and \t(1000,2000,\1vc), at 0.5 s: the image is there in Vmoe mod r5.3.1-vmod.1, and gone in the other three](img/other-filters-early.png)
+
 ## Tags that are read in another way
 
 | You write | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter 17ed3411 | pinterf's xy-VSFilter 3.2.0.810 | libass 0.17.5 | MPC-HC 8b07f39c | MPC-BE f2b6e0ed |
@@ -194,6 +206,8 @@ xy-VSFilter, libass, MPC-HC and MPC-BE don't know gradients (`\1vc`, `\1va`), im
 | see-through parts of a `\1img` inside a border | show the video | show the border's colour | show the border's colour | show the video |
 | `\1img(file,40,0)\t(0,1000,\1img(file))` at its end | the offset is 0,0 | the offset is still 40,0 | the offset is still 40,0 | the offset is 0,0 |
 | `\1img(a.png)\t(0,1000,\1img(b.png))` | `b.png` from the start of the `\t` on | `a.png` all the time | `a.png` all the time | `b.png` from the start of the `\t` on |
+| `\1img(file)\t(1000,2000,\1vc(…))` before the `\t` begins | the image | the plain colour of `\1c` | the plain colour of `\1c` | the plain colour of `\1c` |
+| `\jitter(5,5,5,5,40,11)\t(1000,2000,\jitter(5,5,5,5,40,19))` before the `\t` begins | shakes by the seed 11 | shakes by the seed 19 | shakes by the seed 19 | shakes by the seed 19 |
 | `\1img(file)\2vc(…)` | the image | the plain colour | the plain colour | the image |
 | `\t(0,500,\1c&HFF0000&)\2vc(…)` at its end | blue | the colour from before the `\t` | the colour from before the `\t` | blue |
 | place of a `\1img` at `\blur4`, beside its place without a blur | 6 pixels left and 6 down | 13 pixels left and 13 down | 13 pixels left and 13 down | 6 pixels left and 6 down |
@@ -211,12 +225,29 @@ For the pictures this is a choice of this filter, made in r5.3.1-vmod: a picture
 - **Seams.** An image smaller than its letter is repeated. Where the letter stands between two pixels, Vmoe mod r5.3.1-vmod mixes the last column of the image with the first one at every seam, and at the left edge of the letter too. [Vmoe mod r5.3.1-vmod.1](tags.md#where-an-image-begins-again) and both of Masaiki's versions show the first column there.
 - **Offsets inside a `\t`.** Outside a `\t`, all versions put an image named without offsets at 0,0, even where an earlier tag gave it others. [Vmoe mod r5.3.1-vmod.1](tags.md#an-image-inside-a-t) and the branch `main` read the tag inside a `\t` in the same way, and the image moves there evenly. Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1 leave it where it was. Give an image its offsets wherever you name it, `\1img(file,0,0)`, and all versions agree.
 - **Another image inside a `\t`.** Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1 pass over the name, so an image that is named only inside a `\t` never shows. In [Vmoe mod r5.3.1-vmod.1](tags.md#an-image-inside-a-t) and the branch `main` it takes the place of the one before when the `\t` starts, at once and without a crossfade. For all versions, end the line there and begin a new one with the other image.
+- **Before a `\t` begins.** A `\t` with a gradient takes the place of an image, and one with `\jitter` can give another seed. In [Vmoe mod r5.3.1-vmod.1](tags.md#before-a-t-begins) both happen when the `\t` begins. In Vmoe mod r5.3.1-vmod and both versions of Masaiki's VSFilterMod they happen on the first frame of the line. Masaiki's xy-VSFilter, set to VSFilterMod, does as those three in 17ed3411, and as Vmoe mod r5.3.1-vmod.1 in bbedd976. For all versions, end the line where the `\t` would begin and start a new one.
 - **Two fills.** A karaoke line has a fill for what is sung and one for what is not. In Vmoe mod r5.3.1-vmod and Masaiki's VSFilterMod r5.3.1 a gradient on one of them takes an image off the other one, and the colour that a `\t` gave it. In [Vmoe mod r5.3.1-vmod.1](tags.md#a-gradient-to-the-level) and the branch `main` each has its own.
 - **One level.** The last two rows can be measured, not seen. xy-VSFilter and libass draw the white at 191 too.
 
 More than 2,300 pairs of old tags were drawn in Vmoe mod r5.3.1-vmod.1 and in the branch `main`, on letters and on a drawing, on a video of the script's size, and more than 3,000 random lines with several tags and syllables. Beside what this page lists, no pixel differed by more than 34 levels of 255, and at most 76 pixels of a picture by more than 12. The most came from `\distort`. Blurred edges are 1 or 2 levels apart, because this filter [rounds them later](tags.md#soft-edges-without-steps).
 
 Every tag marked with r5.3.1-vmod or later on the page of [all tags](tags.md) is there in this filter only, and so are `\blend`, `\ortho`, `\fshp`, `\xblur` and `\yblur`.
+
+## Settings in a player
+
+The filters for DirectShow players share settings that come from VSFilter. These do different things:
+
+| | Vmoe mod r5.3.1-vmod.1 | Vmoe mod r5.3.1-vmod | Masaiki's VSFilterMod r5.3.1 | Masaiki's VSFilterMod, branch `main`, 1837efae | Masaiki's xy-VSFilter bbedd976 | pinterf's xy-VSFilter 3.2.0.810 |
+|---|---|---|---|---|---|---|
+| *Only show forced subtitles*, for DVD subtitles in a pair of files or inside an MKV | the forced ones, at once | all of them | all of them | all of them | the forced ones, at once | all of them |
+| *Vertical padding* to 4:3, for a film of 640x272 | a frame of 640x480, the film in its middle | the frame stays 640x272, and the subtitles stand too far left | the frame stays 640x272, and the subtitles stand too far left | the frame stays 640x272, and the subtitles stand too far left | a frame of 640x480, the film in its middle | a frame of 640x480, the film in its middle |
+| *MOD32 fix*, for a film 1918 wide | 1920 wide, with 2 black columns | the frame stays 1918 wide, and the subtitles stand about a pixel too high | the frame stays 1918 wide, and the subtitles stand about a pixel too high | the frame stays 1918 wide, and the subtitles stand about a pixel too high | 1920 wide, with 2 black columns | 1920 wide, with 2 columns that are not painted |
+
+Both of xy-VSFilter's columns were compared by their source code. [bbedd976](https://github.com/Masaiki/xy-VSFilter/commit/bbedd976) is a later state of the branch `xysubfilter_libass` than 17ed3411.
+
+![Two settings in four versions, side by side. With "Only show forced subtitles" a subtitle that is not forced is left out in Vmoe mod r5.3.1-vmod.1, and shown in Vmoe mod r5.3.1-vmod and both versions of Masaiki's VSFilterMod. With vertical padding to 4:3 a film of 640x272 stands in the middle of a 4:3 frame in Vmoe mod r5.3.1-vmod.1, with the subtitle below it. In the other three it keeps its size, and the subtitle stands too far left](img/other-filters-players.png)
+
+What the settings do is described under [DVD subtitles](install.md#dvd-subtitles-only-the-forced-ones) and [a frame larger than the picture](install.md#a-frame-larger-than-the-picture).
 
 ## One script for all of them
 

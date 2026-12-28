@@ -26,6 +26,36 @@ A script can be too heavy to be drawn for every frame. The video then goes on at
 - Glass shows the video as it was when its drawing began, a few frames earlier.
 - On pause, and when stepping frame by frame, every frame gets its own exact drawing.
 
+### DVD subtitles: only the forced ones
+
+DVD subtitles are pictures. They come as a pair of files, `.idx` and `.sub`, or inside an MKV. Some of them can be marked as *forced*: those that everyone should see, as when a sign is shown or another language is spoken for a moment.
+
+*Only show forced subtitles*, on the first page of the filter's settings, leaves out all others. It holds for a pair of files and for subtitles inside the video's file, and counts at once, while the video plays *(since r5.3.1-vmod.1)*. Up to r5.3.1-vmod the option changed nothing.
+
+An `.idx` file can also ask for this itself, with the line `forced subs: ON`, and so can the track of an MKV *(since r5.3.1-vmod.1)*. That holds while the option is off. After the option was switched on and off again, all subtitles are shown.
+
+The fix comes from Masaiki ([Masaiki/xy-VSFilter#82](https://github.com/Masaiki/xy-VSFilter/pull/82)). What other filters do with the option is on the page [Beside other renderers](other-filters.md#settings-in-a-player).
+
+### A frame larger than the picture
+
+On the page *General* of the filter's settings, *Picture Size* gives the player a larger frame than the video's, with the video in its middle:
+
+| Setting | What it does |
+|---|---|
+| Vertical padding | adds black above and below, up to 16:9, 4:3, or 480 or 576 rows. *Crop* cuts the video instead |
+| MOD32 fix | adds black at the sides, up to a width that 32 divides, for old renderers that need it: 1910 becomes 1920 |
+| Resolution | doubles the video, so that subtitles are drawn finer. Off unless it is chosen |
+
+A script is laid over all of the larger frame. With vertical padding, subtitles at the bottom stand on the black below the video, and letters grow with the height of the frame.
+
+![A film of 640x272 with a subtitle, without padding and with vertical padding to 4:3. In r5.3.1-vmod the film stays 640x272 with the padding, and the subtitle only moves to the left. In r5.3.1-vmod.1 the frame is 640x480, the film stands in its middle, and the subtitle on the black below it](img/padding.png)
+
+> *Changed in r5.3.1-vmod.1.* In r5.3.1-vmod the frame kept its size, and only the subtitles moved, as if it had grown. If you turned one of these settings on in an earlier version, it takes effect with this one. Turn it off if you don't want it.
+
+Open the video again after a change. All of these settings are off at first, and most players don't need them: the player and its renderer fit the video to the screen.
+
+The black covers all of the border, in every format of the video. This comes from Masaiki ([Masaiki/xy-VSFilter#82](https://github.com/Masaiki/xy-VSFilter/pull/82)).
+
 ## A script that is saved while it is open
 
 You can leave the video open while you work on a script. The filter looks whether the file has changed, and reads it again: in players when *Auto-reload* is on in its settings, in AviSynth and VapourSynth always. Frames that an AviSynth or VapourSynth cache still holds keep the old lines until they are drawn anew.

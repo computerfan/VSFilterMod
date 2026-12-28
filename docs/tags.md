@@ -972,6 +972,18 @@ A script whose times are right needs no change. Where times were set later by ey
 
 A second fault is gone with it: a syllable that a `\clip` or the left edge of the picture cut off could be drawn as sung from its first moment.
 
+#### Before a syllable is sung
+
+> *Changed in r5.3.1-vmod.1.*
+
+Until its time comes, a syllable has the colour of `\2c` and nothing of that of `\1c`, with `\k`, `\kf` and `\ko`. In earlier builds the first column of a word could be in `\1c` already: a line one pixel wide in the wrong colour, seen best on letters that begin with an upright stroke, as `H` or `l`. It was there when the letter began in the left part of a pixel, so it came and went on words that move. The fix comes from Masaiki ([Masaiki/xy-VSFilter#82](https://github.com/Masaiki/xy-VSFilter/pull/82)).
+
+![The word Hill before its time, white on blue, its left edge enlarged. In r5.3.1-vmod a red line stands at the left edge of the H, in r5.3.1-vmod.1 there is none](img/unsung.png)
+
+```ass
+{\k100}oh {\kf100\1c&H0000FF&\2c&HFFFFFF&}Hill
+```
+
 ### The way a `\t` goes: `\~vmoe~curve`
 
 > Since r5.3.1-vmod.
@@ -1332,6 +1344,19 @@ A `\t` moves the offsets of an image, `\1img(sky.png,0,0)\t(0,2000,\1img(sky.png
 - **Offsets that are left out** are 0,0 in a `\t`, as they are everywhere else. The image moves there evenly. Earlier builds left it where it was.
 
 So write the offsets with every name, `\1img(file,x,y)`, and in a `\t` name the image that you want to see. An image that is not found changes nothing.
+
+#### Before a `\t` begins
+
+> *Changed in r5.3.1-vmod.1.*
+
+A `\t` changes nothing before its start. Two cases did not keep to that:
+
+- **A gradient over an image or a pattern.** In `\1img(sky.png)\t(1000,2000,\1vc(…))` the image was gone from the first frame of the line on, a second too early, and so was a `\$noise`. With `\$va` in the `\t` it was the same. Now the image stays until the `\t` begins. There it makes way for the gradient, at once and without a crossfade.
+- **Another seed of `\jitter`.** In `\jitter(5,5,5,5,40,11)\t(1000,2000,\jitter(5,5,5,5,40,19))` the line shook by the second seed from its first frame on. Now it does from the start of the `\t` on.
+
+![A box with a striped image and \t(1000,2000,\1vc), at 0.5 s and at 2 s. At 0.5 s the box is plain white in r5.3.1-vmod, and shows the image in r5.3.1-vmod.1. At 2 s both show the gradient](img/t-waits.png)
+
+The fix comes from Masaiki ([Masaiki/xy-VSFilter#82](https://github.com/Masaiki/xy-VSFilter/pull/82)). For the old look, write the gradient or the seed outside the `\t`.
 
 #### Where an image begins again
 
@@ -2549,6 +2574,9 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | `\k0`, and a word right behind `\kt` | changed with the syllable before it | changes at its own time ([more](#fractions-in-fs-k-and-clip)) | take the `\k0` out |
 | `\1img`, or `\1c`, `\1a` in a `\t`, before a `\2vc` or `\2va`, and the other way round | the gradient on one fill undid them on the other | both are there ([more](#a-gradient-to-the-level)) | take them out |
 | `\$img` inside a `\t`, with the name of another image | the name was passed over | the other image, from the start of the `\t` on ([more](#an-image-inside-a-t)) | name the first image there |
+| `\$vc`, `\$va` inside a `\t`, over a `\$img` or `\$noise` | took the image away from the line's first frame on | the image stays until the `\t` begins ([more](#before-a-t-begins)) | write the gradient outside the `\t` |
+| a new seed of `\jitter` inside a `\t` | counted from the line's first frame on | counts from the start of the `\t` on ([more](#before-a-t-begins)) | write the seed outside the `\t` |
+| `\k`, `\kf`, `\ko` before the syllable's time | the first column of a word could be in `\1c` | all of it is in `\2c` ([more](#before-a-syllable-is-sung)) | – |
 | `\$img` inside a `\t`, without offsets | stayed where it was | goes to 0,0 ([more](#an-image-inside-a-t)) | write the offsets |
 | see-through colours, and `\$vc` with four equal colours | up to a level or two off | exact ([more](#a-see-through-colour-to-the-level)) | – |
 | `\frx`, `\fry` on a drawing at `\p2` to `\p5` | a perspective that is far too strong | as at `\p1` ([more](#drawings-in-perspective-p2-and-up)) | – |
