@@ -4397,7 +4397,9 @@ static double fbm3(double x, double y, double z, int octaves)
 }
 
 // bilinear, wrapping in both directions; rows are stored bottom-up
-static void sampleWrap(const MOD_PNGIMAGE& im, double u, double v, DWORD ch[4])
+// seam: at the seam of a repeated image its first column and its last row stand alone; else they are mixed with those on the
+// other side
+static void sampleWrap(const MOD_PNGIMAGE& im, double u, double v, bool seam, DWORD ch[4])
 {
     const int W = im.width, H = im.height, bpp = im.bpp;
     const double flx = floor(u), fly = floor(v);
@@ -4407,7 +4409,8 @@ static void sampleWrap(const MOD_PNGIMAGE& im, double u, double v, DWORD ch[4])
     if(x0 < 0 || x0 >= W) x0 = 0; // u or v is no number
     if(y0 < 0 || y0 >= H) y0 = 0;
     const int x1 = x0 + 1 < W ? x0 + 1 : 0;
-    const int y1 = y0 + 1 < H ? y0 + 1 : 0;
+    const int y1 = y0 + 1 < H ? y0 + 1 : seam ? y0 : 0;
+    if(seam && wx && !x1) x0 = 0;
     const BYTE* r0 = im.pointer[H - 1 - y0];
     const BYTE* r1 = im.pointer[H - 1 - y1];
     const BYTE* p00 = r0 + x0 * bpp; const BYTE* p01 = r0 + x1 * bpp;
@@ -4671,7 +4674,8 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
         // from the bottom left corner of the glyph's bitmap, and with the glyph between two pixels. Rows count up here and
         // the parts of a pixel down. A picture at rest lies on whole pixels and stays sharp
         double u = tx - subpixx / 8.0, v = ty + clipDiff + subpixy / 8.0, cx = width / 2.0, cy;
-        if(im.angle != 0 || im.xscale != 100 || im.yscale != 100 || im.vidx != 1 || im.vidy != 1)
+        const bool turned = im.angle != 0 || im.xscale != 100 || im.yscale != 100 || im.vidx != 1 || im.vidy != 1;
+        if(turned)
         {
             const double vx = im.vidx > 0 ? im.vidx : 1, vy = im.vidy > 0 ? im.vidy : 1;
             // in script pixels, from the centres of the frame's, and laid from the bottom left corner that the glyph's
@@ -4688,7 +4692,8 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
             v = (-dx * im.sina + dy * im.cosa) / sy + cy;
         }
         DWORD ch[4];
-        sampleWrap(im, u + im.xoffset, v + im.yoffset, ch);
+        // (one pixel for one, a seam is as in Masaiki's VSFilterMod, 35318367)
+        sampleWrap(im, u + im.xoffset, v + im.yoffset, !turned, ch);
         // (by the opacity of the fill the picture is on, wherever in the line it was set. From Masaiki's fork of
         // VSFilterMod, d7e24cb6)
         BYTE al = div_255_fast(div_255_fast(ch[3] * (0xff - (alphas[i] & 0xff))) * (0xff - fadalpha));
