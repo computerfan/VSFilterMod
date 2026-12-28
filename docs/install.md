@@ -298,6 +298,8 @@ The DLL also holds [libass](https://github.com/libass/libass), the renderer that
 - **AviSynth, VapourSynth:** `TextSubMod(..., renderer="libass")`.
 - **DirectShow players:** set the DWORD `Libass` to 1 under `HKEY_CURRENT_USER\Software\Gabest\VSFilterMod\Text`, then open the video again. It holds for every script until you set it back to 0.
 
+What the two draw differently is on the page [Beside other renderers](other-filters.md).
+
 ## HDR
 
 > New in r5.3.1-vmod.

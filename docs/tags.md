@@ -196,7 +196,7 @@ LayoutResY: 1080
 | letters, where the video is stored narrower than it is shown (a DVD of 720x480, shown at 16:9) | as wide as if it were not | as wide as on the video the script was made for |
 | speed of `Banner;` and `Scroll up;` with a small delay | at most one pixel of the video in a millisecond | at most one pixel of `LayoutRes` in a millisecond |
 
-`\be` counts passes over the pixels of the picture and stays so. The tags of this filter that have a length, such as `\bloom`, `\rays`, `\glass` and `\dof`, are in script pixels already, and a `\3d` card has the camera of its scene.
+`\be` counts passes over the pixels of the picture and stays so, as in libass; [other renderers](other-filters.md#what-layoutres-changes) make more passes where the video is larger than `LayoutRes`. The tags of this filter that have a length, such as `\bloom`, `\rays`, `\glass` and `\dof`, are in script pixels already, and a `\3d` card has the camera of its scene.
 
 *Example*
 
@@ -210,7 +210,7 @@ One script with `PlayResX: 640`, `PlayResY: 360` and without `ScaledBorderAndSha
 
 **When it doesn't hold.** `LayoutRes` stands for the whole picture. If bars were cut off the video, or added, the picture has another shape, and the letters would be drawn too wide or too narrow. Such a script needs its places moved anyway; change `PlayRes` and `LayoutRes` together then.
 
-**Who else reads them.** libass (since 0.17, so mpv and VLC too where they are built with it), pinterf's xy-VSFilter (since 3.2.0.809) and MPC-HC. The libass developers [proposed the keys](https://github.com/libass/libass/pull/641), because a script could not say which video its borders and blurs were meant for, and no program could work it out afterwards.
+**Who else reads them.** libass (since 0.17, so mpv and VLC too where they are built with it), pinterf's xy-VSFilter (since 3.2.0.809) and MPC-HC. The libass developers [proposed the keys](https://github.com/libass/libass/pull/641), because a script could not say which video its borders and blurs were meant for, and no program could work it out afterwards. What else the renderers draw differently is on [a page of its own](other-filters.md).
 
 ### What `\blur` counts in
 
