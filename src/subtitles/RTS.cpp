@@ -4718,17 +4718,27 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 
             if(params.GetCount() >= 1)// file[,xoffset,yoffset[,angle]]
             {
-                if(!fAnimate && params.Given(0))
-                {
-                    if(LoadModImage(params[0], style.mod_grad.b_images[i]))
-                        style.mod_grad.mode[i] = 2;
-                }
+                // inside a \t the image changes when the \t begins, and offsets left out go back to 0, as they do outside
+                // one. (from Masaiki's VSFilterMod, 3189c701 and 35318367)
                 MOD_PNGIMAGE& im = style.mod_grad.b_images[i];
-                if(params.Enough(3))
+                bool named = false;
+                if(params.Given(0) && !(fAnimate && m_time < m_animStart))
                 {
-                    if(params.Given(1)) im.xoffset = CalcAnimation(wcstol(params[1], NULL, 10), im.xoffset, fAnimate);
-                    if(params.Given(2)) im.yoffset = CalcAnimation(wcstol(params[2], NULL, 10), im.yoffset, fAnimate);
+                    MOD_PNGIMAGE other;
+                    if(!LoadModImage(params[0], other)) break; // the tag does nothing without its image
+                    if(fAnimate) // from where the last one lies
+                    {
+                        other.xoffset = im.xoffset;
+                        other.yoffset = im.yoffset;
+                        other.setTransform(im.angle, im.xscale, im.yscale);
+                    }
+                    im = other;
+                    style.mod_grad.mode[i] = 2;
+                    named = fAnimate;
                 }
+                const bool offsets = params.Enough(3);
+                if(offsets ? params.Given(1) : named) im.xoffset = CalcAnimation(offsets ? wcstol(params[1], NULL, 10) : 0, im.xoffset, fAnimate);
+                if(offsets ? params.Given(2) : named) im.yoffset = CalcAnimation(offsets ? wcstol(params[2], NULL, 10) : 0, im.yoffset, fAnimate);
                 if(params.GetCount() >= 4) // [,angle[,xscale[,yscale]]]: turns and scales the texture, animatable with \t
                 {
                     const double na = params.Given(3) ? TagNumber(params[3]) : im.angle;
