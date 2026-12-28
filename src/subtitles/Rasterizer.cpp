@@ -2704,8 +2704,10 @@ bool Rasterizer::Rasterize(int xsub, int ysub, double fBlur, double beReach, dou
     if(!mWideOutline.empty() || fBlur > 0 || fGaussianBlur > 0 || lens || moveR)
     {
         int bluradjust = 0;
+        // as far as the blur reaches to each side, no further: images and gradients begin at the corner of this room. (from
+        // Masaiki's VSFilterMod, 371d455c. GaussianKernel is at most as wide)
         if(fGaussianBlur > 0)
-            bluradjust += (int)(fGaussianBlur * 3 * 8 + 0.5) | 1;
+            bluradjust += 8 * ((int)ceil(fGaussianBlur * 3) / 2);
         if(fBlur > 0)
             bluradjust += 8 * (int)beReach;
 #ifdef _VSMOD
