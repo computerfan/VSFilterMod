@@ -123,6 +123,7 @@ namespace VapourSynth {
                 if(vsfm::Refused() != refused) return std::string("not enough memory to open ") + name;
                 if(!text->opened()) return std::string("can't open ") + name;
                 if(const char* wrong = text->SetHdrPass(host.number(in, "hdr", 0.f))) return wrong;
+                text->UseGpu(host.integer(in, "gpu", 0) != 0);
             } else {
                 bitmap = std::make_unique<BitmapFilter>(file.get());
                 if(vsfm::Refused() != refused) return std::string("not enough memory to open ") + name;
@@ -324,7 +325,7 @@ namespace VapourSynth4 {
                              VS_MAKE_VERSION(VERSION_MAJOR, VERSION_MINOR), VAPOURSYNTH_API_VERSION, 0, plugin))
             return;
         api->registerFunction("TextSubMod", "clip:vnode;file:data;charset:int:opt;fps:float:opt;vfr:data:opt;"
-            "accurate:int:opt;blend_video:int:opt;hdr:float:opt;renderer:data:opt;",
+            "accurate:int:opt;blend_video:int:opt;hdr:float:opt;renderer:data:opt;gpu:int:opt;",
             "clip:vnode;", create, const_cast<char*>("TextSubMod"), plugin);
         api->registerFunction("VobSub", "clip:vnode;file:data;accurate:int:opt;",
             "clip:vnode;", create, const_cast<char*>("VobSub"), plugin);

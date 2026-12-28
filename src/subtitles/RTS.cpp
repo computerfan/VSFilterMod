@@ -3597,6 +3597,7 @@ CRect CScreenLayoutAllocator::AllocRect(CSubtitle* s, int segment, int entry, in
 // CRenderedTextSubtitle
 
 bool CRenderedTextSubtitle::s_useLibass = false;
+bool CRenderedTextSubtitle::s_useGpu = false;
 
 CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOverride, bool doOverride)
     : ISubPicProviderImpl(pLock), m_doOverrideStyle(doOverride), m_pStyleOverride(styleOverride)
@@ -3613,6 +3614,7 @@ CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOve
 
     m_scene = new RenderScene();
     InitializeSRWLock(&m_renderLock);
+    UseGpu(s_useGpu);
 }
 
 CRenderedTextSubtitle::~CRenderedTextSubtitle()
@@ -3630,6 +3632,14 @@ void CRenderedTextSubtitle::UseLibass(bool use)
     m_libass = use ? new CLibassRenderer() : NULL;
 }
 
+void CRenderedTextSubtitle::UseGpu(bool use)
+{
+    m_gpu = use;
+#if VSFM_NATIVE_GPU
+    m_scene->gpu.allowed = use;
+#endif
+}
+
 void CRenderedTextSubtitle::OnOpened()
 {
     if(m_libass && m_exttype == EXTSSA && m_mode == TIME) m_libass->SetFile(m_path, GetCount());
@@ -3645,6 +3655,7 @@ void CRenderedTextSubtitle::Copy(CSimpleTextSubtitle& sts)
     {
         m_size = pRTS->m_size;
         UseLibass(pRTS->m_libass != NULL);
+        UseGpu(pRTS->m_gpu);
     }
     if(m_libass) m_libass->Clear(); // its styles and lines are the copied ones
 }

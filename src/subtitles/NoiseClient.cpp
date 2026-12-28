@@ -12,10 +12,10 @@
 namespace vsfm {
 namespace gpu {
 namespace {
-static unsigned NoisePreference()
+static unsigned NoisePreference(bool allowed)
 {
     wchar_t s[16];
-    const DWORD n = vsfm::gpu::Preference(L"VSFILTERMOD_NOISE_BACKEND", s);
+    const DWORD n = vsfm::gpu::Preference(L"VSFILTERMOD_NOISE_BACKEND", allowed, s);
     if(!n || n >= _countof(s)) return Cpu;
     if(!_wcsicmp(s, L"auto")) return Both;
     if(!_wcsicmp(s, L"opengl")) return OpenGL;
@@ -412,7 +412,7 @@ const DWORD* Fill::Get(MOD_GRADIENT& g, int slot, int w, int h, const BYTE* src,
     if(host->disabled) return nullptr;
     if(!host->client)
     {
-        const unsigned mode = NoisePreference();
+        const unsigned mode = NoisePreference(host->allowed);
         if(!mode) { host->disabled = true; return nullptr; }
         uint32_t parameters[Params];
         if(!Dense(src,step,w,h) || !Parameters(parameters,g,slot,w,h)) return nullptr;

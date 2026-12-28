@@ -743,6 +743,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
         if(!hits) return false;
 #if VSFM_NATIVE_SURFACE && VSFM_LINE_MOTION
         deviceEnd = 0;
+        device.allowed = owner.m_gpu;
         try { Stage(spd,hits); }
         catch(const std::bad_alloc&) { device.Fail("allocation"); }
         framePixels.bytes = 0;

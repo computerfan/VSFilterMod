@@ -21,6 +21,7 @@ struct Client : gpu::Channel<Packet>
         unsigned samples = 0, slow = 0, cooldown = 0, checked = 0;
         bool rendered = false;
     } profiles[2][3][2], *current = nullptr;
+    bool allowed = false; // by the setting of the script's host
     bool available = false, automatic = false, trace = false, disabled = false;
     int64_t freq = 0, start = 0, prepared = 0;
     Config config{};
@@ -67,7 +68,7 @@ struct Client : gpu::Channel<Packet>
         if(!freq)
         {
             wchar_t s[16]{};
-            const DWORD n = gpu::Preference(L"VSFILTERMOD_PARTICLE_BACKEND",s);
+            const DWORD n = gpu::Preference(L"VSFILTERMOD_PARTICLE_BACKEND",allowed,s);
             if(!n || n>=_countof(s) || (_wcsicmp(s,L"auto") && _wcsicmp(s,L"vulkan")))
             {
                 disabled = true;

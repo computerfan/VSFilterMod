@@ -10,6 +10,7 @@ struct Host
 {
     SRWLOCK lock = SRWLOCK_INIT;
     Client* client = nullptr;
+    bool allowed = false; // by the setting of the script's host
     bool disabled = false;
     ~Host();
     Host() = default;

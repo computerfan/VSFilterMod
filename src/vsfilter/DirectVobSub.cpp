@@ -45,6 +45,8 @@ CDirectVobSub::CDirectVobSub()
     m_nRenderAhead = min(m_nRenderAhead, 32);
     // Text\Libass: 1, scripts opened from now on are drawn by libass
     CRenderedTextSubtitle::s_useLibass = !!theApp.GetProfileInt(ResStr(IDS_R_TEXT), _T("Libass"), 0);
+    // General\GPU: 1, the graphics card may draw what it does faster, in scripts opened from now on (and in Aegisub: csriapi.cpp)
+    CRenderedTextSubtitle::s_useGpu = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), _T("GPU"), 0);
     m_fOverridePlacement = !!theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_OVERRIDEPLACEMENT), 0);
     m_PlacementXperc = theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_XPERC), 50);
     m_PlacementYperc = theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_YPERC), 90);

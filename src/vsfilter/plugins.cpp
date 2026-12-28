@@ -127,6 +127,7 @@ protected:
     CRenderedTextSubtitle* m_rts; // the script, when it is one
     int m_CharSet;
     bool m_libass; // drawn by libass
+    bool m_gpu;    // the graphics card may help (CRenderedTextSubtitle::UseGpu)
     CComPtr<ISubPicQueue> m_pSubPicQueue;
     CComPtr<ISubPicProvider> m_pSubPicProvider;
     DWORD_PTR m_SubPicProviderId;
@@ -138,7 +139,7 @@ protected:
 public:
     CFilter() : m_fps(-1), m_SubPicProviderId(0), m_script_selected_yuv(CSimpleTextSubtitle::YCbCrMatrix_AUTO),
         m_script_selected_range(CSimpleTextSubtitle::YCbCrRange_AUTO), m_video_matrix_wanted(false),
-        m_written(), m_rts(NULL), m_CharSet(DEFAULT_CHARSET), m_libass(false)
+        m_written(), m_rts(NULL), m_CharSet(DEFAULT_CHARSET), m_libass(false), m_gpu(false)
     {
         CAMThread::Create();
     }
@@ -307,6 +308,7 @@ private:
             rts = new CRenderedTextSubtitle(&m_csSubLock);
             provider = (ISubPicProvider*)rts;
             rts->UseLibass(m_libass);
+            rts->UseGpu(m_gpu);
             opened = rts->Open(path, m_CharSet);
         }
         catch(...) { vsfm::NoteThrown(); }
@@ -418,6 +420,13 @@ public:
         return NULL;
     }
 
+    // gpu: whether the graphics card may draw what it does faster
+    void UseGpu(bool use)
+    {
+        m_gpu = use;
+        if(m_rts) m_rts->UseGpu(use);
+    }
+
     CTextSubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET, float fps = -1, bool libass = false)
     {
         m_fps = fps;
@@ -445,6 +454,7 @@ public:
             if(CRenderedTextSubtitle* rts = new CRenderedTextSubtitle(&m_csSubLock))
             {
                 rts->UseLibass(m_libass);
+                rts->UseGpu(m_gpu);
                 m_pSubPicProvider = (ISubPicProvider*)rts;
                 if(rts->Open(CString(fn), CharSet))
                 {
@@ -1044,7 +1054,7 @@ AVSValue __cdecl VobSubCreateS(AVSValue args, void* user_data, IScriptEnvironmen
 class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
 {
 public:
-    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false, bool blend_video = false, float hdr = 0, bool libass = false,
+    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false, bool blend_video = false, float hdr = 0, bool libass = false, bool gpu = false,
                             long refused = vsfm::Refused()) //vfr patch
         : CTextSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : AnsiFileName(fn), CharSet, fps, libass)
         , CAvisynthFilter(c, env, vfr, accurate, blend_video)
@@ -1063,6 +1073,7 @@ public:
 #endif
         if(const char* wrong = SetHdrPass(hdr))
             env->ThrowError("TextSubMod: %s", wrong);
+        UseGpu(gpu);
     }
 };
 
@@ -1106,7 +1117,8 @@ AVSValue __cdecl TextSubCreateGeneral(AVSValue args, void* user_data, IScriptEnv
                args[6].AsBool(false),
                args[7].AsBool(false),
                (float)args[8].AsFloat(0),
-               libass));
+               libass,
+               args[10].AsBool(false)));
 }
 
 AVSValue __cdecl TextSubSwapUV(AVSValue args, void* user_data, IScriptEnvironment* env)
@@ -1186,7 +1198,7 @@ const char* __stdcall AvisynthPluginInit3(IScriptEnvironment * env, const AVS_Li
 
     env->AddFunction("VobSub", "cs[utf8]b[accurate]b", VobSubCreateS, 0);
 #ifdef _VSMOD
-    env->AddFunction("TextSubMod", "c[file]s[charset]i[fps]f[vfr]s[utf8]b[accurate]b[blend_video]b[hdr]f[renderer]s", TextSubCreateGeneral, 0);
+    env->AddFunction("TextSubMod", "c[file]s[charset]i[fps]f[vfr]s[utf8]b[accurate]b[blend_video]b[hdr]f[renderer]s[gpu]b", TextSubCreateGeneral, 0);
     env->AddFunction("TextSubModSwapUV", "b", TextSubSwapUV, 0);
     env->AddFunction("MaskSubMod", "[file]s[width]i[height]i[fps]f[length]i[charset]i[vfr]s[utf8]b[accurate]b", MaskSubCreate, 0);
 #else
@@ -1533,6 +1545,9 @@ namespace VapourSynth {
         if (err)
             d.accurate16bit = false;
 
+        if (d.textsub)
+            d.textsub->UseGpu(vsapi->propGetInt(in, "gpu", 0, &err) != 0);
+
         d.blendVideo = filterName == "TextSubMod" && vsapi->propGetInt(in, "blend_video", 0, &err) != 0;
         if (err)
             d.blendVideo = false;
@@ -1570,7 +1585,8 @@ namespace VapourSynth {
                      "accurate:int:opt;"
                      "blend_video:int:opt;"
                      "hdr:float:opt;"
-                     "renderer:data:opt;",
+                     "renderer:data:opt;"
+                     "gpu:int:opt;",
                      vsfilterCreate, const_cast<char *>("TextSubMod"), plugin);
         registerFunc("VobSub",
                      "clip:clip;"

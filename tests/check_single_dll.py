@@ -22,6 +22,16 @@ from check_particle_gpu import shutter
 from csri import Dll
 
 
+def setting():
+    """General\\GPU: the value for players and Aegisub, which holds for CSRI and so for these tests"""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Gabest\VSFilterMod\General') as k:
+            return winreg.QueryValueEx(k, 'GPU')[0]
+    except OSError:
+        return 0
+
+
 def check_resources(dll, cpu_only):
     """Verify the packaged bytes even on Windows CI machines without a GPU."""
     root = Path(__file__).resolve().parents[1] / 'tools'
@@ -79,6 +89,8 @@ def child(dll, mode, cycles):
         os.environ['VSFILTERMOD_GPU_BACKEND'] = 'cpu'
     if mode == 'reuse':
         os.environ['VSFILTERMOD_GPU_BACKEND'] = 'vulkan'
+    if mode in ('auto', 'no-vulkan', 'staging', 'close'):
+        os.environ['VSFILTERMOD_GPU_BACKEND'] = 'auto'
     if mode in ('vulkan', 'opengl'):
         os.environ['VSFILTERMOD_GPU_BACKEND'] = mode
     if mode == 'no-vulkan':
@@ -117,10 +129,10 @@ def child(dll, mode, cycles):
                     results.append(hashlib.sha256(pixels).hexdigest())
                     if fault == 'hold-init' and count == 1:
                         time.sleep(.1)  # let the worker enter the simulated driver
-                    if i == 0 and count > 1 and mode != 'cpu':
+                    if i == 0 and count > 1 and mode not in ('cpu', 'off'):
                         time.sleep(.55)
-                    if i == 4 and mode == 'default' and fault in ('different', 'status', 'slow-vk', 'no-gl',
-                                                                  'probe-different', 'vulkan-runtime'):
+                    if i == 4 and mode in ('auto', 'staging') and (not fault or fault in (
+                            'different', 'status', 'slow-vk', 'no-gl', 'probe-different', 'vulkan-runtime')):
                         time.sleep(.6)  # second backend starts in the background
             finally:
                 track.close()
@@ -156,10 +168,10 @@ def child(dll, mode, cycles):
                 os.environ.pop('VSFM_TEST_HOLD')
             time.sleep(.5)
             render(source, width, height, count)
-        if mode == 'cpu':
+        if mode in ('cpu', 'off'):
             for name in ('opengl32.dll', 'vulkan-1.dll'):
                 if name not in initial and kernel.GetModuleHandleW(name):
-                    raise AssertionError('CPU override loaded ' + name)
+                    raise AssertionError(mode + ' loaded ' + name)
         t = time.monotonic()
         _ctypes.FreeLibrary(module.d._handle)
         del module
@@ -194,14 +206,14 @@ def main():
         ap.error('--cpu-only is incompatible with --require-device and --faults')
     check_resources(args.dll, args.cpu_only)
     expected = None
-    cases = [(m, '') for m in ['reference', 'cpu', 'default', 'no-vulkan', 'staging', 'reuse', 'close']]
+    cases = [(m, '') for m in ['reference', 'cpu', 'off', 'auto', 'no-vulkan', 'staging', 'reuse', 'close']]
     if args.faults:
         if b'VSFM_TEST_FAULT' not in args.dll.read_bytes():
             ap.error('build the test DLL with /p:VSFMGpuFaultTest=true')
         faults = ['startup', 'throw', 'status', 'different', 'timeout', 'late-throw', 'late-status', 'late-timeout']
         cases = [('reference', '')] + [(api, f) for api in ('vulkan', 'opengl') for f in faults]
-        cases.extend([('default', 'runtime'), ('default', 'entry'), ('vulkan', 'hold'), ('vulkan', 'hold-init')])
-        cases.extend(('default', f) for f in ('different', 'status', 'slow-vk', 'no-gl',
+        cases.extend([('auto', 'runtime'), ('auto', 'entry'), ('vulkan', 'hold'), ('vulkan', 'hold-init')])
+        cases.extend(('auto', f) for f in ('different', 'status', 'slow-vk', 'no-gl',
                                                 'probe-different', 'probe-timeout', 'vulkan-runtime'))
     else:
         assert b'VSFM_TEST_FAULT' not in args.dll.read_bytes(), 'test-only fault injection in release binary'
@@ -261,7 +273,7 @@ def main():
                     if fault == 'probe-different':
                         assert result['deferred_gl'] == 1 and result['gl_checked'] >= 2, trace
                     continue
-                if mode == 'default' and fault in ('different', 'status', 'slow-vk', 'no-gl'):
+                if mode == 'auto' and fault in ('different', 'status', 'slow-vk', 'no-gl'):
                     if effect == 'noise':
                         assert result['deferred_gl'] == 1, (fault, trace)
                         if fault == 'no-gl':
@@ -291,14 +303,17 @@ def main():
                     assert f'VSFM {effect} render ' in trace, (mode, fault, trace)
         else:
             assert ' mismatch ' not in trace, (mode, trace)
-        if mode == 'cpu' or args.cpu_only:
+        # ('off' leaves the choice to the setting GPU, which is 0 unless the user of this PC has changed it)
+        if mode == 'cpu' or args.cpu_only or mode == 'off' and not setting():
             assert 'VSFM particles' not in trace and 'VSFM noise' not in trace
         if mode == 'no-vulkan':
             assert not result['particle_gpu'] and 'VSFM noise verified backend=1' not in trace
             if args.require_device:
                 assert 'VSFM particles unavailable' in trace
-        if args.require_device and not fault and mode in ('default', 'staging'):
-            assert result['particle_gpu'] and result['noise_gpu'], (mode, trace)
+        if args.require_device and not fault and mode in ('auto', 'staging'):
+            # (both were timed, and the processor may have won. The forced cases above and below need the card)
+            assert result['particle_gpu'] or 'VSFM particles cpu ' in trace, (mode, trace)
+            assert result['noise_gpu'] or 'VSFM noise selected backend=0' in trace, (mode, trace)
             if mode == 'staging':
                 assert 'ready-staged' in trace and 'VSFM noise direct' not in trace
         print(json.dumps(result), flush=True)

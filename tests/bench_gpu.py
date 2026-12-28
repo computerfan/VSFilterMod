@@ -115,10 +115,6 @@ class Trial:
                           VSFILTERMOD_PARTICLE_TRACE='1',
                           VSFILTERMOD_NOISE_SPLIT='1' if self.mode == 'split' else '0')
 
-        if mode == 'default':
-            for key in ('GPU', 'PARTICLE', 'NOISE'):
-                os.environ.pop('VSFILTERMOD_' + key + '_BACKEND', None)
-
     def draw(self, ms, salt, background, trace, marker):
         self.setup()
         self.px.fill((salt*13+31) % 214)
@@ -292,7 +288,7 @@ def main():
     cli.add_argument('--warmup', type=float, default=1.15)
     cli.add_argument('--background', choices=['solid', 'ramp'], default='solid')
     cli.add_argument('--save-ass', action='store_true')
-    cli.add_argument('--modes', nargs='+', choices=[*MODES, 'default', 'opengl', 'split', 'old_vulkan'], default=MODES)
+    cli.add_argument('--modes', nargs='+', choices=[*MODES, 'opengl', 'split', 'old_vulkan'], default=MODES)
     args = cli.parse_args()
     if (min(args.frames, args.count, args.runs) < 1 or len(set(args.modes)) < 2 or
             len(args.modes) != len(set(args.modes)) or args.angle not in range(721)):

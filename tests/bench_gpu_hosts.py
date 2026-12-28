@@ -47,9 +47,6 @@ def invoke(engine, args, dll, ass, mode, output, log):
     env = dict(os.environ, VSFILTERMOD_GPU_BACKEND=mode, VSFILTERMOD_NOISE_BACKEND=mode,
                VSFILTERMOD_PARTICLE_BACKEND=mode, VSFILTERMOD_PARTICLE_TRACE='1',
                VSFILTERMOD_NOISE_TRACE='1', VSFILTERMOD_NOISE_SPLIT='0')
-    if mode == 'default':
-        for effect in ('GPU', 'NOISE', 'PARTICLE'):
-            env.pop('VSFILTERMOD_' + effect + '_BACKEND', None)
     if engine == 'vs':
         cmd = [sys.executable, '-X', 'utf8', __file__, '--child', dll, ass, output]
     else:
@@ -90,7 +87,6 @@ def main():
     parser.add_argument('--engines', nargs='+', choices=['avs', 'vs'], default=['vs'])
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--require-device', action='store_true')
-    parser.add_argument('--implicit', action='store_true', help='leave backend preferences unset in the candidate')
     parser.add_argument('--old-auto', action='store_true', help='also time the previous GPU-enabled build')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--ass', type=Path)
@@ -107,9 +103,8 @@ def main():
             from check_particle_gpu import shutter
             ass.write_bytes(shutter(50000, 180))
         for engine in args.engines:
-            automatic = 'default' if args.implicit else 'auto'
             candidates = [('old_cpu', args.before, 'cpu'), ('cpu', args.after, 'cpu'),
-                          (automatic, args.after, automatic)]
+                          ('auto', args.after, 'auto')]
             if args.old_auto:
                 candidates.insert(1, ('old_auto', args.before, 'auto'))
             hashes = {}

@@ -6,15 +6,16 @@ namespace vsfm {
 struct Compute;
 namespace gpu {
 
-// An explicit per-effect preference overrides the global choice.
-inline DWORD Preference(const wchar_t* variable, wchar_t (&s)[16])
+// What the script's host has set (CRenderedTextSubtitle::UseGpu) holds unless a variable names a backend: the one of
+// the effect, or else the one for all effects.
+inline DWORD Preference(const wchar_t* variable, bool allowed, wchar_t (&s)[16])
 {
     DWORD n = GetEnvironmentVariableW(variable,s,_countof(s));
     if(!n) n = GetEnvironmentVariableW(L"VSFILTERMOD_GPU_BACKEND",s,_countof(s));
     if(!n)
     {
-        wcscpy_s(s, L"auto");
-        return 4;
+        wcscpy_s(s, allowed ? L"auto" : L"cpu");
+        n = (DWORD)wcslen(s);
     }
     return n;
 }

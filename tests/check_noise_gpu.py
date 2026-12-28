@@ -60,10 +60,7 @@ def run(args):
     reference = Dll(str(args.reference)) if args.reference else dll
     ref = reference.open(data, w=w, h=h)
     first = ref.draw(.33)
-    if args.mode == 'default':
-        os.environ.pop('VSFILTERMOD_NOISE_BACKEND', None)
-        os.environ.pop('VSFILTERMOD_GPU_BACKEND', None)
-    elif args.global_mode:
+    if args.global_mode:
         del os.environ['VSFILTERMOD_NOISE_BACKEND']
         os.environ['VSFILTERMOD_GPU_BACKEND'] = args.mode
     else:

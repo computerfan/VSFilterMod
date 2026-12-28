@@ -102,7 +102,7 @@ def main():
     p.add_argument('--count', type=int, default=50000)
     p.add_argument('--angle', type=int, default=180)
     p.add_argument('--runs', type=int, default=3)
-    p.add_argument('--modes', nargs='+', choices=[*MODES, 'default'], default=['old_cpu', 'cpu', 'auto'])
+    p.add_argument('--modes', nargs='+', choices=MODES, default=['old_cpu', 'cpu', 'auto'])
     p.add_argument('--start', type=int)
     p.add_argument('--frames', type=int, default=75)
     p.add_argument('--out', type=Path, required=True)

@@ -23,7 +23,7 @@
 #include <afxdlgs.h>
 #include <atlpath.h>
 #include <limits>
-#include "resource.h"
+#include "VSFilter.h"
 #include "..\DSUtil\text.h"
 #include "..\subtitles\VobSubFile.h"
 #include "..\subtitles\RTS.h"
@@ -54,6 +54,13 @@ static csri_rend csri_vsfilter = "vsfilter";
 #endif
 static csri_rend csri_libass = "libass"; // the same scripts, drawn by libass
 
+// What an editor has no way to say, the setting for players says too
+static void TakeSettings(csri_inst* inst)
+{
+    inst->rts->UseLibass(inst->libass);
+    inst->rts->UseGpu(!!theApp.GetProfileInt(_T("General"), _T("GPU"), 0));
+}
+
 CSRIAPI csri_inst *csri_open_file(csri_rend *renderer, const char *filename, struct csri_openflag *flags)
 {
     int namesize;
@@ -70,7 +77,7 @@ CSRIAPI csri_inst *csri_open_file(csri_rend *renderer, const char *filename, str
     inst->cs = new CCritSec();
     inst->rts = new CRenderedTextSubtitle(inst->cs);
     inst->libass = renderer == &csri_libass;
-    inst->rts->UseLibass(inst->libass);
+    TakeSettings(inst);
     if(inst->rts->Open(CString(namebuf), DEFAULT_CHARSET))
     {
         delete[] namebuf;
@@ -95,7 +102,7 @@ CSRIAPI csri_inst *csri_open_mem(csri_rend *renderer, const void *data, size_t l
     inst->cs = new CCritSec();
     inst->rts = new CRenderedTextSubtitle(inst->cs);
     inst->libass = renderer == &csri_libass;
-    inst->rts->UseLibass(inst->libass);
+    TakeSettings(inst);
     // libass reads the original file in OnOpened. Native ASS parsing
     // can consume the caller's buffer directly until Open returns.
     CTextFile input;

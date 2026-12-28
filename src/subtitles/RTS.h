@@ -594,6 +594,12 @@ public:
     void UseLibass(bool use);
     static bool s_useLibass;
 
+    // whether the graphics card may draw what it does faster than the processor (docs/graphics-card.md): called before
+    // the first frame. New scripts begin with s_useGpu, the DirectShow filter's setting. The picture is the same
+    void UseGpu(bool use);
+    static bool s_useGpu;
+    bool m_gpu;
+
     // the HDR pass (TextSubMod's hdr, as a multiple of SDR white): above 1, Render draws only the light beyond SDR
     // white of the lines that have some, (g-1)/(this-1) of it, and every other line as an occluder; below 0, every
     // line as an occluder. The picture is the video's light beyond white: glass and the tags of the script's own that

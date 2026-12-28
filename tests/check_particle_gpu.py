@@ -151,10 +151,7 @@ def run(args):
         assert not ref.d.csri_request_fmt(ref.p, Fmt(fmt, w, h))
         first = render(ref, stamps[0], 0, w, h, fmt)
         assert np.ptp(first[1:-1, 3:-8, 1]), 'empty test'
-        if args.mode == 'default':
-            os.environ.pop('VSFILTERMOD_PARTICLE_BACKEND', None)
-            os.environ.pop('VSFILTERMOD_GPU_BACKEND', None)
-        elif args.global_mode:
+        if args.global_mode:
             del os.environ['VSFILTERMOD_PARTICLE_BACKEND']
             os.environ['VSFILTERMOD_GPU_BACKEND'] = args.mode
         else:
@@ -171,7 +168,7 @@ def run(args):
                         assert not tr.d.csri_request_fmt(tr.p, Fmt(fmt, w, h))
                     os.environ['VSFILTERMOD_PARTICLE_BACKEND'] = 'cpu'
                     expected = render(ref, ms, j, w, h, fmt)
-                    if args.global_mode or args.mode == 'default':
+                    if args.global_mode:
                         del os.environ['VSFILTERMOD_PARTICLE_BACKEND']
                     else:
                         os.environ['VSFILTERMOD_PARTICLE_BACKEND'] = args.mode
@@ -195,7 +192,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('dll', type=Path)
     parser.add_argument('--reference', type=Path)
-    parser.add_argument('--mode', default='vulkan', choices=['vulkan', 'cpu', 'auto', 'default'])
+    parser.add_argument('--mode', default='vulkan', choices=['vulkan', 'cpu', 'auto'])
     parser.add_argument('--global-mode', action='store_true')
     parser.add_argument('--case', choices=CASES, help=argparse.SUPPRESS)
     parser.add_argument('--cases', choices=CASES, nargs='+', default=CASES)
@@ -220,7 +217,7 @@ def main():
         def hits(key):
             return trace.count('VSFM particles '+key+' ')
         errors = len(re.findall(r'VSFM particles (?:fallback|unavailable|mismatch|allocation) ', trace))
-        should_skip = case == 'small' or args.mode == 'cpu' or (case == 'still' and args.mode in ('auto', 'default'))
+        should_skip = case == 'small' or args.mode == 'cpu' or (case == 'still' and args.mode == 'auto')
         if hits('mismatch') or should_skip and hits('launch'):
             raise AssertionError((case, 'incorrect commissioning or unexpected launch'))
         if args.require_device and not should_skip:
