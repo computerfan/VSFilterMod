@@ -62,7 +62,7 @@ import vapoursynth as vs
 dll, kind, home, name = sys.argv[1:5]
 os.chdir(home)
 core = vs.core; core.std.LoadPlugin(dll)
-def row(f): return bytes(f.get_read_array(0)[90]) if hasattr(f, 'get_read_array') else bytes(memoryview(f[0])[90])
+def row(f): return bytes(f.get_read_array(0)[90]) if hasattr(f, 'get_read_array') else bytes(memoryview(f[0])[90:91])
 def clip(n, **k): return core.vsfm.TextSubMod(core.std.BlankClip(width=320, height=180, format=vs.RGB24, length=n, fpsnum=20, color=[0, 0, 0]), **k)
 try:
     if kind == 'times':

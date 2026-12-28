@@ -1,0 +1,90 @@
+"""Refresh or verify the compute resources. Normal VS solution builds use the checked-in files."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+PARTICLES = HERE.parent / 'particles'
+NOISE = HERE.parent / 'noise/noise.comp'
+OUT = HERE / 'spirv'
+VARIANTS = [('expose', 0, 0), ('composite', 0, 0), ('exposeLarge', 1, 0),
+            ('exposeRotated', 1, 1), ('exposeSmallRotated', 0, 1), ('exposeExtended', 2, 1)]
+
+
+def sources():
+    return [NOISE, *sorted(p for p in PARTICLES.iterdir() if p.suffix in ('.glsl', '.comp', '.inc'))]
+
+
+def digest(folder):
+    def sha(data):
+        return hashlib.sha256(data).hexdigest()
+    return {'glsl': {p.name: sha(p.read_bytes().replace(b'\r\n', b'\n')) for p in sources()},
+            'spirv': {name: sha((folder / (name + '.spv')).read_bytes())
+                      for name in ['noise'] + [v[0] for v in VARIANTS]}}
+
+
+def bake(folder, sdk):
+    def run(name, *args):
+        subprocess.run([sdk / 'Bin' / (name + '.exe'), *args], check=True, cwd=folder)
+    for name, large, rotated in VARIANTS:
+        shader = PARTICLES / ('composite.comp' if name == 'composite' else 'expose.comp')
+        run('glslc', '--target-env=vulkan1.1', shader, f'-DLARGE={large}', f'-DROTATED={rotated}',
+            '-O', '-o', name + '.spv')
+        run('spirv-val', '--target-env', 'vulkan1.1', name + '.spv')
+    run('glslc', NOISE, '-O', '-o', 'noise.spv')
+    run('spirv-val', 'noise.spv')
+    run('glslangValidator', '-G', NOISE, '-o', 'verify.gl.spv')
+
+
+def headers(sdk):
+    # Keep the Khronos definitions and ABI intact. Skip Vulkan 1.2+, unrelated
+    # extensions and their video codec headers. No loader library is vendored.
+    src = sdk / 'Include/vulkan'
+    dest = HERE / 'headers'
+    core = (src / 'vulkan_core.h').read_text(encoding='utf-8')
+    base = core[:core.index('// VK_VERSION_1_2 is')]
+    begin = core.index('// VK_EXT_external_memory_host is')
+    end = core.index('\n// VK_', begin)
+    core = (base + '// Trimmed to 1.0, 1.1 and VK_EXT_external_memory_host by tools/compute/bake.py.\n' +
+            core[begin:end] + '\n#ifdef __cplusplus\n}\n#endif\n#endif\n')
+    (dest / 'vulkan_core.h').write_bytes(core.encode())
+    (dest / 'vk_platform.h').write_bytes((src / 'vk_platform.h').read_text(encoding='utf-8').encode())
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--check', action='store_true', help='check source and binary hashes without the SDK')
+    ap.add_argument('--verify', action='store_true', help='recompile in a temporary directory and compare')
+    ap.add_argument('--headers', action='store_true', help='also refresh the bundled Vulkan declarations')
+    args = ap.parse_args()
+    manifest = OUT / 'sha256.json'
+    if args.check or args.verify:
+        if digest(OUT) != json.loads(manifest.read_text(encoding='ascii')):
+            raise SystemExit('Compute inputs or binaries changed. Regenerate with tools/compute/bake.py.')
+        if not args.verify:
+            return
+    if 'VULKAN_SDK' not in os.environ:
+        ap.error('set VULKAN_SDK to rebuild the compute resources')
+    sdk = Path(os.environ['VULKAN_SDK'])
+    with tempfile.TemporaryDirectory(prefix='vsfm-shaders-') as tmp:
+        folder = Path(tmp)
+        bake(folder, sdk)
+        result = digest(folder)
+        if args.verify:
+            if result != digest(OUT):
+                raise SystemExit('Shader binaries differ. Check glslc and optimizer versions.')
+            return
+        for name in result['spirv']:
+            dst = OUT / (name + '.spv')
+            dst.write_bytes((folder / dst.name).read_bytes())
+        manifest.write_bytes((json.dumps(result, indent=2) + '\n').encode())
+        if args.headers:
+            headers(sdk)
+
+
+if __name__ == '__main__':
+    main()

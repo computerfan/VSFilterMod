@@ -60,6 +60,7 @@ protected:
 public:
     CMemSubPic(SubPicDesc& spd, int inYCbCrMatrix, int inYCbCrRange);
     virtual ~CMemSubPic();
+    int LumaBlack() const { return m_eYCbCrRange==YCbCrRange_PC ? 0 : 16; }
 
     // ISubPic
     STDMETHODIMP GetDesc(SubPicDesc& spd);

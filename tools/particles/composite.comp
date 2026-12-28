@@ -1,0 +1,110 @@
+#version 450
+#include "packet.glsl"
+
+// Each invocation owns two destination pixels for the whole run. Never
+// parallelize two writes to the same pixel, even for opaque-looking fills.
+layout(local_size_x=16,local_size_y=8) in;
+struct Paint { ivec2 origin; uvec2 size; uint ink, stroke, source, flags; };
+shared Paint batch[128];
+
+// Exact Rasterizer.h ColourOver. Pairs of independent 16-bit lanes
+// fit in a word even after adding 128 and the high byte of each sum.
+uint of255(uint x)
+{
+    x += 128u;
+    return (x + (x >> 8)) >> 8;
+}
+uint blend(uint old, uint tint, uint k)
+{
+    uint a = of255(k*(tint>>24));
+    uint back = 255u-a;
+    const uint rb = 0xff00ffu;
+    uint even = (old&rb)*back + (tint&rb)*a + 0x00800080u;
+    uint odd = ((old>>8)&rb)*back + ((tint>>8)&255u)*a + 0x00800080u;
+    even = ((even + ((even>>8)&rb))>>8)&rb;
+    odd = (odd + ((odd>>8)&rb))&0xff00ff00u;
+    return even|odd;
+}
+
+// Matches text::GradientAt. Only a non-motion word tile can have this
+// material. Origins are in the uncut gradient's bottom-up coordinates.
+uvec4 channels(uint c)
+{
+    return (uvec4(c)>>uvec4(0,8,16,24))&255u;
+}
+
+uint gradientAt(Paint c,uvec2 d)
+{
+    uint base=c.ink&0xffffffu;
+    uint w=atlas[base]&65535u,h=atlas[base]>>16;
+    uint x0=(c.stroke&65535u)+d.x,y=(c.stroke>>16)-d.y;
+    uint x=x0+(atlas[base+1]&65535u),pitch=atlas[base+1]>>16;
+    uvec4 v=(channels(atlas[base+2])*((w-x)*y)+channels(atlas[base+3])*(x*y)+
+             channels(atlas[base+4])*((w-x)*(h-y))+channels(atlas[base+5])*(x*(h-y)))/(w*h);
+    if(pitch!=0) {
+        uint i=pitch*y+x0/4;
+        uint corrections=sample16(atlas[base+6+i/2],i)>>(4*(x0&3u));
+        v-=(uvec4(corrections)>>uvec4(0,1,2,3))&1u;
+    }
+    uint a=of255((255u-v.w)*(c.ink>>24));
+    return v.x|(v.y<<8)|(v.z<<16)|(a<<24);
+}
+
+uint applyPaint(uint old, ivec2 at, Paint c)
+{
+    uvec2 d = uvec2(at-c.origin);
+    if(any(greaterThanEqual(d,c.size))) return old;
+    uint k;
+    if((c.flags&MOTION)!=0) {
+        uint i = d.y*cfg.side+d.x;
+        k = sample16(masks[c.source+(i>>1)],i);
+    } else k = sharp(c.source,d.y*c.size.x+d.x);
+    uint body = k&255u, border = k>>8;
+    if((c.flags&FULL)==0) border -= min(body,border);
+    if((c.flags&(MOTION|128u))==128u) {
+        uint coverage=(c.flags&WIDE)!=0 ? border : body;
+        return coverage!=0 ? blend(old,gradientAt(c,d),coverage) : old;
+    }
+    if((c.stroke>>24)!=0) old = blend(old,c.stroke,border);
+    if((c.ink>>24)!=0) old = blend(old,c.ink,body);
+    return old;
+}
+
+void main()
+{
+    uvec2 cell = gl_WorkGroupID.xy;
+    uint tile = (cell.y+cfg.top/16)*cfg.pitch+cell.x+cfg.left/16;
+    uint first = bins[tile], last = bins[tile+1];
+    uvec2 q = cell*16u+gl_LocalInvocationID.xy;
+    ivec2 at = ivec2(q+uvec2(cfg.left,cfg.top));
+    uint addr = q.y*cfg.width+q.x;
+    bool ok0 = q.x<cfg.width && q.y<cfg.height;
+    bool ok1 = q.x<cfg.width && q.y+8<cfg.height;
+    uint lo = cfg.solid!=0 || !ok0 ? cfg.background : pixels[addr];
+    uint hi = cfg.solid!=0 || !ok1 ? cfg.background : pixels[addr+8*cfg.width];
+    for(uint a=first; a<last; a+=128) {
+        uint n = min(last-a,128u);
+        uint lane = gl_LocalInvocationIndex;
+        if(lane<n) {
+            uint id = jobIndex(a+lane);
+            Job job = readJob(id);
+            uvec4 p = job.paint;
+            uint flags = p.y>>24, r = ((p.y>>16)&15)+((p.y>>20)&15);
+            uvec2 size = uvec2(p.y&255,(p.y>>8)&255);
+            bool motion = (flags&MOTION)!=0;
+            if(motion) size += 2u*r;
+            uint row = job.maskRow;
+            if(cfg.paired==0u && (job.src>>31)!=0) row=words[16u*(id-1u)+7u];
+            uint src = motion ? row*(cfg.side/2) : job.src;
+            batch[lane] = Paint(xy(p.x),size,p.z,p.w,src,flags);
+        }
+        barrier();
+        for(uint j=0; j<n; ++j) {
+            lo = applyPaint(lo,at,batch[j]);
+            hi = applyPaint(hi,at+ivec2(0,8),batch[j]);
+        }
+        barrier();
+    }
+    if(ok0) pixels[addr] = lo;
+    if(ok1) pixels[addr+8*cfg.width] = hi;
+}

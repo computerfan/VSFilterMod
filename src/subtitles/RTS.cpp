@@ -27,6 +27,8 @@
 #include "Stagger.h"
 #include "OverlayMix.h"
 #include "StillNoise.h"
+#include "NoiseClient.h"
+#include "ParticleClient.h"
 #include "Parallel.h"
 #include "SeparableFilter.h"
 #include "BigBlocks.h"
@@ -210,7 +212,18 @@ struct RenderScene
     std::vector<CamMotion> camMotion;
     std::vector<Light3D> lights;
     std::vector<Caster3D> casters;
+#if VSFM_NATIVE_GPU
+    vsfm::gpu::Host gpu;
+#endif
 };
+
+#if VSFM_NATIVE_GPU
+vsfm::gpu::Host* vsfm::gpu::CurrentHost()
+{
+    RenderScene* s = (RenderScene*)vsfm::CurrentScene();
+    return s ? &s->gpu : nullptr;
+}
+#endif
 
 static RenderScene& Scene()
 {
@@ -7575,6 +7588,11 @@ static unsigned SceneTags(const CStringW& str, int* drawing = nullptr)
         ++p;
         if(*p == 'p' && p[1] == '1') vector = true;
         if(*p == 't' && p[1] == '(') transform = true;
+#if VSFM_LINE_MOTION
+        // An animated shutter also benefits from the sharp stamp cache
+        // when the path does not itself scale or turn over time.
+        if(*p == 'm' && p[1] == 'o' && !wcsncmp(p,L"motionblur(",11)) transform = true;
+#endif
         if(*p == '~' && !wcsncmp(p, L"~vmoe~", 6)) p += 6;
         for(const TagRow* r : scene)
             if(r->Begins(p)) found |= r->flags & SceneFlags;
@@ -8354,6 +8372,7 @@ void FrameDraw::Draw()
     const bool casting = (!SceneLights().empty() || (tags & HasOcclusion)) && (tags & HasCast);
     auto stopped = [this]() { return rts.m_blank && PictureRead(); };
 
+    size_t firstWord = 0;
     std::vector<WordPaint> notes;
     GlowsWait glowsWait;
     if(subs.size() >= 128 && vsfm::CpuCount() > 1 && !tags && !rts.m_hdrPass && !rts.m_share &&
@@ -8363,16 +8382,23 @@ void FrameDraw::Draw()
            !rts.m_doOverrideStyle && subs.size() <= 131072)
         {
             if(!rts.m_dynamic) rts.m_dynamic = std::make_shared<DynamicDrawings>();
-            if(rts.m_dynamic->Prepare(rts,subs.data(),(int)subs.size(),t,fps,mixed))
+            if(rts.m_dynamic->Prepare(spd,rts,subs.data(),(int)subs.size(),t,fps,mixed))
                 dynamic = rts.m_dynamic.get();
         }
-        bodies.resize(subs.size());
-        notes.reserve(subs.size());
-        moves.reserve(subs.size());
+        // A run made entirely of vector masks has no words to record.
+        // Keep the second (ordered draw) walk unchanged, including recovery.
+        while(firstWord<subs.size() && ((dynamic && dynamic->Ready(firstWord)) ||
+              (mixed && mixed->images[firstWord].src))) ++firstWord;
+        if(firstWord<subs.size())
+        {
+            bodies.resize(subs.size());
+            notes.reserve(subs.size()-firstWord);
+            moves.reserve(subs.size()-firstWord);
+        }
     }
-    for(size_t i = 0; (vsfm::CpuCount() > 1 || casting) && i < subs.size(); i++)
+    for(size_t i = firstWord; (vsfm::CpuCount() > 1 || casting) && i < subs.size(); i++)
     {
-        if((dynamic && dynamic->images[2*i+1].src) || (mixed && mixed->images[i].src)) continue;
+        if((dynamic && dynamic->Ready(i)) || (mixed && mixed->images[i].src)) continue;
         if(!bodies.empty())
         {
             const int entry = subs[i].idx, start = rts.TranslateStart(entry, fps), time = t - start;
@@ -8410,11 +8436,11 @@ void FrameDraw::Draw()
             break;
         }
         FlushGroups(i);
-        if(dynamic && dynamic->images[2*i+1].src)
+        if(dynamic && dynamic->Ready(i))
         {
             size_t end = i + 1;
-            while(end < subs.size() && dynamic->images[2*end+1].src) ++end;
-            DrawParticles(spd, box, &dynamic->images[2*i], 2*(end-i), true);
+            while(end < subs.size() && dynamic->Ready(end)) ++end;
+            dynamic->Draw(spd,box,i,end,[&](size_t j){ DrawLine(j,NULL); });
             i = end - 1;
             continue;
         }

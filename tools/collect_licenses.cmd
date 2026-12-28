@@ -21,6 +21,8 @@ call :one src\libass\freetype\docs\FTL.TXT    FreeType-FTL.txt            || exi
 call :one src\libass\freetype\docs\GPLv2.TXT  FreeType-GPLv2.txt          || exit /b 1
 call :one src\libass\fribidi\COPYING          FriBidi.txt                 || exit /b 1
 call :one src\libass\harfbuzz\COPYING         HarfBuzz.txt                || exit /b 1
+call :one vapoursynth\COPYING.LESSER          VapourSynth.txt             || exit /b 1
+call :one tools\compute\headers\LICENSE       Vulkan-Headers.txt          || exit /b 1
 call :one src\wamr\LICENSE                    WebAssembly-Micro-Runtime.txt || exit /b 1
 call :one src\wamr\asmjit\LICENSE.md          AsmJit.txt                  || exit /b 1
 call :one src\subtitles\LICENSE-UNICODE       Unicode.txt                 || exit /b 1

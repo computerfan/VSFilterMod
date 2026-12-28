@@ -244,6 +244,7 @@
     <ClInclude Include="StyleEditorDialog.h" />
     <ClInclude Include="systray.h" />
     <ClInclude Include="TextInputPin.h" />
+    <ClInclude Include="VapourSynthHost.h" />
     <ClInclude Include="vfr.h" />
     <ClInclude Include="VSFilter.h" />
     <ClInclude Include="resource.h" />
@@ -279,6 +280,7 @@
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug (MOD)|x64'">true</ExcludedFromBuild>
     </ResourceCompile>
     <ResourceCompile Include="VSFilterMod.rc" />
+    <ResourceCompile Include="ComputeShaders.rc" Condition="'$(Platform)'=='x64'" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\BaseClasses\baseclasses.vcxproj">

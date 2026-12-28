@@ -1,0 +1,11 @@
+// Read by the plugin directly from its own module. No compiler or loose
+// shader files are needed on the user's machine.
+#include "../subtitles/gpu/ShaderIds.h"
+VSFM_EXPOSE        RCDATA "../../tools/compute/spirv/expose.spv"
+VSFM_COMPOSITE     RCDATA "../../tools/compute/spirv/composite.spv"
+VSFM_LARGE         RCDATA "../../tools/compute/spirv/exposeLarge.spv"
+VSFM_ROTATE        RCDATA "../../tools/compute/spirv/exposeRotated.spv"
+VSFM_SMALL_ROTATE  RCDATA "../../tools/compute/spirv/exposeSmallRotated.spv"
+VSFM_EXTENDED      RCDATA "../../tools/compute/spirv/exposeExtended.spv"
+VSFM_NOISE_VK      RCDATA "../../tools/compute/spirv/noise.spv"
+VSFM_NOISE_GL      RCDATA "../../tools/noise/noise.comp"

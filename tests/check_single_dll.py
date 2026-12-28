@@ -1,0 +1,288 @@
+"""Exercise lazy loading, automatic selection and CSRI unload using an isolated x64 DLL.
+
+Run from a normal Windows x64 Python with numpy. The --require-device switch is
+for machines expected to use both Vulkan drawings and accelerated noise.
+"""
+import argparse
+import ctypes as C
+import _ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from bench_gpu_clip import Job
+from check_noise_gpu import script
+from check_particle_gpu import shutter
+from csri import Dll
+
+
+def check_resources(dll):
+    """Verify the packaged bytes even on Windows CI machines without a GPU."""
+    root = Path(__file__).resolve().parents[1] / 'tools'
+    kernel = C.WinDLL('kernel32', use_last_error=True)
+    ptr, u32 = C.c_void_p, C.c_uint32
+    kernel.LoadLibraryExW.argtypes = [C.c_wchar_p, ptr, u32]
+    kernel.LoadLibraryExW.restype = ptr
+    kernel.FindResourceW.argtypes = [ptr, ptr, ptr]
+    kernel.FindResourceW.restype = ptr
+    kernel.SizeofResource.argtypes = [ptr, ptr]
+    kernel.SizeofResource.restype = u32
+    kernel.LoadResource.argtypes = [ptr, ptr]
+    kernel.LoadResource.restype = ptr
+    kernel.LockResource.argtypes = [ptr]
+    kernel.LockResource.restype = ptr
+    handle = kernel.LoadLibraryExW(str(dll.resolve()), None, 2)  # LOAD_LIBRARY_AS_DATAFILE
+    if not handle:
+        raise C.WinError(C.get_last_error())
+    try:
+        paths = [root / 'compute/spirv' / (name + '.spv') for name in (
+            'expose', 'composite', 'exposeLarge', 'exposeRotated', 'exposeSmallRotated', 'exposeExtended', 'noise')]
+        paths.append(root / 'noise/noise.comp')
+        for index, path in enumerate(paths, 31001):
+            res = kernel.FindResourceW(handle, index, 10)  # RT_RCDATA
+            if not res:
+                raise AssertionError(f'missing {path.name}')
+            size = kernel.SizeofResource(handle, res)
+            data = kernel.LockResource(kernel.LoadResource(handle, res))
+            assert data and size, path
+            expected, actual = path.read_bytes(), C.string_at(data, size)
+            if path.suffix == '.comp':
+                expected, actual = (b.replace(b'\r\n', b'\n') for b in (expected, actual))
+            assert actual == expected, f'stale resource for {path.name}'
+    finally:
+        _ctypes.FreeLibrary(handle)
+
+
+def child(dll, mode, cycles):
+    kernel = C.WinDLL('kernel32', use_last_error=True)
+    kernel.GetModuleHandleW.argtypes = [C.c_wchar_p]
+    kernel.GetModuleHandleW.restype = C.c_void_p
+    here = Path.cwd()
+    # Keep only the standard OS search directories. Never change the user's
+    # loader, graphics settings, cache or installed driver.
+    system = Path(os.environ['SystemRoot'])
+    os.environ['PATH'] = os.pathsep.join(map(str, [system / 'System32', system]))
+    for name in list(os.environ):
+        if name.startswith('VSFILTERMOD_') or name in ('VULKAN_SDK', 'VK_SDK_PATH'):
+            del os.environ[name]
+    os.environ.update(VSFILTERMOD_PARTICLE_TRACE='1', VSFILTERMOD_NOISE_TRACE='1')
+    if mode == 'cpu':
+        os.environ['VSFILTERMOD_GPU_BACKEND'] = 'cpu'
+    if mode == 'reuse':
+        os.environ['VSFILTERMOD_GPU_BACKEND'] = 'vulkan'
+    if mode in ('vulkan', 'opengl'):
+        os.environ['VSFILTERMOD_GPU_BACKEND'] = mode
+    if mode == 'no-vulkan':
+        os.environ['VK_ICD_FILENAMES'] = os.environ['VK_DRIVER_FILES'] = str(here / 'absent.json')
+    if mode == 'staging':
+        os.environ['VSFILTERMOD_GPU_STAGING'] = '1'
+    fault = os.environ.get('VSFM_TEST_FAULT')
+    reopen = fault in ('hold', 'hold-init')
+    job = Job()
+    data = [(shutter(25000, 360), 1920, 1080),
+            (script(1280, 720, 1).replace(b'360,.42,1,4,', b'360,.42,5,4,'), 1280, 720)]
+    count = 1 if mode == 'close' else 14
+    results = []
+    times = []
+    initial = {n for n in ('opengl32.dll', 'vulkan-1.dll') if kernel.GetModuleHandleW(n)}
+    for cycle in range(cycles):
+        module = Dll(str(dll))
+        for name in ('opengl32.dll', 'vulkan-1.dll'):
+            if cycle == 0 and name not in initial and kernel.GetModuleHandleW(name):
+                raise AssertionError('eager graphics initialization: ' + name)
+        if cycle == 0:
+            small = module.open(shutter(20, 0), w=640, h=360)
+            try:
+                small.draw(.33)
+                for name in ('opengl32.dll', 'vulkan-1.dll'):
+                    if name not in initial and kernel.GetModuleHandleW(name):
+                        raise AssertionError('lightweight draw loaded ' + name)
+            finally:
+                small.close()
+                del small
+        def render(source, width, height, count, reverse=False):
+            track = module.open(source, w=width, h=height)
+            try:
+                for i in range(count):
+                    pixels = track.draw(.33 + (count-1-i if reverse else i) * .039)
+                    results.append(hashlib.sha256(pixels).hexdigest())
+                    if fault == 'hold-init' and count == 1:
+                        time.sleep(.1)  # let the worker enter the simulated driver
+                    if i == 0 and count > 1 and mode != 'cpu':
+                        time.sleep(.55)
+                    if i == 4 and mode == 'default' and fault in ('different', 'status', 'slow-vk', 'no-gl'):
+                        time.sleep(.6)  # second backend starts in the background
+            finally:
+                track.close()
+        for source, width, height in data:
+            if not reopen:
+                render(source, width, height, count)
+                if mode == 'reuse':
+                    # New client, same effect, opposite seek order. Recheck
+                    # pixels and startup probes even when the device is warm.
+                    time.sleep(.08)
+                    render(source, width, height, count, reverse=True)
+                continue
+            if fault == 'hold-init':
+                os.environ.update(VSFM_TEST_HOLD='1', VSFM_TEST_FAULT=fault)
+                try:
+                    for _ in range(4):
+                        render(source, width, height, 1)
+                finally:
+                    os.environ.pop('VSFM_TEST_HOLD')
+                    os.environ.pop('VSFM_TEST_FAULT')
+                time.sleep(.25)
+                render(source, width, height, count)
+                continue
+            os.environ.update(VSFM_TEST_HOLD='1', VSFM_TEST_FAULT='hold')
+            try:
+                render(source, width, height, count)
+                # Reopen twice before releasing the slow driver. Both new
+                # scenes must use CPU without scheduling another GPU thread.
+                os.environ.pop('VSFM_TEST_FAULT')
+                for _ in range(2):
+                    render(source, width, height, 1)
+            finally:
+                os.environ.pop('VSFM_TEST_HOLD')
+            time.sleep(.5)
+            render(source, width, height, count)
+        if mode == 'cpu':
+            for name in ('opengl32.dll', 'vulkan-1.dll'):
+                if name not in initial and kernel.GetModuleHandleW(name):
+                    raise AssertionError('CPU override loaded ' + name)
+        t = time.monotonic()
+        _ctypes.FreeLibrary(module.d._handle)
+        del module
+        while kernel.GetModuleHandleW(str(dll)):
+            if time.monotonic() - t > 12:
+                raise AssertionError('DLL still referenced after shutdown')
+            time.sleep(.01)
+        times.append(round(1000*(time.monotonic()-t), 2))
+    _, processes = job.sample()
+    job.close()
+    assert processes == 1, ('unexpected child process', processes)
+    assert list(here.iterdir()) == [dll], 'unexpected file beside plugin'
+    print(json.dumps(dict(mode=mode, frames=len(results), processes=processes,
+                          unload_ms=times, hashes=results)))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('dll', type=Path)
+    ap.add_argument('--reference', type=Path)
+    ap.add_argument('--require-device', action='store_true')
+    ap.add_argument('--cycles', type=int, default=4)
+    ap.add_argument('--faults', action='store_true', help='use only with a VSFMGpuFaultTest build')
+    ap.add_argument('--child', help=argparse.SUPPRESS)
+    args = ap.parse_args()
+    if args.child:
+        return child(args.dll.resolve(), args.child, args.cycles)
+    if args.cycles < 1:
+        ap.error('use at least one unload cycle')
+    check_resources(args.dll)
+    expected = None
+    cases = [(m, '') for m in ['reference', 'cpu', 'default', 'no-vulkan', 'staging', 'reuse', 'close']]
+    if args.faults:
+        if b'VSFM_TEST_FAULT' not in args.dll.read_bytes():
+            ap.error('build the test DLL with /p:VSFMGpuFaultTest=true')
+        faults = ['startup', 'throw', 'status', 'different', 'timeout', 'late-throw', 'late-status', 'late-timeout']
+        cases = [('reference', '')] + [(api, f) for api in ('vulkan', 'opengl') for f in faults]
+        cases.extend([('default', 'runtime'), ('default', 'entry'), ('vulkan', 'hold'), ('vulkan', 'hold-init')])
+        cases.extend(('default', f) for f in ('different', 'status', 'slow-vk', 'no-gl'))
+    else:
+        assert b'VSFM_TEST_FAULT' not in args.dll.read_bytes(), 'test-only fault injection in release binary'
+    for mode, fault in cases:
+        cycles = args.cycles if mode == 'close' else 1
+        with tempfile.TemporaryDirectory(prefix='VSFM 单 DLL ') as tmp:
+            dll = Path(tmp) / 'VSFilterMod.dll'
+            shutil.copyfile((args.reference or args.dll) if mode == 'reference' else args.dll, dll)
+            cmd = [sys.executable, '-X', 'utf8', Path(__file__).resolve(), dll,
+                   '--child', 'cpu' if mode == 'reference' else mode, '--cycles', str(cycles)]
+            run = subprocess.run(cmd, cwd=tmp, env=dict(os.environ, VSFM_TEST_FAULT=fault),
+                                 capture_output=True, timeout=90+cycles*15,
+                                 encoding='utf-8', errors='replace')
+            trace = run.stderr
+            if run.returncode:
+                raise RuntimeError((mode, run.returncode, trace[-1800:]))
+            result = json.loads(run.stdout)
+        hashes = result.pop('hashes')
+        if mode == 'reference':
+            expected = hashes
+        target = [expected[0], expected[len(expected)//2]] * cycles if mode == 'close' else expected
+        if fault in ('hold', 'hold-init') or mode == 'reuse':
+            half = len(expected)//2
+            target = []
+            for frames in (expected[:half], expected[half:]):
+                if mode == 'reuse':
+                    target.extend(frames + frames[::-1])
+                elif fault == 'hold-init':
+                    target.extend(frames[:1]*4 + frames)
+                else:
+                    target.extend(frames + frames[:1]*2 + frames)
+        assert hashes == target, (mode, 'pixel mismatch')
+        result['mode'] = mode
+        result['particle_gpu'] = trace.count('VSFM particles render ')
+        result['noise_gpu'] = trace.count('VSFM noise render ')
+        result['gl_checked'] = trace.count('VSFM noise verified backend=2')
+        result['deferred_gl'] = trace.count('VSFM noise probe-gl ')
+        if mode == 'reuse':
+            for effect, probes in [('particles', 6), ('noise', 4)]:
+                taken = result[effect+'_reused'] = trace.count(f'VSFM {effect} reuse ')
+                if args.require_device:
+                    assert taken == 1, trace
+                    assert trace.count(f'VSFM {effect} verified ') >= probes, trace
+                    assert trace.count(f'VSFM {effect} render ') >= 2, trace
+        if fault:
+            result['fault'] = fault
+            for effect in (['noise'] if mode == 'opengl' else ['particles', 'noise']):
+                if mode == 'default' and fault in ('different', 'status', 'slow-vk', 'no-gl'):
+                    if effect == 'noise':
+                        assert result['deferred_gl'] == 1, (fault, trace)
+                        if fault == 'no-gl':
+                            assert 'VSFM noise gl-unavailable ' in trace and not result['gl_checked'], trace
+                            assert 'VSFM noise selected backend=0' in trace, trace
+                        else:
+                            assert result['gl_checked'] >= 2 and 'VSFM noise gl-ready ' in trace, trace
+                        if fault in ('different', 'status'):
+                            event = 'mismatch' if fault == 'different' else 'error'
+                            assert f'VSFM noise {event} backend=1' in trace, trace
+                            assert 'VSFM noise render backend=1' not in trace, trace
+                        continue
+                    if fault in ('slow-vk', 'no-gl'):
+                        continue
+                if fault == 'hold-init':
+                    assert trace.count(f'VSFM {effect} launch ') == 3, (mode, fault, trace)
+                    assert trace.count(f'VSFM {effect} unavailable ') == 2, (mode, fault, trace)
+                    assert f'VSFM {effect} render ' in trace, (mode, fault, trace)
+                    continue
+                tag = 'mismatch' if fault == 'different' else (
+                    'unavailable' if fault in ('startup', 'runtime', 'entry') and effect == 'particles' else 'fallback')
+                assert trace.count(f'VSFM {effect} {tag} ') == 1, (mode, fault, trace)
+                if fault == 'hold':
+                    assert trace.count(f'VSFM {effect} launch ') == 2, (mode, fault, trace)
+                    assert trace.count(f'VSFM {effect} unavailable ') == 2, (mode, fault, trace)
+                if fault.startswith('late-') or fault == 'hold':
+                    assert f'VSFM {effect} render ' in trace, (mode, fault, trace)
+        else:
+            assert ' mismatch ' not in trace, (mode, trace)
+        if mode == 'cpu':
+            assert 'VSFM particles' not in trace and 'VSFM noise' not in trace
+        if mode == 'no-vulkan':
+            assert not result['particle_gpu'] and 'VSFM noise verified backend=1' not in trace
+            if args.require_device:
+                assert 'VSFM particles unavailable' in trace
+        if args.require_device and not fault and mode in ('default', 'staging'):
+            assert result['particle_gpu'] and result['noise_gpu'], (mode, trace)
+            if mode == 'staging':
+                assert 'ready-staged' in trace and 'VSFM noise direct' not in trace
+        print(json.dumps(result), flush=True)
+
+
+if __name__ == '__main__':
+    main()
