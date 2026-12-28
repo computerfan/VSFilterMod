@@ -195,8 +195,10 @@ LayoutResY: 1080
 | perspective of `\frx` and `\fry` on a flat line: how far away the eye is ([more](#where-the-eye-of-frx-and-fry-stands)) | 20 000 / 64 = 312.5 pixels of the video | 312.5 pixels of `LayoutRes` |
 | letters, where the video is stored narrower than it is shown (a DVD of 720x480, shown at 16:9) | as wide as if it were not | as wide as on the video the script was made for |
 | speed of `Banner;` and `Scroll up;` with a small delay | at most one pixel of the video in a millisecond | at most one pixel of `LayoutRes` in a millisecond |
+| `\fsvp`, `\fshp`, `\jitter` ([more](#what-be-fsvp-and-jitter-count-in)) | pixels of the video | pixels of `LayoutRes` |
+| `\be` ([more](#what-be-fsvp-and-jitter-count-in)) | so many passes over the pixels of the video | so many more passes as the video is larger than `LayoutRes` |
 
-`\be` counts passes over the pixels of the picture and stays so, as in libass; [other renderers](other-filters.md#what-layoutres-changes) make more passes where the video is larger than `LayoutRes`. The tags of this filter that have a length, such as `\bloom`, `\rays`, `\glass` and `\dof`, are in script pixels already, and a `\3d` card has the camera of its scene.
+The tags of this filter that have a length, such as `\bloom`, `\rays`, `\glass` and `\dof`, are in script pixels already, and a `\3d` card has the camera of its scene.
 
 *Example*
 
@@ -219,6 +221,18 @@ One script with `PlayResX: 640`, `PlayResY: 360` and without `ScaledBorderAndSha
 Beside [madVR](install.md#mpc-be-and-other-directshow-players) the filter draws at the size of the window instead of the size of the video. It still counts blurs in pixels of the video itself, so a glow keeps its width beside the letters when the window grows.
 
 > *Changed in r5.3.1-vmod.1.* In r5.3.1-vmod `\blur`, `\xblur` and `\yblur` counted in script pixels where the script had `ScaledBorderAndShadow: yes`. No other version of VSFilterMod did, and neither did xy-VSFilter or libass, so the same script had other glows there. Only videos of another size than the script are concerned.
+
+### What `\be`, `\fsvp` and `\jitter` count in
+
+`\fsvp20` lifts the letters by 20 pixels of the video, and `\jitter(20,20,20,20)` shakes them by up to 20. `\fshp` counts as `\fsvp` does. On a video twice as large as the script the letters are twice as large, and the 20 pixels look half as far beside them. Where the script names `LayoutRes`, all three count in pixels of that size, and look the same on every video.
+
+`\be` has no length. Its number says how many times the filter goes over the edges, and each time it mixes every pixel with its neighbours. The pixels of a larger video are smaller beside the letters, so the edge looks sharper there. Where the script names `LayoutRes`, the filter goes over them so many times more as the video is larger: `\be2` counts as 4 on a video twice as large as `LayoutRes`, and as 1 on one half as large.
+
+A fraction counts too, in `\jitter` as well: `\be1.5` lies between `\be1` and `\be2`, and a `\t(\be8)` softens smoothly instead of in steps.
+
+All of this is as in the branch `main` of Masaiki's VSFilterMod ([other filters](other-filters.md)). Beside madVR the pixels are those of the film, as for blurs.
+
+> *Changed in r5.3.1-vmod.1.* In r5.3.1-vmod `\fsvp`, `\fshp` and `\jitter` counted in script pixels, `\be` took whole numbers only, and from `\be9` on a soft edge was cut off too close to the letters. For the old lengths on a video of another size than the script, give `LayoutResX` and `LayoutResY` the size of `PlayRes`.
 
 ### Where the eye of `\frx` and `\fry` stands
 
@@ -271,7 +285,7 @@ The filter takes the outlines of letters from Windows, 64 steps to a pixel. Wind
 
 ### Leading
 
-> Since r1. *Changed in r5.3.1-vmod:* counts in script pixels, so it looks the same at any video size.
+> Since r1. *Changed in r5.3.1-vmod.1:* counts in pixels of the video again, or of [`LayoutRes`](#what-be-fsvp-and-jitter-count-in). In r5.3.1-vmod it counted in script pixels.
 
 `\fsvp<leading>`
 
@@ -289,7 +303,7 @@ Changes text leading. Animatable by \t.
 
 ### Indents
 
-> Since r5.2.7b. *Changed in r5.3.1-vmod:* counts in script pixels.
+> Since r5.2.7b. *Changed in r5.3.1-vmod.1:* counts in pixels of the video again, or of [`LayoutRes`](#what-be-fsvp-and-jitter-count-in). In r5.3.1-vmod it counted in script pixels.
 
 `\fshp<indents>`
 
@@ -523,7 +537,7 @@ With `\frx` and `\fry` it did not stay the same in earlier builds. How strong a 
 | its widest row up to r5.3.1-vmod | 264 | 392 | 690 | 498 | 248 | 124 |
 | from r5.3.1-vmod.1 | 264 | 264 | 264 | 264 | 264 | 264 |
 
-`\rnd` and `\jitter` were divided as well. They count in script pixels now at every `\p`, as they do on letters.
+`\rnd` and `\jitter` were divided as well. They move a drawing as far as letters now, at every `\p`.
 
 #### Depth of a drawing on a card
 
@@ -794,7 +808,7 @@ When the second point is the same as the first, as in `\moves3(60,170,60,170,410
 
 ### Shaking
 
-> Since r1. *Changed in r5.3.1-vmod:* the offsets are in script pixels. Without `period` the line shakes at every frame. A turned line that shakes is drawn the same wherever playing starts. On a `\camera` line it [shakes the camera](#old-tags-on-the-camera-ortho-jitter).
+> Since r1. *Changed in r5.3.1-vmod.1:* the offsets are in pixels of the video again, or of [`LayoutRes`](#what-be-fsvp-and-jitter-count-in), and take fractions. In r5.3.1-vmod they were in script pixels. *Changed in r5.3.1-vmod:* Without `period` the line shakes at every frame. A turned line that shakes is drawn the same wherever playing starts. On a `\camera` line it [shakes the camera](#old-tags-on-the-camera-ortho-jitter).
 
 `\jitter(left,right,up,down,period[,seed])`
 
@@ -1809,7 +1823,7 @@ Two cameras make the same move to the right and back, and each sees a word far a
 
 `\jitter(left,right,up,down,period[,seed])`
 
-Shakes the camera. The values are those of [`\jitter`](#shaking) on a flat line, in script pixels.
+Shakes the camera. The values are those of [`\jitter`](#shaking) on a flat line, in the same pixels.
 
 <!-- shot: anim=0:2 ms=40 -->
 ```ass
@@ -2352,9 +2366,12 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | letters larger than about 300 to 512 pixels, depending on the font | not drawn, or folded over | whole ([more](#very-large-letters)) | leave the line out |
 | `\clip`, `\iclip` with a drawing | one pixel of the video too high | where the drawing is ([more](#where-a-vector-clip-cuts)) | move the drawing up by one pixel |
 | `\frx`, `\fry` on a video of another size than the script | seen from 312.5 script pixels | from 312.5 pixels of the video: on a larger video the line leans more ([more](#where-the-eye-of-frx-and-fry-stands)) | give `LayoutResX` and `LayoutResY` the size of `PlayRes` |
+| `\fsvp`, `\fshp`, `\jitter` on a video of another size than the script | script pixels in r5.3.1-vmod, pixels of the video in all builds before it | pixels of the video ([more](#what-be-fsvp-and-jitter-count-in)) | for the look of r5.3.1-vmod, give `LayoutResX` and `LayoutResY` the size of `PlayRes` |
+| `\be`, `\jitter` with a fraction | the fraction was cut off | it counts ([more](#what-be-fsvp-and-jitter-count-in)). `\jitter(1.2,1.2,1.2,1.2)` shakes a little farther than by 1, and to other places | leave the fraction out |
+| `\be9` and up | the soft edge was cut off close to the letters | it has one pixel more room, and from `\be25` on two ([more](#what-be-fsvp-and-jitter-count-in)) | – |
 | `\frx`, `\fry` on a drawing at `\p2` to `\p5` | a perspective that is far too strong | as at `\p1` ([more](#drawings-in-perspective-p2-and-up)) | – |
 | drawings at `\p6` and up, `\clip(6,...)` and up | too small: 62 percent at 6, half of that with every step | as large as written ([more](#drawings-in-perspective-p2-and-up)) | write the drawing smaller |
-| `\rnd`, `\jitter` on a drawing at `\p2` and up | divided by the scale of the drawing | script pixels | divide the value by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |
+| `\rnd`, `\jitter` on a drawing at `\p2` and up | divided by the scale of the drawing | as far as letters | divide the value by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |
 | `\z` and `\pos(x,y,z)` on a drawing at `\p2` and up with `\3d` | divided by the scale of the drawing | script pixels ([more](#depth-of-a-drawing-on-a-card)) | divide the depth by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |
 | `\kf` on letters with a border or a blur | too fast, and through early | at one speed over the letters ([more](#the-edge-of-a-sung-syllable-kf)) | – |
 | `\moves3`, `\moves4` whose first two points are the same | stood still, then jumped | follows the path ([more](#spline-move)) | `\pos` |
@@ -2373,7 +2390,8 @@ What r5.3.1-vmod draws differently than r5.2.7b, and how to keep the old look:
 | `\blend(sub)`, `\blend3` | the line minus the picture | the picture minus the line | use `\blend(rsub)` |
 | `\rnd`, `\rndx`, `\rndy`, `\rndz` | 1 is 1/8 of a pixel of the video | 1 is 1 script pixel | divide the value by 8: as rough as before, though the random shape is another one |
 | `\org` with times | the times were far too long | milliseconds | – |
-| `\z`, `\fsvp`, `\fshp`, `\jitter`, `\$img` | video pixels | script pixels | the same where the video has the script's size |
+| `\z`, `\$img` | video pixels | script pixels | the same where the video has the script's size |
+| `\fsvp`, `\fshp`, `\jitter` | video pixels | script pixels; [taken back in r5.3.1-vmod.1](#what-be-fsvp-and-jitter-count-in) | the same where the video has the script's size |
 | `\movevc` with times | the times grew with the video | milliseconds | the same where the video has the script's size |
 | `\blur`, `\xblur`, `\yblur` | video pixels | script pixels with `ScaledBorderAndShadow: yes`; [taken back in r5.3.1-vmod.1](#what-blur-counts-in) | the same where the video has the script's size |
 | opaque box (`BorderStyle: 3`) with `\frx`, `\fry` or `\z` | came apart from its text | turns with its text | – |

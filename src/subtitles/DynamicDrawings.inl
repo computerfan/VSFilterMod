@@ -528,7 +528,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
         {
             if(!(group.pending & (1ull << i))) continue;
             const int x = i&7, y = i>>3;
-            if(!mask.Rasterize(x,y,0,p.blurX,p.blurY,false,128,p.sharp)) return;
+            if(!mask.Rasterize(x,y,0,0,p.blurX,p.blurY,false,128,p.sharp)) return;
             Stamp& stamp = stamps[group.phase[i]-1];
             if(p.sharp) stamp.box = mask.Bounds();
             const BYTE* src = mask.Coverage(x,y,stamp.w,stamp.h,stamp.x,stamp.y);

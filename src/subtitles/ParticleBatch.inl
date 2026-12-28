@@ -189,7 +189,7 @@ struct CRenderedTextSubtitle::ParticleBatch
             for(int phase = 0; phase < 64; ++phase)
             {
                 const int x = phase & 7, y = phase >> 3;
-                if(phase && !word->Rasterize(x,y,0,st.fGaussianBlurX,st.fGaussianBlurY)) return false;
+                if(phase && !word->Rasterize(x,y,0,0,st.fGaussianBlurX,st.fGaussianBlurY)) return false;
                 Stamp& a = stamps[phase];
                 const BYTE* pixels = word->Coverage(x,y,a.w,a.h,a.x,a.y);
                 if(!pixels || a.w > 64 || a.h > 64) return false;

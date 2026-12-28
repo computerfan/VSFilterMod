@@ -11,8 +11,11 @@ def soft(x0,y0,x1,y1,sx,sy):
     def line(a,b,n,s): v=np.zeros(n+800); v[400+a:400+b]=1; v=np.convolve(v,kernel(s),'same') if s else v; return v[400:400+n]
     return 255*np.outer(line(y0,y1,H,sy),line(x0,x1,W,sx))
 def be(a,n):
-    """each pass: the mean of nine, less 7.5/16 of a 64th of full coverage where the nine are not the same"""
+    """each pass: the mean of nine, less 7.5/16 of a 64th of full coverage where the nine are not the same; for a fraction one weaker pass more,
+    across and down, that takes nothing"""
     a=a*255.0
-    for _ in range(n):
+    for _ in range(int(n)):
         h=a[:,:-2]+2*a[:,1:-1]+a[:,2:]; s=(h[:-2]+2*h[1:-1]+h[2:])/16; m=a[1:-1,1:-1]; f=np.abs(s-m)<1e-9; b=a.copy(); b[1:-1,1:-1]=np.where(f,m,np.maximum(0,s-7.5/16*255/64)); a=b
+    q=int(256*(n%1)/(1+3*(n%1)))/256
+    for axis in (1,0): a=np.apply_along_axis(np.convolve,axis,a,[q,1-2*q,q],'same')
     return a

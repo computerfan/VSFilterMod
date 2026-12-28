@@ -320,14 +320,15 @@ class MOD_JITTER
 public:
     CRect offset; // left,top,right,left
     int seed;
-    int period; // ms
+    int period; // 100 ns
+    double scaleX, scaleY; // what offset counts in, in pixels of the frame
     bool enabled;
 
     MOD_JITTER();
 
     bool operator == (MOD_JITTER& mj);
 
-    CPoint getOffset(REFERENCE_TIME rt, double scalex, double scaley);
+    CPoint getOffset(REFERENCE_TIME rt); // eighths of a pixel of the frame
 };
 #endif
 
@@ -350,7 +351,8 @@ public:
     bool	fItalic;
     bool	fUnderline;
     bool	fStrikeOut;
-    int		fBlur;
+    double	fBlur; // \be: how many times its small blur goes over the pixels of the video; a fraction is a weaker one more
+    double	beReach; // ... and how far it may spread, in pixels
     double	fGaussianBlurX, fGaussianBlurY;
     double	fontAngleZ, fontAngleX, fontAngleY;
     double	fontShiftX, fontShiftY;

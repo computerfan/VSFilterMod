@@ -3712,7 +3712,7 @@ void STSStyle::SetDefault()
     fItalic = false;
     fUnderline = false;
     fStrikeOut = false;
-    fBlur = 0;
+    fBlur = beReach = 0;
     fGaussianBlurX = fGaussianBlurY = 0;
     fontShiftX = fontShiftY = fontAngleZ = fontAngleX = fontAngleY = 0;
     relativeTo = 2;
@@ -3757,6 +3757,7 @@ bool STSStyle::operator == (STSStyle& s)
            && alpha[2] == s.alpha[2]
            && alpha[3] == s.alpha[3]
            && fBlur == s.fBlur
+           && beReach == s.beReach
            && fGaussianBlurX == s.fGaussianBlurX
            && fGaussianBlurY == s.fGaussianBlurY
            && relativeTo == s.relativeTo
@@ -3829,6 +3830,7 @@ void STSStyle::mod_CopyStyleFrom(STSStyle& s)
     alpha[2] = s.alpha[2];
     alpha[3] = s.alpha[3];
     fBlur = s.fBlur;
+    beReach = s.beReach;
     fGaussianBlurX = s.fGaussianBlurX;
     fGaussianBlurY = s.fGaussianBlurY;
     relativeTo = s.relativeTo;
@@ -3933,7 +3935,7 @@ LOGFONTW& operator <<= (LOGFONTW& lfw, STSStyle& s)
 
 CString& operator <<= (CString& style, STSStyle& s)
 {
-    style.Format(_T("%d;%d;%d;%d;%d;%d;%f;%f;%f;%f;0x%06x;0x%06x;0x%06x;0x%06x;0x%02x;0x%02x;0x%02x;0x%02x;%d;%s;%f;%f;%f;%f;%d;%d;%d;%d;%d;%f;%f;%f;%f;%f;%d"),
+    style.Format(_T("%d;%d;%d;%d;%d;%d;%f;%f;%f;%f;0x%06x;0x%06x;0x%06x;0x%06x;0x%02x;0x%02x;0x%02x;0x%02x;%d;%s;%f;%f;%f;%f;%d;%d;%d;%d;%f;%f;%f;%f;%f;%f;%d"),
                  s.marginRect.left, s.marginRect.right, s.marginRect.top, s.marginRect.bottom,
                  s.scrAlignment, s.borderStyle,
                  s.outlineWidthX, s.outlineWidthY, s.shadowDepthX, s.shadowDepthY,
@@ -3981,7 +3983,7 @@ STSStyle& operator <<= (STSStyle& s, CString& style)
             s.fItalic = !!GetInt(str, ';');
             s.fUnderline = !!GetInt(str, ';');
             s.fStrikeOut = !!GetInt(str, ';');
-            s.fBlur = GetInt(str, ';');
+            s.fBlur = GetFloat(str, ';');
             s.fGaussianBlurX = GetFloat(str, ';');
             s.fGaussianBlurY = GetFloat(str, ';');
             s.fontAngleZ = GetFloat(str, ';');
@@ -4830,6 +4832,7 @@ MOD_JITTER::MOD_JITTER()
     seed = 0;
     offset = CRect(0, 0, 0, 0);
     period = 1;
+    scaleX = scaleY = 1;
     enabled = false;
 }
 
@@ -4837,10 +4840,11 @@ bool MOD_JITTER::operator == (MOD_JITTER& mj)
 {
     return(seed == mj.seed
            && offset == mj.offset
+           && scaleX == mj.scaleX && scaleY == mj.scaleY
            && period == mj.period);
 }
 
-CPoint MOD_JITTER::getOffset(REFERENCE_TIME rt, double scalex, double scaley)
+CPoint MOD_JITTER::getOffset(REFERENCE_TIME rt)
 {
     if(!enabled) return CPoint(0, 0);
     if(period == 0) period = 1;
@@ -4853,6 +4857,6 @@ CPoint MOD_JITTER::getOffset(REFERENCE_TIME rt, double scalex, double scaley)
     int yamp = (offset.bottom + offset.top);
     int yoffset = (yamp != 0) ? ((rand() % yamp) - offset.top) : 0;
 
-    return CPoint((int)(xoffset * scalex), (int)(yoffset * scaley));
+    return CPoint((int)(xoffset * scaleX), (int)(yoffset * scaleY));
 }
 #endif

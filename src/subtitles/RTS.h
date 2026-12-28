@@ -141,7 +141,7 @@ public:
     void SetLineBlur(const float motion[2][6], float open, float close);
     int Patterned() const; // whether more than one colour may be on its card, in this frame or another; 2: that go along with it
     // \jitter: how far the word is moved at a time, in eighths of a pixel of the frame
-    CPoint JitterAt(REFERENCE_TIME rt) { return m_style.mod_jitter.getOffset(rt, m_scalex, m_scaley); }
+    CPoint JitterAt(REFERENCE_TIME rt) { return m_style.mod_jitter.getOffset(rt); }
     double SceneDepth() const { return m_style.mod_z / 80 * (m_scalex + m_scaley) / 2; } // \z and \pos(x,y,z) keep it times 80
     // whether the word is seen turned. Then: around its letters where they would be if they were not, painted at p; and
     // the plane they lie in, from the frame to those places and back (pixels), by where the corners of `box` there are

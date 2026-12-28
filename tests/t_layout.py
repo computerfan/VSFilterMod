@@ -24,12 +24,12 @@ def times(size, n): return int(size[0] * n), int(size[1] * n)
 def off(a, b): return int((a != b).any(-1).sum())
 
 WORD = r'{\pos(192,108)%s}Word'
-LOOKS = [('a border and a shadow', r'\bord5\shad4'), (r'\mbord', r'\bord3\mbord(4,&HFFFFFF&,3,&H20C0F0&)\mbsoft(0,2)'), (r'\blur', r'\bord3\blur4'), (r'\xblur', r'\xblur6'), (r'\be', r'\bord3\be3'), (r'\frx and \fry', r'\bord3\frx40\fry50'), (r'\z', r'\fry30\z40'),
+LOOKS = [('a border and a shadow', r'\bord5\shad4'), (r'\mbord', r'\bord3\mbord(4,&HFFFFFF&,3,&H20C0F0&)\mbsoft(0,2)'), (r'\blur', r'\bord3\blur4'), (r'\xblur', r'\xblur6'), (r'\frx and \fry', r'\bord3\frx40\fry50'), (r'\z', r'\fry30\z40'),
          (r'\frz, \fax and \fsp', r'\frz30\fax0.3\fsp5'), ('a drawing', r'\frx50\bord4\p1'), ('a card', r'\3d\fry40\bord3\blur2'), (r'\bloom and \rays', r'\bloom(20,1)\rays(1.2,2.5,2)'), ('a tag of its own', r'\frz20\~my~a()')]
 def text(tags): return (WORD % tags).replace('Word', 'm 0 0 l 160 0 160 90 0 90') if r'\p1' in tags else WORD % tags
 
 # where the script's own size is named, a script with ScaledBorderAndShadow: yes has it all already but the blur, which it has to write in pixels of the video, and the lean
-def blurs(tags, k): return re.sub(r'(\\[xy]?blur)([\d.]+)', lambda m: '%s%g' % (m[1], float(m[2]) * k), tags)
+def blurs(tags, k): return re.sub(r'(\\[xy]?blur|\\fs[vh]p)([\d.]+)', lambda m: '%s%g' % (m[1], float(m[2]) * k), tags)
 for name, tags in LOOKS:
     n = [off(draw(times(P, k), text(tags), layout=P), draw(times(P, k), text(blurs(tags, k)))) for k in (1, 1.5, 2, 3)]; leans = re.search(r'^(?!.*\\3d).*\\fr[xy]', tags)
     say((not n[0] and min(n[1:]) > 50) if leans else not any(n), 'the size of PlayRes, %s: %s pixels other than without the keys, at 1, 1.5, 2 and 3 times the size%s' % (name, n, ': it leans less' if leans else ''))
@@ -75,7 +75,6 @@ n = [off(draw(times(P, k), text(r'\frx40\fry20'), style='Box'), draw(times(P, k)
 # the same script on a small and a large video looks the same
 def shrink(p, k): h, w = p.shape[0] // k, p.shape[1] // k; return p.reshape(h, k, w, k, 3).mean((1, 3))
 for name, tags in LOOKS[:8]:
-    if name == r'\be': continue # (passes over the pixels there are)
     d = [[np.abs(shrink(draw(times(P, k), text(tags), layout=l, bas='no'), k) - draw(P, text(tags), layout=l, bas='no')).mean() for k in (2, 3)] for l in (P, None)]
     say(max(d[0]) < 1.2 and (name[:2] in (r'\f', r'\z') or min(d[1]) > 2 * max(d[0])), 'ScaledBorderAndShadow: no, %s: %.2f and %.2f levels from the small video on one of 2 and 3 times its size; without the keys %.2f and %.2f' % (name, *d[0], *d[1]))
 
@@ -86,6 +85,23 @@ S = [('letters', WORD % '', 'Bare'), (r'\fsp', WORD % r'\fsp12', 'Bare'), (r'\fs
 for name, line, style in S:
     wide = squeeze(draw((768, 432), line, layout=(768, 432), style=style)); d = [np.abs(draw((576, 432), line, layout=l, style=style) - wide).mean() for l in ((768, 432), None)]
     say(d[0] < 1.5 and (name == 'a drawing' or d[1] > 2 * d[0]), 'a video stored narrower than shown, %s: %.2f levels from the wide picture, squeezed; without the keys %.2f' % (name, *d))
+
+# \fsvp, \fshp and \jitter move by pixels of the video, or of the size that is named; \be goes over the edges so many more times
+def corner(p): ink = (p != BACK).any(-1); return np.array((np.nonzero(ink.any(0))[0][0], np.nonzero(ink.any(1))[0][0]))
+BLOCK = r'{\an7\pos(150,100)%s\p1}m 0 0 l 60 0 60 60 0 60'
+for name, tags, way in ((r'\fsvp12', r'\fsvp12', (0, -12)), (r'\fsvp-7', r'\fsvp-7', (0, 7)), (r'\fshp12', r'\fshp12', (-12, 0)), (r'\t(\fsvp20) at half', r'\t(0,2000,\fsvp20)', (0, -10))):
+    for l, unit in ((None, lambda k: 1), (P, lambda k: k), (times(P, 2), lambda k: k / 2)):
+        got = [tuple(int(x) for x in corner(draw(times(P, k), BLOCK % tags, layout=l)) - corner(draw(times(P, k), BLOCK % '', layout=l))) for k in (1, 2, 3)]
+        want = [tuple(w * unit(k) for w in way) for k in (1, 2, 3)]; say(max(abs(a - b) for g, w in zip(got, want) for a, b in zip(g, w)) <= .5, '%s, LayoutRes %s, on a video of 1, 2 and 3 times the size: %s' % (name, l, got))
+def shaken(k, l, tags, t): return corner(draw(times(P, k), BLOCK % tags, layout=l, t=t)) - corner(draw(times(P, k), BLOCK % '', layout=l))
+for tags in (r'\jitter(16,16,16,16,40,7)', r'\jitter(10.5,3.25,0,14.75,40.5,3)'):
+    T = (.1, .3, .5, .9, 1.3); one = [shaken(1, None, tags, t) for t in T]
+    for l, unit in ((None, lambda k: 1), (P, lambda k: k)):
+        m = max(np.abs(shaken(k, l, tags, t) - o * unit(k)).max() for k in (2, 3) for t, o in zip(T, one)); say(m <= unit(3) / 2 + .5 and np.ptp(one) > 6, '%s, LayoutRes %s: at most %.1f pixels from the place it has on a small video' % (tags, l, m))
+for tags in ('\\be2', '\\be3', '\\be1.5'):
+    n = float(tags[3:]); line = BLOCK % (r'\bord4' + tags); say(not off(draw(times(P, 2), line, bas='no'), draw(times(P, 2), line, layout=times(P, 2), bas='no')), '%s on the video that is named is as without the keys' % tags)
+    m = draw(times(P, 3), line, layout=P)[108 * 3, :150 * 3, 0]; w = draw(times(P, 3), BLOCK % (r'\bord4\be%g' % (n * 3)))[108 * 3, :150 * 3, 0]; rim = lambda q: int(np.ptp(np.nonzero(np.diff(q))[0]) + 1)
+    say(abs(m - w).max() <= 40 and rim(m) >= rim(w), '%s on a video three times as large as LayoutRes is \\be%g there, with more room: a soft edge of %d pixels, without the keys %d' % (tags, n * 3, rim(m), rim(w)))
 
 # lines that scroll: as far on every video
 def place(p, axis): q = np.nonzero((p != BACK).any(-1).any(1 - axis))[0]; return (q[0], q[-1] + 1) if len(q) else None

@@ -123,7 +123,7 @@ struct Cam3D
 static Cam3DParams CamAt(CSubtitle* s, REFERENCE_TIME rt)
 {
     Cam3DParams q = s->m_cam;
-    const CPoint j = s->m_camJitter.getOffset(rt, s->m_scalex, s->m_scaley); // eighths of a frame pixel, as for a word
+    const CPoint j = s->m_camJitter.getOffset(rt); // eighths of a frame pixel, as for a word
     q.jit[0] = j.x / 8.0f;
     q.jit[1] = j.y / 8.0f;
     return q;
@@ -997,11 +997,11 @@ void CWord::Paint(CPoint p, CPoint org)
 
         m_fDrawn = true;
 
-        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges())) return;
+        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.beReach, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges())) return;
     }
     else if(m_motionDirty || (m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
     {
-        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges());
+        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.beReach, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges());
     }
 
     m_motionDirty = false;
@@ -1054,11 +1054,11 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full)
 
         m_fDrawn = true;
 
-        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges())) return;
+        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.beReach, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges())) return;
     }
     else if(m_motionDirty || (m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
     {
-        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges());
+        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.beReach, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges());
     }
 
     m_motionDirty = false;
@@ -1407,7 +1407,7 @@ void CWord::Transform3D(CPoint org)
         L.mat = m_mat;
         // a sphere around the card's box, widened by what its border, blur and lens spread
         const double grow = (m_style.outlineWidthX + m_style.outlineWidthY) / 16 + 3 * max(m_style.fGaussianBlurX, m_style.fGaussianBlurY)
-                            + m_style.fBlur * 2 + mLensR + 4;
+                            + m_style.beReach + mLensR + 4;
         double r2 = 0;
         for(int k = 0; k < 3; k++)
         {
@@ -5467,10 +5467,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         case Tag_be:
         {
-            int n = (int)(CalcAnimation(wcstol(p, NULL, 10), style.fBlur, fAnimate) + 0.5);
-            style.fBlur = !p.IsEmpty()
-                          ? n
-                          : org.fBlur;
+            style.fBlur = !p.IsEmpty() ? CalcAnimation(TagNumber(p), style.fBlur, fAnimate) : org.fBlur;
             break;
         }
         case Tag_b:
@@ -5781,16 +5778,16 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         {
             if(params.Enough(4))
             {
-                CRect& o = style.mod_jitter.offset; // in eighths of a script pixel
+                CRect& o = style.mod_jitter.offset; // in eighths of a pixel of the video, or of LayoutRes
                 LONG* v[4] = {&o.left, &o.right, &o.top, &o.bottom};
                 for(int k = 0; k < 4; k++)
-                    if(params.Given(k)) *v[k] = CalcAnimation((int)abs(wcstol(params[k], NULL, 10)) * 8, *v[k], fAnimate);
+                    if(params.Given(k)) *v[k] = vsfm::ToInt(CalcAnimation(min(fabs(TagNumber(params[k])) * 8, 1e9), *v[k], fAnimate));
                 style.mod_jitter.enabled = true;
 
                 if(params.Given(4))
                 {
-                    int period = wcstol(params[4], NULL, 10) * 10000;
-                    style.mod_jitter.period = CalcAnimation(period, style.mod_jitter.period, fAnimate);
+                    const double period = CalcAnimation(min(TagNumber(params[4]) * 10000, 2e9), style.mod_jitter.period, fAnimate);
+                    style.mod_jitter.period = max(1, vsfm::ToInt(period + 0.5));
                 }
                 if(params.Given(5))
                     style.mod_jitter.seed = wcstol(params[5], NULL, 10);
@@ -7386,6 +7383,10 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         tmp.shadowDepthY *= bordery * 8;
         tmp.fGaussianBlurX *= blurx;
         tmp.fGaussianBlurY *= blury;
+        // \be: so many more passes as the pixels it was written for are larger than those of the frame. It may spread as far
+        // as in Masaiki's VSFilterMod and xy-VSFilter
+        tmp.beReach = tmp.fBlur > 0 ? min(floor(max(blurx, blury) * sqrt(tmp.fBlur / 4) + 0.5), 1000.0) : 0;
+        tmp.fBlur = tmp.fBlur > 0 ? min(tmp.fBlur * (blurx + blury) / 2, 1e6) : 0;
         if(par != 1 && !m_nPolygon)
         {
             // letters have the height the script gives them, and the width that goes with it on the video it was made
@@ -7402,8 +7403,12 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
             tmp.mod_grad.b_images[k].vidx = (float)sub->m_scalex;
             tmp.mod_grad.b_images[k].vidy = (float)sub->m_scaley;
         }
-        tmp.mod_verticalSpace *= sub->m_scaley;
-        tmp.mod_horizontalSpace *= sub->m_scalex;
+        // \fsvp, \fshp and \jitter move by pixels of the video, or of LayoutRes, as in Masaiki's VSFilterMod, \fsvp by whole
+        // eighths of one
+        tmp.mod_verticalSpace = trunc(tmp.mod_verticalSpace) * blury;
+        tmp.mod_horizontalSpace *= blurx;
+        tmp.mod_jitter.scaleX = blurx;
+        tmp.mod_jitter.scaleY = blury;
         tmp.mod_emboldenX *= sub->m_scalex;
         tmp.mod_emboldenY *= sub->m_scaley;
 #endif
@@ -7420,6 +7425,10 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
     // the eye of \frx and \fry counts in the pixels of a blur; letters that are widened are turned as if they were not
     for(POSITION wp = sub->m_words.GetHeadPosition(); wp; ) sub->m_words.GetNext(wp)->SetEye(named ? blury : blurx, blury, par);
+#ifdef _VSMOD
+    sub->m_camJitter.scaleX = blurx;
+    sub->m_camJitter.scaleY = blury;
+#endif
 
 #ifdef _VSMOD
     if(sub->m_fLight) sub->m_light.color = stss.colors[0];

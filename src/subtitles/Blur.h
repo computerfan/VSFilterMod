@@ -441,11 +441,16 @@ namespace vsfm
     // \be: each pixel becomes the mean of itself (4 parts), its four neighbours (2 each) and the four at the corners (1
     // each), and that n times. The outermost pixels stay as they are. This always rounded down, in 64ths of full
     // coverage, which took half of a 64th away with each pass wherever the coverage is not even: a part of its look, so
-    // it is taken away here too, though the values are 16 times as fine as the overlay's. fine: the finer plane, or NULL.
+    // it is taken away here too, though the values are 16 times as fine as the overlay's. What the strength has behind the
+    // point is one weaker pass more, across and then down, that takes nothing away. fine: the finer plane, or NULL.
     // False when there is no memory
-    inline bool EdgeBlur(unsigned char* buf, int plane, int w, int h, int n, unsigned short* fine)
+    inline bool EdgeBlur(unsigned char* buf, int plane, int w, int h, double strength, unsigned short* fine)
     {
-        if(w < 3 || h < 3 || n <= 0) return true;
+        if(w < 1 || h < 1 || !(strength > 0)) return true;
+        const int n = w < 3 || h < 3 ? 0 : (int)strength;
+        const double part = strength - floor(strength);
+        const int side = (int)(256 * part / (1 + 3 * part)); // 256ths that each neighbour gets
+        if(!n && !side) return true;
         const int kUnit = 16;                                     // 255 * 16 * 16 fits 16 bits
         const int kLoss = (int)(7.5 / 16 * 255 / 64 * kUnit * 16 - 7.5 + 0.5); // (what the shift lets go is part of it)
         const size_t pitch = ((size_t)w + 31) & ~(size_t)15;
@@ -508,6 +513,32 @@ namespace vsfm
                 s[0] = s[1], s[1] = s[2], s[2] = t;
             }
             if(still) break; // the rest of the passes would change nothing
+        }
+        if(side)
+        {
+            const int middle = 256 - 2 * side;
+            for(int y = 0; y < h; y++)
+            {
+                unsigned short* const p = v + pitch * y;
+                for(int x = 0, left = 0; x < w; x++)
+                {
+                    const int c = p[x], right = x + 1 < w ? p[x + 1] : 0;
+                    p[x] = (unsigned short)(((left + right) * side + c * middle + 128) >> 8);
+                    left = c;
+                }
+            }
+            std::vector<unsigned short> above(w, 0);
+            for(int y = 0; y < h; y++)
+            {
+                unsigned short* const p = v + pitch * y;
+                const unsigned short* const below = y + 1 < h ? p + pitch : NULL;
+                for(int x = 0; x < w; x++)
+                {
+                    const int c = p[x];
+                    p[x] = (unsigned short)(((above[x] + (below ? below[x] : 0)) * side + c * middle + 128) >> 8);
+                    above[x] = (unsigned short)c;
+                }
+            }
         }
 
         for(int y = 0; y < h; y++)

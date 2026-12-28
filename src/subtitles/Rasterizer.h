@@ -355,7 +355,7 @@ public:
 #endif
     void DeleteOutlines();
     // fine: soft edges are kept finer than the overlay's levels too (\dither)
-    bool Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY, bool fine = false, int stampLimit = 0, bool deferBlur = false);
+    bool Rasterize(int xsub, int ysub, double fBlur, double beReach, double fGaussianBlurX, double fGaussianBlurY, bool fine = false, int stampLimit = 0, bool deferBlur = false);
     // the column of its bitmap that \kf has come to when t (0..1) of the word is sung: it goes over the letters alone, not
     // over the room beside them that the border, the blur, the lens and the moves take. From Masaiki's fork of VSFilterMod,
     // b65ef900

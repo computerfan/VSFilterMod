@@ -75,7 +75,7 @@ Masaiki's xy-VSFilter is drawn here with its setting for xy-VSFilter. With the o
 | `\bord`, `\shad` without `ScaledBorderAndShadow: yes` | video | video | video | video | video | video | video | video | video |
 | `\be` | video | video | video | video | video | video | video | video | video |
 
-*Video* means the picture the renderer draws on. In a player this can be the window, which is larger or smaller than the film. Beside madVR this filter asks for the size of the film and counts [blurs](tags.md#what-blur-counts-in) and [the eye](tags.md#where-the-eye-of-frx-and-fry-stands) in that.
+*Video* means the picture the renderer draws on. In a player this can be the window, which is larger or smaller than the film. Beside madVR this filter asks for the size of the film and counts [blurs](tags.md#what-blur-counts-in), [the eye](tags.md#where-the-eye-of-frx-and-fry-stands) and [`\be`](tags.md#what-be-fsvp-and-jitter-count-in) in that.
 
 ## What LayoutRes changes
 
@@ -87,10 +87,11 @@ Masaiki's xy-VSFilter is drawn here with its setting for xy-VSFilter. With the o
 | eye of `\frx`, `\fry` on letters | yes | no | no | yes | yes | yes | yes | yes | no |
 | eye of `\frx`, `\fry` on drawings | yes | no | no | yes | yes | yes | yes | no | no |
 | `\bord`, `\shad` without `ScaledBorderAndShadow: yes` | yes | no | no | yes | yes | yes | yes | no | no |
-| `\be` | no | no | no | yes, by more passes | yes, by more passes | yes, by more passes | no | no | no |
+| `\be` | yes, by more passes | no | no | yes, by more passes | yes, by more passes | yes, by more passes | no | no | no |
 | width of letters on a video that is stored narrower than shown | yes | no | no | yes | yes | yes | yes | no | no |
 | speed of `Banner;` with a small delay | yes | no | no | yes | yes | yes | yes | no | no |
-| `\fsvp`, `\jitter`, `\rnd`, `\rndx`, `\rndy` | no: script pixels | no: script pixels | no: pixels of the video | yes | – | – | – | – | – |
+| `\fsvp`, `\jitter` | yes | no: script pixels | no: pixels of the video | yes | – | – | – | – | – |
+| `\rnd`, `\rndx`, `\rndy` | no: script pixels | no: script pixels | no: pixels of the video | yes | – | – | – | – | – |
 
 Borders and shadows with `ScaledBorderAndShadow: yes` stay in script pixels in all of them. One key without the other, or a 0, counts as none.
 
@@ -120,7 +121,7 @@ The plate from above, on a video of the script's size, has a far edge of 61 perc
 |---|---|---|---|---|---|---|---|---|---|
 | `\fs60.5` | 60 | 60 | 60 | 60.5 | 60.5 | 60.5 | 60.5 | 60 | 60 |
 | `\k12.5` | 12 | 12 | 12 | 12.5 | 12.5 | 12.5 | 12.5 | 12 | 12 |
-| `\be1.5` | 1 | 1 | 1 | 1.5 | 1.5 | 1.5 | 2 | 1 | 1 |
+| `\be1.5` | 1.5 | 1 | 1 | 1.5 | 1.5 | 1.5 | 2 | 1 | 1 |
 | `\clip(20.5,…)` | 20 | 20 | 20 | 20.5 | 20.5 | 21 | 20 | 20 | 20 |
 
 `\pos`, `\bord`, `\fsp` and `\blur` take fractions in all of them.
@@ -149,10 +150,10 @@ xy-VSFilter, libass, MPC-HC and MPC-BE don't know gradients (`\1vc`, `\1va`), im
 |---|---|---|---|---|
 | 1 in `\rnd`, `\rndx`, `\rndy` | 1 script pixel | 1 script pixel | 1/8 of a pixel of the video | 1/8 of a pixel of the video, or of `LayoutRes` |
 | 1 in `\rndz` | 1 pixel of the video, or of `LayoutRes` | 1 script pixel | 1/8 of a pixel of the video | 1/8 of a pixel of the video, or of `LayoutRes` |
-| 1 in `\jitter`, `\fsvp` | 1 script pixel | 1 script pixel | 1 pixel of the video | 1 pixel of the video, or of `LayoutRes` |
+| 1 in `\jitter`, `\fsvp` | 1 pixel of the video, or of `LayoutRes` | 1 script pixel | 1 pixel of the video | 1 pixel of the video, or of `LayoutRes` |
 | `\1img` to `\4img` | grow with the video | grow with the video | keep the size of the file | keep the size of the file |
 
-This is a choice of this filter, made in r5.3.1-vmod: an effect keeps its size beside the letters when the video is larger than the script. On a video of the script's size only `\rnd`, `\rndx`, `\rndy` and `\rndz` differ. Write them 8 times as large for Masaiki's VSFilterMod.
+For `\rnd`, `\rndx`, `\rndy` and the pictures this is a choice of this filter, made in r5.3.1-vmod: an effect keeps its size beside the letters when the video is larger than the script. On a video of the script's size only `\rnd`, `\rndx`, `\rndy` and `\rndz` differ. Write them 8 times as large for Masaiki's VSFilterMod.
 
 Every tag marked with r5.3.1-vmod or later on the page of [all tags](tags.md) is there in this filter only, and so are `\blend`, `\ortho`, `\fshp`, `\xblur` and `\yblur`.
 

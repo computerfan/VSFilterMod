@@ -21,8 +21,10 @@ for c in ('FFFFFF','808080','303030'):
 g=draw(box%(220,130,'\\blur12\\1a&H80&',200,200,100,100),back=(100,100,100))[...,1]; k=soft(220,130,420,230,12,12)/255*127/255; e=np.abs(g-(100+155*k)); check('\\blur12 at half opacity on grey',e.max()<=1.6,'most %.2f'%e.max())
 # \be
 c=np.zeros((H,W)); c[130:230,220:420]=1
-for n in (1,2,3,5):
-    g=draw(box%(220,130,'\\be%d'%n,200,200,100,100))[...,1]; w=be(c,n); w[:129]=w[231:]=0; w[:,:219]=w[:,421:]=0; i=(slice(129+n,231-n),slice(219+n,421-n)); e=np.abs(g-w)[i]; check('\\be%d inside the box'%n,e.max()<=1.2,'most %.2f'%e.max())
+for n in (1,2,3,5,.5,1.5,2.7,9,20):
+    g=draw(box%(220,130,'\\be%g'%n,200,200,100,100))[...,1]; r=int((n/4)**.5+.5); m=int(n+1); w=be(c,n); w[:130-r]=w[230+r:]=0; w[:,:220-r]=w[:,420+r:]=0; i=(slice(129+m,231-m),slice(219+m,421-m)); e=np.abs(g-w)[i]; check('\\be%g inside the box'%n,e.max()<=1.2,'most %.2f'%e.max())
+    y,x=np.nonzero(g); o=r-(n%1==0); check('... and to the left and up it reaches as far as in Masaiki\'s VSFilterMod',(220-x.min(),130-y.min())==(o,o),'%d and %d pixels, there %d'%(220-x.min(),130-y.min(),o))
+a,b,m=(draw(box%(220,130,q,200,200,100,100),t=5) for q in ('\\be2','\\be1','\\be1\\t(3000,5000,\\be2)')); check('\\t(\\be2) goes from \\be1 to \\be2 through every strength between',(m==draw(box%(220,130,'\\be1.5',200,200,100,100))).all() and not (m==a).all() and not (m==b).all())
 # the letters: opaque and not blurred, their edges are 64ths of full coverage; and full coverage is full
 g=draw('{\\pos(320,180)}Stay sharp')[...,1]; v=np.unique(g); check('letters without blur have the 65 levels of 8 x 8 points',set(v)<=set((np.arange(65)*255+32)>>6) and v[-1]==255,'%d levels'%len(v))
 g=draw(box%(100,100,'\\1c&H336699&',400,400,100,100),back=(9,9,9)); check('a filled box has exactly its colour',(g[110:190,110:490]==(0x33,0x66,0x99)).all() or (g[110:190,110:490]==(0x99,0x66,0x33)).all(),str(g[150,300]))

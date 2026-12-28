@@ -2655,7 +2655,7 @@ bool Rasterizer::Soften(float* const* planes, int n, int w, int h, int x0, int y
 }
 #endif
 
-bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX, double fGaussianBlurY, bool fine, int stampLimit, bool deferBlur)
+bool Rasterizer::Rasterize(int xsub, int ysub, double fBlur, double beReach, double fGaussianBlurX, double fGaussianBlurY, bool fine, int stampLimit, bool deferBlur)
 {
     _TrashOverlay();
 
@@ -2701,13 +2701,13 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
     const int moveR = 0;
 #endif
     int beyond[4] = {0, 0, 0, 0}; // the pixels that the lens and the moves add on each side: left, top, right, bottom
-    if(!mWideOutline.empty() || fBlur || fGaussianBlur > 0 || lens || moveR)
+    if(!mWideOutline.empty() || fBlur > 0 || fGaussianBlur > 0 || lens || moveR)
     {
         int bluradjust = 0;
         if(fGaussianBlur > 0)
             bluradjust += (int)(fGaussianBlur * 3 * 8 + 0.5) | 1;
-        if(fBlur)
-            bluradjust += 8;
+        if(fBlur > 0)
+            bluradjust += 8 * (int)beReach;
 #ifdef _VSMOD
         const int sharp = (bluradjust + 7)&~7;
         if(lens)
@@ -2964,11 +2964,11 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlurX,
 
     // \be, as many passes as there is time for
     if(fBlur > 0 && !vsfm::EdgeBlur(mpOverlayBuffer, blurred, mOverlayWidth, mOverlayHeight,
-                                    (int)min((double)fBlur, vsfm::kMostEdgeBlur / ((double)mOverlayWidth * mOverlayHeight) + 1), mpFine[blurred]))
+                                    min(fBlur, floor(vsfm::kMostEdgeBlur / ((double)mOverlayWidth * mOverlayHeight)) + 1), mpFine[blurred]))
         return(false);
 #ifdef _VSMOD
     if(fBlur > 0 && mpSharp && !vsfm::EdgeBlur(mpSharp, blurred, mSharpW, mSharpH,
-                                               (int)min((double)fBlur, vsfm::kMostEdgeBlur / ((double)mOverlayWidth * mOverlayHeight) + 1), mpSharpFine[blurred]))
+                                               min(fBlur, floor(vsfm::kMostEdgeBlur / ((double)mOverlayWidth * mOverlayHeight)) + 1), mpSharpFine[blurred]))
         return(false);
 #endif
 
