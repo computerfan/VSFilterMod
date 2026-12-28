@@ -631,5 +631,7 @@ public:
     CHtmlColorMap();
 };
 extern CHtmlColorMap g_colors;
+// a colour of HTML, by its name (in small letters) or as RRGGBB with or without a #, as a COLORREF; white where it is neither
+COLORREF ParseHtmlColor(CStringW value);
 
 

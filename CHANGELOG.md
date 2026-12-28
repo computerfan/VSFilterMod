@@ -46,6 +46,8 @@ Compared with r5.3.1-vmod. Blurred edges are a little brighter and have no steps
 - Scripts in UTF-8 [need no mark at their start any more](docs/install.md#the-encoding-of-a-script) (a byte order mark, BOM). Without it their letters were garbled.
 - HDR video: a script's own tag that shows the video, as hot air over a fire, [keeps the light of the lamps in it](docs/hdr.md#what-holds-for-both). They were cut to white there.
 - `\shad`: the shadow no longer goes out for a moment [when the border gets very thin](docs/tags.md#the-shadow-of-a-very-thin-border), as at the end of `\t(\bord0)`. The fix comes from Masaiki ([1837efae](https://github.com/Masaiki/VSFilterMod/commit/1837efae13e789c9bab901022ba8984508ef4d6b)).
+- SRT files with [times without milliseconds](docs/install.md#caption-files-srt), or with a blank line and a number inside a caption, open. After Masaiki ([Masaiki/xy-VSFilter#71](https://github.com/Masaiki/xy-VSFilter/pull/71))
+- SRT and SAMI: `<font color="#000000">` is black, no longer white, and `</font>` goes back to [the `<font>` around it](docs/install.md#caption-files-srt). After Masaiki ([Masaiki/xy-VSFilter#71](https://github.com/Masaiki/xy-VSFilter/pull/71))
 
 ## r5.3.1-vmod (2026-12-25)
 

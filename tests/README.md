@@ -9,7 +9,7 @@ python tests\run.py "bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll" curve
 
 The first line tries the 64-bit filter where the solution builds it. The second names the filter, and runs only the files with `curve` in their name. The environment variable `VSFILTERMOD_DLL` names the filter too, also for a test file run alone. `set TESTS_SHOW=1` shows every check, not only the ones that fail.
 
-You need a 64-bit Python with numpy, and the font Arial. Where the Python has zstd (3.14, or the module `zstandard`), `t_pack.py` also packs with it; without, it tries zstd from frames written down in the file. No player is used, and nothing is written to disk but a few small scripts of `t_pack.py`, in the temporary folder, which it removes.
+You need a 64-bit Python with numpy, and the font Arial. Where the Python has zstd (3.14, or the module `zstandard`), `t_pack.py` also packs with it; without, it tries zstd from frames written down in the file. No player is used, and nothing is written to disk but a few small scripts in the temporary folder, which the tests remove.
 
 On GitHub, the workflow runs them after every build, as the job `test`.
 
@@ -49,6 +49,7 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_turned.py` | [plates and markers](../docs/lettering.md#plates-and-pointers) of lines that are turned, flat and on cards, against drawings turned the same way; where the pointer ends |
 | `t_layout.py` | [`LayoutResX` and `LayoutResY`](../docs/tags.md#the-size-a-script-was-made-for-layoutresx-layoutresy): scripts with the two keys against scripts without them that have to look the same; one script on videos of several sizes, and on a video stored narrower than it is shown; what a blur counts in without the keys; lines that scroll; headers that say nothing of use |
 | `t_utf8.py` | UTF-8 without the mark at the start of the file against UTF-8 with it, in ASS and the other formats, wherever the first letter beyond ASCII is; what is nearly UTF-8 is read by the character sets of its styles |
+| `t_srt.py` | [SRT and SAMI](../docs/install.md#caption-files-srt): every way that programs write the times, the numbers and the blank lines against the plain one; blank lines and numbers inside a caption; the colours of `<font>` against the tags of ASS, and one `<font>` in another |
 | `t_shadow.py` | [the shadow of a border too thin to be seen](../docs/tags.md#the-shadow-of-a-very-thin-border) is that of `\bord0`, beside other tags, and never goes out while a `\t` takes the border away |
 | `t_sweep.py` | [`\kf`](../docs/tags.md#the-edge-of-a-sung-syllable-kf): the edge goes over a box at one speed beside borders, blurs, on cards and upside down; a word cut by a clip or the picture's edge has the colours it has whole, in every way of drawing |
 | `t_tags.py` | every tag of `src/subtitles/TagTable.h` in a small scene of its own: with its value behind the name and in brackets, in the full form, and with a longer name; and whether the docs name it |

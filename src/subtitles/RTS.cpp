@@ -6332,7 +6332,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
     return(true); // there are ppl keeping coments inside {}, lets make them happy now
 }
 
-bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org)
+bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, std::vector<HtmlFont>& fonts)
 {
     if(str.Find(L"!--") == 0)
         return(true);
@@ -6378,6 +6378,8 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
     {
         if(!fClosing)
         {
+            HtmlFont was = { style.fontName, style.fontSize, {}, false, false, style.outlineWidthX, style.outlineWidthY, style.shadowDepthX, style.shadowDepthY };
+            memcpy(was.colors, style.colors, sizeof(was.colors));
             for(i = 0; i < attribs.GetCount(); i++)
             {
                 if(params[i].IsEmpty()) continue;
@@ -6406,6 +6408,7 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
                 else if(attribs[i] == L"outline-level")
                 {
                     style.outlineWidthX = style.outlineWidthY = wcstol(params[i], NULL, 10);
+                    was.outline = true;
                 }
                 else if(attribs[i] == L"shadow-color")
                 {
@@ -6414,19 +6417,24 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
                 else if(attribs[i] == L"shadow-level")
                 {
                     style.shadowDepthX = style.shadowDepthY = wcstol(params[i], NULL, 10);
+                    was.shadow = true;
                 }
 
                 if(nColor >= 0 && nColor < 4)
-                {
-                    CString key = WToT(params[i]).TrimLeft('#');
-                    DWORD val;
-                    if(g_colors.Lookup(key, val))
-                        style.colors[nColor] = val;
-                    else if((style.colors[nColor] = _tcstol(key, NULL, 16)) == 0)
-                        style.colors[nColor] = 0x00ffffff;  // default is white
-                    style.colors[nColor] = ((style.colors[nColor] >> 16) & 0xff) | ((style.colors[nColor] & 0xff) << 16) | (style.colors[nColor] & 0x00ff00);
-                }
+                    style.colors[nColor] = ParseHtmlColor(params[i]);
             }
+            fonts.push_back(was);
+        }
+        else if(!fonts.empty())
+        {
+            // back to the <font> around this one (from Masaiki, xy-VSFilter 74f64ea)
+            const HtmlFont& was = fonts.back();
+            style.fontName = was.name;
+            style.fontSize = was.size;
+            memcpy(style.colors, was.colors, sizeof(style.colors));
+            if(was.outline) style.outlineWidthX = was.outlineX, style.outlineWidthY = was.outlineY;
+            if(was.shadow) style.shadowDepthX = was.shadowX, style.shadowDepthY = was.shadowY;
+            fonts.pop_back();
         }
         else
         {
@@ -7319,6 +7327,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     const int kMostHtml = 4096; // letters: the longest <font face=...> there may be
     auto next = [&](int from, wchar_t c) { const wchar_t* p = wcschr(text + from, c); return p ? int(p - text) : INT_MAX; };
     int brace = -1, angle = -1;
+    std::vector<HtmlFont> fonts; // the <font> tags that are open
     int first = 0;
 #ifdef _VSMOD
     if(!layout && (GetAt(entry).effect.IsEmpty() || GetAt(entry).effect == _T("fx")))
@@ -7337,7 +7346,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         else if(text[at] == '<')
         {
             if(angle < at) angle = next(at, L'>');
-            if(angle < length && angle - at <= kMostHtml && (fParsed = ParseHtmlTag(sub, str.Mid(at + 1, angle - at - 1), stss, orgstss)))
+            if(angle < length && angle - at <= kMostHtml && (fParsed = ParseHtmlTag(sub, str.Mid(at + 1, angle - at - 1), stss, orgstss, fonts)))
                 at = angle + 1;
         }
 

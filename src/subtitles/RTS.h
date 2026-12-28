@@ -531,7 +531,16 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     CRect DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd, const SubPicDesc& frame, CPoint p2, CPoint org, CPoint org2,
                      int alpha, const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc);
 #endif
-    bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org);
+    // what a <font> changes, as it was before it: </font> gives it back
+    struct HtmlFont
+    {
+        CString name;
+        double size;
+        COLORREF colors[4];
+        bool outline, shadow; // whether the tag set these two
+        double outlineX, outlineY, shadowX, shadowY;
+    };
+    bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, std::vector<HtmlFont>& fonts);
 
     double CalcAnimation(double dst, double src, bool fAnimate);
     // a colour's channel or an alpha on its way: where a curve takes a \t beyond its ends, kept from 0 to top

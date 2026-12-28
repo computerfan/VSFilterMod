@@ -26,6 +26,26 @@ A script can be too heavy to be drawn for every frame. The video then goes on at
 - Glass shows the video as it was when its drawing began, a few frames earlier.
 - On pause, and when stepping frame by frame, every frame gets its own exact drawing.
 
+## Caption files: SRT
+
+An SRT file is a list of captions: a number, a line with two times, and the text.
+
+```
+1
+00:00:01,000 --> 00:00:04,000
+<font color="#000000">black</font> on white
+
+2
+00:00:05 --> 00:00:08
+42
+```
+
+Programs write it in many ways, and the filter takes them all: times without milliseconds, captions without a number or without a blank line between them, a last line without its end. What starts a caption is the line with the times. Blank lines and numbers anywhere else are text, like the `42` above.
+
+`<b>`, `<i>`, `<u>` and `<font>` with `color`, `size` and `face` work, and so do the tags of ASS. A `<font>` may stand inside another; `</font>` goes back to the outer one.
+
+> *Changed in r5.3.1-vmod.1.* A file with times without milliseconds, or with a blank line and a number inside a caption, did not open at all. Black (`#000000`) was drawn white, in SRT and in SAMI, and `</font>` went back to the style instead of the outer `<font>`. After Masaiki ([Masaiki/xy-VSFilter#71](https://github.com/Masaiki/xy-VSFilter/pull/71)).
+
 ## The encoding of a script
 
 A text file holds numbers, and its encoding says which letter each number is. Save scripts as UTF-8 or UTF-16: these are Unicode and have the letters of every language. Aegisub writes UTF-8 by itself.

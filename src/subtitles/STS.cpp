@@ -198,6 +198,20 @@ CHtmlColorMap::CHtmlColorMap()
 
 CHtmlColorMap g_colors;
 
+// (000000 is black, as Masaiki reads it since xy-VSFilter 74f64ea; it was taken for a number that could not be read)
+COLORREF ParseHtmlColor(CStringW value)
+{
+    value.TrimLeft(L'#');
+    DWORD rgb;
+    if(!g_colors.Lookup(CString(value), rgb))
+    {
+        wchar_t* end;
+        rgb = wcstol(value, &end, 16);
+        if(end == value.GetString()) rgb = 0xffffff;
+    }
+    return RGB(rgb >> 16, rgb >> 8, rgb);
+}
+
 //
 
 BYTE CharSetList[] =
@@ -501,59 +515,77 @@ static CStringW SubRipper2SSA(CStringW str, int CharSet)
     return(str);
 }
 
+// "00:00:01,000 --> 00:00:05,000", the milliseconds of either may be missing
+static bool ParseSubRipTiming(const CStringW& line, int& start, int& end)
+{
+    WCHAR sep;
+    int hh1, mm1, ss1, ms1 = 0, hh2, mm2, ss2, ms2 = 0;
+    int c = swscanf(line, L"%d%c%d%c%d%c%d --> %d%c%d%c%d%c%d",
+                    &hh1, &sep, &mm1, &sep, &ss1, &sep, &ms1,
+                    &hh2, &sep, &mm2, &sep, &ss2, &sep, &ms2);
+    if(c < 12)
+    {
+        ms1 = ms2 = 0;
+        c = swscanf(line, L"%d%c%d%c%d --> %d%c%d%c%d%c%d",
+                    &hh1, &sep, &mm1, &sep, &ss1,
+                    &hh2, &sep, &mm2, &sep, &ss2, &sep, &ms2);
+        if(c < 10) return false;
+    }
+
+    const LONGLONG from = ((hh1 * 60LL + mm1) * 60 + ss1) * 1000 + ms1, to = ((hh2 * 60LL + mm2) * 60 + ss2) * 1000 + ms2;
+    if(from < INT_MIN || from > INT_MAX || to < INT_MIN || to > INT_MAX) return false;
+    start = (int)from;
+    end = (int)to;
+    return true;
+}
+
+// A caption goes on until the next line with a time. The numbers before that line belong to it, and all else is text, also a
+// blank line or a number (as Masaiki reads it since xy-VSFilter 74f64ea).
 static bool OpenSubRipper(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
 {
-    int num = 0;
-
-    CStringW buff;
-    while(file->ReadString(buff))
+    CStringW line, text;
+    int start = 0, end = 0;
+    bool open = false;             // there is a caption, from start to end, whose text is being gathered
+    bool blank = true;             // nothing but blank lines and numbers since the last blank line
+    int number = -1, direct = -1;  // where in the text the numbers behind a blank line begin; the one on the line before this
+    while(file->ReadString(line))
     {
-        buff.Trim();
-        if(buff.IsEmpty()) continue;
+        line.Trim();
 
-        WCHAR sep;
-        int hh1, mm1, ss1, ms1, hh2, mm2, ss2, ms2;
-        int c = swscanf(buff, L"%d%c%d%c%d%c%d --> %d%c%d%c%d%c%d\n",
-                        &hh1, &sep, &mm1, &sep, &ss1, &sep, &ms1,
-                        &hh2, &sep, &mm2, &sep, &ss2, &sep, &ms2);
-
-        if(c == 1) // numbering
+        int from, to;
+        if(line.Find(L"-->") > 0 && ParseSubRipTiming(line, from, to))
         {
-            num = hh1;
+            if(number >= 0) text.Truncate(number);
+            else if(direct >= 0) text.Truncate(direct);
+            if(open) ret.Add(SubRipper2SSA(text, CharSet), file->IsUnicode(), start, end);
+            text.Empty();
+            start = from;
+            end = to;
+            open = true;
+            blank = false;
+            number = direct = -1;
+            continue;
         }
-        else if(c == 14) // time info
+
+        direct = -1;
+        if(line.IsEmpty()) blank = true;
+        else if(line.SpanIncluding(L"0123456789") == line)
         {
-            CStringW str, tmp;
-
-            bool fFoundEmpty = false;
-
-            while(file->ReadString(tmp))
-            {
-                tmp.Trim();
-                if(tmp.IsEmpty()) fFoundEmpty = true;
-
-                int num2;
-                WCHAR c;
-                if(swscanf(tmp, L"%d%c", &num2, &c) == 1 && fFoundEmpty)
-                {
-                    num = num2;
-                    break;
-                }
-
-                str += tmp + '\n';
-            }
-
-            ret.Add(
-                SubRipper2SSA(str, CharSet),
-                file->IsUnicode(),
-                (((hh1 * 60 + mm1) * 60) + ss1) * 1000 + ms1,
-                (((hh2 * 60 + mm2) * 60) + ss2) * 1000 + ms2);
+            if(blank && number < 0) number = text.GetLength();
+            else if(!blank && !text.IsEmpty()) direct = text.GetLength(); // (the first line of a text is no number)
         }
-        else if(c != EOF) // might be another format
+        else
         {
-            return(false);
+            if(!open) return false; // might be another format
+            blank = false;
+            number = -1;
         }
+
+        if(open) text += line + L'\n';
     }
+
+    if(number >= 0) text.Truncate(number); // the number of a caption that is not there
+    if(open) ret.Add(SubRipper2SSA(text, CharSet), file->IsUnicode(), start, end);
 
     return(ret.GetCount() > 0);
 }
@@ -1045,19 +1077,11 @@ static CStringW SMI2SSA(CStringW str, int CharSet)
                     break;
                 if(arg.Find(L"color=") == 0)
                 {
-                    DWORD color;
-
                     arg = arg.Mid(6);	// delete "color="
                     if(arg.IsEmpty())
                         continue;
 
-                    DWORD val;
-                    if(g_colors.Lookup(CString(arg), val))
-                        color = (DWORD)val;
-                    else if((color = wcstol(arg, NULL, 16)) == 0)
-                        color = 0x00ffffff;  // default is white
-
-                    arg.Format(L"%02x%02x%02x", color & 0xff, (color >> 8) & 0xff, (color >> 16) & 0xff);
+                    arg.Format(L"%06x", ParseHtmlColor(arg)); // (COLORREF and ASS both have blue first)
                     out += CStringW(L"{\\c&H") + arg + L"&}";
                 }
             }
