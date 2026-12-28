@@ -3332,8 +3332,9 @@ void CSubtitle::CreateClippers(CSize size)
         if(m_rectClip)
         {
             const GaussianKernel f(blur);
-            FeatherAxis(m_feather->x, size.cx, m_clip.left, m_clip.right, f);
-            FeatherAxis(m_feather->y, size.cy, m_clip.top, m_clip.bottom, f);
+            const CRect clip = m_clip;
+            FeatherAxis(m_feather->x, size.cx, clip.left, clip.right, f);
+            FeatherAxis(m_feather->y, size.cy, clip.top, clip.bottom, f);
             m_feather->inverse = m_clipInverse;
             // A single soft mask replaces the hard rectangle (four rectangles for \iclip).
             m_clip.SetRect(0, 0, size.cx, size.cy);
@@ -3901,6 +3902,15 @@ static double TagNumber(LPCWSTR s)
 {
     return vsfm::Bounded(wcstod(s, NULL));
 }
+
+// where an edge of a box \clip lies in the video. The product comes first: a division that is rounded before it can put an
+// edge that lies on a pixel into the one before it (from Masaiki's VSFilterMod, ce542141 and 32e5327a)
+#pragma float_control(precise, on, push)
+static __declspec(noinline) double ScaledEdge(double n, int extent, int resolution)
+{
+    return n * extent / resolution;
+}
+#pragma float_control(pop)
 
 // SDR white in cd/m2 (ITU-R BT.2408): the light of a colour that names none
 
@@ -5502,18 +5512,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             }
             else if(params.GetCount() == 4)
             {
-                CRect r;
-
                 sub->m_clipInverse = invert;
 #ifdef _VSMOD
                 sub->m_rectClip = true;
 #endif
-
-                r.SetRect(
-                    wcstol(params[0], NULL, 10),
-                    wcstol(params[1], NULL, 10),
-                    wcstol(params[2], NULL, 10),
-                    wcstol(params[3], NULL, 10));
 
                 CPoint o(0, 0);
 
@@ -5523,11 +5525,18 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     o.y = m_vidrect.top >> 3;
                 }
 
-                sub->m_clip.SetRect(
-                    (int)CalcAnimation(sub->m_scalex * r.left + o.x, sub->m_clip.left, fAnimate),
-                    (int)CalcAnimation(sub->m_scaley * r.top + o.y, sub->m_clip.top, fAnimate),
-                    (int)CalcAnimation(sub->m_scalex * r.right + o.x, sub->m_clip.right, fAnimate),
-                    (int)CalcAnimation(sub->m_scaley * r.bottom + o.y, sub->m_clip.bottom, fAnimate));
+                // (not by m_scalex and m_scaley, which are cut to a double: the last pixel of a video could be lost by it)
+                const bool named = !(m_doOverrideStyle && m_pStyleOverride) && m_dstScreenSize.cx > 0 && m_dstScreenSize.cy > 0;
+                const CSize size = sub->m_relativeTo == 1 ? m_vidrect.Size() : m_size;
+                double* const edges[4] = {&sub->m_clip.left, &sub->m_clip.top, &sub->m_clip.right, &sub->m_clip.bottom};
+                for(int k = 0; k < 4; k++)
+                {
+                    const double n = TagNumber(params[k]);
+                    const bool down = (k & 1) != 0;
+                    const double at = named ? ScaledEdge(n, down ? size.cy >> 3 : size.cx >> 3, down ? m_dstScreenSize.cy : m_dstScreenSize.cx)
+                                            : n * (down ? sub->m_scaley : sub->m_scalex);
+                    *edges[k] = CalcAnimation(at + (down ? o.y : o.x), *edges[k], fAnimate);
+                }
             }
             break;
         }
@@ -5750,12 +5759,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             {
                 if(p[0] == '-' || p[0] == '+')
                 {
-                    double n = CalcAnimation(style.fontSize + style.fontSize * wcstol(p, NULL, 10) / 10, style.fontSize, fAnimate);
+                    double n = CalcAnimation(style.fontSize + style.fontSize * TagNumber(p) / 10, style.fontSize, fAnimate);
                     style.fontSize = (n > 0) ? n : org.fontSize;
                 }
                 else
                 {
-                    double n = CalcAnimation(wcstol(p, NULL, 10), style.fontSize, fAnimate);
+                    double n = CalcAnimation(TagNumber(p), style.fontSize, fAnimate);
                     style.fontSize = (n > 0) ? n : org.fontSize;
                 }
             }
@@ -5798,39 +5807,19 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 #endif
         case Tag_kt:
         {
-            m_kstart = !p.IsEmpty()
-                       ? wcstol(p, NULL, 10) * 10
-                       : 0;
-            m_kend = m_kstart;
+            EndSyllable(p.IsEmpty() ? 0 : TagNumber(p) * 100000);
+            m_kstart = m_kend;
             break;
         }
         case Tag_kf: case Tag_K:
-        {
-            m_ktype = 1;
-            m_kstart = m_kend;
-            m_kend += !p.IsEmpty()
-                      ? wcstol(p, NULL, 10) * 10
-                      : 1000;
+            AddSyllable(1, p);
             break;
-        }
         case Tag_ko:
-        {
-            m_ktype = 2;
-            m_kstart = m_kend;
-            m_kend += !p.IsEmpty()
-                      ? wcstol(p, NULL, 10) * 10
-                      : 1000;
+            AddSyllable(2, p);
             break;
-        }
         case Tag_k:
-        {
-            m_ktype = 0;
-            m_kstart = m_kend;
-            m_kend += !p.IsEmpty()
-                      ? wcstol(p, NULL, 10) * 10
-                      : 1000;
+            AddSyllable(0, p);
             break;
-        }
 #ifdef _VSMOD // patch m005. add some move types
         case Tag_mover: // {\mover(x1,x2,x2,y2,alp1,alp2,r1,r2,t1,t2)}
         {
@@ -6443,7 +6432,7 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
     {
         m_ktype = 1;
         m_kstart = m_kend;
-        m_kend += wcstol(params[0], NULL, 10);
+        EndSyllable(m_kticks + wcstol(params[0], NULL, 10) * 10000.0);
     }
     else
         return(false);
@@ -6485,6 +6474,22 @@ bool CRenderedTextSubtitle::LoadModImage(const CString& name, MOD_PNGIMAGE& out)
     return false;
 }
 #endif
+
+// \k and its fellows count in hundredths of a second. The syllables of a line are added up in ticks of 100 ns, so that a
+// fraction of one goes on in the next, and a syllable begins and ends on whole milliseconds. (from Masaiki's VSFilterMod,
+// 15e80fd2)
+void CRenderedTextSubtitle::EndSyllable(double ticks)
+{
+    m_kticks = llround(max(-2e13, min(2e13, ticks)));
+    m_kend = (int)(m_kticks / 10000);
+}
+
+void CRenderedTextSubtitle::AddSyllable(int type, const CStringW& length)
+{
+    m_ktype = type;
+    m_kstart = m_kend;
+    EndSyllable((double)m_kticks + (length.IsEmpty() ? 10000000 : llround(TagNumber(length) * 100000)));
+}
 
 double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimate)
 {
@@ -7300,6 +7305,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     m_animCurve.reset();
     m_animEased = 0;
     m_ktype = m_kstart = m_kend = 0;
+    m_kticks = 0;
     m_nPolygon = 0;
     m_polygonBaselineOffset = 0;
 #ifdef _VSMOD // patch m004. gradient colors
@@ -7831,7 +7837,7 @@ struct SolidMove
         }
         body->color = BodyColor(rgb, transparency, fade);
         body->at = MovePoint(*sub->m_effects[EF_MOVE], time, delay) + sub->m_bodyOffset;
-        body->clip = sub->m_clip & screen;
+        body->clip = CRect(sub->m_clip) & screen;
         body->word = word;
         word->PaintApart(body->at, CPoint(0,0), false);
     }

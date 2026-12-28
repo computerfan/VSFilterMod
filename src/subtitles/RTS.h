@@ -329,6 +329,15 @@ struct Light3DParams
 };
 #endif
 
+// the edges of a box \clip in pixels of the video, with their fractions: a \t takes them on from there. What is drawn ends
+// on whole pixels, those the edges lie in
+struct ClipEdges
+{
+    double left, top, right, bottom;
+    void SetRect(double l, double t, double r, double b) { left = l; top = t; right = r; bottom = b; }
+    operator CRect() const { return CRect((int)floor(left), (int)floor(top), (int)floor(right), (int)floor(bottom)); }
+};
+
 class CSubtitle : public CAtlList<CLine*>
 {
     int GetFullWidth();
@@ -361,7 +370,7 @@ public:
         BYTE alpha[4];
         std::unique_ptr<MOD_GRADIENT> paint; // script units, before the first transform
         std::vector<Step> steps;
-        CRect clip;
+        ClipEdges clip;
         bool updateClip = false, invert = false;
     };
     std::unique_ptr<Repaint> m_repaint;
@@ -387,7 +396,8 @@ public:
 
     CClipper* m_pClipper;
 
-    CRect m_rect, m_clip;
+    CRect m_rect;
+    ClipEdges m_clip;
     int m_topborder, m_bottomborder;
     bool m_clipInverse;
 #ifdef _VSMOD
@@ -507,6 +517,9 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     float m_animCurveValue[vsfm::made::kMostParams * 4]; // ... its values
     double m_animEased;                                  // ... and how far it has brought the \t's values at m_time
     int m_ktype, m_kstart, m_kend;
+    REFERENCE_TIME m_kticks; // where the last syllable ends, in 100 ns: m_kend with its fraction
+    void EndSyllable(double ticks);
+    void AddSyllable(int type, const CStringW& length);
     int m_nPolygon;
     int m_polygonBaselineOffset;
     STSStyle *m_pStyleOverride; // the app can decide to use this style instead of a built-in one
