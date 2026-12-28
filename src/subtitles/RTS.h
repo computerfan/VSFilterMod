@@ -71,13 +71,16 @@ class CWord : public Rasterizer
 
 protected:
     double m_scalex, m_scaley; // how large a script pixel is on the picture, for a drawing too
-    double m_layout; // how high a pixel of LayoutRes is on the picture; 0 where the script does not name it
+    double m_eyex, m_eyey; // how large a pixel of the video is on the picture, or one of LayoutRes where the script names it
     double m_par;    // how wide such a pixel is against its height: letters are that much wider, and turn as if they were not
     CStringW m_str;
 
-    // how far away the eye is for \frx and \fry, in 64ths of a pixel of the picture
-    double EyeX() const { return (m_layout > 0 ? m_layout : m_scalex) * 20000.0; }
-    double EyeY() const { return (m_layout > 0 ? m_layout : m_scaley) * 20000.0; }
+    // How far away the eye is for \frx and \fry, in 64ths of a pixel of the picture: 312.5 pixels of the video or of
+    // LayoutRes. After Masaiki/VSFilterMod@a1a0cec5; xy-VSFilter and libass have it there too
+    double EyeX() const { return m_eyex * 20000.0; }
+    double EyeY() const { return m_eyey * 20000.0; }
+    // what the depth of \z and \rndz on a flat line counts in: the pixels of the eye
+    double DepthScale() const { return (m_eyex + m_eyey) / 2; }
 
     void Transform(CPoint org);
     virtual bool CreatePath() = 0;
@@ -96,7 +99,7 @@ public:
 
     int m_width, m_ascent, m_descent;
 
-    void SetLayout(double layout, double par) { m_layout = layout; m_par = par; }
+    void SetEye(double x, double y, double par) { m_eyex = x; m_eyey = y; m_par = par; }
 
     CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley); // str[0] = 0 -> m_fLineBreak = true (in this case we only need and use the height of m_font from the whole class)
     virtual ~CWord();

@@ -25,18 +25,18 @@ def off(a, b): return int((a != b).any(-1).sum())
 
 WORD = r'{\pos(192,108)%s}Word'
 LOOKS = [('a border and a shadow', r'\bord5\shad4'), (r'\mbord', r'\bord3\mbord(4,&HFFFFFF&,3,&H20C0F0&)\mbsoft(0,2)'), (r'\blur', r'\bord3\blur4'), (r'\xblur', r'\xblur6'), (r'\be', r'\bord3\be3'), (r'\frx and \fry', r'\bord3\frx40\fry50'), (r'\z', r'\fry30\z40'),
-         (r'\frz, \fax and \fsp', r'\frz30\fax0.3\fsp5'), ('a drawing', r'\frx50\bord4\p1'), ('a card', r'\3d1\fry40\bord3\blur2'), (r'\bloom and \rays', r'\bloom(20,1)\rays(1.2,2.5,2)'), ('a tag of its own', r'\frz20\~my~a()')]
+         (r'\frz, \fax and \fsp', r'\frz30\fax0.3\fsp5'), ('a drawing', r'\frx50\bord4\p1'), ('a card', r'\3d\fry40\bord3\blur2'), (r'\bloom and \rays', r'\bloom(20,1)\rays(1.2,2.5,2)'), ('a tag of its own', r'\frz20\~my~a()')]
 def text(tags): return (WORD % tags).replace('Word', 'm 0 0 l 160 0 160 90 0 90') if r'\p1' in tags else WORD % tags
 
-# where the script's own size is named, a script with ScaledBorderAndShadow: yes has it all already but the blur, which it has to write in pixels of the video
+# where the script's own size is named, a script with ScaledBorderAndShadow: yes has it all already but the blur, which it has to write in pixels of the video, and the lean
 def blurs(tags, k): return re.sub(r'(\\[xy]?blur)([\d.]+)', lambda m: '%s%g' % (m[1], float(m[2]) * k), tags)
 for name, tags in LOOKS:
-    n = [off(draw(times(P, k), text(tags), layout=P), draw(times(P, k), text(blurs(tags, k)))) for k in (1, 1.5, 2, 3)]
-    say(not any(n), 'the size of PlayRes, %s: %s pixels other than without the keys, at 1, 1.5, 2 and 3 times the size' % (name, n))
-n = off(draw(times(P, 2), text(r'\frx30'), layout=P, style='Box'), draw(times(P, 2), text(r'\frx30'), style='Box')); say(not n, 'the size of PlayRes, a box behind the text: %d' % n)
+    n = [off(draw(times(P, k), text(tags), layout=P), draw(times(P, k), text(blurs(tags, k)))) for k in (1, 1.5, 2, 3)]; leans = re.search(r'^(?!.*\\3d).*\\fr[xy]', tags)
+    say((not n[0] and min(n[1:]) > 50) if leans else not any(n), 'the size of PlayRes, %s: %s pixels other than without the keys, at 1, 1.5, 2 and 3 times the size%s' % (name, n, ': it leans less' if leans else ''))
+n = off(draw(times(P, 2), text(r'\frz30'), layout=P, style='Box'), draw(times(P, 2), text(r'\frz30'), style='Box')); say(not n, 'the size of PlayRes, a box behind the text: %d' % n)
 
-# on the video it names, a script without ScaledBorderAndShadow is as without the keys; the perspective is that video's as well
-for name, tags in LOOKS[:5]:
+# on the video it names, a script without ScaledBorderAndShadow is as without the keys, its perspective too
+for name, tags in LOOKS:
     v = times(P, 2); n = off(draw(v, text(tags), layout=v, bas='no'), draw(v, text(tags), bas='no')); say(not n, 'the video it names, ScaledBorderAndShadow: no, %s: %d' % (name, n))
 # ... and on others as a script in which the same lengths are written in script pixels
 for k in (1, 2, 3):
@@ -44,8 +44,8 @@ for k in (1, 2, 3):
     n = off(draw(v, text(r'\bord8\shad6'), layout=L, bas='no'), draw(v, text(r'\bord4\shad3'))); say(not n, 'twice PlayRes, no, a border and a shadow of 8 and 6 against 4 and 3 script pixels, %d times: %d' % (k, n))
     n = off(draw(v, text(r'\bord4\mbord(6,&HFFFFFF&,4,&H20C0F0&)\mbsoft(2,1)'), layout=L, bas='no'), draw(v, text(r'\bord2\mbord(3,&HFFFFFF&,2,&H20C0F0&)\mbsoft(1,.5)'))); say(not n, 'twice PlayRes, no, added borders of twice the width, %d times: %d' % (k, n))
     n = [off(draw(v, text(r'\bord4' + s), layout=L, bas='yes'), draw(v, text(r'\bord4\blur%d' % (3 * k)))) for s in (r'\blur6', r'\xblur6\yblur6')]; say(not any(n), r'twice PlayRes, yes, \blur6 against 3 script pixels, %d times: %s' % (k, n))
-    a = draw(v, r'{\pos(192,108)\frx50\fry20\bord4}Word', layout=L); b = draw(v, r'{\pos(384,216)\frx50\fry20\bord8}Word', play=L, fs=140); say(not off(a, b), 'twice PlayRes, perspective against a script written at that size, %d times: %d' % (k, off(a, b)))
-    a = draw(v, r'{\pos(192,108)\frx50\bord4\p1}m 0 0 l 160 0 160 90 0 90', layout=L); b = draw(v, r'{\pos(384,216)\frx50\bord8\p1}m 0 0 l 320 0 320 180 0 180', play=L); say(not off(a, b), '... of a drawing: %d' % off(a, b))
+    a = draw(v, r'{\pos(192,108)\frx50\fry20\bord4}Word', layout=L); b = draw(v, r'{\pos(384,216)\frx50\fry20\bord8}Word', play=L, layout=L, fs=140); say(not off(a, b), 'twice PlayRes, perspective against a script written at that size, %d times: %d' % (k, off(a, b)))
+    a = draw(v, r'{\pos(192,108)\frx50\bord4\p1}m 0 0 l 160 0 160 90 0 90', layout=L); b = draw(v, r'{\pos(384,216)\frx50\bord8\p1}m 0 0 l 320 0 320 180 0 180', play=L, layout=L); say(not off(a, b), '... of a drawing: %d' % off(a, b))
 a, b = (draw(P, r'{\pos(192,108)\frx50\p%d}m 0 0 l %d 0 %d %d 0 %d' % (p, 160 * m, 160 * m, 90 * m, 90 * m), layout=times(P, 2)) for p, m in ((1, 1), (3, 4))); say(not off(a, b), r'\p1 and \p3 are seen from the same place: %d' % off(a, b))
 
 # Without the keys a blur is so many pixels of the video, whatever ScaledBorderAndShadow says, as in Masaiki's VSFilterMod, xy-VSFilter and libass. The
@@ -55,8 +55,22 @@ for tag, s in ((r'\blur4', 4), (r'\xblur4', 4), (r'\blur1.5', 1.5)):
     line = r'{\pos(192,108)%s\p1}m 0 0 l 200 0 200 120 0 120' % tag; w = {(b, k): spread(draw(times(P, k), line, bas=b), k) for b in ('yes', 'no') for k in (1, 2, 3)}
     say(max(w.values()) - min(w.values()) < .05 and .7 * s < w['yes', 1] <= 1.05 * s, r'%s without the keys: an edge of %s pixels at 1, 2 and 3 times the size, ScaledBorderAndShadow yes and no' % (tag, ' '.join('%.2f' % x for x in w.values())))
     m = [spread(draw(times(P, k), line, layout=P), k) / k for k in (1, 2, 3)]; say(max(m) - min(m) < .12 * s, '... with the size of PlayRes named: %s times the size' % ' '.join('%.2f' % x for x in m))
-for name, tags in ((r'\blur', r'\blur4'), (r'\xblur and \yblur', r'\xblur6\yblur3'), (r'\t(\blur)', r'\blur1\t(0,2000,\blur9)'), ('a card', r'\3d1\fry40\blur3')):
+for name, tags in ((r'\blur', r'\blur4'), (r'\xblur and \yblur', r'\xblur6\yblur3'), (r'\t(\blur)', r'\blur1\t(0,2000,\blur9)'), ('a card', r'\3d\fry40\blur3')):
     n = [off(draw(times(P, k), text(tags), bas='yes'), draw(times(P, k), text(tags), bas='no')) for k in (1, 2, 3)]; say(not any(n), 'without the keys, %s: %s pixels between ScaledBorderAndShadow yes and no' % (name, n))
+
+# Without the keys the eye of \frx and \fry is 312.5 pixels of the video in front of \org, as in Masaiki's VSFilterMod (a1a0cec5), xy-VSFilter and libass: the
+# near and the far edge of a plate, worked out here, in pixels of the video. \z alone puts a line equally far back on every video
+def widths(p): ink = (p.astype(int).sum(-1) > 380).sum(1); rows = np.nonzero(ink)[0]; return ink[rows[1]], ink[rows[-2]], len(rows)
+for tag, turned in ((r'\frx', 60), (r'\frx', 30), (r'\frx', -45)):
+    line = r'{\an5\pos(192,108)%s%d\p1}m 0 0 l 120 0 120 80 0 80' % (tag, turned); worst = 0; got = []
+    for k, l, eye in ((1, None, 312.5), (2, None, 312.5), (3, None, 312.5), (2, P, 625), (3, P, 937.5), (2, times(P, 3), 312.5 * 2 / 3), (3, times(P, 3), 312.5)):
+        up, down, high = widths(draw(times(P, k), line, layout=l)); a = np.radians(turned); y = 40 * k * np.cos(a); z = 40 * k * np.sin(a); w = [120 * k * eye / (eye + z), 120 * k * eye / (eye - z)]; h = y * eye / (eye + z) + y * eye / (eye - z)
+        slope = abs(w[1] - w[0]) / h * 1.5; worst = max(worst, abs(up - w[0]) - slope, abs(down - w[1]) - slope, abs(high - h)); got.append('%d/%d' % (up, down))
+    say(worst < 1.6, r'a plate at %s%d, its far and near edge without the keys at 1, 2 and 3 times the size, with PlayRes named at 2 and 3, and with 3 times PlayRes: %s, %.1f pixels from what they should be' % (tag, turned, ' '.join(got), worst))
+for tag in (r'\z120', r'\z-60'):
+    n = [widths(draw(times(P, k), r'{\an5\pos(192,108)%s\p1}m 0 0 l 120 0 120 80 0 80' % tag, layout=l))[0] / k for k in (1, 2, 3) for l in (None, P)]; say(max(n) - min(n) <= 1, r'%s on a plate, on every video as wide beside the script: %s' % (tag, ' '.join('%.1f' % x for x in n)))
+n = [off(draw(times(P, k), text(r'\3d\frx40\z50')), draw(times(P, k), text(r'\3d\frx40\z50'), layout=P)) for k in (1, 2, 3)]; say(not any(n), 'a card is seen by its camera, with the keys and without: %s' % n)
+n = [off(draw(times(P, k), text(r'\frx40\fry20'), style='Box'), draw(times(P, k), text(r'\frx40\fry20'), layout=times(P, k), style='Box')) for k in (1, 2, 3)]; say(not any(n), 'a turned box behind the text, without the keys and with the size of the video: %s' % n)
 
 # the same script on a small and a large video looks the same
 def shrink(p, k): h, w = p.shape[0] // k, p.shape[1] // k; return p.reshape(h, k, w, k, 3).mean((1, 3))

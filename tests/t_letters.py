@@ -9,7 +9,8 @@ RECT = 'm 0 0 l %d 0 %d %d 0 %d' % (RW, RW, RH, RH)
 CORNERS = 'm 0 0 l 1 0 0 1 m %d %d l %d %d %d %d' % (RW, RH, RW - 1, RH, RW, RH - 1)   # they keep the word's box
 POINTS = [(x, y) for x in (40, 95, 150, 205, 260) for y in (30, 80, 130)]
 def draw(line, tags='', S=1):
-    s = d.open((head(W, H, tags) + 'Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\bord0\\shad0\\1c&HFFFFFF&}%s\n' % line).encode('utf-8-sig'), None, W * S, H * S)
+    top = head(W, H, tags).replace('PlayResX', 'LayoutResX: %d\nLayoutResY: %d\nPlayResX' % (W, H), 1)   # (a line leans the same on a larger video)
+    s = d.open((top + 'Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\bord0\\shad0\\1c&HFFFFFF&}%s\n' % line).encode('utf-8-sig'), None, W * S, H * S)
     a = s.draw(1.0, (0, 0, 0))[..., :3].astype(float); s.close(); return a
 def seen(tag):
     """where the points of the word are on the frame"""

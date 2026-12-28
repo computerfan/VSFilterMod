@@ -192,7 +192,7 @@ LayoutResY: 1080
 | border, added borders ([`\mbord`](lettering.md#borders)) and shadow, in a script without `ScaledBorderAndShadow: yes` | pixels of the video | pixels of `LayoutRes` |
 | the same, with `ScaledBorderAndShadow: yes` | script pixels | script pixels |
 | `\blur`, `\xblur`, `\yblur` ([more](#what-blur-counts-in)) | pixels of the video, with or without `ScaledBorderAndShadow: yes` | pixels of `LayoutRes`, with or without it |
-| perspective of `\frx`, `\fry` and `\z` on a flat line: how far away the eye is | 20 000 / 64 = 312.5 script pixels | 312.5 pixels of `LayoutRes` |
+| perspective of `\frx` and `\fry` on a flat line: how far away the eye is ([more](#where-the-eye-of-frx-and-fry-stands)) | 20 000 / 64 = 312.5 pixels of the video | 312.5 pixels of `LayoutRes` |
 | letters, where the video is stored narrower than it is shown (a DVD of 720x480, shown at 16:9) | as wide as if it were not | as wide as on the video the script was made for |
 | speed of `Banner;` and `Scroll up;` with a small delay | at most one pixel of the video in a millisecond | at most one pixel of `LayoutRes` in a millisecond |
 
@@ -219,6 +219,16 @@ One script with `PlayResX: 640`, `PlayResY: 360` and without `ScaledBorderAndSha
 Beside [madVR](install.md#mpc-be-and-other-directshow-players) the filter draws at the size of the window instead of the size of the video. It still counts blurs in pixels of the video itself, so a glow keeps its width beside the letters when the window grows.
 
 > *Changed in r5.3.1-vmod.1.* In r5.3.1-vmod `\blur`, `\xblur` and `\yblur` counted in script pixels where the script had `ScaledBorderAndShadow: yes`. No other version of VSFilterMod did, and neither did xy-VSFilter or libass, so the same script had other glows there. Only videos of another size than the script are concerned.
+
+### Where the eye of `\frx` and `\fry` stands
+
+A flat line turned by `\frx` or `\fry` is seen by an eye 312.5 pixels in front of its `\org`. These are pixels of the video, as in Masaiki's VSFilterMod after r5.3.1, xy-VSFilter and libass. On a video twice as large as the script the letters are twice as large, and the eye is still 312.5 pixels away. It looks from half as far beside them, so the near side grows more and the line leans more. For a lean that is the same on a video of any size, name `LayoutRes`.
+
+`\z` and `\rndz` on a flat line count in the same pixels as the eye. A line that `\z` alone puts farther away is as small beside the other letters on every video.
+
+Beside madVR these are pixels of the film, as for blurs, so a turned line keeps its shape when the window grows. A [`\3d` card](#cards-and-the-camera-3d-camera) is seen by the camera of its scene, which counts in script pixels.
+
+> *Changed in r5.3.1-vmod.1.* Up to r5.3.1-vmod the eye stood 312.5 script pixels away, as in Masaiki's VSFilterMod up to r5.3.1. There it changed with [a1a0cec5](https://github.com/Masaiki/VSFilterMod/commit/a1a0cec5). Only videos of another size than the script are concerned. For the old look, give `LayoutResX` and `LayoutResY` the size of `PlayRes`.
 
 ## Letters: size, place and outline
 
@@ -1733,7 +1743,7 @@ A card is the line itself, put into the scene. With the default camera, a card a
 
 The same `\fry` three times. The flat line shows the most perspective, the card less, the card with `\ortho1` none. Here is why.
 
-**A flat line has an eye of its own.** VSFilter looks at a line turned by `\frx` or `\fry` from 312.5 script pixels in front of its `\org`, which is close: the near side grows a lot. A card is seen by the camera, and the default camera stands much farther away (1333 pixels for a script 960 wide), so the same turn looks calmer. A camera at the flat line's place gives its look back: `\cpos(x,y,-312.5)\ctarget(x,y,0)` with the line's `\org` as x and y, and `\fov` of 2 atan(half the script's width / 312.5), which is 113.9 for 960.
+**A flat line has an eye of its own.** VSFilter looks at a line turned by `\frx` or `\fry` from [312.5 pixels](#where-the-eye-of-frx-and-fry-stands) in front of its `\org`, which is close: the near side grows a lot. A card is seen by the camera, and the default camera stands much farther away (1333 pixels for a script 960 wide), so the same turn looks calmer. On a video of the script's size, a camera at the flat line's place gives its look back: `\cpos(x,y,-312.5)\ctarget(x,y,0)` with the line's `\org` as x and y, and `\fov` of 2 atan(half the script's width / 312.5), which is 113.9 for 960.
 
 **`\ortho1` or `\lens(4)`.** `\ortho1` takes the depth out of one card's turn. The camera still makes the card smaller when it stands deeper. `\lens(4)` is the parallel lens for the whole scene: depth changes no size at all. With the default camera, a card at z 0 with `\ortho1` is the flat line with `\ortho1`.
 
@@ -2341,6 +2351,7 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | `\fscx`, `\fscy` with a fraction | the fraction was cut off | it counts ([more](#font-scale)) | leave the fraction out |
 | letters larger than about 300 to 512 pixels, depending on the font | not drawn, or folded over | whole ([more](#very-large-letters)) | leave the line out |
 | `\clip`, `\iclip` with a drawing | one pixel of the video too high | where the drawing is ([more](#where-a-vector-clip-cuts)) | move the drawing up by one pixel |
+| `\frx`, `\fry` on a video of another size than the script | seen from 312.5 script pixels | from 312.5 pixels of the video: on a larger video the line leans more ([more](#where-the-eye-of-frx-and-fry-stands)) | give `LayoutResX` and `LayoutResY` the size of `PlayRes` |
 | `\frx`, `\fry` on a drawing at `\p2` to `\p5` | a perspective that is far too strong | as at `\p1` ([more](#drawings-in-perspective-p2-and-up)) | – |
 | drawings at `\p6` and up, `\clip(6,...)` and up | too small: 62 percent at 6, half of that with every step | as large as written ([more](#drawings-in-perspective-p2-and-up)) | write the drawing smaller |
 | `\rnd`, `\jitter` on a drawing at `\p2` and up | divided by the scale of the drawing | script pixels | divide the value by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |

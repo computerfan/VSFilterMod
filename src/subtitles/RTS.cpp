@@ -889,7 +889,7 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     : m_style(style), m_str(str)
     , m_width(0), m_ascent(0), m_descent(0)
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
-    , m_scalex(scalex), m_scaley(scaley), m_layout(0), m_par(1)
+    , m_scalex(scalex), m_scaley(scaley), m_eyex(1), m_eyey(1), m_par(1)
     , m_fDrawn(false), m_p(INT_MAX, INT_MAX), m_fNoted(false)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
     , m_pOpaqueBox(NULL), isOpaqueBox(false)
@@ -1456,7 +1456,7 @@ bool CWord::SeenFrom(double x, double y, CPoint org, double& u, double& v) const
     const double cay = cos(CAM_PI / 180 * m_style.fontAngleY), say = sin(CAM_PI / 180 * m_style.fontAngleY);
     const bool card = m_cam3d >= 0 && m_cam3d < (int)Scene().cams.size();
     const double ox = m_tp.x * 8.0 + org.x, oy = m_tp.y * 8.0 + org.y, ax = m_anchor.x * 8.0, ay = m_anchor.y * 8.0;
-    const double z = card ? 0 : m_style.mod_z * (m_scalex + m_scaley) / 2;
+    const double z = card ? 0 : m_style.mod_z * DepthScale();
     const double px = (x + (card ? ax - ox : -org.x)) / (card ? 1 : m_par);
     const double py = y + (card ? ay - oy : -org.y);
     const double xx = px * caz + py * saz, yy = py * caz - px * saz;
@@ -1635,13 +1635,12 @@ void CWord::Transform(CPoint org)
 
 #ifdef _VSMOD
     // \rnd: how far each point of the outline may go, in 64ths of a pixel of the frame; 1000 script pixels at most
-    const double scalez = (m_scalex + m_scaley) / 2;
     auto most = [](double r) { return r > 0 ? min(r, 64000.0) : 0.0; };
     double xrnd = most(m_style.mod_rand.X) * m_scalex;
     double yrnd = most(m_style.mod_rand.Y) * m_scaley;
-    double zrnd = most(m_style.mod_rand.Z) * scalez;
+    double zrnd = most(m_style.mod_rand.Z) * DepthScale();
     auto chance = [](double r) { return r > 0 ? r * (1 - 2.0 * rand() / RAND_MAX) : 0.0; };
-    const double depth = m_style.mod_z * scalez;
+    const double depth = m_style.mod_z * DepthScale();
 
     bool ortho = m_style.mod_ortho;
 
@@ -2025,7 +2024,7 @@ bool CWord::CreateOpaqueBox()
     // the drawing above is in eighths of a pixel; seen in perspective, the box goes by the scale of the word it backs
     m_pOpaqueBox->m_scalex = m_scalex;
     m_pOpaqueBox->m_scaley = m_scaley;
-    m_pOpaqueBox->SetLayout(m_layout, m_par);
+    m_pOpaqueBox->SetEye(m_eyex, m_eyey, m_par);
 
     return(!!m_pOpaqueBox);
 }
@@ -2374,7 +2373,7 @@ CPolygon::~CPolygon()
 CWord* CPolygon::Copy()
 {
     CWord* T = DNew CPolygon(m_style, m_str, m_ktype, m_kstart, m_kend, m_scalex, m_scaley, m_baseline, m_divide);
-    T->SetLayout(m_layout, m_par);
+    T->SetEye(m_eyex, m_eyey, m_par);
     return T;
 }
 
@@ -7419,8 +7418,8 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         }
     }
 
-    if(named)
-        for(POSITION wp = sub->m_words.GetHeadPosition(); wp; ) sub->m_words.GetNext(wp)->SetLayout(sub->m_layouty, par);
+    // the eye of \frx and \fry counts in the pixels of a blur; letters that are widened are turned as if they were not
+    for(POSITION wp = sub->m_words.GetHeadPosition(); wp; ) sub->m_words.GetNext(wp)->SetEye(named ? blury : blurx, blury, par);
 
 #ifdef _VSMOD
     if(sub->m_fLight) sub->m_light.color = stss.colors[0];
