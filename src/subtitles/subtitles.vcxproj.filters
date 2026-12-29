@@ -205,6 +205,9 @@
     <ClInclude Include="Embolden.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="EffectRandom.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="LetterSize.h">
       <Filter>Header Files</Filter>
     </ClInclude>

@@ -1,6 +1,10 @@
 #pragma once
 
+#ifdef VMOD_PORTABLE
+#include "../libass-vmod/platform/Compat.h"
+#else
 #include <windows.h>
+#endif
 #include <new>
 
 // ParallelFor(n, f): runs f(i) for every i in [0, n) on a Windows thread pool and the calling thread, and
@@ -9,8 +13,12 @@ namespace vsfm
 {
     inline int CpuCount()
     {
+#ifdef _WIN32
         static const int n = [] { SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors; }();
         return n;
+#else
+        return 1;
+#endif
     }
 
     // renders running now in the process: a job takes its share of the cores, so that frames rendered at once do
@@ -29,6 +37,7 @@ namespace vsfm
         return scene;
     }
 
+#ifdef _WIN32
     // The pool of the helpers. Its threads start with memory for 256 KB of stack. A stack that has to grow while Windows
     // refuses memory ends the program, and telling that a request was refused (a C++ exception) takes a good deal of
     // stack. Where there is no memory for a thread, it does not start, and the others do its work
@@ -104,6 +113,13 @@ namespace vsfm
         // what a thread threw (no memory) is thrown here, once all have stopped
         if (job.failed) throw std::bad_alloc();
     }
+
+#else
+    template<class F> void ParallelFor(int n, F f)
+    {
+        for(int i = 0; i < n; ++i) f(i);
+    }
+#endif
 
     // rows [0, rows) in bands of about `band` rows, in parallel when there are at least minWork pixels of work
     template<class F> void ParallelRows(int rows, int width, F f, int band = 8, int minWork = 16384)

@@ -117,6 +117,10 @@
       <AdditionalIncludeDirectories>msvc\libass;libass;libass\ass;freetype\include;msvc\fribidi;fribidi\lib;harfbuzz\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>HAVE_CONFIG_H;FRIBIDI_LIB_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
+    <ClCompile Include="..\libass-vmod\ass_shape.c">
+      <AdditionalIncludeDirectories>msvc\libass;libass;libass\ass;freetype\include;msvc\fribidi;fribidi\lib;harfbuzz\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>HAVE_CONFIG_H;VMOD_HB_GRID;FRIBIDI_LIB_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="libass\ass_render_api.c">
       <AdditionalIncludeDirectories>msvc\libass;libass;libass\ass;freetype\include;msvc\fribidi;fribidi\lib;harfbuzz\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>HAVE_CONFIG_H;FRIBIDI_LIB_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -197,7 +201,7 @@
     </ClCompile>
     <ClCompile Include="freetype\src\truetype\truetype.c">
       <AdditionalIncludeDirectories>freetype\include;msvc\freetype;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>FT2_BUILD_LIBRARY;FT_CONFIG_MODULES_H=&lt;ftmodule_vsfm.h&gt;;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>FT2_BUILD_LIBRARY;VMOD_FT_GRID;FT_CONFIG_MODULES_H=&lt;ftmodule_vsfm.h&gt;;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClCompile Include="freetype\src\type1\type1.c">
       <AdditionalIncludeDirectories>freetype\include;msvc\freetype;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
@@ -221,7 +225,7 @@
     </ClCompile>
     <ClCompile Include="freetype\src\psaux\psaux.c">
       <AdditionalIncludeDirectories>freetype\include;msvc\freetype;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>FT2_BUILD_LIBRARY;FT_CONFIG_MODULES_H=&lt;ftmodule_vsfm.h&gt;;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>FT2_BUILD_LIBRARY;VMOD_FT_GRID;FT_CONFIG_MODULES_H=&lt;ftmodule_vsfm.h&gt;;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClCompile Include="freetype\src\psnames\psnames.c">
       <AdditionalIncludeDirectories>freetype\include;msvc\freetype;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
@@ -329,7 +333,7 @@
   <ItemGroup>
     <ClCompile Include="harfbuzz\src\harfbuzz.cc">
       <AdditionalIncludeDirectories>harfbuzz\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>HB_NO_PRAGMA_GCC_DIAGNOSTIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>HB_NO_PRAGMA_GCC_DIAGNOSTIC;VMOD_HB_GRID;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

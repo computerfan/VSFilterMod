@@ -19,6 +19,10 @@
 #define FT_MAKE_OPTION_SINGLE_OBJECT
 
 #include "ttdriver.c"   /* driver interface    */
+#ifdef VMOD_FT_GRID
+#include "ttinterp.h"
+#include "ttgrid_vmod.h"
+#endif
 #include "ttgload.c"    /* glyph loader        */
 #include "ttgxvar.c"    /* gx distortable font */
 #include "ttinterp.c"

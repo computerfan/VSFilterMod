@@ -1,0 +1,91 @@
+* { box-sizing: border-box }
+:root { color-scheme: dark; --ink: #f3f4f5; --soft: #a5aab3; --line: #32343c; --panel: #1c1e24; --green: #bbefb1; font: 14px/1.5 "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif; color: var(--ink); background: #111216 }
+body { max-width: 1472px; margin: auto; padding: 0 clamp(14px,3.5vw,56px) 32px }
+header,.brand,.tools,.bar,.controls,button { display:flex; align-items:center }
+header { height: 84px; gap: 16px; color: var(--soft) }
+.brand { font-size:21px; font-weight:650; letter-spacing:-.6px; gap:10px; color:var(--ink) }
+.divider { width:1px; height:20px; background:var(--line) }
+.tools { margin-left:auto; gap:10px; flex-shrink:0 }
+button { justify-content:center; gap:7px; color:var(--ink); background:transparent; border:1px solid var(--line); padding:0 14px; min-height:35px; font:inherit; font-size:13px; border-radius:7px; cursor:pointer }
+button:not(:disabled):hover { background:#34383e; border-color:#50545a }
+button:disabled { opacity:.52; cursor:default }
+button.primary { color:#142717; background:var(--green); border-color:transparent; font-weight:650 }
+button.primary:not(:disabled):hover { background:#d2ffca }
+button svg { width:18px; height:18px; stroke:currentColor; fill:none; stroke-width:1.5; stroke-linejoin:round; stroke-linecap:round }
+button:focus-visible, input:focus-visible, textarea:focus-visible, label:has(:focus-visible) { outline:2px solid var(--green); outline-offset:3px }
+main { display:grid; grid-template-columns:minmax(0,1fr) clamp(275px,24vw,336px); grid-template-areas:"player aside" "edit aside"; gap:20px; align-items:start }
+.player,.panel,.editor { border:1px solid var(--line); border-radius:13px; background:var(--panel); overflow:hidden }
+.player { grid-area:player }
+.player:fullscreen { display:flex; flex-direction:column; justify-content:center; border:0; border-radius:0; background:#000 }
+.player:fullscreen .stage { max-height:calc(100vh - 60px) }
+.player:fullscreen .controls { flex-shrink:0 }
+.stage { width:100%; aspect-ratio:16/9; position:relative; background:#08090e }
+.stage img,.stage canvas,.stage video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain }
+.stage canvas { cursor:pointer }
+#notice { position:absolute; max-width:94%; bottom:16px; left:50%; transform:translateX(-50%); padding:8px 16px; border-radius:6px; background:#0f1015ed; font-size:13px; text-align:center; overflow-wrap:anywhere }
+.controls { height:60px; gap:14px; padding:0 16px; background:#191b20 }
+.controls button { padding:0; border:0; width:30px }
+.controls svg { width:21px; height:21px }
+#pauseIcon,.playing #playIcon { display:none }
+.playing #pauseIcon { display:block }
+time,dd,#source { font-family:"SFMono-Regular",Consolas,monospace; font-variant-numeric:tabular-nums }
+time { font-size:12px }
+#length { color:var(--soft) }
+#seek { margin:0; min-width:16px; flex:1; accent-color:var(--green); cursor:pointer; height:5px; border:0 }
+aside { grid-area:aside; min-width:0; display:grid; gap:18px }
+.panel { padding:20px; min-width:0 }
+h2 { margin:0; font-size:15px; font-weight:620; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+fieldset { padding:0; margin:19px 0 0; border:none; min-width:0 }
+legend,dt { font-size:13px; color:#c0c3ca; padding:0 }
+.choice { display:flex; padding:3px; border-radius:8px; background:#111317; margin-top:9px }
+.choice label { position:relative; padding:7px 0; flex:1; text-align:center; font-size:13px; cursor:pointer; color:var(--soft); border-radius:6px }
+.choice:has([name=gpu]) label { font-size:12px; white-space:nowrap }
+.choice:has([name=gpu]) label:nth-child(-n+2) { flex:.75 }
+.choice input { position:absolute; opacity:0; inset:0; margin:0; cursor:pointer; width:100%; height:100% }
+.choice label:has(:checked) { color:var(--green); background:#293830 }
+.choice label:hover { color:var(--ink) }
+p { font-size:12px; color:var(--soft); line-height:1.75; margin:13px 0 0 }
+dl { display:grid; grid-template-columns:1fr auto; row-gap:10px; margin:17px 0 2px; padding-top:18px; border-top:1px solid var(--line) }
+dd { margin:0; text-align:right; font-size:13px }
+#engine { color:var(--green) }
+#thread[data-helpers]::after { content:" + " attr(data-helpers) }
+#engine::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:currentColor; margin:0 7px 2px 0 }
+#warning { color:#ffd79b; overflow-wrap:anywhere }
+.resource-title { display:flex; align-items:center; justify-content:space-between; gap:8px }
+#systemFonts,#notice button { min-height:30px; padding:0 10px; font-size:12px; color:var(--green); border-color:#394e3f }
+#systemFonts[aria-pressed=true],#notice button { background:#25342b }
+#notice:has(button) { display:flex; width:max-content; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px }
+#fontStatus { margin-top:8px; overflow-wrap:anywhere }
+#fontStatus.problem { color:#ffd79b }
+#tracks { margin-top:10px }
+#tracks div { display:flex; align-items:center; padding-top:7px; gap:10px; font-size:13px }
+#tracks span { text-overflow:ellipsis; white-space:nowrap; overflow:hidden }
+#tracks small { color:var(--soft); min-width:34px; text-align:left }
+.editor { grid-area:edit; min-width:0 }
+.bar { padding:13px 18px; gap:8px }
+#summary { font-size:12px; color:var(--soft); white-space:nowrap }
+.bar .tools button { min-height:30px; font-size:12px; padding:0 11px }
+.apply { color:var(--green); background:#25342b; border-color:#394e3f }
+#source { padding:15px 19px; display:block; width:100%; height:248px; line-height:1.65; border:0; border-top:1px solid var(--line); background:#17191f; color:#d5d7e3; font-size:13px; resize:vertical; tab-size:4 }
+#source:focus { outline:none; box-shadow:inset 0 0 0 1px #819784 }
+.drag .player { outline:2px solid var(--green) }
+[hidden] { display:none!important }
+@media (max-width:900px) {
+  main { grid-template-columns:minmax(0,1fr); grid-template-areas:"player" "aside" "edit"; gap:14px }
+  aside { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; align-items:start }
+  header { height:68px }
+}
+@media (max-width:620px) {
+  header>span,#summary { display:none }
+  header { gap:6px }
+  .brand { font-size:17px; gap:6px }
+  .brand svg { width:25px; height:25px }
+  .tools { gap:5px }
+  .tools button { padding:0 9px; font-size:12px; min-height:32px }
+  .controls { gap:7px; padding:0 7px; height:46px }
+  .controls time { font-size:11px }
+  aside { grid-template-columns:minmax(0,1fr) }
+  .panel { padding:16px }
+  #open svg { display:none }
+  .choice label { padding:9px 0 }
+}

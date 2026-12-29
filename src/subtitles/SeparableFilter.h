@@ -28,8 +28,12 @@
 #endif
 #include <math.h>
 #include <vector>
+#ifdef VMOD_SIMDE
+#include "../libass-vmod/platform/Simd.h"
+#else
 #include <intrin.h>
 #include <immintrin.h>
+#endif
 #include "Parallel.h"
 
 namespace vsfm
@@ -37,6 +41,9 @@ namespace vsfm
 // whether the processor and the system run AVX2 (asked once)
 inline bool HasAVX2()
 {
+#ifdef VMOD_SIMDE
+    return false;
+#else
     static const bool has = []
     {
         int r[4];
@@ -49,6 +56,7 @@ inline bool HasAVX2()
         return (r[1] & (1 << 5)) != 0;
     }();
     return has;
+#endif
 }
 }
 

@@ -3,6 +3,14 @@
 #include <float.h>
 #include "Rasterizer.h"
 #include "MatteDepth.h"
+#ifdef __EMSCRIPTEN__
+#include "WasmLens.h"
+#endif
+#ifdef VMOD_PORTABLE
+#include <atomic>
+#include <memory>
+#include <new>
+#endif
 
 #ifdef _VSMOD
 static const double kOnPicture = -1e9;  // the depth of what lies on the picture
@@ -30,6 +38,15 @@ CardPlane::CardPlane(const Lit3D& l) : flat(false), lens(l.lens), cx(l.cx), cy(l
     }
     origin[0] = l.flat[0];
     origin[1] = l.flat[1];
+#ifdef VMOD_PORTABLE
+    static std::atomic<uint64_t> next{1};
+    serial = next.fetch_add(1,std::memory_order_relaxed);
+    aa = Dot(across,across);
+    ab = Dot(across,along);
+    bb = Dot(along,along);
+    const double den = aa*bb-ab*ab;
+    invDen = den > 1e-9 ? 1.0/den : 0;
+#endif
     // On a plane seen from its edge the depth runs away within a pixel. It stays about as far as the card reaches (what is
     // drawn beside the card, as its shadow, is on the same plane)
     middle = lens == 0 || lens == 4 ? Dot(ball, ahead) : sqrt(Dot(ball, ball));
@@ -66,38 +83,78 @@ bool CardPlane::Ray(double u, double v, double from[3], double way[3], double& f
 {
     u -= cx;
     v -= cy;
+#ifdef __EMSCRIPTEN__
+    const double px = fabs(u), py = fabs(v);
+#endif
     if(k1 != 0 || k2 != 0)
     {
         // what the lens's distortion has moved from s to r = s (1 + k1 s^2 + k2 s^4), by Newton's steps
+#ifdef VMOD_PORTABLE
+        // The desktop Release build uses a shared reciprocal and
+        // Horner form for both polynomials. Even the last bit of s
+        // can change how a fully covered card mask is truncated.
+        const double r = sqrt(u * u + v * v) * (1.0 / r0);
+#else
         const double r = sqrt(u * u + v * v) / r0;
+#endif
         double s = r;
         for(int i = 0; i < 12 && r > 0; i++)
         {
-            const double q = s * s, slope = 1 + 3 * k1 * q + 5 * k2 * q * q;
+            const double q = s * s;
+#ifdef VMOD_PORTABLE
+            const double slope = 1 + (3 * k1 + (5 * k2) * q) * q;
+#else
+            const double slope = 1 + 3 * k1 * q + 5 * k2 * q * q;
+#endif
             if(!(slope > 0.05)) break;
+#ifdef VMOD_PORTABLE
+            const double step = (s * (1 + (k1 + k2 * q) * q) - r) / slope;
+#else
             const double step = (s * (1 + k1 * q + k2 * q * q) - r) / slope;
+#endif
             s -= step;
             if(fabs(step) < 1e-9) break;
         }
         if(r > 0) u *= s / r, v *= s / r;
     }
     if(lens == 4)
+    {
+#ifdef VMOD_PORTABLE
+        const double invOrtho = 1.0 / ortho;
+#endif
         for(int i = 0; i < 3; i++)
         {
+#ifdef VMOD_PORTABLE
+            from[i] = eye[i] + (right[i] * u + down[i] * v) * invOrtho;
+#else
             from[i] = eye[i] + (right[i] * u + down[i] * v) / ortho;
+#endif
             way[i] = ahead[i];
         }
+    }
     else
     {
+#ifdef VMOD_PORTABLE
+        // The Windows release shares the reciprocal across both axes.
+        // Slight differences can change a mask right on a pixel boundary.
+        const double invZoom = 1.0 / zoom;
+        u *= invZoom;
+        v *= invZoom;
+#else
         u /= zoom;
         v /= zoom;
+#endif
         double ff = 1, ss = 1;
         if(lens >= 1 && lens <= 3)
         {
+#ifdef __EMSCRIPTEN__
+            vsfm::lens::Factors(lens,px,py,u*u+v*v,ss,ff);
+#else
             const double rho = sqrt(u * u + v * v);
             const double th = lens == 1 ? rho : lens == 2 ? 2 * asin(min(1.0, rho / 2)) : 2 * atan(rho / 2);
             ff = cos(th);
             ss = rho > 1e-12 ? sin(th) / rho : 1;
+#endif
         }
         for(int i = 0; i < 3; i++)
         {
@@ -105,8 +162,14 @@ bool CardPlane::Ray(double u, double v, double from[3], double way[3], double& f
             way[i] = ahead[i] * ff + (right[i] * u + down[i] * v) * ss;
         }
     }
-    const double w = Dot(way, n), to[3] = { at[0] - from[0], at[1] - from[1], at[2] - from[2] };
-    far_ = fabs(w) < 1e-12 ? 0 : Dot(to, n) / w;
+    const double w = Dot(way, n);
+    double distance = k;
+    if(lens == 4)
+    {
+        const double to[3] = { at[0] - from[0], at[1] - from[1], at[2] - from[2] };
+        distance = Dot(to, n);
+    }
+    far_ = fabs(w) < 1e-12 ? 0 : distance / w;
     return fabs(w) >= 1e-12 && (lens == 4 || far_ > 0);
 }
 
@@ -135,13 +198,44 @@ bool CardPlane::Place(double u, double v, double& x, double& y) const
     double p[3];
     for(int i = 0; i < 3; i++) p[i] = from[i] + t * way[i] - at[i];
     // (with \ortho the card's right and down are not at a right angle, nor whole)
+#ifdef VMOD_PORTABLE
+    if(!invDen) return false;
+#else
     const double aa = Dot(across, across), bb = Dot(along, along), ab = Dot(across, along), den = aa * bb - ab * ab;
     if(!(den > 1e-9)) return false;
+#endif
     const double pa = Dot(p, across), pb = Dot(p, along);
+#ifdef VMOD_PORTABLE
+    x = origin[0] + (pa * bb - pb * ab) * invDen;
+    y = origin[1] + (pb * aa - pa * ab) * invDen;
+#else
     x = origin[0] + (pa * bb - pb * ab) / den;
     y = origin[1] + (pb * aa - pa * ab) / den;
+#endif
     return fabs(x) < 1e8 && fabs(y) < 1e8;
 }
+
+#ifdef VMOD_PORTABLE
+// A card mask needs three rays per covered pixel. Reuse the right and
+// lower neighbours on the next call or scanline. The card is immutable
+// and its copies keep the serial, even when a new card occupies the
+// same address. Cache coordinates only, never the changing matte pixels.
+bool CardPlane::Pixel(int64_t u, int64_t v, double& x, double& y) const
+{
+    struct Sample { uint64_t card; int64_t u, v; double x, y; };
+    static thread_local std::unique_ptr<Sample[]> rows(new(std::nothrow) Sample[4096]{});
+    if(!rows || !serial) return Place(u+0.5,v+0.5,x,y);
+    Sample& s = rows[(unsigned(u)&2047) + ((unsigned(v)&1)*2048)];
+    if(s.card==serial && s.u==u && s.v==v)
+    {
+        x = s.x; y = s.y;
+        return true;
+    }
+    if(!Place(u+0.5,v+0.5,x,y)) return false;
+    s = {serial,u,v,x,y};
+    return true;
+}
+#endif
 
 void MatteDepth::Begin(int width, int height)
 {
@@ -365,7 +459,7 @@ void MOD_GRADIENT::matteHold(int x, int y, MatteHold& hold) const
         const float t = (float)((top >> (8 * i)) & 0xff), a = (float)((all >> (8 * i)) & 0xff);
         hold.over[i] = first * t + rest * max(0.0f, a - t);
     }
-    hold.left = max(0.0f, 1 - hold.over[3] / 255);
+    hold.left = max(0.0f, 1 - hold.over[3] * (1.0f / 255));
 }
 
 bool MOD_GRADIENT::matteOnto(int x, int y, MatteOnto& onto) const
@@ -395,16 +489,79 @@ void MOD_GRADIENT::cardMatte(int sx, int sy, double ch[4]) const
 {
     for(int i = 0; i < 4; i++) ch[i] = 0;
     if(!matteBits || !matteOwn) return;
-    const double u = sx + 0.5, v = sy + 0.5;
     double x, y, x1, y1, x2, y2;
+#ifdef VMOD_PORTABLE
+    if(!matteOwn->Pixel(sx,sy,x,y)) return;
+    if(!matteOwn->Pixel(sx+1LL,sy,x1,y1)) x1=x, y1=y;
+    if(!matteOwn->Pixel(sx,sy+1LL,x2,y2)) x2=x, y2=y;
+#else
+    const double u = sx + 0.5, v = sy + 0.5;
     if(!matteOwn->Place(u, v, x, y)) return;
     if(!matteOwn->Place(u + 1, v, x1, y1)) x1 = x, y1 = y;
     if(!matteOwn->Place(u, v + 1, x2, y2)) x2 = x, y2 = y;
+#endif
     x1 -= x, y1 -= y, x2 -= x, y2 -= y;
     const int across = (int)min(8.0, max(1.0, ceil(sqrt(x1 * x1 + y1 * y1) - 0.01)));
     const int down = (int)min(8.0, max(1.0, ceil(sqrt(x2 * x2 + y2 * y2) - 0.01)));
+#ifdef VMOD_PORTABLE
+    // The Windows Release loop shares the horizontal reciprocal between
+    // samples. The outer loop divides the vertical coordinate directly.
+    // The difference can survive truncation even on an opaque mask.
+    const double step = 1.0 / across;
+#endif
     x -= matteFrom[0] + 0.5; // (from here on the middle of a pixel of the matte is a whole number)
     y -= matteFrom[1] + 0.5;
+#ifdef VMOD_PORTABLE
+    // Interior alpha masks only need four neighbouring high bytes. Keep
+    // both the weight expressions and the summation order: regrouping
+    // even four opaque taps can change the final integer truncation.
+    if(matteChan == 0)
+    {
+        struct Centers
+        {
+            double at[9][8]{};
+            constexpr Centers()
+            {
+                for(int n=1; n<=8; ++n)
+                    for(int i=0; i<n; ++i) at[n][i] = (i+0.5)/n-0.5;
+            }
+        };
+        static constexpr Centers centers;
+        double sum = 0;
+        for(int j=0; j<down; ++j)
+        {
+            const double q = centers.at[down][j];
+            for(int i=0; i<across; ++i)
+            {
+                const double p = (i+0.5)*step-0.5;
+                const double X = x + p*x1 + q*x2, Y = y + p*y1 + q*y2;
+                const double X0 = floor(X), Y0 = floor(Y);
+                if(!(X0 >= -1 && Y0 >= -1 && X0 < matteW && Y0 < matteH)) continue;
+                const double l = 1-X+X0, r = X-X0, t = 1-Y+Y0, b = Y-Y0;
+                const int u = (int)X0, v = (int)Y0;
+                if(u>=0 && v>=0 && u<matteW-1 && v<matteH-1)
+                {
+                    const DWORD* a = matteBits + size_t(v)*matteW+u;
+                    sum += l*t*(255-(a[0]>>24));
+                    sum += r*t*(255-(a[1]>>24));
+                    sum += l*b*(255-(a[matteW]>>24));
+                    sum += r*b*(255-(a[matteW+1]>>24));
+                }
+                else
+                {
+                    auto add = [&](int tx, int ty, double weight) {
+                        if(tx>=0 && ty>=0 && tx<matteW && ty<matteH)
+                            sum += weight*(255-(matteBits[size_t(ty)*matteW+tx]>>24));
+                    };
+                    add(u,v,l*t); add(u+1,v,r*t);
+                    add(u,v+1,l*b); add(u+1,v+1,r*b);
+                }
+            }
+        }
+        ch[3] = sum/(255.0*across*down);
+        return;
+    }
+#endif
     for(int j = 0; j < down; j++)
         for(int i = 0; i < across; i++)
         {

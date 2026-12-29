@@ -140,8 +140,8 @@ public:
             const int n = s.GetLength();
             if((n != 6 && n != 8) || wcsspn(s, L"0123456789abcdefABCDEF") != n) return false;
             const DWORD c = wcstoul(s, nullptr, 16);
-            for(int k = 0; k < 3; k++) v[k] = ((c >> (8 * k)) & 255) / 255.f;
-            v[3] = (255 - (c >> 24)) / 255.f;
+            for(int k = 0; k < 3; k++) v[k] = ((c >> (8 * k)) & 255) * (1.f / 255);
+            v[3] = (255 - (c >> 24)) * (1.f / 255);
             return true;
         }
         if(names[i])

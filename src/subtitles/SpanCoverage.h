@@ -2,7 +2,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#ifdef VMOD_SIMDE
+#include "../libass-vmod/platform/Simd.h"
+#else
 #include <emmintrin.h>
+#endif
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 
 namespace vsfm {
 // Store the changes in coverage across a scanline. At a left edge,
@@ -51,6 +58,9 @@ inline void AccumulatePlane(unsigned char* plane, int width, int* from, int* to,
     }
 }
 
+// A directly reduced outline already contains its 8x8 sample count.
+// Only its companion fill plane needs the horizontal prefix sum.
+template<bool Direct=false>
 inline void ResolveCoverage(unsigned char* row, int x, int end, int width)
 {
     if(x >= end) return;
@@ -62,16 +72,21 @@ inline void ResolveCoverage(unsigned char* row, int x, int end, int width)
     {
         __m128i* p = (__m128i*)(row + 2*x);
         const __m128i samples = _mm_loadu_si128(p);
-        __m128i v = samples;
+        __m128i v = Direct ? _mm_and_si128(samples,_mm_set1_epi16(255)) : samples;
         // Prefix sums of eight independent body/outline pairs. Addition
         // modulo 256 restores both original 8x8 counts exactly.
         v = _mm_add_epi8(v, _mm_slli_si128(v, 2));
         v = _mm_add_epi8(v, _mm_slli_si128(v, 4));
         v = _mm_add_epi8(v, _mm_slli_si128(v, 8));
         v = _mm_add_epi8(v, carry);
+#ifdef __wasm_simd128__
+        carry = wasm_i16x8_shuffle(v, v, 7,7,7,7,7,7,7,7);
+#else
         carry = _mm_shuffle_epi32(_mm_shufflehi_epi16(v, 255), 255);
+#endif
         // The union covers at most 64 samples. Within [0,64],
         // (255*v + 32) >> 6 = 4*v - (v > 32), even at 64.
+        if(Direct) v = _mm_or_si128(v,_mm_and_si128(samples,_mm_set1_epi16(-256)));
         const __m128i twice = _mm_add_epi8(v,v);
         _mm_storeu_si128(p, _mm_add_epi8(_mm_add_epi8(twice,twice), _mm_cmpgt_epi8(v,half)));
     }
@@ -80,7 +95,7 @@ inline void ResolveCoverage(unsigned char* row, int x, int end, int width)
     for(; x < end; ++x)
     {
         body += row[2*x];
-        edge = (unsigned char)(edge + row[2*x+1]);
+        edge = (unsigned char)((Direct ? 0 : edge) + row[2*x+1]);
         row[2*x] = (unsigned char)((body*255 + 32) >> 6);
         row[2*x+1] = (unsigned char)((edge*255 + 32) >> 6);
     }

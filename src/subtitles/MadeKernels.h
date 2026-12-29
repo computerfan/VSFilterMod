@@ -7,8 +7,12 @@
 // number and the like give 0. Where a picture is read, a place is brought into it by comparisons that also bring one that
 // is no number into it.
 
+#ifdef VMOD_SIMDE
+#include "../libass-vmod/platform/Simd.h"
+#else
 #include <emmintrin.h>
 #include <immintrin.h>
+#endif
 
 namespace vsfm
 {
@@ -54,16 +58,24 @@ struct V4
     template<int n> static __forceinline I shr(const I& a) { return _mm_srli_epi32(a, n); }
     static __forceinline I muli(const I& a, const I& b)
     {
+#if defined(__wasm_simd128__)
+        return wasm_i32x4_mul(a, b);
+#else
         const __m128i e = _mm_mul_epu32(a, b), o = _mm_mul_epu32(_mm_srli_si128(a, 4), _mm_srli_si128(b, 4));
         return _mm_unpacklo_epi32(_mm_shuffle_epi32(e, 0x08), _mm_shuffle_epi32(o, 0x08));
+#endif
     }
     static __forceinline F floor(const F& x)
     {
+#if defined(__wasm_simd128__)
+        return wasm_f32x4_floor(x);
+#else
         const F one = _mm_set1_ps(1), t = _mm_cvtepi32_ps(_mm_cvttps_epi32(x));
         const F f = _mm_sub_ps(t, _mm_and_ps(_mm_cmplt_ps(x, t), one));
         // from 2^23 on every number is whole
         const F big = _mm_cmple_ps(_mm_set1_ps(8388608.0f), _mm_andnot_ps(_mm_set1_ps(-0.0f), x));
         return _mm_or_ps(_mm_and_ps(big, x), _mm_andnot_ps(big, f));
+#endif
     }
     static __forceinline F gather(const float* p, const I& i)
     {
@@ -436,6 +448,10 @@ template<class V> bool ReadAlong(const Picture& p, const float* a, const float* 
     const float near_ = 1.0f / 1024;
     int c = (int)(u + near_ + 1048576) - 1048576, r = (int)(v + near_ + 1048576) - 1048576;
     float fu = u - c, fv = v - r;
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+    c -= p.originX;
+    r -= p.originY;
+#endif
     if(fu < near_) fu = 0;
     if(fv < near_) fv = 0;
     const int r0 = r < p.loY ? p.loY : r > p.hiY ? p.hiY : r, r1 = r + 1 < p.loY ? p.loY : r + 1 > p.hiY ? p.hiY : r + 1;
@@ -511,7 +527,13 @@ template<class V> void KernelRead(const Ins& i, float* m, const Picture* pics, i
     }
     if(i.imm == 1 && !p.frame && ReadAlong<V>(p, a, b, out, n)) return;
     const F x0 = V::set(p.x0), y0 = V::set(p.y0), sx = V::set(p.sx), sy = V::set(p.sy), one = V::set(1);
-    const F lx = V::set((float)p.loX), hx = V::set((float)p.hiX), ly = V::set((float)p.loY), hy = V::set((float)p.hiY);
+    int ox = 0, oy = 0;
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+    ox = p.originX;
+    oy = p.originY;
+#endif
+    const F lx = V::set((float)(p.loX + ox)), hx = V::set((float)(p.hiX + ox));
+    const F ly = V::set((float)(p.loY + oy)), hy = V::set((float)(p.hiY + oy));
     const I pitch = V::seti((int)p.pitch), byte = V::seti(255);
     const F unit = V::set(1.0f / 255);
     for(int k = 0; k < n; k += V::N)
@@ -522,7 +544,9 @@ template<class V> void KernelRead(const Ins& i, float* m, const Picture* pics, i
         const F gu = V::min(V::max(V::add(V::floor(u), one), lx), hx), gv = V::min(V::max(V::add(V::floor(v), one), ly), hy);
         const F wu = V::min(V::max(V::sub(u, V::floor(u)), V::set(0)), one);
         const F wv = V::min(V::max(V::sub(v, V::floor(v)), V::set(0)), one);
-        const I i0 = V::toint(fu), i1 = V::toint(gu), r0 = V::muli(V::toint(fv), pitch), r1 = V::muli(V::toint(gv), pitch);
+        const I i0 = V::subi(V::toint(fu), V::seti(ox)), i1 = V::subi(V::toint(gu), V::seti(ox));
+        const I r0 = V::muli(V::subi(V::toint(fv), V::seti(oy)), pitch);
+        const I r1 = V::muli(V::subi(V::toint(gv), V::seti(oy)), pitch);
         const I i00 = V::addi(r0, i0), i01 = V::addi(r0, i1), i10 = V::addi(r1, i0), i11 = V::addi(r1, i1);
         if(p.frame)
         {

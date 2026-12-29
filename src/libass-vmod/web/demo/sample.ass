@@ -1,0 +1,20 @@
+[Script Info]
+Title: Afterglow
+ScriptType: v4.00+
+VmoeASS: 1.1
+PlayResX: 960
+PlayResY: 540
+VideoFPS: 24
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,64,&H00FFFFFF,&H00000000,&H0038272B,&H00261F30,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:08.00,Default,,0,0,0,,{\an5\move(480,249,480,223)\fscx85\fscy85\t(\fscx98\fscy98)\fad(420,520)\1c&H49213C&\1a&H42&\bord6\3a&H76&\blur11\p1}m 0 0 l 34 0 73 86 112 0 146 0 88 126 58 126 m 158 126 l 158 0 192 0 234 63 276 0 309 0 309 126 278 126 278 47 235 110 232 110 189 47 189 126 m 396 0 b 438 0 463 24 463 63 463 102 438 126 396 126 354 126 329 102 329 63 329 24 354 0 396 0 m 396 28 b 373 28 361 42 361 63 361 84 373 98 396 98 419 98 431 84 431 63 431 42 419 28 396 28 m 483 0 l 540 0 b 582 0 609 22 609 63 609 104 582 126 540 126 l 483 126 m 515 28 l 515 98 538 98 b 564 98 577 86 577 63 577 40 564 28 538 28
+Dialogue: 1,0:00:00.00,0:00:08.00,Default,,0,0,0,,{\an5\move(480,241,480,215)\fscx85\fscy85\t(\fscx98\fscy98)\fad(420,520)\1vc(&HFFFFFF&,&HFFF4ED&,&HDFEEFF&,&HB1D4FF&)\shine(800,5100)\blur0.52\p1}m 0 0 l 34 0 73 86 112 0 146 0 88 126 58 126 m 158 126 l 158 0 192 0 234 63 276 0 309 0 309 126 278 126 278 47 235 110 232 110 189 47 189 126 m 396 0 b 438 0 463 24 463 63 463 102 438 126 396 126 354 126 329 102 329 63 329 24 354 0 396 0 m 396 28 b 373 28 361 42 361 63 361 84 373 98 396 98 419 98 431 84 431 63 431 42 419 28 396 28 m 483 0 l 540 0 b 582 0 609 22 609 63 609 104 582 126 540 126 l 483 126 m 515 28 l 515 98 538 98 b 564 98 577 86 577 63 577 40 564 28 538 28
+Dialogue: 2,0:00:00.00,0:00:08.00,Default,,0,0,0,,{\an5\move(349,327,611,314)\1c&HBEE8FF&\fad(1400,1600)\be7\p1}m 0 5 l 44 4 50 0 56 4 100 5 56 6 50 10 44 6
+Dialogue: 0,0:00:00.00,0:00:08.00,Default,,0,0,0,,{\move(90,105,755,40)\1vc(&HDCAAFF&,&HFFFFFF&,&HFFFFFF&,&HDCAAFF&)\1va(&HFF&,&H00&,&H00&,&HFF&)\fad(1700,1800)\frz5.5\blur0.6\p1}m 0 1 l 122 0 124 1 122 2
+Dialogue: 0,0:00:00.00,0:00:08.00,Default,,0,0,0,,{\move(865,110,660,93)\1c&HFFF8E3&\fad(1700,1800)\t(\frz180)\blur1\p1}m 0 9 l 7 7 9 0 11 7 18 9 11 11 9 18 7 11

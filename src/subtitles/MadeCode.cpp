@@ -2,14 +2,38 @@
 
 #include "MadeCode.h"
 #include "../wamr/vsfm/vsfm_wamr.h"
+#ifdef VMOD_PORTABLE
+#include "../libass-vmod/platform/Compat.h"
+#else
 #include <windows.h>
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#ifdef VMOD_SIMDE
+#include "../libass-vmod/platform/Simd.h"
+#else
 #include <emmintrin.h>
+#endif
 #include <map>
 #undef min
 #undef max
+
+#ifdef __EMSCRIPTEN__
+// Each handle is local to one Emscripten instance. The guest never imports
+// the host memory or functions. See web/points-library.js.
+extern "C" {
+int vmod_points_compile(const void*, const unsigned char*, unsigned);
+void vmod_points_unload(const void*);
+unsigned vmod_points_create(const void*, const void*);
+void vmod_points_destroy(const void*);
+int vmod_points_call(const void*, int, unsigned*, long long*);
+void vmod_points_interpreted();
+void vmod_points_read(const void*, unsigned, void*, unsigned);
+void vmod_points_write(const void*, unsigned, const void*, unsigned);
+void vmod_points_snapshot(const void*, unsigned char*, unsigned char*, unsigned, int);
+}
+#endif
 
 namespace vsfm
 {
@@ -100,6 +124,59 @@ class Gate
     std::vector<Type> types;
     std::vector<unsigned> functions;
     Bytes globals;                    // their types
+#ifdef __EMSCRIPTEN__
+    Bytes writable;
+    // The host can copy linear memory directly. Save mutable globals as
+    // raw bytes, too, without passing floats (including NaNs) through JS.
+    // Neither helper is reachable by the guest. All calls and table entries
+    // have already been checked against the original function count.
+    void HostExports(Bytes* parts, unsigned pointType) const
+    {
+        const auto extend = [](Bytes& section, unsigned more) {
+            In s(section.data(), section.size());
+            const unsigned n = s.U();
+            Bytes updated;
+            PutU(updated, n + more);
+            const size_t bytes = s.Left();
+            Put(updated, s.Take(bytes), bytes);
+            section.swap(updated);
+        };
+        extend(parts[7], 4);
+        const auto expose = [&](char name, unsigned kind, unsigned index) {
+            parts[7].push_back(1);
+            parts[7].push_back(name);
+            parts[7].push_back((unsigned char)kind);
+            PutU(parts[7], index);
+        };
+        expose('m', 2, 0);              // fixed-size, private memory
+        expose('w', 3, work);           // remaining budget
+        extend(parts[3], 2);
+        extend(parts[10], 2);
+        for(int load = 0; load <= 1; load++)
+        {
+            PutU(parts[3], pointType);   // reuse () -> i32
+            expose(load ? 'l' : 'd', 0, (unsigned)functions.size() + load);
+            Bytes b(1, 0);              // no locals
+            unsigned offset = 0;
+            for(unsigned i = 0; i < globals.size(); i++)
+            {
+                const unsigned type = 0x7f - globals[i]; // i32, i64, f32, f64
+                if(writable[i])
+                {
+                    b.push_back(0x41); PutS(b, 0);
+                    if(!load) { b.push_back(0x23); PutU(b, i); }
+                    b.push_back((unsigned char)((load ? 0x28 : 0x36) + type));
+                    b.push_back(2); PutU(b, offset);
+                    if(load) { b.push_back(0x24); PutU(b, i); }
+                }
+                offset += type & 1 ? 8 : 4;
+            }
+            b.push_back(0x41); b.push_back(0); b.push_back(0x0b);
+            PutU(parts[10], (unsigned)b.size());
+            Put(parts[10], b);
+        }
+    }
+#endif
     int table, pages;
     unsigned work, spare;             // the globals that are added: what is left of the work, and a place for a number
 
@@ -331,7 +408,7 @@ public:
         return n;
     }
 
-    Gate(const Bytes& from, Bytes& to) : table(-1), pages(0)
+    Gate(const Bytes& from, Bytes& to, Bytes* host = NULL) : table(-1), pages(0)
     {
         static const unsigned char head[] = { 0, 'a', 's', 'm', 1, 0, 0, 0 };
         In s(from.empty() ? head : &from[0], from.size());
@@ -428,6 +505,9 @@ public:
                     const unsigned t = q.Byte(), change = q.Byte();
                     if(!IsType(t) || change > 1) throw Wrong("the code uses a kind of value that is not allowed");
                     globals.push_back((unsigned char)t);
+#ifdef __EMSCRIPTEN__
+                    writable.push_back((unsigned char)change);
+#endif
                     o.push_back((unsigned char)t);
                     o.push_back((unsigned char)change);
                     Constant(q, o);
@@ -525,14 +605,27 @@ public:
             parts[7].push_back(0);
             PutU(parts[7], (unsigned)exports[k]);
         }
-        Put(to, head, 8);
-        for(int id = 1; id < 12; id++)
+        const auto emit = [&](Bytes& out)
         {
-            if(!have[id] || parts[id].empty()) continue;
-            to.push_back((unsigned char)id);
-            PutU(to, (unsigned)parts[id].size());
-            Put(to, parts[id]);
+            Put(out, head, 8);
+            for(int id = 1; id < 12; id++)
+            {
+                if(!have[id] || parts[id].empty()) continue;
+                out.push_back((unsigned char)id);
+                PutU(out, (unsigned)parts[id].size());
+                Put(out, parts[id]);
+            }
+        };
+        emit(to);
+#ifdef __EMSCRIPTEN__
+        if(host)
+        {
+            HostExports(parts, functions[exports[2]]);
+            emit(*host);
         }
+#else
+        (void)host;
+#endif
     }
 };
 
@@ -571,7 +664,6 @@ static bool Base64(const std::string& s, Bytes& to)
 static SRWLOCK s_code = SRWLOCK_INIT;
 static int s_users = 0, s_way = 0;
 static bool s_interpreted = false;
-void SetInterpreted(bool all) { s_interpreted = all; }
 struct Writing
 {
     Writing() { AcquireSRWLockExclusive(&s_code); }
@@ -601,6 +693,16 @@ struct Running
 static SRWLOCK s_knownLock = SRWLOCK_INIT;
 static std::map<std::string, std::weak_ptr<const Module> > s_known;
 
+void SetInterpreted(bool all)
+{
+    AcquireSRWLockExclusive(&s_knownLock);
+    // The mode belongs to a loaded module. Existing movers keep their
+    // module, but a new load must not inherit a previous mode by text.
+    if(all != s_interpreted) s_known.clear();
+    s_interpreted = all;
+    ReleaseSRWLockExclusive(&s_knownLock);
+}
+
 std::shared_ptr<const Module> Module::Read(const std::string& text, std::string& why)
 {
     struct Hold
@@ -621,7 +723,8 @@ std::shared_ptr<const Module> Module::Read(const std::string& text, std::string&
     {
         Bytes raw;
         if(!Base64(text, raw)) throw Wrong("the code is not base64");
-        m->work = (unsigned)Gate(raw, m->bytes).WorkAt();
+        Bytes host;
+        m->work = (unsigned)Gate(raw, m->bytes, &host).WorkAt();
         char err[160] = "";
         Writing writing;
         if(!s_users)
@@ -632,11 +735,16 @@ std::shared_ptr<const Module> Module::Read(const std::string& text, std::string&
         vsfm_wamr_write();
         m->module = wasm_runtime_load(&m->bytes[0], (unsigned)m->bytes.size(), err, sizeof(err));
         m->compiled = m->module && vsfm_wamr_compiled((wasm_module_t)m->module);
-        if(s_way == 2 && !vsfm_wamr_run()) m->compiled = false;
+        if(s_way == 2 && !vsfm_wamr_run()) s_way = 1;
         if(m->module) s_users++;
         else if(!s_users) vsfm_wamr_stop();
         if(!m->module) throw Wrong(std::string("the code is not right: ") + err);
         if(s_way != 2 || s_interpreted) m->compiled = false;
+#ifdef __EMSCRIPTEN__
+        // WAMR checks the original type/stack rules before the host sees
+        // any module, and keeps its own representation for fallback.
+        m->compiled = !s_interpreted && vmod_points_compile(m.get(), host.data(), (unsigned)host.size());
+#endif
     }
     catch(const Wrong& w)
     {
@@ -650,11 +758,14 @@ std::shared_ptr<const Module> Module::Read(const std::string& text, std::string&
 Module::~Module()
 {
     if(!module) return;
+#ifdef __EMSCRIPTEN__
+    if(compiled) vmod_points_unload(this);
+#endif
     Writing writing;
     vsfm_wamr_write();
     wasm_runtime_unload((wasm_module_t)module);
-    if(--s_users) vsfm_wamr_run();
-    else vsfm_wamr_stop();
+    if(!--s_users) vsfm_wamr_stop();
+    else if(s_way == 2 && !vsfm_wamr_run()) s_way = 1;
 }
 
 // ---- running
@@ -663,6 +774,14 @@ static const unsigned kPage = 4096;
 Mover::Mover(const std::shared_ptr<const Module>& m)
     : code(m), inst(NULL), memory(NULL), globals(NULL), size(0), globalSize(0), at(0), count(0), spent(0)
 {
+#ifdef __EMSCRIPTEN__
+    if((size = vmod_points_create(this, m.get())) != 0)
+    {
+        browser = true;
+        globalSize = m->work;
+        return;
+    }
+#endif
     char err[160] = "";
     Writing writing;
     const wasm_module_inst_t i = wasm_runtime_instantiate((wasm_module_t)m->module, 0, 0, err, sizeof(err));
@@ -674,7 +793,8 @@ Mover::Mover(const std::shared_ptr<const Module>& m)
         return;
     }
     inst = i;
-    if(m->compiled && !wasm_runtime_set_running_mode(i, Mode_Fast_JIT)) error = "it cannot run";
+    if(s_way == 2 && m->compiled && !wasm_runtime_set_running_mode(i, Mode_Fast_JIT) &&
+       !wasm_runtime_set_running_mode(i, Mode_Interp)) error = "it cannot run";
     memory = vsfm_wamr_memory(i, &size);
     globals = vsfm_wamr_globals(i, &globalSize);
     calls[0] = wasm_runtime_lookup_function(i, "c");
@@ -685,6 +805,9 @@ Mover::Mover(const std::shared_ptr<const Module>& m)
 
 Mover::~Mover()
 {
+#ifdef __EMSCRIPTEN__
+    if(browser) vmod_points_destroy(this);
+#endif
     if(!inst) return;
     Writing writing;
     wasm_runtime_deinstantiate((wasm_module_inst_t)inst);
@@ -693,7 +816,26 @@ Mover::~Mover()
 bool Mover::Call(int which, unsigned* v, int n, long long most)
 {
     if(!error.empty()) return false;
+#ifdef __EMSCRIPTEN__
+    if(browser)
+    {
+        left = most;
+        if(vmod_points_call(this, which, v, &left)) return true;
+        error = left < 0 ? "it does more than 500 million instructions in a step" : "the point module trapped";
+        return false;
+    }
+#endif
     Running running;
+    // All live modules share one code cache. If it could not be made
+    // executable after a later load/unload, existing instances must also
+    // stop using it before their next call. Running holds the reader lock.
+    if(s_way != 2 && code->compiled &&
+       wasm_runtime_get_running_mode((wasm_module_inst_t)inst) != Mode_Interp &&
+       !wasm_runtime_set_running_mode((wasm_module_inst_t)inst, Mode_Interp))
+    {
+        error = "it cannot run";
+        return false;
+    }
     // (made for each call: it belongs to the thread)
     const wasm_exec_env_t env = wasm_runtime_create_exec_env((wasm_module_inst_t)inst, 256 * 1024);
     if(!env) throw std::bad_alloc();
@@ -710,6 +852,9 @@ bool Mover::Call(int which, unsigned* v, int n, long long most)
 
 long long Mover::Left() const
 {
+#ifdef __EMSCRIPTEN__
+    if(browser) return left;
+#endif
     long long left;
     memcpy(&left, globals + code->work, 8);
     return left;
@@ -725,13 +870,29 @@ float* Mover::Cells(int cols, int rows, long long most)
         error = "vmoe_cells gives a place outside its memory";
         return NULL;
     }
+#ifdef __EMSCRIPTEN__
+    if(browser)
+    {
+        inputAt = v[0];
+        inputSize = (unsigned)room;
+        input.reset(new float[inputSize / sizeof(float)]);
+        return input.get();
+    }
+#endif
     return (float*)(memory + v[0]);
 }
 
 bool Mover::Step(int n)
 {
+#ifdef __EMSCRIPTEN__
+    if(browser && input)
+        vmod_points_write(this, inputAt, input.get(), n ? tCount * sizeof(float) : inputSize);
+#endif
     unsigned v[2] = { (unsigned)n, 0 };
     if(!Call(1, v, 1, kMostWork)) return false;
+#ifdef __EMSCRIPTEN__
+    if(!browser) vmod_points_interpreted();
+#endif
     spent = Work();
     count = std::min(std::max((int)v[0], 0), kMostPoints);
     v[0] = 0;
@@ -747,19 +908,35 @@ bool Mover::Step(int n)
 
 long long Mover::Work() const
 {
-    long long left;
-    memcpy(&left, globals + code->work, 8);
-    return kMostWork - left;
+    return kMostWork - Left();
 }
 
 void Mover::Points(std::vector<float>& to) const
 {
     to.resize((size_t)count * kPoint);
+#ifdef __EMSCRIPTEN__
+    if(browser)
+    {
+        if(count) vmod_points_read(this, at, to.data(), (unsigned)to.size() * sizeof(float));
+        return;
+    }
+#endif
     if(count) memcpy(&to[0], memory + at, to.size() * sizeof(float));
 }
 
 void Mover::Save(State& to) const
 {
+#ifdef __EMSCRIPTEN__
+    std::unique_ptr<unsigned char[]> snapshot;
+    const unsigned char* memory = this->memory;
+    if(browser)
+    {
+        snapshot.reset(new unsigned char[size]);
+        to.globals.resize(globalSize);
+        vmod_points_snapshot(this, snapshot.get(), to.globals.data(), globalSize, 0);
+        memory = snapshot.get();
+    }
+#endif
     to.pages.clear();
     to.data.clear();
     for(unsigned p = 0; p < size; p += kPage)
@@ -786,13 +963,22 @@ void Mover::Save(State& to) const
         while(i < to.pages.size() && to.pages[i-1]+kPage == to.pages[i]) i++;
         to.data.insert(to.data.end(), memory+start, memory+to.pages[i-1]+kPage);
     }
-    to.globals.assign(globals, globals + globalSize);
+    if(globals) to.globals.assign(globals, globals + globalSize);
     to.points = count;
     to.at = at;
 }
 
 void Mover::Load(const State& from)
 {
+#ifdef __EMSCRIPTEN__
+    std::unique_ptr<unsigned char[]> snapshot;
+    unsigned char* memory = this->memory;
+    if(browser)
+    {
+        snapshot.reset(new unsigned char[size]);
+        memory = snapshot.get();
+    }
+#endif
     // Every byte has to be restored, but none needs both a clear and a copy.
     unsigned atByte = 0;
     for(size_t i = 0; i < from.pages.size(); )
@@ -805,10 +991,17 @@ void Mover::Load(const State& from)
         memcpy(memory+start, from.data.data()+first*kPage, atByte-start);
     }
     if(atByte < size) memset(memory+atByte, 0, size-atByte);
-    if(globalSize) memcpy(globals, &from.globals[0], globalSize);
+    if(globals && globalSize) memcpy(globals, &from.globals[0], globalSize);
     count = from.points;
     at = from.at;
     error.clear();
+#ifdef __EMSCRIPTEN__
+    if(browser)
+    {
+        vmod_points_snapshot(this, memory, const_cast<unsigned char*>(from.globals.data()), globalSize, 1);
+        return;
+    }
+#endif
     wasm_runtime_clear_exception((wasm_module_inst_t)inst);
 }
 

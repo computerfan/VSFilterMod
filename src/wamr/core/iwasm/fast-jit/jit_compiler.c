@@ -87,23 +87,25 @@ jit_compiler_init(const JitCompOptions *options)
     LOG_VERBOSE("JIT: compiler init with code cache size: %u\n",
                 code_cache_size);
 
-    if (!jit_code_cache_init(code_cache_size))
-        return false;
-
-    if (!jit_codegen_init())
-        goto fail1;
-
+    if (jit_code_cache_init(code_cache_size)) {
+        if (jit_codegen_init())
+            return true;
+        jit_code_cache_destroy();
+    }
+#ifdef VMOD_OPTIONAL_JIT
+    /* VSFilterMod: this runtime starts in Mode_Interp. The compiler is
+       optional, including when the code cache allocation failed. */
     return true;
-
-fail1:
-    jit_code_cache_destroy();
+#else
     return false;
+#endif
 }
 
 void
 jit_compiler_destroy()
 {
-    jit_codegen_destroy();
+    if (jit_code_cache_writable())
+        jit_codegen_destroy();
 
     jit_code_cache_destroy();
 }
@@ -186,6 +188,9 @@ bool
 jit_compiler_compile_all(WASMModule *module)
 {
     uint32 i;
+
+    if (!jit_code_cache_writable())
+        return false;
 
     for (i = 0; i < module->function_count; i++) {
         if (!jit_compiler_compile(module, module->import_function_count + i)) {

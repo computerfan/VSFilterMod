@@ -1,0 +1,38 @@
+#version 450
+// Adapted from qwe7989199/VSFilterMod, PR #11 (608d2d9), GPL-2.0-or-later.
+#extension GL_GOOGLE_include_directive : require
+#include "particle.glsl"
+
+// Match MotionPlan and ParticleExposure in Rasterizer.cpp. Both multiply
+// by 1 / steps rounded to binary64. Dividing the numerator instead can
+// change a half-coverage sample after conversion to float.
+const uvec2 invCount[9] = uvec2[9](
+    uvec2(0x00000000u,0x3ff00000u),
+    uvec2(0x00000000u,0x3ff00000u),
+    uvec2(0x00000000u,0x3fe00000u),
+    uvec2(0x55555555u,0x3fd55555u),
+    uvec2(0x00000000u,0x3fd00000u),
+    uvec2(0x9999999au,0x3fc99999u),
+    uvec2(0x55555555u,0x3fc55555u),
+    uvec2(0x92492492u,0x3fc24924u),
+    uvec2(0x00000000u,0x3fc00000u));
+// Exact binary32 values of the CPU's 1.f / steps. Reconstructing
+// them frees a word in each 64-byte job for its compact mask offset.
+float sampleWeight(int steps)
+{
+    const uint weights[9]=uint[9](0u,0x3f800000u,0x3f000000u,0x3eaaaaabu,0x3e800000u,
+                                  0x3e4ccccdu,0x3e2aaaabu,0x3e124925u,0x3e000000u);
+    return uintBitsToFloat(weights[steps]);
+}
+
+double inverseSteps(int steps) { return packDouble2x32(invCount[steps]); }
+double axisScale(Job job) { return packDouble2x32(floatBitsToUint(job.before.xy)); }
+#include "exposure.glsl"
+
+layout(local_size_x=LANES) in;
+void main()
+{
+    uint id = gl_WorkGroupID.x+gl_WorkGroupID.y*32768;
+    if(id>=cfg.count) return;
+    exposeJob(readJob(id),int(gl_LocalInvocationIndex));
+}

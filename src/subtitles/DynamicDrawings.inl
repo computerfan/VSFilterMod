@@ -531,7 +531,11 @@ struct CRenderedTextSubtitle::DynamicDrawings
         groups.clear();
         stamps.clear();
         cache.bytes = 0;
-#if VSFM_NATIVE_SURFACE && VSFM_LINE_MOTION
+#if defined(VMOD_PARTICLES) && VSFM_LINE_MOTION
+        records.clear();
+        device.atlasWords = 0;
+        device.data.owner.reset();
+#elif VSFM_NATIVE_SURFACE && VSFM_LINE_MOTION
         records.clear();
         device.atlasWords = device.synced = 0;
 #endif
@@ -603,6 +607,13 @@ struct CRenderedTextSubtitle::DynamicDrawings
     // previous writer. Avoid another full string comparison for each line.
     std::vector<std::unique_ptr<Source>> sources;
     bool complete = false;
+#ifdef VMOD_PORTABLE
+    // Save a sorted order only after SameRun has validated every writer
+    // against its text. Collect invalidates it before reusing any hint.
+    std::vector<LSub> fixedOrder;
+    int fixedSegment = -1;
+
+#endif
     // The caller rechecks every entry in sorted order, including the
     // lifetime of its text and the start and end used by a program.
     bool attempted = false;
@@ -630,7 +641,10 @@ struct CRenderedTextSubtitle::DynamicDrawings
     {
         // Bound the space and construction cost. Fall back to the ordinary
         // per-event interpreter when the run has too many distinct programs.
-        if(sizeof(void*) < 8 || work.size() < 1024) return;
+#if !defined(VMOD_PORTABLE) && !defined(_WIN64)
+        return;
+#endif
+        if(work.size() < 1024) return;
         std::vector<Placement> events(work.size());
         std::vector<DrawingProgram> shared;
         int index[512] = {};
@@ -709,9 +723,17 @@ struct CRenderedTextSubtitle::DynamicDrawings
         }
     }
 
-    bool SameRun(CRenderedTextSubtitle& owner, const LSub* order, int n, int t) const
+    bool SameRun(CRenderedTextSubtitle& owner, const LSub* order, int n, int t, int segment)
     {
         if(!complete || work.size() != (size_t)n || images.size() != 2*size_t(n)) return false;
+#ifdef VMOD_PORTABLE
+        if(owner.m_fixedEvents && fixedSegment == segment && fixedOrder.size() == (size_t)n)
+        {
+            for(auto& src : sources)
+                if(!src->Refresh(owner)) return false;
+            return true;
+        }
+#endif
         volatile LONG changed = 0;
         vsfm::ParallelRows(n,1,[&](int first,int last)
         {
@@ -738,6 +760,9 @@ struct CRenderedTextSubtitle::DynamicDrawings
 
     void Collect(CRenderedTextSubtitle& owner, const LSub* order, int n, int t, const ParticleBatch* mixed)
     {
+#ifdef VMOD_PORTABLE
+        fixedOrder.clear();
+#endif
         attempted = false;
         placements.clear();
         programs.clear();
@@ -815,7 +840,11 @@ struct CRenderedTextSubtitle::DynamicDrawings
         complete = !mixed && used == n && n <= maxHints;
     }
 
+#ifdef VMOD_PORTABLE
+#include "../libass-vmod/gpu/ParticleCompute.inl"
+#else
 #include "ParticleCompute.inl"
+#endif
 
     void Tidy()
     {
@@ -825,17 +854,24 @@ struct CRenderedTextSubtitle::DynamicDrawings
     }
 
     bool Prepare(const SubPicDesc& spd, CRenderedTextSubtitle& owner, const LSub* order,
-                 int n, int t, double fps, const ParticleBatch* mixed)
+                 int n, int t, double fps, const ParticleBatch* mixed, int segment)
     {
         // Bound storage across seeks. No stamp can be evicted while a frame
         // still holds pointers to it. A full cache can always fall back.
         if(groups.size() > maxShapes/2 || stamps.size() > maxStamps/2 || cache.bytes > maxBytes/2) Clear();
         const double frame = fps >= 1 && fps <= 1000 ? 1000./fps : 40.;
-        const bool same = !mixed && SameRun(owner,order,n,t);
+        const bool same = !mixed && SameRun(owner,order,n,t,segment);
         if(!same) Collect(owner,order,n,t,mixed);
         else if(!attempted)
         {
             attempted = true;
+#ifdef VMOD_PORTABLE
+            if(owner.m_fixedEvents)
+            {
+                fixedOrder.assign(order,order+n);
+                fixedSegment = segment;
+            }
+#endif
             Compile(owner);
         }
         const bool shared = !placements.empty();
@@ -849,7 +885,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
             motionCapacity = work.size();
         }
         if(!same) images.assign(2*n,ParticleImage{});
-        vsfm::ParallelRows((int)work.size(),1,[&](int begin, int end)
+        vsfm::DrawingRows((int)work.size(),1,[&](int begin, int end)
         {
             std::unique_ptr<Projector> scratch[maxSources];
             Projection* next = &paths[begin];
@@ -911,16 +947,30 @@ struct CRenderedTextSubtitle::DynamicDrawings
         // Empty stamps leave them to the normal painter.
         for(int j : missing) groups[j].pending = 0;
         if(!hits) return false;
-#if VSFM_NATIVE_SURFACE && VSFM_LINE_MOTION
+#if defined(VMOD_PARTICLES) && VSFM_LINE_MOTION
+        deviceEnd = 0;
+        try { Stage(spd,hits); }
+        catch(const std::bad_alloc&)
+        {
+            records.clear();
+            device.atlasWords = 0;
+            device.data.owner.reset();
+            vmod::rejectParticles();
+        }
+#elif VSFM_NATIVE_SURFACE && VSFM_LINE_MOTION
         deviceEnd = 0;
         device.allowed = owner.m_gpu;
+#ifdef VMOD_ACCEL
+        // A libass-vmod host can also opt in through LIBASS_VMOD_GPU.
+        if(vmod::currentGpu()) device.allowed = true;
+#endif
         try { Stage(spd,hits); }
         catch(const std::bad_alloc&) { device.Fail("allocation"); }
 #else
         (void)spd;
 #endif
         framePixels.bytes = 0;
-#if VSFM_NATIVE_SURFACE && VSFM_LINE_MOTION
+#if (defined(VMOD_PARTICLES) || VSFM_NATIVE_SURFACE) && VSFM_LINE_MOTION
         if(deviceEnd)
         {
             // Keep the CPU images on either side alive during verification
@@ -975,7 +1025,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
                 }
             }
         };
-        if(moving) vsfm::ParallelRows(last-first,1,link,64,128);
+        if(moving) vsfm::DrawingRows(last-first,1,link,64,128);
         else link(0,last-first);
     }
 };

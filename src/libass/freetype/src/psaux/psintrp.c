@@ -46,6 +46,9 @@
 #include "psstack.h"
 #include "pshints.h"
 #include "psintrp.h"
+#ifdef VMOD_FT_GRID
+#include "cffgrid_vmod.h"
+#endif
 
 #include "pserror.h"
 
@@ -544,6 +547,9 @@
 
     CF2_HintMaskRec   hintMask;
     CF2_GlyphPathRec  glyphPath;
+#ifdef VMOD_FT_GRID
+    FT_Bool  staticHints = FT_BOOL( !font->isT1 && !font->isCFF2 && !doingSeac );
+#endif
 
 
     FT_ZERO( &storage );
@@ -2574,10 +2580,17 @@
                                   &dummyWidth );
           cf2_freeSeacComponent( decoder, &component );
         }
+#ifdef VMOD_FT_GRID
+        else if ( staticHints && !*error )
+          vmod_cff_capture( decoder, &vStemHintArray, &hStemHintArray );
+#endif
         goto exit;
 
       case cf2_cmdCNTRMASK:
       case cf2_cmdHINTMASK:
+#ifdef VMOD_FT_GRID
+        staticHints = FALSE;
+#endif
         /* the final \n in the tracing message gets added in      */
         /* `cf2_hintmask_read' (which also traces the mask bytes) */
         FT_TRACE4(( "%s", op1 == cf2_cmdCNTRMASK ? " cntrmask" : " hintmask" ));

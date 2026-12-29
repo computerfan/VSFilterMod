@@ -2320,6 +2320,11 @@
     else
       exc->func_dualproj = (TT_Project_Func)Dual_Project;
 
+#ifdef VMOD_TT_MONO
+    if ( VMOD_TT_MONO( exc ) )
+      vmod_grid_vectors( exc );
+#endif
+
 #ifdef TT_SUPPORT_SUBPIXEL_HINTING_MINIMAL
     /* Projection/freedom-vector changes can enter or leave the */
     /* native ClearType direction.                              */
@@ -2357,7 +2362,8 @@
    *   R is undefined.
    */
   static FT_Bool
-  Normalize( FT_F26Dot6      Vx,
+  Normalize( TT_ExecContext  exc,
+             FT_F26Dot6      Vx,
              FT_F26Dot6      Vy,
              FT_UnitVector*  R )
   {
@@ -2371,6 +2377,15 @@
       return SUCCESS;
     }
 
+#ifdef VMOD_TT_MONO
+    if ( VMOD_TT_MONO( exc ) )
+    {
+      vmod_grid_unit( Vx, Vy, R );
+      return SUCCESS;
+    }
+#else
+    FT_UNUSED( exc );
+#endif
     V.x = Vx;
     V.y = Vy;
 
@@ -3891,7 +3906,7 @@
       A = NEG_LONG( C );
     }
 
-    Normalize( A, B, Vec );
+    Normalize( exc, A, B, Vec );
 
     return SUCCESS;
   }
@@ -4013,7 +4028,7 @@
     Y = (FT_Short)args[1];
     X = (FT_Short)args[0];
 
-    Normalize( X, Y, &exc->GS.projVector );
+    Normalize( exc, X, Y, &exc->GS.projVector );
 
     exc->GS.dualVector = exc->GS.projVector;
     Compute_Funcs( exc );
@@ -4037,7 +4052,7 @@
     Y = (FT_Short)args[1];
     X = (FT_Short)args[0];
 
-    Normalize( X, Y, &exc->GS.freeVector );
+    Normalize( exc, X, Y, &exc->GS.freeVector );
     Compute_Funcs( exc );
   }
 
@@ -4491,7 +4506,12 @@
           {
             /* this should be faster */
             D = DUALPROJ( vec1, vec2 );
-            D = FT_MulFix( D, exc->metrics.x_scale );
+#ifdef VMOD_TT_MONO
+            if ( VMOD_TT_MONO( exc ) )
+              D = vmod_grid_scale( D, exc->metrics.x_scale );
+            else
+#endif
+              D = FT_MulFix( D, exc->metrics.x_scale );
           }
           else
           {
@@ -4565,7 +4585,7 @@
       A = NEG_LONG( C );
     }
 
-    Normalize( A, B, &exc->GS.dualVector );
+    Normalize( exc, A, B, &exc->GS.dualVector );
 
     {
       FT_Vector*  v1 = exc->zp1.cur + p2;
@@ -4589,7 +4609,7 @@
       A = NEG_LONG( C );
     }
 
-    Normalize( A, B, &exc->GS.projVector );
+    Normalize( exc, A, B, &exc->GS.projVector );
     Compute_Funcs( exc );
   }
 
@@ -5521,7 +5541,12 @@
       {
         /* this should be faster */
         org_dist = DUALPROJ( vec1, vec2 );
-        org_dist = FT_MulFix( org_dist, exc->metrics.x_scale );
+#ifdef VMOD_TT_MONO
+        if ( VMOD_TT_MONO( exc ) )
+          org_dist = vmod_grid_scale( org_dist, exc->metrics.x_scale );
+        else
+#endif
+          org_dist = FT_MulFix( org_dist, exc->metrics.x_scale );
       }
       else
       {
@@ -5905,7 +5930,13 @@
     /*       discriminant = |da||db|sin(angle)     .                     */
     /* We use these equations to reject grazing intersections by         */
     /* thresholding abs(tan(angle)) at 1/19, corresponding to 3 degrees. */
-    if ( MUL_LONG( 19, FT_ABS( discriminant ) ) > FT_ABS( dotproduct ) )
+    if (
+#ifdef VMOD_TT_MONO
+         /* An enlarged text grid can overflow the 32-bit product. */
+         VMOD_TT_MONO( exc ) ? 19 * fabs( (double)discriminant ) >
+                                   fabs( (double)dotproduct ) :
+#endif
+         MUL_LONG( 19, FT_ABS( discriminant ) ) > FT_ABS( dotproduct ) )
     {
       val = ADD_LONG( FT_MulDiv( dx, NEG_LONG( dby ), 0x40 ),
                       FT_MulDiv( dy, dbx, 0x40 ) );
@@ -6170,6 +6201,9 @@
     FT_Vector*  curs;   /* arrays                          */
     FT_Vector*  orus;
     FT_UInt     max_points;
+#ifdef VMOD_TT_MONO
+    FT_Bool     grid;
+#endif
 
   } IUP_WorkerRec, *IUP_Worker;
 
@@ -6264,6 +6298,9 @@
     {
       FT_Fixed  scale       = 0;
       FT_Bool   scale_valid = 0;
+#ifdef VMOD_TT_MONO
+      FT_F26Dot6  span = SUB_LONG( cur2, cur1 );
+#endif
 
 
       /* interpolation */
@@ -6278,6 +6315,14 @@
         else if ( x >= org2 )
           x = ADD_LONG( x, delta2 );
 
+#ifdef VMOD_TT_MONO
+        /* The text grid interpolates short spans in one division.
+           Longer ones use the rounded 16.16 scale below. */
+        else if ( worker->grid && span > -32768 && span < 32768 )
+          x = ADD_LONG( cur1,
+                        FT_MulDiv( SUB_LONG( worker->orus[i].x, orus1 ),
+                                   span, SUB_LONG( orus2, orus1 ) ) );
+#endif
         else
         {
           if ( !scale_valid )
@@ -6348,6 +6393,9 @@
       V.orus = (FT_Vector*)( (FT_Pos*)exc->pts.orus + 1 );
     }
     V.max_points = exc->pts.n_points;
+#ifdef VMOD_TT_MONO
+    V.grid = VMOD_TT_MONO( exc );
+#endif
 
     contour = 0;
     point   = 0;

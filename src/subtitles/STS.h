@@ -23,10 +23,15 @@
 
 #include <functional>
 
+#ifndef VMOD_PORTABLE
 #include <atlcoll.h>
 #include <wxutil.h>
 #include "TextFile.h"
 #include "GFN.h"
+#else
+#include "../libass-vmod/platform/Compat.h"
+#endif
+
 #include "MadeTags.h"
 #include "Limits.h"
 
@@ -404,10 +409,12 @@ public:
 
     void operator = (STSStyle& s);
 #endif
+#ifndef VMOD_PORTABLE
     void operator = (LOGFONT& lf);
 
     friend LOGFONTA& operator <<= (LOGFONTA& lfa, STSStyle& s);
     friend LOGFONTW& operator <<= (LOGFONTW& lfw, STSStyle& s);
+#endif
 
     friend CString& operator <<= (CString& style, STSStyle& s);
     friend STSStyle& operator <<= (STSStyle& s, CString& style);
@@ -490,8 +497,19 @@ public:
     CSTSStyleMap m_styles;
 
 #ifdef _VSMOD
+    // Keep embedded fonts private to the libass-vmod renderer.
+    bool m_useAssText = false;
+    std::string m_assFamily; // empty unless the libass-vmod host supplied a default
+    using Attachment = std::pair<std::string, std::shared_ptr<std::vector<BYTE>>>;
+    std::vector<Attachment> m_assFonts;
     CString m_resPath;
+#ifdef VMOD_CSRI
+    bool m_fileImages = false;
+#endif
     CAtlArray<MOD_PNGIMAGE> mod_images;
+    // Words borrow their pixels. Scripts copied by a player share ownership.
+    std::vector<std::shared_ptr<png_bytep>> m_pixels;
+    void KeepImage(const MOD_PNGIMAGE& image);
     // the bytes the script's pictures may still take
     double PictureRoom() const
     {
@@ -553,6 +571,7 @@ protected:
     CString        m_packNotice;
     bool           m_opening;
     void AddPacked(const CStringW& str, int start, int readorder);
+    void ResetPackedCounts() { m_unpacked = 0; m_packAhead = 0; }
 
 public:
     std::function<void(const CString&)> m_warning_callback;
@@ -563,7 +582,17 @@ public:
     virtual void Copy(CSimpleTextSubtitle& sts);
     virtual void Empty();
     // (the lines alone, as a Matroska track's are dropped at a seek: what their packed lines opened to goes with them)
-    void RemoveAll() { m_unpacked = 0; m_packAhead = 0; __super::RemoveAll(); }
+    void RemoveAll() { ResetPackedCounts(); CAtlArray<STSEntry>::RemoveAll(); }
+#ifdef VMOD_PORTABLE
+    // The CSRI plugin removes all lines before restoring those still in
+    // use. The portable stream compacts them in place instead.
+    void RetainEvents(size_t count)
+    {
+        if(count >= GetCount()) return;
+        SetCount(count);
+        ResetPackedCounts();
+    }
+#endif
 
     void Sort(bool fRestoreReadorder = false);
     void CreateSegments();
@@ -601,6 +630,10 @@ public:
 
     int TranslateSegmentStart(int i, double fps);
     int TranslateSegmentEnd(int i, double fps);
+    int TimelineEnd(double fps)
+    {
+        return m_segments.IsEmpty() ? 0 : TranslateSegmentEnd((int)m_segments.GetCount() - 1, fps);
+    }
     const STSSegment* SearchSubs(int t, double fps, /*[out]*/ int* iSegment = NULL, int* nSegments = NULL);
     const STSSegment* GetSegment(int iSegment)
     {

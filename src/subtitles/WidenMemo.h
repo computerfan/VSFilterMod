@@ -4,6 +4,9 @@
 #include <new>
 #include <utility>
 #include <vector>
+#ifdef __EMSCRIPTEN__
+#include "WebMasks.h"
+#endif
 
 namespace vsfm {
 // An animated line can arrive with a fresh Rasterizer on every frame. Its
@@ -28,6 +31,9 @@ class WidenMemo
     {
         Hint hint;
         Buffer in, out;
+#ifdef __EMSCRIPTEN__
+        uint64_t id = 0;
+#endif
         size_t Size() const { return (in.capacity()+out.capacity())*sizeof(Span); }
     };
     Hint recent[Recent];
@@ -42,6 +48,15 @@ class WidenMemo
         return h;
     }
 public:
+#ifdef __EMSCRIPTEN__
+    // Only after Find has compared the complete input and promoted it.
+    uint64_t Identity()
+    {
+        auto& id = entries[0].id;
+        if(!id) id = WebMasks::NewId();
+        return id;
+    }
+#endif
     bool Find(const Buffer& in,int rx,int ry,Buffer& out,bool& admit)
     {
         admit = false;

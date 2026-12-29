@@ -15,6 +15,11 @@ def cff(name, glyphs, box):
     chars = []
     for g in glyphs:
         x = y = 0; c = b''
+        # A Type 2 stem operator encodes the differences between successive edges.
+        for key, op in [('hstem', 1), ('vstem', 3)]:
+            edges = g.get(key)
+            if edges:
+                c += b''.join(num(b - a) for a, b in zip((0,) + edges, edges)) + bytes([op])
         for a, b, p, q in g['boxes']:   # the other way round than in glyf, as the format asks
             c += num(a - x) + num(b - y) + b'\x15' + num(p - a) + num(q - b) + num(a - p) + num(b - q) + b'\x06'; x, y = a, b
         chars.append((num(g['adv']) if not c else num(g['adv']) + c) + b'\x0e')
@@ -24,7 +29,7 @@ def cff(name, glyphs, box):
     def top(a, b, c): return b''.join(num(v) for v in box) + b'\x05' + big(a) + b'\x0f' + big(b) + b'\x11' + big(len(private)) + big(c) + b'\x12'
     at = len(head) + len(nm) + len(index([top(0, 0, 0)])) + len(st) + len(gs)
     return head + nm + index([top(at, at + len(charset), at + len(charset) + len(cs))]) + st + gs + charset + cs + private
-def make(name, glyphs, cffs=False, vertical=True, pages=1 | 1 << 17):
+def make(name, glyphs, cffs=False, vertical=True, pages=1 | 1 << 17, localized=None, feature=b'vert'):
     n = len(glyphs); box = [f(v) for f, v in zip((min, min, max, max), zip(*[bounds(g['boxes']) for g in glyphs if g['boxes']]))]
     t = {}; codes = sorted((g['code'], i) for i, g in enumerate(glyphs) if g.get('code'))
     if cffs: t[b'CFF '] = cff(name, glyphs, box)
@@ -51,13 +56,19 @@ def make(name, glyphs, cffs=False, vertical=True, pages=1 | 1 << 17):
     t[b'cmap'] = P('HHHHI', 0, 1, 3, 1, 12) + P('HHH', 4, len(sub) + 6, 0) + sub
     text = {1: name, 2: 'Regular', 3: name + ' 1', 4: name, 5: 'Version 1.0', 6: name.replace(' ', '')}; s = b''; r = b''
     for k, v in text.items(): v = v.encode('utf-16-be'); r += P('HHHHHH', 3, 1, 0x409, k, len(v), len(s)); s += v
-    t[b'name'] = P('HHH', 0, len(text), 6 + len(r)) + r + s
+    if localized:
+        locale, alias = localized
+        v = alias.encode('utf-16-be')
+        r += P('HHHHHH', 3, 1, locale, 1, len(v), len(s))
+        s += v
+    t[b'name'] = P('HHH', 0, len(r) // 12, 6 + len(r)) + r + s
     t[b'post'] = P('IIhhIIIII', 0x30000, 0, -100, 50, 0, 0, 0, 0, 0)
-    swap = sorted((i, g['vert']) for i, g in enumerate(glyphs) if g.get('vert'))
+    key = feature.decode('ascii')
+    swap = sorted((i, g[key]) for i, g in enumerate(glyphs) if g.get(key))
     if swap:
         k = len(swap); cover = P('HH', 1, k) + b''.join(P('H', a) for a, b in swap); one = P('HHH', 2, 6 + 2 * k, k) + b''.join(P('H', b) for a, b in swap) + cover
         t[b'GSUB'] = (P('IHHH', 0x10000, 10, 30, 44) + P('H', 1) + b'DFLT' + P('H', 8) + P('HH', 4, 0) + P('HHHH', 0, 0xffff, 1, 0)
-                      + P('H', 1) + b'vert' + P('H', 8) + P('HHH', 0, 1, 0) + P('HH', 1, 4) + P('HHHH', 1, 0, 1, 8) + one)
+                      + P('H', 1) + feature + P('H', 8) + P('HHH', 0, 1, 0) + P('HH', 1, 4) + P('HHHH', 1, 0, 1, 8) + one)
     if vertical:
         t[b'vhea'] = P('IhhhHhhhhhhhhhhhH', 0x10000, 500, -500, 0, UP, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, n)
         t[b'vmtx'] = b''.join(P('Hh', g.get('vadv', UP), TYPO[0] - bounds(g['boxes'])[3]) for g in glyphs)

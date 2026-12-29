@@ -1,0 +1,87 @@
+#version 450
+// The same integer coverage computation runs as a Vulkan compute shader
+// and a WebGL 2 fragment shader. The first pass keeps 64 units per level.
+#ifdef VMOD_WEBGL
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D inputPlane;
+uniform usampler2D weights;
+uniform uint w, h, operation, radius, loss, fine;
+uniform float factor;
+layout(location=0) out uint result;
+uint at(ivec2 p) { return texelFetch(inputPlane,p,0).r; }
+uint tap(int t) { return texelFetch(weights,ivec2(t,0),0).r; }
+#else
+layout(local_size_x=16,local_size_y=16) in;
+layout(std430,binding=0) buffer Coverage { uint data[]; };
+layout(push_constant) uniform Pass {
+    uint w,h,src,dst,operation,radius,loss,fine;
+    float factor;
+};
+uint at(ivec2 p) { return data[src+uint(p.y)*w+uint(p.x)]; }
+uint tap(int t) { return data[w*h+uint(t)]; }
+#endif
+
+uint edge(ivec2 p)
+{
+    uint c=at(p);
+    if(p.x==0 || p.x+1==int(w) || p.y==0 || p.y+1==int(h)) return c;
+    ivec2 x=ivec2(1,0), y=ivec2(0,1);
+    uint s=4u*c + 2u*(at(p-x)+at(p+x)+at(p-y)+at(p+y))
+             + at(p-x-y)+at(p+x-y)+at(p-x+y)+at(p+x+y);
+    return s==16u*c ? c : (max(s,loss)-loss)>>4;
+}
+
+// Fractional \be uses zero outside the plane, unlike a whole pass.
+// radius carries the neighbour weight for these two operations.
+uint partialEdge(ivec2 p)
+{
+    bool down=operation==5u;
+    int x=down ? p.y : p.x, n=int(down ? h : w);
+    ivec2 d=down ? ivec2(0,1) : ivec2(1,0);
+    uint a=x>0 ? at(p-d) : 0u;
+    uint b=x+1<n ? at(p+d) : 0u;
+    return ((a+b)*radius + at(p)*(256u-2u*radius) + 128u)>>8;
+}
+
+uint gaussian(ivec2 p)
+{
+    bool down=operation==1u;
+    int x=down ? p.y : p.x, n=int(down ? h : w);
+    ivec2 d=down ? ivec2(0,1) : ivec2(1,0);
+    uint s=at(p)*(radius==0u ? 1u : tap(0));
+    for(int t=1; t<=int(radius); ++t)
+    {
+        uint a=x>=t ? at(p-d*t) : 0u;
+        uint b=x+t<n ? at(p+d*t) : 0u;
+        s+=(a+b)*tap(t);
+    }
+#ifndef VMOD_WEBGL
+    precise
+#endif
+    float v=float(s)*factor;
+    if(!down) return uint(roundEven(v));
+    uint out8=min(255u,uint(roundEven(v)));
+    uint out16=fine!=0u ? min(65280u,uint(v*256.0+0.5)) : 0u;
+    return out8 | (out16<<8);
+}
+
+uint filtered(ivec2 p)
+{
+    if(operation==2u) return edge(p);
+    if(operation>=4u) return partialEdge(p);
+    return gaussian(p);
+}
+
+void main()
+{
+#ifdef VMOD_WEBGL
+    ivec2 p=ivec2(gl_FragCoord.xy);
+    result=filtered(p);
+#else
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(p.x>=int(w) || p.y>=int(h)) return;
+    data[dst+uint(p.y)*w+uint(p.x)]=filtered(p);
+#endif
+}

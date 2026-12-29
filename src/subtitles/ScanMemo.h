@@ -35,7 +35,7 @@ inline void SortEdges(int* p, size_t n)
 
 // Consume one sorted row. Pass through zero-width intervals, letting
 // the caller discard them when advancing its output pointer.
-template<class Emit>
+template<bool Pairs, class Emit>
 inline void ScanSpans(const int* p, const int* end, int way, Emit emit)
 {
     size_t start = 0;
@@ -57,6 +57,20 @@ inline void ScanSpans(const int* p, const int* end, int way, Emit emit)
         }
         return;
     }
+    if(Pairs)
+    {
+        // Consecutive opposite edges take the winding number from
+        // zero back to zero. At a nested contour, stop before the
+        // first edge of the pair so the general scan sees both.
+        const int* stop = p+((end-p)&~1);
+        while(p!=stop)
+        {
+            const size_t a = p[0], b = p[1];
+            if(!((a^b)&1)) break;
+            emit(a>>1,b>>1);
+            p += 2;
+        }
+    }
     for(; p!=end; ++p)
     {
         const size_t x = *p;
@@ -65,6 +79,55 @@ inline void ScanSpans(const int* p, const int* end, int way, Emit emit)
         if(!count) emit(start,x>>1);
     }
 }
+
+// Group edge crossings by scanline before sorting. The input has a
+// sentinel at index zero. Each real edge stores its row in 'next' and
+// each row has its count. Scatter in path order so a horizontal text
+// run rarely has to be reversed. The counts become exclusive row ends.
+class EdgeRows
+{
+    std::unique_ptr<int[]> values;
+    size_t capacity = 0;
+public:
+    template<class Edge>
+    int* Group(Edge* edges, size_t end, size_t* rows, int height)
+    {
+        if(end<=1) return nullptr;
+        const size_t n = end-1;
+        if(n>capacity && n<=262144)
+        {
+            const size_t cap = (n+4095)&~size_t(4095);
+            if(auto* p = new(std::nothrow) int[cap])
+            {
+                values.reset(p);
+                capacity = cap;
+            }
+        }
+        // Limit extra storage to 1 MiB per thread. Rebuild the usual
+        // lists on a larger path or when scratch allocation fails.
+        if(n>capacity)
+        {
+            std::fill_n(rows,height,0);
+            for(size_t i=1; i<end; ++i)
+            {
+                auto& head = rows[edges[i].next];
+                edges[i].next = int(head);
+                head = i;
+            }
+            return nullptr;
+        }
+        size_t pos = 0;
+        for(int y=0; y<height; ++y)
+        {
+            const size_t len = rows[y];
+            rows[y] = pos;
+            pos += len;
+        }
+        for(size_t i=1; i<end; ++i)
+            values[rows[edges[i].next]++] = edges[i].posandflag;
+        return values.get();
+    }
+};
 
 // An animated blur, border or paint can recreate a word while leaving
 // its transformed path untouched. Reuse only the fill spans, before any

@@ -51,6 +51,12 @@ local.properties
 # Mono auto generated files
 mono_crash.*
 
+# Build and install directories in docs/libass-vmod.md
+/build-native/
+/build-web/
+/build-parallel/
+/dist/
+
 # Build results
 [Dd]ebug/
 [Dd]ebugPublic/

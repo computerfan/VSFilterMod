@@ -47,8 +47,10 @@ CDirectVobSub::CDirectVobSub()
         m_nRenderAhead = max(2, min(8, (int)si.dwNumberOfProcessors / 4));
     }
     m_nRenderAhead = min(m_nRenderAhead, 32);
-    // Text\Libass: 1, scripts opened from now on are drawn by libass
-    CRenderedTextSubtitle::s_useLibass = !!theApp.GetProfileInt(ResStr(IDS_R_TEXT), _T("Libass"), 0);
+    // Text\Libass: 0 VSFilterMod, 1 plain libass, 2 libass with the vmod effect pipeline.
+    const int backend = theApp.GetProfileInt(ResStr(IDS_R_TEXT), _T("Libass"), 0);
+    CRenderedTextSubtitle::s_renderer = backend == 2 ? TextRenderer::LibassVmod :
+                                         backend ? TextRenderer::Libass : TextRenderer::VSFilterMod;
     // General\GPU: 1, the GPU may draw what it does faster, in scripts opened from now on (and in Aegisub: csriapi.cpp)
     CRenderedTextSubtitle::s_useGpu = m_fGpu = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), _T("GPU"), 0);
     m_fOverridePlacement = !!theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_OVERRIDEPLACEMENT), 0);

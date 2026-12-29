@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>libass-vmod · 字幕预览</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<header><div class="brand"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#bbefb1"/><path d="M5 8h5l6 13 6-13h5l-8 17h-6z" fill="#112917"/><path d="M14 8h4l-2 5z" fill="#112917"/></svg>libass-vmod</div>
+  <span class="divider"></span><span>字幕预览</span>
+  <div class="tools">
+    <button id="reset" disabled>载入示例</button>
+    <button id="open" class="primary" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 15V5q0-1 1-1h5l2 2h7q1 0 1 1v2M2 16l3-7h14l-3 7z"/></svg>打开文件</button>
+    <input type="file" id="files" multiple hidden accept=".ass,.ssa,.srt,.ttf,.otf,.ttc,.png,video/*">
+  </div>
+</header>
+<main>
+  <section class="player" aria-label="字幕和视频">
+    <div class="stage" id="stage">
+      <img src="sky.svg" alt="" id="art">
+      <video id="video" hidden playsinline muted></video>
+      <canvas id="screen" width="960" height="540" aria-label="字幕画面"></canvas>
+      <output id="notice" role="status">正在加载渲染器…</output>
+    </div>
+    <div class="controls">
+      <button id="play" aria-label="播放" disabled>
+        <svg viewBox="0 0 20 20" id="playIcon" aria-hidden="true"><path d="M5 3l12 7-12 7z" fill="currentColor" stroke="none"/></svg>
+        <svg viewBox="0 0 20 20" id="pauseIcon" aria-hidden="true"><path d="M5 3h3v14H5zm7 0h3v14h-3z" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <time id="clock">00:02.40</time>
+      <input type="range" id="seek" min="0" max="8000" value="2400" step="1" aria-label="播放位置">
+      <time id="length">00:08.00</time>
+      <button id="full" aria-label="全屏" title="全屏"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg></button>
+    </div>
+  </section>
+  <aside>
+    <section class="panel">
+      <h2>渲染设置</h2>
+      <fieldset><legend>GPU 加速</legend><div class="choice">
+        <label><input type="radio" name="gpu" value="off">关闭</label>
+        <label title="优先选择 WebGPU，小任务使用 CPU"><input type="radio" name="gpu" value="auto" checked>自动</label>
+        <label title="优先使用 WebGL 2"><input type="radio" name="gpu" value="on">WebGL 2</label>
+        <label title="优先使用 WebGPU，需要 Worker 和 WebAssembly JSPI"><input type="radio" name="gpu" value="webgpu">WebGPU</label>
+      </div></fieldset>
+      <fieldset><legend>输出方式</legend><div class="choice">
+        <label><input type="radio" name="output" value="overlay">透明叠加</label>
+        <label><input type="radio" name="output" value="video" checked>视频合成</label>
+      </div></fieldset>
+      <p id="hint">玻璃折射等需要读取背景的效果，请选视频合成。自动模式下，小任务由 CPU 处理。</p>
+      <dl>
+        <dt>已选后端</dt><dd id="engine" title="设备可用时仍按效果和工作量分配任务。下方显示本帧实际运行次数。">—</dd>
+        <dt>渲染线程</dt><dd id="thread">—</dd>
+        <dt>实测帧率</dt><dd id="fps" title="按实际显示的画面统计。无视频时按每秒 30 帧逐帧预览，渲染过慢会放慢播放。">—</dd>
+        <dt>分辨率</dt><dd id="size">—</dd>
+        <dt>本帧输出</dt><dd id="bytes">—</dd>
+        <dt>本帧 GPU 处理</dt><dd id="framePasses" title="统计实际执行的滤镜、模拟或着色遍数。自动模式可能把整帧留在 CPU 上。">—</dd>
+        <dt>本帧粒子模拟</dt><dd id="pointSteps" title="字幕内嵌的粒子程序在 CPU 上运行，优先由浏览器编译。命中缓存时无需重新模拟。">—</dd>
+        <dt>GPU 累计处理</dt><dd id="passes">—</dd>
+        <dt>CPU 回退</dt><dd id="fallbacks">—</dd>
+      </dl>
+      <p id="warning" hidden></p>
+    </section>
+    <section class="panel resources">
+      <div class="resource-title">
+        <h2>本地资源</h2>
+        <button id="systemFonts" aria-pressed="false" aria-describedby="fontStatus" disabled>使用系统字体</button>
+      </div>
+      <p id="fontStatus" role="status">授权后按字幕需要加载字体。</p>
+      <div id="tracks"></div>
+      <p>可同时拖入字幕、视频、字体和 PNG。文件仅在本机处理。</p>
+    </section>
+  </aside>
+  <section class="editor">
+    <div class="bar"><h2 id="filename">sample.ass</h2><span id="summary"></span>
+      <div class="tools"><button id="export" disabled>保存字幕</button><button class="apply" id="apply" title="Ctrl + Enter" disabled>应用修改</button></div>
+    </div>
+    <textarea id="source" spellcheck="false" wrap="off" aria-label="字幕源代码" disabled></textarea>
+  </section>
+</main>
+<script src="start.mjs" type="module"></script>
+</html>

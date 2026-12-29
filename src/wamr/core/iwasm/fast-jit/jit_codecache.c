@@ -10,6 +10,13 @@
 static void *code_cache_pool = NULL;
 static uint32 code_cache_pool_size = 0;
 static mem_allocator_t code_cache_pool_allocator = NULL;
+static bool writable = false;
+
+bool
+jit_code_cache_writable(void)
+{
+    return writable;
+}
 
 bool
 jit_code_cache_init(uint32 code_cache_size)
@@ -18,6 +25,20 @@ jit_code_cache_init(uint32 code_cache_size)
        jit_code_cache_run() */
     int map_prot = MMAP_PROT_READ | MMAP_PROT_WRITE;
     int map_flags = MMAP_MAP_NONE;
+
+#ifdef VMOD_OPTIONAL_JIT
+    /* VSFilterMod: honour hosts which forbid generating executable code.
+       Older systems may not have this query. VirtualProtect is still
+       checked at each transition, including changes to a running host. */
+    typedef BOOL (WINAPI *QueryPolicy)(HANDLE, PROCESS_MITIGATION_POLICY,
+                                      PVOID, SIZE_T);
+    QueryPolicy query = (QueryPolicy)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
+                                                   "GetProcessMitigationPolicy");
+    PROCESS_MITIGATION_DYNAMIC_CODE_POLICY policy = { 0 };
+    if (query && query(GetCurrentProcess(), ProcessDynamicCodePolicy,
+                       &policy, sizeof(policy)) && policy.ProhibitDynamicCode)
+        return false;
+#endif
 
     if (!(code_cache_pool = os_mmap(NULL, code_cache_size, map_prot, map_flags,
                                     os_get_invalid_handle()))) {
@@ -32,6 +53,7 @@ jit_code_cache_init(uint32 code_cache_size)
     }
 
     code_cache_pool_size = code_cache_size;
+    writable = true;
     return true;
 }
 
@@ -44,29 +66,37 @@ jit_code_cache_run(bool run)
         || !VirtualProtect(code_cache_pool, code_cache_pool_size,
                            run ? PAGE_EXECUTE_READ : PAGE_READWRITE, &was))
         return false;
-    if (run)
-        FlushInstructionCache(GetCurrentProcess(), code_cache_pool,
-                              code_cache_pool_size);
-    return true;
+    writable = !run;
+    return !run || FlushInstructionCache(GetCurrentProcess(), code_cache_pool,
+                                         code_cache_pool_size);
 }
 
 void
 jit_code_cache_destroy()
 {
-    mem_allocator_destroy(code_cache_pool_allocator);
+    if (!code_cache_pool)
+        return;
+    if (writable)
+        mem_allocator_destroy(code_cache_pool_allocator);
     os_munmap(code_cache_pool, code_cache_pool_size);
+    code_cache_pool = NULL;
+    code_cache_pool_allocator = NULL;
+    code_cache_pool_size = 0;
+    writable = false;
 }
 
 void *
 jit_code_cache_alloc(uint32 size)
 {
-    return mem_allocator_malloc(code_cache_pool_allocator, size);
+    return writable ? mem_allocator_malloc(code_cache_pool_allocator, size) : NULL;
 }
 
 void
 jit_code_cache_free(void *ptr)
 {
-    if (ptr)
+    /* On a failed transition back to RW, leave the block in the pool
+       until teardown instead of writing allocator metadata to RX pages. */
+    if (ptr && writable)
         mem_allocator_free(code_cache_pool_allocator, ptr);
 }
 

@@ -348,6 +348,10 @@ The DLL also holds [libass](https://github.com/libass/libass), the renderer that
 
 What the two draw differently is on the page [Beside other renderers](other-filters.md).
 
+## libass-vmod on this branch
+
+[libass-vmod](libass-vmod.md) combines libass text layout with the filter’s effects. The preview builds offer `CSRI/libass-vmod_textsub`, `renderer="libass-vmod"` in `TextSubMod` and AviSynth+ `MaskSubMod`, or `Text\Libass` set to 2 for DirectShow. See the [Web SDK and offline preview](libass-vmod.md#web-player) for browsers. The default renderer stays the same.
+
 ## HDR
 
 > New in r5.3.1-vmod.

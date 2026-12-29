@@ -3,6 +3,21 @@
 #include <immintrin.h>
 
 namespace vsfm {
+// Trim full transparent blocks only. A slanted glyph can have a much
+// larger box than its ink. Avoid saving unmodified video on both sides.
+inline void TrimSolidRow(const unsigned char* src, int& left, int& right, bool body)
+{
+    const __m256i low = _mm256_set1_epi16(255);
+    auto clear = [&](int x) {
+        const __m256i v = _mm256_loadu_si256((const __m256i*)(src+2*x));
+        if(body) return _mm256_testz_si256(v,low);
+        const auto edge = _mm256_subs_epu16(_mm256_srli_epi16(v,8),_mm256_and_si256(v,low));
+        return _mm256_testz_si256(edge,edge);
+    };
+    while(left+16<=right && clear(left)) left+=16;
+    while(left+16<=right && clear(right-16)) right-=16;
+}
+
 // Eight source-over operations. Bias the two colour bytes by -128 so
 // maddubs can accumulate both weighted terms without saturating. Their
 // weights always sum to 255, hence the range is [-32640,32385].

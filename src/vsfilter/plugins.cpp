@@ -126,7 +126,7 @@ protected:
     CCritSec m_csSubLock; // what is drawn, and with what
     CRenderedTextSubtitle* m_rts; // the script, when it is one
     int m_CharSet;
-    bool m_libass; // drawn by libass
+    TextRenderer m_renderer; // retained across file reloads
     bool m_gpu;    // the graphics card may help (CRenderedTextSubtitle::UseGpu)
     CComPtr<ISubPicQueue> m_pSubPicQueue;
     CComPtr<ISubPicProvider> m_pSubPicProvider;
@@ -139,7 +139,7 @@ protected:
 public:
     CFilter() : m_fps(-1), m_SubPicProviderId(0), m_script_selected_yuv(CSimpleTextSubtitle::YCbCrMatrix_AUTO),
         m_script_selected_range(CSimpleTextSubtitle::YCbCrRange_AUTO), m_video_matrix_wanted(false),
-        m_written(), m_rts(NULL), m_CharSet(DEFAULT_CHARSET), m_libass(false), m_gpu(false)
+        m_written(), m_rts(NULL), m_CharSet(DEFAULT_CHARSET), m_renderer(TextRenderer::VSFilterMod), m_gpu(false)
     {
         CAMThread::Create();
     }
@@ -307,7 +307,7 @@ private:
         {
             rts = new CRenderedTextSubtitle(&m_csSubLock);
             provider = (ISubPicProvider*)rts;
-            rts->UseLibass(m_libass);
+            rts->SetRenderer(m_renderer);
             rts->UseGpu(m_gpu);
             opened = rts->Open(path, m_CharSet);
         }
@@ -403,6 +403,15 @@ public:
     }
 };
 
+static const char* ParseTextRenderer(const char* name, TextRenderer& backend)
+{
+    if(!name || !_stricmp(name, "vsfiltermod")) backend = TextRenderer::VSFilterMod;
+    else if(!_stricmp(name, "libass")) backend = TextRenderer::Libass;
+    else if(!_stricmp(name, "libass-vmod")) backend = TextRenderer::LibassVmod;
+    else return "renderer must be \"vsfiltermod\", \"libass\" or \"libass-vmod\"";
+    return nullptr;
+}
+
 class CTextSubFilter : virtual public CFilter
 {
 public:
@@ -427,11 +436,11 @@ public:
         if(m_rts) m_rts->UseGpu(use);
     }
 
-    CTextSubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET, float fps = -1, bool libass = false)
+    CTextSubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET, float fps = -1, TextRenderer backend = TextRenderer::VSFilterMod)
     {
         m_fps = fps;
         m_CharSet = CharSet;
-        m_libass = libass;
+        m_renderer = backend;
         if(!fn.IsEmpty()) TryOpen([&] { Open(fn, CharSet); });
     }
 
@@ -453,7 +462,7 @@ public:
         {
             if(CRenderedTextSubtitle* rts = new CRenderedTextSubtitle(&m_csSubLock))
             {
-                rts->UseLibass(m_libass);
+                rts->SetRenderer(m_renderer);
                 rts->UseGpu(m_gpu);
                 m_pSubPicProvider = (ISubPicProvider*)rts;
                 if(rts->Open(CString(fn), CharSet))
@@ -897,10 +906,10 @@ class CAvisynthFilter : public GenericVideoFilter, virtual public CFilter
     bool v8;   // AviSynth+ with frame properties
 
 public:
-    VFRTranslator *vfr;
+    ::std::unique_ptr<VFRTranslator> vfr;
 
-    CAvisynthFilter(PClip c, IScriptEnvironment* env, VFRTranslator *_vfr = 0, bool _accurate = false, bool _blend_video = false)
-        : GenericVideoFilter(c), accurate(_accurate), blend_video(_blend_video), vfr(_vfr), v8(env->FunctionExists("propShow"))
+    CAvisynthFilter(PClip c, IScriptEnvironment* env, ::std::unique_ptr<VFRTranslator> _vfr = nullptr, bool _accurate = false, bool _blend_video = false)
+        : GenericVideoFilter(c), accurate(_accurate), blend_video(_blend_video), v8(env->FunctionExists("propShow")), vfr(::std::move(_vfr))
     {
         if (blend_video && !vi.IsRGB32())
             env->ThrowError("TextSubMod: blend_video needs an RGB32 clip");
@@ -1054,10 +1063,10 @@ AVSValue __cdecl VobSubCreateS(AVSValue args, void* user_data, IScriptEnvironmen
 class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
 {
 public:
-    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0, bool utf8 = false, bool accurate = false, bool blend_video = false, float hdr = 0, bool libass = false, bool gpu = false,
+    CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, ::std::unique_ptr<VFRTranslator> vfr = nullptr, bool utf8 = false, bool accurate = false, bool blend_video = false, float hdr = 0, TextRenderer backend = TextRenderer::VSFilterMod, bool gpu = false,
                             long refused = vsfm::Refused()) //vfr patch
-        : CTextSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : AnsiFileName(fn), CharSet, fps, libass)
-        , CAvisynthFilter(c, env, vfr, accurate, blend_video)
+        : CTextSubFilter(utf8 ? CString(Utf8ToWideChar(fn).get()) : AnsiFileName(fn), CharSet, fps, backend)
+        , CAvisynthFilter(c, env, ::std::move(vfr), accurate, blend_video)
     {
         if(vsfm::Refused() != refused) // some of its lines may be missing
 #ifdef _VSMOD
@@ -1085,10 +1094,12 @@ AVSValue __cdecl TextSubCreateGeneral(AVSValue args, void* user_data, IScriptEnv
 #else
         env->ThrowError("TextSub: You must specify a subtitle file to use");
 #endif
-    VFRTranslator *vfr = 0;
-    if(args[4].Defined())
-    {
-        vfr = GetVFRTranslator(args[4].AsString());
+    TextRenderer backend;
+    if(const char* error = ParseTextRenderer(args[9].AsString("vsfiltermod"), backend))
+        env->ThrowError("TextSubMod: %s", error);
+    ::std::unique_ptr<VFRTranslator> vfr;
+    if(args[4].Defined()) {
+        vfr.reset(GetVFRTranslator(args[4].AsString()));
 #ifdef _VSMOD
         if(!vfr) env->ThrowError("TextSubMod: Can't read the timecodes \"%s\"", args[4].AsString());
 #else
@@ -1100,24 +1111,18 @@ AVSValue __cdecl TextSubCreateGeneral(AVSValue args, void* user_data, IScriptEnv
     if (args[5].Defined())
         utf8 = args[5].AsBool(false);
 
-    // who draws the script: this filter, or libass (plain ASS and other formats; it knows none of this filter's tags)
-    const CStringA renderer(args[9].AsString("vsfiltermod"));
-    const bool libass = !renderer.CompareNoCase("libass");
-    if(!libass && renderer.CompareNoCase("vsfiltermod"))
-        env->ThrowError("TextSubMod: renderer must be \"vsfiltermod\" or \"libass\"");
-
     return(new CTextSubAvisynthFilter(
                args[0].AsClip(),
                env,
                args[1].AsString(),
                args[2].AsInt(DEFAULT_CHARSET),
                args[3].AsFloat(-1),
-               vfr,
+               ::std::move(vfr),
                utf8,
                args[6].AsBool(false),
                args[7].AsBool(false),
                (float)args[8].AsFloat(0),
-               libass,
+               backend,
                args[10].AsBool(false)));
 }
 
@@ -1141,10 +1146,12 @@ AVSValue __cdecl MaskSubCreate(AVSValue args, void* user_data, IScriptEnvironmen
 #else
         env->ThrowError("MaskSub: You must specify either FPS or a VFR timecodes file");
 #endif
-    VFRTranslator *vfr = 0;
-    if(args[6].Defined())
-    {
-        vfr = GetVFRTranslator(args[6].AsString());
+    TextRenderer backend;
+    if(const char* error = ParseTextRenderer(args[9].AsString("vsfiltermod"), backend))
+        env->ThrowError("MaskSubMod: %s", error);
+    ::std::unique_ptr<VFRTranslator> vfr;
+    if(args[6].Defined()) {
+        vfr.reset(GetVFRTranslator(args[6].AsString()));
 #ifdef _VSMOD
         if(!vfr) env->ThrowError("MaskSubMod: Can't read the timecodes \"%s\"", args[6].AsString());
 #else
@@ -1184,9 +1191,9 @@ AVSValue __cdecl MaskSubCreate(AVSValue args, void* user_data, IScriptEnvironmen
                args[0].AsString(),
                args[5].AsInt(DEFAULT_CHARSET),
                args[3].AsFloat(-1),
-               vfr,
+               ::std::move(vfr),
                utf8,
-               args[8].AsBool(false)));
+               args[8].AsBool(false), false, 0, backend));
 }
 
 const AVS_Linkage* AVS_linkage;
@@ -1200,7 +1207,7 @@ const char* __stdcall AvisynthPluginInit3(IScriptEnvironment * env, const AVS_Li
 #ifdef _VSMOD
     env->AddFunction("TextSubMod", "c[file]s[charset]i[fps]f[vfr]s[utf8]b[accurate]b[blend_video]b[hdr]f[renderer]s[gpu]b", TextSubCreateGeneral, 0);
     env->AddFunction("TextSubModSwapUV", "b", TextSubSwapUV, 0);
-    env->AddFunction("MaskSubMod", "[file]s[width]i[height]i[fps]f[length]i[charset]i[vfr]s[utf8]b[accurate]b", MaskSubCreate, 0);
+    env->AddFunction("MaskSubMod", "[file]s[width]i[height]i[fps]f[length]i[charset]i[vfr]s[utf8]b[accurate]b[renderer]s", MaskSubCreate, 0);
 #else
     env->AddFunction("TextSub", "c[file]s[charset]i[fps]f[vfr]s", TextSubCreateGeneral, 0);
     env->AddFunction("TextSubSwapUV", "b", TextSubSwapUV, 0);
@@ -1221,7 +1228,7 @@ namespace VapourSynth {
 
     class CTextSubVapourSynthFilter : public CTextSubFilter {
     public:
-        CTextSubVapourSynthFilter(const wchar_t * file, const int charset, const float fps, const bool libass, int * error) : CTextSubFilter(CString(file), charset, fps, libass) {
+        CTextSubVapourSynthFilter(const wchar_t * file, const int charset, const float fps, TextRenderer backend, int * error) : CTextSubFilter(CString(file), charset, fps, backend) {
             *error = !m_pSubPicProvider ? 1 : 0;
         }
     };
@@ -1237,7 +1244,7 @@ namespace VapourSynth {
         VSNodeRef* node;
         const VSVideoInfo * vi;
         float fps;
-        VFRTranslator * vfr;
+        std::unique_ptr<VFRTranslator> vfr;
         CTextSubVapourSynthFilter * textsub;
         CVobSubVapourSynthFilter * vobsub;
         bool accurate16bit;
@@ -1457,7 +1464,6 @@ namespace VapourSynth {
 
         delete d->textsub;
         delete d->vobsub;
-        if (d->vfr) delete d->vfr;
 
         delete d;
     }
@@ -1500,7 +1506,7 @@ namespace VapourSynth {
         const char * vfr = vsapi->propGetData(in, "vfr", 0, &err);
         if (!err)
         {
-            d.vfr = GetVFRTranslator(vfr);
+            d.vfr.reset(GetVFRTranslator(vfr));
             if (!d.vfr) {
                 vsapi->setError(out, (filterName + ": can't read the timecodes " + vfr).c_str());
                 vsapi->freeNode(d.node);
@@ -1514,22 +1520,19 @@ namespace VapourSynth {
             return;
         }
 
-        bool libass = false; // who draws the script: this filter, or libass
+        TextRenderer backend = TextRenderer::VSFilterMod;
         if (filterName == "TextSubMod") {
             const char * renderer = vsapi->propGetData(in, "renderer", 0, &err);
-            if (!err && renderer) {
-                libass = !_stricmp(renderer, "libass");
-                if (!libass && _stricmp(renderer, "vsfiltermod")) {
-                    vsapi->setError(out, (filterName + ": renderer must be \"vsfiltermod\" or \"libass\"").c_str());
-                    vsapi->freeNode(d.node);
-                    return;
-                }
+            if (const char* error = ParseTextRenderer(err ? nullptr : renderer, backend)) {
+                vsapi->setError(out, (filterName + ": " + error).c_str());
+                vsapi->freeNode(d.node);
+                return;
             }
         }
 
         const long refused = vsfm::Refused();
         if (filterName == "TextSubMod")
-            d.textsub = new CTextSubVapourSynthFilter { file.get(), charset, fps, libass, &err };
+            d.textsub = new CTextSubVapourSynthFilter { file.get(), charset, fps, backend, &err };
         else
             d.vobsub = new CVobSubVapourSynthFilter { file.get(), &err };
         const bool cut = vsfm::Refused() != refused; // some of its lines may be missing

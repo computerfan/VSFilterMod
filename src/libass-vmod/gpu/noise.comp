@@ -1,0 +1,83 @@
+#version 450
+// Adapted from the VSFilterMod GPU branch's tools/noise/noise.comp.
+// Vulkan uses one allocation for the field parameters, lattice and output.
+// The preceding CPU pass precomputes the Z corners in exactly the order
+// used by NoiseShared.h. FP64 is required to match the colour thresholds.
+// noiseField + stopColor. Only non-perspective smooth and vein fills.
+// Keep the CPU's arithmetic order, including the two rounded alpha products.
+#define F double
+layout(local_size_x=16, local_size_y=16) in;
+layout(std430, binding=0) buffer NoiseField {
+    uint width, height, octaves, kind, stops, screen, opacity, fadeAlpha;
+    uint colors[8];
+    dvec2 origin, axes;
+    double stretch, offsetX, scale, seedX, seedY, depthBase, warp, contrast;
+    dvec2 depth[8];
+    uint pair[256];
+    uint corners[2048];
+    uint pixels[];
+};
+F fade(F t) { precise F r=t*t*t*(t*(t*6-15)+10); return r; }
+F lerp(F a,F b,F t) { precise F r=a+(b-a)*t; return r; }
+F grad(int h,F x,F y,F z) {
+    h &= 15;
+    F u=h<8?x:y, v=h<4?y:((h==12||h==14)?x:z);
+    // Flip the sign bit of each FP64 component. packDouble2x32 takes
+    // the high word in y. This is exact, including signed zero.
+    F a = packDouble2x32(unpackDouble2x32(u) ^ uvec2(0u,uint(h)<<31u));
+    F b = packDouble2x32(unpackDouble2x32(v) ^ uvec2(0u,(uint(h)&2u)<<30u));
+    return a+b;
+}
+F pn(F x,F y,uint octave) {
+    F fx=floor(x),fy=floor(y);
+    uint X=uint(int(fx))&255u,Y=uint(int(fy))&255u;
+    x-=fx; y-=fy;
+    F u=fade(x), v=fade(y), z=depth[octave].x, w=depth[octave].y;
+    uint key=pair[X], offset=octave*256;
+    int a=int(corners[offset+((key+Y)&255u)]);
+    int b=int(corners[offset+(((key>>8)+Y)&255u)]);
+    F xm = x-1, ym = y-1, zm = z-1;
+    return lerp(lerp(lerp(grad(a,x,y,z),grad(b,xm,y,z),u),
+                     lerp(grad(a>>4,x,ym,z),grad(b>>4,xm,ym,z),u),v),
+                lerp(lerp(grad(a>>8,x,y,zm),grad(b>>8,xm,y,zm),u),
+                     lerp(grad(a>>12,x,ym,zm),grad(b>>12,xm,ym,zm),u),v),w);
+}
+F field(F x,F y,uint first,uint count) {
+    precise F sum=pn(x,y,first);
+    F amp=1, norm=1;
+    for (uint i=1; i<count; ++i) {
+        precise F nx=x*2.03lf+17.1lf, ny=y*2.03lf+3.7lf;
+        x=nx; y=ny;
+        amp*=0.5lf;
+        norm+=amp;
+        sum+=amp*pn(x,y,first+i);
+    }
+    return sum/norm;
+}
+uint div255(uint a) { return (a+1u+((a+1u)>>8))>>8; }
+void main() {
+    uvec2 at=gl_GlobalInvocationID.xy;
+    if(at.x>=width || at.y>=height) return;
+    precise F dx=origin.x+F(at.x);
+    precise F dy=origin.y+(screen!=0u?F(at.y):-F(at.y));
+    precise F px=(dx*axes.x+dy*axes.y)/stretch-offsetX;
+    precise F py=dy*axes.x-dx*axes.y;
+    precise F x=px/scale+seedX;
+    precise F y=py/scale+seedY;
+    if(warp!=0) {
+        precise F qx=field(x+1.7lf,y+9.2lf,0u,2u);
+        precise F qy=field(x+8.3lf,y+2.8lf,6u,2u);
+        x+=warp*qx;
+        y+=warp*qy;
+    }
+    precise F f=field(x,y,0u,octaves);
+    precise F t=kind==1u?1.0lf-abs(f)*2.4lf:f*0.9lf+0.5lf;
+    t=clamp((t-0.5lf)*contrast+0.5lf,F(0),F(1));
+    precise F k=t*F(stops-1u);
+    uint i=min(uint(k),stops-2u);
+    uint w=uint((k-F(i))*256), iw=256u-w, a=colors[i],b=colors[i+1];
+    uint rb=(((a&0xff00ffu)*iw+(b&0xff00ffu)*w)>>8)&0xff00ffu;
+    uint ag=((((a>>8)&0xff00ffu)*iw+((b>>8)&0xff00ffu)*w)>>8)&0xff00ffu;
+    uint alpha=div255(div255((ag>>16)*opacity)*fadeAlpha);
+    pixels[at.y*width+at.x]=rb|((ag&255u)<<8)|(alpha<<24);
+}
