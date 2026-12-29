@@ -5,6 +5,10 @@
 #include "MadeKernels.h"
 #include "Limits.h"
 #include "Parallel.h"
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+#define VMOD_WEB_GRID
+#include "../libass-vmod/gpu/WebGrid.h"
+#endif
 #ifndef DNew // of the project's headers, which this file goes without
 #define DNew new
 #endif
@@ -12,6 +16,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -813,9 +818,94 @@ public:
             p.outRun[q] = m_n[out.v[q]].level == 3;
         }
         p.cells = next + wide;
+#ifdef VMOD_WEB_GRID
+        Grid(out, p, live, cell, along);
+#endif
     }
 
 private:
+#ifdef VMOD_WEB_GRID
+    // Preserve the checked scalar DAG before the CPU reuses its scratch
+    // registers. No source text, identifiers or user code go to the driver.
+    void Grid(const Value& out, Program& p, const std::vector<char>& live,
+              const std::vector<int>& cell, const std::vector<char>& along) const
+    {
+        std::vector<int> id(m_n.size(), -1), code(5), constants;
+        bool allAlong = true;
+        int count = 0;
+        for(size_t i = 0; i < m_n.size(); ++i)
+        {
+            if(!live[i]) continue;
+            const Node& n = m_n[i];
+            if(n.op == oIn || (n.op == oRead && (n.level < 2 || n.aux / 4 == pVideo))) return;
+            if(++count > 512) return;
+            id[i] = count - 1;
+            if(n.level < 2)
+            {
+                const int pixelSize = n.op == oGiven && n.aux == gPx;
+                code.insert(code.end(), {oNum, (int)constants.size(), 0, 0, pixelSize});
+                constants.push_back(cell[i]);
+                continue;
+            }
+            const auto ref = [&](int q) { return q < 0 ? -1 : id[q]; };
+            const int c = n.op == oRead ? (along[n.a] && m_n[n.b].level < 3) : ref(n.c);
+            if(n.op == oRead && !c) allAlong = false;
+            code.insert(code.end(), {n.op, ref(n.a), ref(n.b), c, n.aux});
+        }
+        for(int c = 0; c < 4; ++c) code[c] = id[out.v[c]];
+        code[4] = (int)constants.size();
+        p.gridCode.swap(code);
+        p.gridConstants.swap(constants);
+        // WebRuns assumes the same snapped run origins as ReadAlong.
+        p.zeroMask = allAlong ? ZeroOutside(out, live) : 0;
+    }
+
+    // Evaluate only facts that hold wherever all directly sampled
+    // pictures are empty. Unknown inputs stay unknown. In particular no
+    // inference is made from a sample at a representative time or place.
+    unsigned ZeroOutside(const Value& out, const std::vector<char>& live) const
+    {
+        const float unknown = std::numeric_limits<float>::quiet_NaN();
+        std::vector<float> value(m_n.size(), unknown);
+        bool reads = false;
+        for(size_t i = 0; i < m_n.size(); ++i)
+        {
+            if(!live[i]) continue;
+            const Node& n = m_n[i];
+            if(n.op == oNum) { value[i] = n.num; continue; }
+            if(n.op == oRead)
+            {
+                if(n.aux / 4 == pVideo || m_n[n.a].op != oGiven || m_n[n.a].aux != gX ||
+                   m_n[n.b].op != oGiven || m_n[n.b].aux != gY) return 0;
+                value[i] = 0;
+                reads = true;
+                continue;
+            }
+            const float a = n.a < 0 ? unknown : value[n.a];
+            const float b = n.b < 0 ? unknown : value[n.b];
+            // As in Of(), formula operands are bounded before use.
+            if(n.op == oMul && (a == 0 || b == 0)) value[i] = 0;
+            else if(n.op == oNeg) value[i] = -a;
+            else if(n.op == oCopy || n.op == oLimit) value[i] = a;
+            else if(std::isfinite(a) && std::isfinite(b))
+            {
+                switch(n.op)
+                {
+                case oAdd: value[i] = a + b; break;
+                case oSub: value[i] = a - b; break;
+                case oMul: value[i] = a * b; break;
+                case oDiv: value[i] = b == 0 ? 0 : a / b; break;
+                case oMin: value[i] = std::min(a, b); break;
+                case oMax: value[i] = std::max(a, b); break;
+                }
+            }
+            if(!(std::abs(value[i]) <= kMostNumber)) value[i] = unknown;
+        }
+        unsigned mask = 0;
+        if(reads) for(int c = 0; c < 4; ++c) if(value[out.v[c]] == 0) mask |= 1u << c;
+        return mask;
+    }
+#endif
     const std::vector<Ast>& m_t;
     const std::vector<Param>& m_params;
     bool m_opaque;
@@ -1778,12 +1868,17 @@ bool Tag::Sims() const
 
 const std::string& Tag::Error() const
 {
+#if defined(VMOD_PORTABLE) && !defined(_WIN32)
+    static std::mutex compile;
+    std::lock_guard<std::mutex> hold(compile);
+#else
     struct Hold
     {
         PSRWLOCK l;
         Hold(void*& p) : l((PSRWLOCK)&p) { AcquireSRWLockExclusive(l); }
         ~Hold() { ReleaseSRWLockExclusive(l); }
     } hold(lock);
+#endif
     if(!done)
     {
         done = true;
@@ -2276,6 +2371,17 @@ private:
     static size_t At(const One& o, int mask, int c) { return o.size * Count(mask & ((1 << c) - 1)); }
     Picture Pic(const One& o, const float* from, int mask) const;
     bool Jacobi(size_t i, const Program& p, int repeat);
+    void Inputs(const Use& u, const Scene& s, const Word& word, int number, float* v, float* given,
+                double& x, double& y, float& boxX, float& boxY) const;
+    void CoverPics(const Program& p, const One& o, const Scene& s, double x, double y, Picture* pics) const;
+#ifdef VMOD_WEB_GRID
+    // Only consecutive GPU steps can reuse the carried state. CPU steps
+    // and checkpoint restores both replace the contents of the same arrays.
+    uint64_t gridState = 0;
+    bool GridSteps(const Use& u, const Scene& s, const Word& word, int count, int keepFrom);
+#endif
+    static const int kLast = 8;
+    Floats1& Remember(int number);
     void Step(const Use& u, const Scene& s, const Word& word);
     void Save(Floats1& to, int One::* mask) const;
     const Floats1* Seen(int k) const
@@ -2536,16 +2642,15 @@ bool SimRun::Jacobi(size_t i, const Program& p, int repeat)
     return true;
 }
 
-void SimRun::Step(const Use& u, const Scene& s, const Word& word)
+void SimRun::Inputs(const Use& u, const Scene& s, const Word& word, int number, float* v, float* given,
+                    double& x, double& y, float& boxX, float& boxY) const
 {
-    const Tag& t = *u.tag;
-    const double time = (double)(step + 1) * every;
-    double x, y, nx, ny;
+    const double time = (double)number * every;
+    double nx, ny;
     Gone(s, time, x, y);
     Gone(s, s.t, nx, ny);
-    float v[kMostParams * 4], given[gCount];
     ValuesAt(u, time, s, v);
-    memset(given, 0, sizeof(given));
+    memset(given, 0, gCount * sizeof(float));
     given[gW] = (float)(word.across / s.sx);
     given[gH] = (float)(word.down / s.sy);
     given[gT] = (float)time;
@@ -2557,8 +2662,38 @@ void SimRun::Step(const Use& u, const Scene& s, const Word& word)
     Word start = word; // a sim knows the line as it stood at its start: the letters' place is the word's there
     start.letters = false;
     GiveLetters(given, s, start);
-    const float boxX = (float)((word.left - nx + x) / s.sx), boxY = (float)((word.top - ny + y) / s.sy);
+    boxX = (float)((word.left - nx + x) / s.sx);
+    boxY = (float)((word.top - ny + y) / s.sy);
+}
 
+void SimRun::CoverPics(const Program& p, const One& o, const Scene& s, double x, double y, Picture* pics) const
+{
+    for(int k = 0; k < 2; k++)
+    {
+        Picture& q = pics[k ? pEdge : pBody];
+        q = Picture();
+        if(!p.Uses(k ? pEdge : pBody)) continue;
+        const Glyphs& g = glyphs[o.glyphs];
+        if(!g.w) continue;
+        q.plane[0] = k ? &g.edge[0] : &g.body[0];
+        q.pitch = g.w;
+        q.hiX = g.w - 1;
+        q.hiY = g.h - 1;
+        q.x0 = (float)(g.x0 + x / s.sx);
+        q.y0 = (float)(g.y0 + y / s.sy);
+        q.sx = q.sy = 1.0f / g.part;
+    }
+}
+
+void SimRun::Step(const Use& u, const Scene& s, const Word& word)
+{
+#ifdef VMOD_WEB_GRID
+    gridState = 0;
+#endif
+    const Tag& t = *u.tag;
+    float v[kMostParams * 4], given[gCount], boxX, boxY;
+    double x, y;
+    Inputs(u, s, word, step + 1, v, given, x, y, boxX, boxY);
     std::vector<Picture> pics(pPasses + kMostPasses);
     for(size_t i = 0; i < sims.size(); i++)
         if(sims[i].kept && sims[i].w) pics[pPasses + i] = Pic(sims[i], &sims[i].now[0], sims[i].kept);
@@ -2573,21 +2708,7 @@ void SimRun::Step(const Use& u, const Scene& s, const Word& word)
             continue;
         }
         given[gPx] = (float)o.part;
-        for(int k = 0; k < 2; k++)
-        {
-            Picture& q = pics[k ? pEdge : pBody];
-            q = Picture();
-            if(!p.Uses(k ? pEdge : pBody)) continue;
-            const Glyphs& g = glyphs[o.glyphs];
-            if(!g.w) continue;
-            q.plane[0] = k ? &g.edge[0] : &g.body[0];
-            q.pitch = g.w;
-            q.hiX = g.w - 1;
-            q.hiY = g.h - 1;
-            q.x0 = (float)(g.x0 + x / s.sx);
-            q.y0 = (float)(g.y0 + y / s.sy);
-            q.sx = q.sy = 1.0f / g.part;
-        }
+        CoverPics(p, o, s, x, y, pics.data());
         Memory whole(p.Cells() * 8);
         const int band = std::max(4, o.h / std::max(1, 2 * CpuCount()));
         for(int turn = 0; turn < t.passes[i].repeat; turn++)
@@ -2617,9 +2738,119 @@ void SimRun::Step(const Use& u, const Scene& s, const Word& word)
     step++;
 }
 
+#ifdef VMOD_WEB_GRID
+// Advance only to the next checkpoint. The CPU retains the same carried
+// data and history on success, and can retry from the same step on failure.
+bool SimRun::GridSteps(const Use& u, const Scene& s, const Word& word, int count, int keepFrom)
+{
+    const Tag& t = *u.tag;
+    uint64_t work = 0;
+    int passes = 0;
+    size_t shown = 0;
+    for(size_t i = 0; i < sims.size(); ++i)
+    {
+        const One& o = sims[i];
+        if(!o.kept) continue;
+        const Program& p = *t.Code(i);
+        if(p.gridCode.empty()) return false;
+        work += (uint64_t)o.w * o.h * p.Operations() * t.passes[i].repeat;
+        passes += t.passes[i].repeat;
+        shown += o.size * Count(o.shown);
+    }
+    if(!passes || passes > 512 || !vmod::webGridAvailable(work)) return false;
+    count = std::min(count, 512 / passes);
+    WebGrid grid;
+    Picture pics[pPasses + kMostPasses];
+    float* now[kMostPasses], *next[kMostPasses];
+    for(size_t i = 0; i < sims.size(); ++i)
+    {
+        One& o = sims[i];
+        if(!o.kept) continue;
+        now[i] = o.now.data();
+        next[i] = o.self ? o.next.data() : now[i];
+        pics[pPasses + i] = Pic(o, now[i], o.kept);
+        for(int c = 0; c < 4; ++c)
+            if(o.kept >> c & 1)
+                grid.Bind(pics[pPasses + i].plane[c], o.pitch, o.size, step && (o.carried >> c & 1));
+    }
+    std::vector<Floats1> previous(count-1);
+    for(int b = 0; b < count; ++b)
+    {
+        float v[kMostParams * 4], given[gCount], boxX, boxY;
+        double x, y;
+        Inputs(u, s, word, step + b + 1, v, given, x, y, boxX, boxY);
+        for(size_t i = 0; i < sims.size(); ++i)
+        {
+            const One& o = sims[i];
+            if(!o.kept) continue;
+            const Program& p = *t.Code(i);
+            given[gPx] = (float)o.part;
+            CoverPics(p, o, s, x, y, pics);
+            // The same grid-centre bounds as Jacobi. Reads at the current
+            // cell and its immediate neighbours have an exact integer index.
+            uint32_t aligned = 0;
+            if(o.w <= 4096 && o.h <= 4096 && o.c0 >= 0 && o.r0 >= 0 &&
+               (o.c0 + (double)o.w + 1)*o.part <= 4194304 && (o.r0 + (double)o.h + 1)*o.part <= 4194304)
+                for(size_t j = 0; j < sims.size(); ++j)
+                {
+                    const One& q = sims[j];
+                    if(p.Uses(pPasses + j) && q.kept && q.w == o.w && q.h == o.h &&
+                       q.part == o.part && q.c0 == o.c0 && q.r0 == o.r0)
+                        aligned |= 1u << (pPasses + j);
+                }
+            Memory whole(p.Cells() * 8);
+            p.Start(whole.get(), given, v, pics);
+            for(int turn = 0; turn < t.passes[i].repeat; ++turn)
+            {
+                float* out[4] = {};
+                for(int c = 0; c < 4; ++c)
+                    if(o.kept >> c & 1) out[c] = next[i] + At(o, o.kept, c) + o.pitch + 1;
+                grid.Add(p, whole.get(), pics, o.w, o.h, (float)o.part, boxX, boxY,
+                    [&](int k) { return (float)((o.c0 + k + 0.5) * o.part); },
+                    [&](int r) { return (float)((o.r0 + r + 0.5) * o.part); }, out, aligned);
+                std::swap(now[i], next[i]);
+                pics[pPasses + i] = Pic(o, now[i], o.kept);
+            }
+        }
+        const bool last = b + 1 == count;
+        const bool keep = step + b + 1 >= keepFrom;
+        if(!last && !keep) continue;
+        if(!last) previous[b].resize(shown);
+        size_t n = 0;
+        for(size_t i = 0; i < sims.size(); ++i)
+        {
+            One& o = sims[i];
+            const int mask = (last ? o.carried : 0) | (keep ? o.shown : 0);
+            for(int c = 0; c < 4; ++c)
+                if(mask >> c & 1)
+                {
+                    float* dest = last ? o.now.data() + At(o, o.kept, c) : previous[b].data() + n;
+                    grid.Copy(pics[pPasses + i].plane[c], o.pitch, o.size, dest);
+                    n += o.size;
+                }
+        }
+    }
+    if(!grid.Run(count <= 2, &gridState)) return false;
+    for(int b = 0; b < count-1; ++b)
+        if(step + b + 1 >= keepFrom) Remember(step + b + 1).swap(previous[b]);
+    step += count;
+    return true;
+}
+#endif
+
+SimRun::Floats1& SimRun::Remember(int number)
+{
+    if(seen.size() >= (size_t)kLast)
+    {
+        std::rotate(seen.begin(), seen.begin() + 1, seen.end());
+        seen.back().first = number;
+    }
+    else seen.push_back(std::make_pair(number, Floats1()));
+    return seen.back().second;
+}
+
 void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics)
 {
-    const int kLast = 8; // how many of the last steps are at hand
     const double at = std::max(0.0, std::min((double)s.t / every, (double)kMostTimes));
     const int k = std::min((int)at + 1, kMostTimes);
     const float share = (float)(at - (k - 1));
@@ -2637,6 +2868,9 @@ void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* sho
         if(rewind || (best >= 0 && marks[best].first > step + 1))
         {
             // back to a mark from which both are made, or to the start
+#ifdef VMOD_WEB_GRID
+            gridState = 0;
+#endif
             size_t n = 0;
             step = best < 0 ? 0 : marks[best].first;
             for(size_t i = 0; i < sims.size(); i++)
@@ -2661,17 +2895,13 @@ void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* sho
         broken = true; // should memory run out on the way
         while(step < k)
         {
-            Step(u, s, word);
+#ifdef VMOD_WEB_GRID
+            const int count = std::min(k - step, std::min(16, between - step % between));
+            if(!GridSteps(u, s, word, count, k - kLast + 1))
+#endif
+                Step(u, s, word);
             if(step > k - kLast)
-            {
-                if(seen.size() >= (size_t)kLast)
-                {
-                    std::rotate(seen.begin(), seen.begin() + 1, seen.end());
-                    seen.back().first = step;
-                }
-                else seen.push_back(std::make_pair(step, Floats1()));
-                Save(seen.back().second, &One::shown);
-            }
+                Save(Remember(step), &One::shown);
             if(step % between) continue;
             bool have = false;
             for(size_t i = 0; i < marks.size(); i++) have = have || marks[i].first == step;
@@ -3135,15 +3365,22 @@ static bool ShowPoints(const Use& u, const Scene& s, const Word& word, std::vect
 class Made
 {
 public:
-    Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY);
+    Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, bool layer = false);
     // the formulas that make the picture, made ready; NULL: nothing is drawn
     const Program* last;
     float ix, iy;       // a pixel in script pixels
     float boxX, boxY;   // the word's box
     const Picture* Pics() const { return &pics[0]; }
     const float* Still() const { return still->get(); } // the numbers that hold for the whole picture
+#ifdef VMOD_WEB_GRID
+    std::unique_ptr<WebGrid> pending;
+    void Materialize(const Use& u, const Scene& s, const Word& word, const int area[4]);
+#endif
 
 private:
+#ifdef VMOD_WEB_GRID
+    int defer = -1, deferredChannels = 0;
+#endif
     float given[gCount];
     std::vector<Picture> pics;
     std::unique_ptr<float[]> glyphs[2], stores[kMostPasses];
@@ -3153,7 +3390,7 @@ private:
     bool Dots(int i, const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, int wanted);
 };
 
-Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY)
+Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, bool layer)
     : last(NULL), pics(pPasses + kMostPasses)
 {
     const Program* const end = u.tag ? u.tag->Code(u.tag->passes.size()) : NULL;
@@ -3202,6 +3439,15 @@ Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], in
     if(sims) ShowSims(u, s, word, wanted, stores, &pics[0]);
     for(int i = 0; i < n; i++)
         if(wanted[pPasses + i] && u.tag->passes[i].points && !Dots(i, u, s, word, area, marginX, marginY, wanted[pPasses + i])) return;
+#ifdef VMOD_WEB_GRID
+    // Only the final formula may see an unmaterialized plane. Grid() rules
+    // out reads in Start(), and WebArea uses just the picture geometry.
+    if(layer && n && u.tag->on != Tag::Shape && u.tag->samples == 1 &&
+       !end->gridCode.empty() && end->Uses(pPasses + n - 1))
+        defer = n - 1;
+#else
+    (void)layer;
+#endif
     for(int i = 0; i < n; i++)
         if(wanted[pPasses + i] && !u.tag->passes[i].sim && !u.tag->passes[i].points)
             Make(i, u, s, area, marginX, marginY, wanted[pPasses + i]);
@@ -3252,6 +3498,10 @@ void Made::Glyphs(int q, const Scene& s, const Word& word)
     p.y0 = (float)((word.y + 0.5) / s.sy);
     p.sx = (float)s.sx;
     p.sy = (float)s.sy;
+#ifdef VMOD_WEB_GRID
+    p.content[2] = word.w;
+    p.content[3] = word.h;
+#endif
 }
 
 // a pass: over the area, but no further beyond the frame than the margins; its pixels are counted from the area's corner,
@@ -3270,6 +3520,55 @@ void Made::Make(int i, const Use& u, const Scene& s, const int area[4], int marg
         if((c1 - c0) * (r1 - r0) <= kMostPixels) break;
     }
     const int w = (int)(c1 - c0), h = (int)(r1 - r0);
+#ifdef VMOD_WEB_GRID
+    // A pass that only selects channels of an existing grid can borrow
+    // its planes, provided every row and SIMD run is an exact ReadAlong.
+    const auto alias = [&]()
+    {
+        const auto& code = p->gridCode;
+        if(code.empty() || (p->zeroMask & wanted) != (unsigned)wanted) return false;
+        const Picture* source = nullptr;
+        const float* selected[4] = {};
+        for(int c = 0; c < 4; ++c)
+        {
+            if(!(wanted & (1 << c))) continue;
+            const int* node = code.data() + 5 + 5 * code[c];
+            if(node[0] != oRead || !node[3]) return false;
+            const Picture& pic = pics[node[4] / 4];
+            if(!pic.plane[0] || pic.frame || (source && source != &pic)) return false;
+            source = &pic;
+            selected[c] = pic.plane[node[4] & 3] ? pic.plane[node[4] & 3] : pic.plane[0];
+        }
+        if(!source || source->loX != -1 || source->loY != -1 ||
+           (source->gridW ? source->gridW : source->hiX) != w ||
+           (source->gridH ? source->gridH : source->hiY) != h ||
+           source->sx != (float)(s.sx / part) || source->sy != (float)(s.sy / part) ||
+           source->x0 != (float)((area[0] + (c0 + .5) * part) / s.sx) ||
+           source->y0 != (float)((area[1] + (r0 + .5) * part) / s.sy)) return false;
+        const auto exact = [](float u, int k) {
+            const float near_ = 1.0f / 1024;
+            return std::abs(u) < 1e6f && (int)(u + near_ + 1048576) - 1048576 == k && u - k < near_;
+        };
+        for(int a = 0; a < w; a += kRun)
+        {
+            const float x = (float)((area[0] + (c0 + a + .5) * part) / s.sx);
+            const float step = ((x + 7 * (float)(part / s.sx)) - x) * source->sx * (1.0f / 7);
+            if(!(step > .998f && step < 1.002f) || !exact((x - source->x0) * source->sx, a)) return false;
+        }
+        for(int r = 0; r < h; ++r)
+        {
+            const float y = (float)((area[1] + (r0 + r + .5) * part) / s.sy);
+            if(!exact((y - source->y0) * source->sy, r)) return false;
+        }
+        Picture& q = pics[pPasses + i];
+        q = *source;
+        const float* some = nullptr;
+        for(const float* plane : selected) if(plane) some = plane;
+        for(int c = 0; c < 4; ++c) q.plane[c] = selected[c] ? selected[c] : some;
+        return true;
+    };
+    if(alias()) return;
+#endif
     const size_t pitch = (size_t)w + 2, size = pitch * (h + 2);
     int planes = 0;
     for(int c = 0; c < 4; c++) planes += wanted >> c & 1;
@@ -3287,6 +3586,27 @@ void Made::Make(int i, const Use& u, const Scene& s, const int area[4], int marg
         p->Start(whole.get(), own, u.value, &pics[0]);
     }
     const float* const from = whole.get();
+#ifdef VMOD_WEB_GRID
+    const auto onGrid = [&]()
+    {
+        if(p->gridCode.empty() || !vmod::webGridAvailable((uint64_t)w * h * p->Operations())) return false;
+        WebGrid grid;
+        float* out[4] = {};
+        for(int c = 0; c < 4; ++c) if(to[c]) out[c] = to[c] + pitch + 1;
+        grid.Add(*p, from, pics.data(), w, h, (float)(part / s.sx), boxX, boxY,
+            [&](int k) { return (float)((area[0] + (c0 + k + .5) * part) / s.sx); },
+            [&](int r) { return (float)((area[1] + (r0 + r + .5) * part) / s.sy); }, out);
+        if(i == defer)
+        {
+            deferredChannels = wanted;
+            pending.reset(new WebGrid(std::move(grid)));
+            return true;
+        }
+        for(int c = 0; c < 4; ++c) if(to[c]) grid.Copy(out[c], pitch, size, to[c]);
+        return grid.Run();
+    };
+    if(!onGrid())
+#endif
     ParallelRows(h + 2, w, [&](int a0, int a1)
     {
         Floats rules;
@@ -3325,8 +3645,31 @@ void Made::Make(int i, const Use& u, const Scene& s, const int area[4], int marg
     q.y0 = (float)((area[1] + (r0 + 0.5) * part) / s.sy);
     q.sx = (float)(s.sx / part);
     q.sy = (float)(s.sy / part);
+#ifdef VMOD_WEB_GRID
+    const WebArea bounds(*p, pics.data(), wanted, w, h, (float)(part / s.sx),
+        [&](int k) { return (float)((area[0] + (c0 + k + .5) * part) / s.sx); },
+        [&](int r) { return (float)((area[1] + (r0 + r + .5) * part) / s.sy); });
+    q.content[0] = bounds.left;
+    q.content[1] = bounds.top;
+    q.content[2] = bounds.right;
+    q.content[3] = bounds.bottom;
+#endif
     stores[i].swap(store);
 }
+
+#ifdef VMOD_WEB_GRID
+void Made::Materialize(const Use& u, const Scene& s, const Word& word, const int area[4])
+{
+    // A rejected batch has not written to the target. Retry just the
+    // ordinary pass, without advancing a simulation or its point state.
+    const int i = defer;
+    defer = -1;
+    pending.reset();
+    pics[pPasses + i] = Picture();
+    stores[i].reset();
+    Make(i, u, s, area, word.x - area[0], word.y - area[1], deferredChannels);
+}
+#endif
 
 // the picture of the tag's points, over the same area as a pass's. A point is a soft dot, (1 - d * d)^2 with d = 1 at its
 // radius, times its values; dots add up. One that is smaller than the pixels is drawn wider and as much fainter
@@ -3338,6 +3681,9 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
     struct Dot { float x, y, ix, iy, amount; int x0, x1, y0, y1; };
     std::vector<Dot> dots;
     const size_t n = points.size() / kPoint;
+#ifdef VMOD_WEB_GRID
+    if(!n) return true;
+#endif
     double part = u.tag->passes[i].part, c0, c1, r0, r1, work;
     for(;; part *= 2)
     {
@@ -3372,7 +3718,24 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
         if(work <= kMostDots || part >= 4096) break;
     }
     const int w = (int)(c1 - c0), h = (int)(r1 - r0);
-    const size_t pitch = (size_t)w + 2, size = pitch * (h + 2);
+    int ox = 0, oy = 0, width = w, height = h;
+#ifdef VMOD_WEB_GRID
+    if(work == 0) return true;
+    ox = w;
+    oy = h;
+    int right = 0, bottom = 0;
+    for(const Dot& d : dots) if(d.y1 >= 0)
+    {
+        ox = std::min(ox, d.x0);
+        oy = std::min(oy, d.y0);
+        // The last SIMD store of a dot may touch three extra columns.
+        right = std::max(right, std::min(w, d.x1 + 4));
+        bottom = std::max(bottom, d.y1 + 1);
+    }
+    width = right - ox;
+    height = bottom - oy;
+#endif
+    const size_t pitch = (size_t)width + 2, size = pitch * (height + 2);
     int planes = 0;
     for(int c = 0; c < 4; c++) planes += wanted >> c & 1;
     std::unique_ptr<float[]> store(new float[size * planes]);
@@ -3384,7 +3747,7 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
             to[many] = store.get() + size * many;
             from[many++] = 4 + c;
         }
-    ParallelRows(h + 2, w + 1 + (int)std::min(1e6, work / (h + 2)), [&](int a0, int a1)
+    ParallelRows(height + 2, width + 1 + (int)std::min(1e6, work / (height + 2)), [&](int a0, int a1)
     {
         Floats rules;
         for(int c = 0; c < many; c++) memset(to[c] + pitch * a0, 0, pitch * (a1 - a0) * sizeof(float));
@@ -3393,7 +3756,7 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
         {
             const Dot& d = dots[k];
             const float* const v = &points[k * kPoint];
-            for(int r = std::max(d.y0, a0 - 1), e = std::min(d.y1, a1 - 2); r <= e; r++)
+            for(int r = std::max(d.y0, oy + a0 - 1), e = std::min(d.y1, oy + a1 - 2); r <= e; r++)
             {
                 const float dy = (r - d.y) * d.iy, rest = 1 - dy * dy;
                 if(!(rest > 0)) continue;
@@ -3408,7 +3771,7 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
                     g = _mm_mul_ps(_mm_mul_ps(g, g), amount);
                     for(int c = 0; c < many; c++)
                     {
-                        float* const t = to[c] + pitch * (r + 1) + 1 + q;
+                        float* const t = to[c] + pitch * (r - oy + 1) + 1 + (q - ox);
                         _mm_storeu_ps(t, _mm_add_ps(_mm_loadu_ps(t), _mm_mul_ps(g, _mm_set1_ps(v[from[c]]))));
                     }
                     x = _mm_add_ps(x, dx);
@@ -3419,7 +3782,7 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
                 {
                     float g = std::max(rest - at[z] * at[z], 0.0f);
                     g = g * g * d.amount;
-                    for(int c = 0; c < many; c++) to[c][pitch * (r + 1) + 1 + q] += g * v[from[c]];
+                    for(int c = 0; c < many; c++) to[c][pitch * (r - oy + 1) + 1 + (q - ox)] += g * v[from[c]];
                 }
             }
         }
@@ -3429,8 +3792,16 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
     for(int c = 0, k = 0; c < 4; c++) q.plane[c] = (wanted >> c & 1 ? to[k++] : to[0]) + pitch + 1;
     q.pitch = pitch;
     q.loX = q.loY = -1;
-    q.hiX = w;
-    q.hiY = h;
+    q.hiX = width;
+    q.hiY = height;
+#ifdef VMOD_WEB_GRID
+    q.originX = ox;
+    q.originY = oy;
+    q.gridW = w;
+    q.gridH = h;
+    q.content[2] = width;
+    q.content[3] = height;
+#endif
     q.x0 = (float)((area[0] + (c0 + 0.5) * part) / s.sx);
     q.y0 = (float)((area[1] + (r0 + 0.5) * part) / s.sy);
     q.sx = (float)(s.sx / part);
@@ -3515,9 +3886,98 @@ bool PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, in
     if(u.tag->native) return u.tag->native->Paint(u, s, word, x, y, w, h, to);
     int area[4];
     LayerArea(u, s, word, area);
-    const Made made(u, s, word, area, word.x - area[0], word.y - area[1]);
+    Made made(u, s, word, area, word.x - area[0], word.y - area[1], true);
     if(!made.last) return false;
     const Program* const last = made.last;
+#ifdef VMOD_WEB_GRID
+    const bool shape = u.tag->on == Tag::Shape;
+    const auto column = [&](int a) { return (float)((x + a + .5) / s.sx); };
+    const auto row = [&](int r) { return (float)((y + r + .5) / s.sy); };
+    const WebArea clip(*last, made.Pics(), u.tag->samples == 1 ? (shape ? 1 : 8) : 0,
+                       w, h, made.ix, column, row);
+    if(clip.left || clip.top || clip.right < w || clip.bottom < h)
+    {
+        for(int r = 0; r < h; ++r)
+        {
+            if(r < clip.top || r >= clip.bottom) to.Blank(x, y + r, w);
+            else
+            {
+                if(clip.left) to.Blank(x, y + r, clip.left);
+                if(clip.right < w) to.Blank(x + clip.right, y + r, w - clip.right);
+            }
+        }
+        x += clip.left;
+        y += clip.top;
+        w = clip.right - clip.left;
+        h = clip.bottom - clip.top;
+    }
+    float* const field = shape ? to.Field(x, y, w, h) : nullptr;
+    if(!w || !h) return true;
+    if(made.pending)
+    {
+        WebTarget target;
+        if(to.Target(x, y, w, h, target))
+        {
+            // The producer already justified the transfer. Reuse its
+            // planes on the device and only read the composited image.
+            float* out[4] = {};
+            made.pending->Add(*last, made.Still(), made.Pics(), w, h, made.ix, made.boxX, made.boxY, column, row, out);
+            made.pending->Composite(target, x, y, w, h);
+            if(made.pending->Run()) return true;
+        }
+        made.Materialize(u, s, word, area); // WebRuns may inspect pixels
+    }
+    const WebRuns runs(*last, made.Pics(), u.tag->samples == 1 ? (shape ? 1 : 8) : 0,
+                       w, h, made.ix, column, row);
+    // Only the point program is arbitrary Wasm. Its final pixel formula
+    // is a checked DAG and may use the same dispatch as a regular pass.
+    const auto onGrid = [&]()
+    {
+        if(u.tag->samples != 1 || last->gridCode.empty()) return false;
+        WebTarget target;
+        const bool composite = !shape && to.Target(x, y, w, h, target);
+        const int planes = shape || composite ? 1 : 4;
+        // Final colour layers return four float planes. Simple arithmetic
+        // often costs less on the CPU than their upload and readback.
+        uint64_t operations = last->Operations();
+        const auto& code = last->gridCode;
+        for(size_t i = 5; i < code.size(); i += 5)
+            if(code[i] == oNoise) operations += 64 * code[i + 4];
+        const uint64_t work = runs.pixels * operations;
+        const bool worthwhile = operations >= 8u * planes && work >= (16u << 20);
+        if(!vmod::webGridAvailable(worthwhile ? work : 0)) return false;
+        const size_t pitch = w + 2, size = pitch * (h + 2);
+        if(size > (32u << 20) / planes) return false;
+        std::unique_ptr<float[]> buffer;
+        float* out[4] = {};
+        if(field) out[0] = field + pitch + 1;
+        else if(!composite)
+        {
+            buffer.reset(new (std::nothrow) float[size * planes]);
+            if(!buffer) return false;
+            for(int c = 0; c < planes; ++c) out[c] = buffer.get() + size * c + pitch + 1;
+        }
+        WebGrid grid;
+        grid.Add(*last, made.Still(), made.Pics(), w, h, made.ix, made.boxX, made.boxY, column, row, out);
+        if(composite)
+        {
+            grid.Composite(target, x, y, w, h);
+            return grid.Run();
+        }
+        for(int c = 0; c < planes; ++c) grid.Copy(out[c], pitch, size, out[c] - pitch - 1);
+        if(!grid.Run()) return false;
+        if(field) return true;
+        for(int r = 0; r < h; ++r)
+            for(int a = 0; a < w; a += kRun)
+            {
+                const float* po[4];
+                for(int c = 0; c < 4; ++c) po[c] = out[shape ? 0 : c] + r * pitch + a;
+                to.Run(x + a, y + r, std::min(kRun, w - a), po);
+            }
+        return true;
+    };
+    if(onGrid()) return true;
+#endif
     ParallelRows(h, w, [&](int r0, int r1)
     {
         Floats rules;
@@ -3528,7 +3988,19 @@ bool PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, in
         for(int r = r0; r < r1; r++)
             for(int a = 0; a < w; a += kRun)
             {
-                const int n = std::min(kRun, w - a);
+                int n = std::min(kRun, w - a);
+#ifdef VMOD_WEB_GRID
+                const int len = runs.Count(a, r, n);
+                if(len < n) to.Blank(x + a + len, y + r, n - len);
+                if(!len) continue;
+                n = len;
+                if(field && u.tag->samples == 1)
+                {
+                    float* values[4] = { field + (size_t)(r + 1) * (w + 2) + a + 1 };
+                    last->Run(m.get(), made.Pics(), column(a), made.ix, row(r), made.boxX, made.boxY, n, nullptr, values);
+                    continue;
+                }
+#endif
                 Ask(*u.tag, made, m.get(), s, x + a, y + r, n, NULL, po);
                 to.Run(x + a, y + r, n, po);
             }

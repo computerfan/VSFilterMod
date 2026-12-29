@@ -19,6 +19,9 @@ jit_code_cache_init(uint32 code_cache_size);
 bool
 jit_code_cache_run(bool run);
 
+bool
+jit_code_cache_writable(void);
+
 void
 jit_code_cache_destroy();
 

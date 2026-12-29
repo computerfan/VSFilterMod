@@ -27,15 +27,21 @@
 #include "Stagger.h"
 #include "OverlayMix.h"
 #include "StillNoise.h"
+#include "DrawingJobs.h"
 #include "NoiseClient.h"
 #include "ParticleClient.h"
-#include "Parallel.h"
 #include "SeparableFilter.h"
 #include "BigBlocks.h"
 #include "Limits.h"
+#include "EffectRandom.h"
+#ifndef VMOD_PORTABLE
 #include "LibassRenderer.h"
+#endif
+#include "../libass-vmod/AssText.h"
 #include "Refused.h"
+#ifndef VMOD_PORTABLE
 #include "LetterSize.h"
+#endif
 #ifdef _VSMOD
 #include "LayerPresets.h"
 #include "TagTable.h"
@@ -206,6 +212,10 @@ struct CamMotion { int prev, next; Cam3D p, n; };
 // it renders (vsfm::CurrentScene, which ParallelFor hands on to its helpers), so several scripts render at once.
 struct RenderScene
 {
+    std::unique_ptr<vsfm::AssText> text;
+#ifdef VMOD_ACCEL
+    std::shared_ptr<vmod::Gpu> gpu;
+#endif
     vsfm::StillNoise stillNoise;
     std::vector<Cam3D> cams;
     std::vector<int> camHashes;
@@ -213,7 +223,7 @@ struct RenderScene
     std::vector<Light3D> lights;
     std::vector<Caster3D> casters;
 #if VSFM_NATIVE_GPU
-    vsfm::gpu::Host gpu;
+    vsfm::gpu::Host nativeGpu;
 #endif
 };
 
@@ -221,7 +231,7 @@ struct RenderScene
 vsfm::gpu::Host* vsfm::gpu::CurrentHost()
 {
     RenderScene* s = (RenderScene*)vsfm::CurrentScene();
-    return s ? &s->gpu : nullptr;
+    return s ? &s->nativeGpu : nullptr;
 }
 #endif
 
@@ -232,6 +242,14 @@ static RenderScene& Scene()
     static thread_local RenderScene none; // outside a render: empty
     return none;
 }
+
+#ifdef VMOD_ACCEL
+vmod::Gpu* vmod::currentGpu()
+{
+    RenderScene* scene = static_cast<RenderScene*>(vsfm::CurrentScene());
+    return scene ? scene->gpu.get() : nullptr;
+}
+#endif
 
 vsfm::StillNoise* vsfm::CurrentStillNoise()
 {
@@ -534,6 +552,7 @@ static bool FindGroupTag(const CStringW& s, CStringW& name, MOD_BLEND& mode, boo
 }
 #endif
 
+#ifndef VMOD_PORTABLE
 // the GDI context text is measured and drawn into: one per thread, as renders of several scripts may run at once
 static HDC TextDC()
 {
@@ -584,6 +603,7 @@ static void NoteUnmeasured(HFONT font, LONG height, size_t letters = 1)
     vsfm::NoteRefused();
 }
 
+#endif
 static long revcolor(long c)
 {
     return ((c & 0xff0000) >> 16) + (c & 0xff00) + ((c & 0xff) << 16);
@@ -591,6 +611,7 @@ static long revcolor(long c)
 
 //////////////////////////////////////////////////////////////////////////////////////////////
 
+#ifndef VMOD_PORTABLE
 // CMyFont
 
 // Making a font (the system maps it to a face) costs far more than finding it again, and every word makes its
@@ -885,6 +906,7 @@ static void ForgetTexts()
     c.bytes = 0;
 }
 
+#endif
 // a word's first paint in a frame, noted while the frame is walked (see CRenderedTextSubtitle::Render)
 struct WordPaint
 {
@@ -1061,6 +1083,12 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full)
 
         if(m_style.borderStyle == 0 && (m_style.outlineWidthX + m_style.outlineWidthY > 0))
         {
+#ifdef __EMSCRIPTEN__
+            // A fresh, unfiltered word can reduce its outline bitmap
+            // directly to coverage. Multi-contour borders need spans.
+            mWebMask.pending = !m_style.mod_grad.borders && !FineEdges() &&
+                               !m_style.fBlur && !m_style.fGaussianBlurX && !m_style.fGaussianBlurY;
+#endif
             if(!CreateBorders()) return;
         }
 
@@ -1133,6 +1161,9 @@ void CWord::UseShapedPath(CPoint p)
 // paints the words noted in a frame: the outlines one at a time, the rest on all cores
 static void PaintNoted(std::vector<WordPaint>& notes)
 {
+#ifdef VMOD_WEB_HELPERS
+    double edges = 0;
+#endif
     size_t count = 0;
     for(const WordPaint& n : notes)
     {
@@ -1146,18 +1177,30 @@ static void PaintNoted(std::vector<WordPaint>& notes)
             continue;
         }
         notes[count++] = n;
+#ifdef VMOD_WEB_HELPERS
+        edges = (std::max)(edges,n.w->m_style.fBlur);
+#endif
     }
     auto paint = [&](int i)
     {
         const WordPaint& n = notes[i];
         n.w->PaintApart(n.p, n.org, n.full);
     };
-    vsfm::ParallelFor((int)count,paint);
+#ifdef VMOD_WEB_HELPERS
+    if(count>=2 && vmod::canPaintOnWorkers(edges))
+        vsfm::WebWorkers().For((int)count,paint);
+    else
+#endif
+        vsfm::ParallelFor((int)count,paint);
     notes.clear();
 }
 
 #ifdef _VSMOD
+#ifdef VMOD_SIMDE
+#include "../libass-vmod/platform/Simd.h"
+#else
 #include <immintrin.h>
+#endif
 #endif
 
 #ifdef _VSMOD
@@ -1201,13 +1244,13 @@ static std::vector<float> Scatter(const MOD_RANDOM& random, size_t points, doubl
     const double way[3] = {whole(random.X) * 100, whole(random.Y) * 100, whole(random.Z) * 100};
     const float scale[3] = {(float)scalex, (float)scaley, (float)scalez};
     std::vector<float> to;
-    srand(random.Seed);
+    vsfm::EffectRandom chance(random.Seed);
     if(way[0] == 0 && way[1] == 0 && way[2] == 0) return to;
     to.resize((points + 3) / 4 * 12);
     for(size_t four = 0; four < to.size(); four += 12)
         for(int place = 9; place >= 0; place -= 3)
             for(int k = 0; k < 3; k++)
-                if(way[k] > 0) to[four + place + k] = (float)(way[k] - rand() % (int)(way[k] * 2 + 1)) * 0.01f * scale[k];
+                if(way[k] > 0) to[four + place + k] = (float)(way[k] - chance.next() % (int)(way[k] * 2 + 1)) * 0.01f * scale[k];
     return to;
 }
 
@@ -1682,7 +1725,7 @@ void CWord::Transform(CPoint org)
     bool ortho = m_style.mod_ortho;
 
     // CPUID from VDub
-    bool fSSE2 = !!(g_cpuid.m_flags & CCpuID::sse2);
+    bool fSSE2 = vsfm::HasSSE2();
 
     // SSE code
     // speed up ~1.5-1.7x
@@ -1706,7 +1749,7 @@ void CWord::Transform(CPoint org)
 
         __m128 __dst1x, __dst1y, __dst213x, __dst213y, __dst3x, __dst3y;
 
-        __m128 __miny;
+        __m128 __miny, __1_xsz, __1_ysz;
         __m128 __minx = _mm_set_ps(INT_MAX, INT_MAX, 0, 0);
         __m128 __max = _mm_set_ps(-INT_MAX, -INT_MAX, 1, 1);
 
@@ -1727,6 +1770,13 @@ void CWord::Transform(CPoint org)
             __xsz = _mm_shuffle_ps(__max, __max, _MM_SHUFFLE(3,3,3,3));
             __ysz = _mm_shuffle_ps(__max, __max, _MM_SHUFFLE(2,2,2,2));
 
+#if defined(VMOD_SIMDE) && !defined(SIMDE_X86_SSE_NATIVE)
+            __1_xsz = _mm_set_ps1(vsfm::ReciprocalEstimate(_mm_cvtss_f32(__xsz)));
+            __1_ysz = _mm_set_ps1(vsfm::ReciprocalEstimate(_mm_cvtss_f32(__ysz)));
+#else
+            __1_xsz = _mm_rcp_ps(__xsz);
+            __1_ysz = _mm_rcp_ps(__ysz);
+#endif
             __miny = _mm_shuffle_ps(__minx, __minx, _MM_SHUFFLE(2,2,2,2));
             __minx = _mm_shuffle_ps(__minx, __minx, _MM_SHUFFLE(3,3,3,3));
 
@@ -1791,18 +1841,16 @@ void CWord::Transform(CPoint org)
                 //P = P0 + (P1 - P0)u + (P3 - P0)v + (P0 + P2 - P1 - P3)uv
                 __m128 __u = _mm_sub_ps(__pointx, __minx);
                 __m128 __v = _mm_sub_ps(__pointy, __miny);
-                __m128 __1_xsz = _mm_rcp_ps(__xsz);
-                __m128 __1_ysz = _mm_rcp_ps(__ysz);
                 __u = _mm_mul_ps(__u, __1_xsz);
                 __v = _mm_mul_ps(__v, __1_ysz);
 
-                // x
+                // Factor v before multiplying, as in the Windows release.
+                // Rounding the two products separately can move a control
+                // point by one 26.6 unit at the final integer conversion.
                 __pointx = _mm_mul_ps(__dst213x, __u);
+                __pointx = _mm_add_ps(__pointx, __dst3x);
                 __pointx = _mm_mul_ps(__pointx, __v);
-
-                __m128 __tmpx = _mm_mul_ps(__dst3x, __v);
-                __pointx = _mm_add_ps(__pointx, __tmpx);
-                __tmpx = _mm_mul_ps(__dst1x, __u);
+                __m128 __tmpx = _mm_mul_ps(__dst1x, __u);
                 __pointx = _mm_add_ps(__pointx, __tmpx);
 
                 __pointx = _mm_mul_ps(__pointx, __xsz);
@@ -1810,11 +1858,9 @@ void CWord::Transform(CPoint org)
 
                 // y
                 __pointy = _mm_mul_ps(__dst213y, __u);
+                __pointy = _mm_add_ps(__pointy, __dst3y);
                 __pointy = _mm_mul_ps(__pointy, __v);
-
-                __m128 __tmpy = _mm_mul_ps(__dst3y, __v);
-                __pointy = _mm_add_ps(__pointy, __tmpy);
-                __tmpy = _mm_mul_ps(__dst1y, __u);
+                __m128 __tmpy = _mm_mul_ps(__dst1y, __u);
                 __pointy = _mm_add_ps(__pointy, __tmpy);
 
                 __pointy = _mm_mul_ps(__pointy, __ysz);
@@ -1906,21 +1952,14 @@ void CWord::Transform(CPoint org)
             __pointx = _mm_add_ps(__pointx, __05);
             __pointy = _mm_add_ps(__pointy, __05);
 
-            if(i == mPathPointsD4) // last cycle
+            float xs[4], ys[4];
+            _mm_storeu_ps(xs, __pointx);
+            _mm_storeu_ps(ys, __pointy);
+            const int count = i == mPathPointsD4 ? mPathPointsM4 : 4;
+            for(int k = 0; k < count; ++k)
             {
-                for(int k=0;k<mPathPointsM4;k++)
-                {
-                    mpPathPoints[i*4+k].x = static_cast<LONG>(__pointx.m128_f32[3-k]);
-                    mpPathPoints[i*4+k].y = static_cast<LONG>(__pointy.m128_f32[3-k]);
-                }
-            }
-            else
-            {
-                for(int k=0;k<4;k++)
-                {
-                    mpPathPoints[i*4+k].x = static_cast<LONG>(__pointx.m128_f32[3-k]);
-                    mpPathPoints[i*4+k].y = static_cast<LONG>(__pointy.m128_f32[3-k]);
-                }
+                mpPathPoints[i*4+k].x = static_cast<LONG>(xs[3-k]);
+                mpPathPoints[i*4+k].y = static_cast<LONG>(ys[3-k]);
             }
         }
     }
@@ -2056,6 +2095,7 @@ static __declspec(noinline) int ScaledSize(double percent, int size)
 
 // CText
 
+#ifndef VMOD_PORTABLE
 // whether the text has a letter wider than GDI can tell in the font's size. It then gives a folded width, and says nothing:
 // a much smaller font knows
 static bool HasTooWide(STSStyle& style, const CMyFont& font, const CStringW& s)
@@ -2099,6 +2139,8 @@ template<class F> static bool TakeText(STSStyle& style, const CMyFont& font, con
     return false;
 }
 
+#endif
+
 CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley)
     : CWord(style, str, ktype, kstart, kend, scalex, scaley)
 {
@@ -2107,6 +2149,16 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
         m_fWhiteSpaceChar = true;
     }
 
+    if(Scene().text)
+    {
+        const auto run = Scene().text->Shape(m_style, m_str);
+        const auto& path = *run;
+        m_ascent = (int)(m_style.fontScaleY / 100 * path.ascent);
+        m_descent = (int)(m_style.fontScaleY / 100 * path.descent);
+        m_width = ScaledSize(m_style.fontScaleX, path.width);
+        return;
+    }
+#ifndef VMOD_PORTABLE
     CMyFont font(m_style);
     m_ascent = (int)(m_style.fontScaleY / 100 * font.m_ascent);
     m_descent = (int)(m_style.fontScaleY / 100 * font.m_descent);
@@ -2179,6 +2231,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
 
     TextCachePut(key, m_width, NULL, NULL, 0);
     m_width = ScaledSize(m_style.fontScaleX, m_width);
+#endif
 }
 
 CWord* CText::Copy()
@@ -2192,6 +2245,7 @@ bool CText::Append(CWord* w)
     return(dynamic_cast<CText*>(w) && CWord::Append(w));
 }
 
+#ifndef VMOD_PORTABLE
 #ifdef _VSMOD
 bool CText::CreateVerticalPath(const std::vector<vert::Part>& parts, const CMyFont& font)
 {
@@ -2274,8 +2328,27 @@ bool CText::CreateVerticalPath(const std::vector<vert::Part>& parts, const CMyFo
 }
 #endif
 
+#endif
 bool CText::CreatePath()
 {
+    if(Scene().text)
+    {
+        const bool moving = m_motion && m_motion->Custom();
+        const auto run = Scene().text->Shape(m_style, m_str, moving);
+        const auto& path = *run;
+        if(moving)
+        {
+            DiscardCoverage();
+            if(!m_motion->Visible()) return false;
+            if(!m_motion->Ready()) m_motion->Build(path);
+            if(m_motion->Custom())
+                return m_motion->Path(mpPathTypes,mpPathPoints,mPathPoints,m_scalex,m_scaley);
+        }
+        return path.Copy(mpPathTypes, mpPathPoints, mPathPoints);
+    }
+#ifdef VMOD_PORTABLE
+    return false;
+#else
     CMyFont font(m_style);
 
 #ifdef _VSMOD
@@ -2366,6 +2439,7 @@ bool CText::CreatePath()
     if(whole) TextCachePut(key, 0, mpPathTypes ? mpPathTypes : (const BYTE*)"", mpPathPoints, mPathPoints);
 
     return(true);
+#endif
 }
 
 // CPolygon
@@ -2378,9 +2452,19 @@ CPolygon::CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int ken
     // font. Preserve the old fallback height for an invalid path.
     if(!ParseStr())
     {
+        if(Scene().text)
+        {
+            const auto run = Scene().text->Shape(m_style, CStringW());
+            const auto& path = *run;
+            m_ascent = (int)(m_style.fontScaleY / 100 * path.ascent);
+            m_descent = (int)(m_style.fontScaleY / 100 * path.descent);
+            return;
+        }
+#ifndef VMOD_PORTABLE
         CMyFont font(m_style);
         m_ascent = (int)(m_style.fontScaleY / 100 * font.m_ascent);
         m_descent = (int)(m_style.fontScaleY / 100 * font.m_descent);
+#endif
     }
 }
 
@@ -2819,7 +2903,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
             DWORD a = 0xff - w->m_style.alpha[3];
             if(alpha > 0) a = MulDiv(a, 0xff - alpha, 0xff);
             COLORREF shadow = revcolor(w->m_style.colors[3]) | (a << 24);
-            DWORD sw[6] = {shadow, -1};
+            DWORD sw[6] = {shadow, ~0u};
 
             // patch m010. png background
             // subpixel positioning
@@ -2864,7 +2948,7 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
             DWORD aoutline = w->m_style.alpha[2];
             if(alpha > 0) aoutline += MulDiv(alpha, 0xff - w->m_style.alpha[2], 0xff);
             COLORREF outline = revcolor(w->m_style.colors[2]) | ((0xff - aoutline) << 24);
-            DWORD sw[6] = {outline, -1};
+            DWORD sw[6] = {outline, ~0u};
 
             // patch m010. png background
             // subpixel positioning
@@ -3605,13 +3689,17 @@ CRect CScreenLayoutAllocator::AllocRect(CSubtitle* s, int segment, int entry, in
 
 // CRenderedTextSubtitle
 
-bool CRenderedTextSubtitle::s_useLibass = false;
+#ifdef VMOD_PORTABLE
+CRenderedTextSubtitle::CRenderedTextSubtitle()
+    : m_doOverrideStyle(false), m_pStyleOverride(nullptr)
+#else
+TextRenderer CRenderedTextSubtitle::s_renderer = TextRenderer::VSFilterMod;
 bool CRenderedTextSubtitle::s_useGpu = false;
 
 CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOverride, bool doOverride)
     : ISubPicProviderImpl(pLock), m_doOverrideStyle(doOverride), m_pStyleOverride(styleOverride)
+#endif
 {
-    m_libass = s_useLibass ? new CLibassRenderer() : NULL;
     m_size = CSize(0, 0);
     m_videoSize = CSize(0, 0);
     m_hdrPass = 0;
@@ -3622,51 +3710,91 @@ CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOve
     m_frames = 0;
 
     m_scene = new RenderScene();
-    InitializeSRWLock(&m_renderLock);
+#ifdef VMOD_PORTABLE
+    m_useAssText = true;
+    m_scene->text.reset(new vsfm::AssText(*this));
+#else
+    SetRenderer(s_renderer);
     UseGpu(s_useGpu);
+#endif
+    InitializeSRWLock(&m_renderLock);
 }
 
 CRenderedTextSubtitle::~CRenderedTextSubtitle()
 {
     Deinit();
 
+#ifndef VMOD_PORTABLE
     delete m_libass;
+#endif
     delete m_scene;
 }
 
-void CRenderedTextSubtitle::UseLibass(bool use)
+#ifdef VMOD_PORTABLE
+void CRenderedTextSubtitle::SetGpu(const std::shared_ptr<vmod::Gpu>& gpu)
 {
-    if(use == (m_libass != NULL)) return;
+    m_scene->gpu=gpu;
+    Deinit();
+}
+
+void CRenderedTextSubtitle::FontsChanged()
+{
+    m_scene->text->Clear();
+    OnChanged();
+}
+
+bool CRenderedTextSubtitle::MissingFont() const { return m_scene->text->missing; }
+#else
+void CRenderedTextSubtitle::SetRenderer(TextRenderer renderer)
+{
+    m_useAssText = renderer == TextRenderer::LibassVmod;
+    if(m_useAssText && !m_scene->text) m_scene->text.reset(new vsfm::AssText(*this));
+    if(!m_useAssText) m_scene->text.reset();
+#ifdef VMOD_ACCEL
+    if(!m_useAssText) m_scene->gpu.reset();
+    else if(!m_scene->gpu) m_scene->gpu=vmod::hostGpu();
+#endif
+    const bool plain = renderer == TextRenderer::Libass;
+    if(plain == (m_libass != nullptr)) return;
     delete m_libass;
-    m_libass = use ? new CLibassRenderer() : NULL;
+    m_libass = nullptr;
+    if(plain) m_libass = new CLibassRenderer();
 }
 
 void CRenderedTextSubtitle::UseGpu(bool use)
 {
     m_gpu = use;
 #if VSFM_NATIVE_GPU
-    m_scene->gpu.allowed = use;
+    m_scene->nativeGpu.allowed = use;
 #endif
 }
+#endif
 
 void CRenderedTextSubtitle::OnOpened()
 {
+#ifndef VMOD_PORTABLE
     if(m_libass && m_exttype == EXTSSA && m_mode == TIME) m_libass->SetFile(m_path, GetCount());
+#endif
 }
 
 void CRenderedTextSubtitle::Copy(CSimpleTextSubtitle& sts)
 {
-    __super::Copy(sts);
+    CSimpleTextSubtitle::Copy(sts);
 
     m_size = CSize(0, 0);
 
     if(CRenderedTextSubtitle* pRTS = dynamic_cast<CRenderedTextSubtitle*>(&sts))
     {
         m_size = pRTS->m_size;
-        UseLibass(pRTS->m_libass != NULL);
+#ifndef VMOD_PORTABLE
+        SetRenderer(pRTS->m_libass ? TextRenderer::Libass :
+                    pRTS->m_useAssText ? TextRenderer::LibassVmod : TextRenderer::VSFilterMod);
         UseGpu(pRTS->m_gpu);
+#endif
     }
+#ifndef VMOD_PORTABLE
     if(m_libass) m_libass->Clear(); // its styles and lines are the copied ones
+#endif
 }
 
 void CRenderedTextSubtitle::CopyOpened(CRenderedTextSubtitle& from)
@@ -3679,15 +3807,19 @@ void CRenderedTextSubtitle::CopyOpened(CRenderedTextSubtitle& from)
 void CRenderedTextSubtitle::Empty()
 {
     Deinit();
+    if(m_scene->text) m_scene->text->Clear();
+#ifndef VMOD_PORTABLE
     if(m_libass) m_libass->Clear();
-
-    __super::Empty();
+#endif
+    CSimpleTextSubtitle::Empty();
 }
 
 void CRenderedTextSubtitle::OnChanged()
 {
-    __super::OnChanged();
+    CSimpleTextSubtitle::OnChanged();
+#ifndef VMOD_PORTABLE
     if(m_libass) m_libass->Changed(GetCount());
+#endif
 
     POSITION pos = m_subtitleCache.GetStartPosition();
     while(pos)
@@ -6463,7 +6595,7 @@ bool CRenderedTextSubtitle::LoadModImage(const CString& name, MOD_PNGIMAGE& out)
 {
     // the folder the script names for its pictures (Update Details, in Aegisub), unless it is on a server: then the
     // script's own folder
-    CString fpath = !m_resPath.IsEmpty() && !IsNetworkName(m_resPath) ? m_resPath : m_path.Left(m_path.ReverseFind('\\') + 1);
+    CString fpath = !m_resPath.IsEmpty() && !IsNetworkName(m_resPath) ? m_resPath : m_path.Left(max(m_path.ReverseFind('\\'), m_path.ReverseFind('/')) + 1);
     for(ptrdiff_t k = 0, j = mod_images.GetCount(); k < j; k++)
     {
         if(mod_images[k].filename == name || mod_images[k].filename == fpath + name)
@@ -6472,14 +6604,21 @@ bool CRenderedTextSubtitle::LoadModImage(const CString& name, MOD_PNGIMAGE& out)
             return true;
         }
     }
-    if(IsNetworkName(name)) return false;
+#if !defined(VMOD_PORTABLE) || defined(VMOD_CSRI)
+#ifdef VMOD_CSRI
+    if(!m_fileImages) return false;
+#endif
+    if(IsNetworkName(name) || name.IsEmpty()) return false;
     MOD_PNGIMAGE t_temp;
-    if(t_temp.initImage(fpath + name, PictureRoom()) || t_temp.initImage(name, PictureRoom())) // beside the script, then as it is named
+    if((!fpath.IsEmpty() && !IsNetworkName(fpath + name) && t_temp.initImage(fpath + name, PictureRoom()))
+       || t_temp.initImage(name, PictureRoom())) // beside the script, then as it is named
     {
         out = t_temp;
-        mod_images.Add(t_temp);
+        KeepImage(t_temp);
         return true;
     }
+#endif
+
     return false;
 }
 #endif
@@ -6736,7 +6875,33 @@ class FieldRows : public vsfm::made::Rows
 public:
     float* to;
     int x0, y0, pitch;
-    void Run(int x, int y, int n, const float* const c[4])
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+    std::vector<float>* storage;
+    const vsfm::made::Word* word;
+    int height;
+
+    void Blank(int, int, int) override {} // Field() supplies a zero border
+    float* Field(int x, int y, int w, int h) override
+    {
+        // Cropping must also preserve the comparison with the original
+        // glyph. Only remove rows and columns where both fields are zero.
+        const bool crop = (x - 1 <= x0 || x - 1 <= word->x) &&
+                          (y - 1 <= y0 || y - 1 <= word->y) &&
+                          (x + w + 1 >= x0 + pitch || x + w + 1 >= word->x + word->w) &&
+                          (y + h + 1 >= y0 + height || y + h + 1 >= word->y + word->h);
+        if(crop)
+        {
+            x0 = x - 1;
+            y0 = y - 1;
+            pitch = w + 2;
+            height = h + 2;
+        }
+        storage->assign((size_t)pitch * height, 0.0f);
+        to = storage->data();
+        return crop ? to : nullptr;
+    }
+#endif
+    void Run(int x, int y, int n, const float* const c[4]) override
     {
         float* const d = to + (ptrdiff_t)pitch * (y - y0) + (x - x0);
         for(int k = 0; k < n; k++) d[k] = c[0][k];
@@ -6838,27 +7003,39 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
                 LayerArea(u, scene, word, box);
                 const int x0 = max(box[0], -kBeyond), y0 = max(box[1], -kBeyond), x1 = min(box[2], spd.w + kBeyond), y1 = min(box[3], spd.h + kBeyond);
                 if(x1 <= x0 || y1 <= y0) continue;
-                const int W = x1 - x0 + 2, H = y1 - y0 + 2; // with a pixel of nothing all round
-                field.assign((size_t)W * H, 0.0f);
+                int W = x1 - x0 + 2, H = y1 - y0 + 2; // with a pixel of nothing all round
                 FieldRows to;
-                to.to = &field[0];
                 to.x0 = x0 - 1;
                 to.y0 = y0 - 1;
                 to.pitch = W;
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+                to.storage = &field;
+                to.height = H;
+                to.word = &word;
+                to.to = nullptr;
+                if(u.tag->native) to.Field(x0, y0, W - 2, H - 2);
+#else
+                field.assign((size_t)W * H, 0.0f);
+                to.to = &field[0];
+#endif
                 if(!PaintLayer(u, scene, word, x0, y0, x1 - x0, y1 - y0, to)) continue;
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+                W = to.pitch;
+                H = to.height;
+#endif
 
                 // the glyphs as they are: they keep their own outline, which is finer
                 bool same = true;
                 for(int r = 0; r < H && same; r++)
                     for(int c = 0; c < W && same; c++)
                     {
-                        const int gx = x0 - 1 + c - word.x, gy = y0 - 1 + r - word.y;
+                        const int gx = to.x0 + c - word.x, gy = to.y0 + r - word.y;
                         const float g = gx >= 0 && gy >= 0 && gx < word.w && gy < word.h ? word.cover[word.pitch * gy + gx * 2] * (1.0f / kCovered) : 0.0f;
                         const float d = field[(size_t)W * r + c] - g;
                         same = d < 0.01f && d > -0.01f;
                     }
                 if(same) continue;
-                Trace(&field[0], x0 - 1, y0 - 1, W, H, points, begins);
+                Trace(&field[0], to.x0, to.y0, W, H, points, begins);
                 w->m_shapedPts.resize(points.size());
                 w->m_shapedTypes.resize(points.size());
                 for(size_t i = 0; i < points.size(); i++)
@@ -7183,8 +7360,11 @@ void CRenderedTextSubtitle::ApplyPAR(STSStyle& stss) const
 
 void CRenderedTextSubtitle::DrawingScaleFor(int relativeTo, double& sx, double& sy) const
 {
-    sx = m_dstScreenSize.cx > 0 ? 1.0 * (relativeTo == 1 ? m_vidrect.Width() : m_size.cx) / (m_dstScreenSize.cx * 8.0) : 1.0;
-    sy = m_dstScreenSize.cy > 0 ? 1.0 * (relativeTo == 1 ? m_vidrect.Height() : m_size.cy) / (m_dstScreenSize.cy * 8.0) : 1.0;
+    // The Windows Release renderer multiplies by the reciprocal. Preserve
+    // that rounding before truncating override coordinates to eighths. Even
+    // equal input and output dimensions can give the value just below one.
+    sx = m_dstScreenSize.cx > 0 ? (relativeTo == 1 ? m_vidrect.Width() : m_size.cx) * (1.0 / (m_dstScreenSize.cx * 8.0)) : 1.0;
+    sy = m_dstScreenSize.cy > 0 ? (relativeTo == 1 ? m_vidrect.Height() : m_size.cy) * (1.0 / (m_dstScreenSize.cy * 8.0)) : 1.0;
 }
 
 CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
@@ -7546,6 +7726,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
 //
 
+#ifndef VMOD_PORTABLE
 STDMETHODIMP CRenderedTextSubtitle::NonDelegatingQueryInterface(REFIID riid, void** ppv)
 {
     CheckPointer(ppv, E_POINTER);
@@ -7596,6 +7777,7 @@ STDMETHODIMP_(bool) CRenderedTextSubtitle::IsAnimated(POSITION pos)
     return(true);
 }
 
+#endif
 // As in HasVmoeTag, these are hints. Leave parsing to the existing handlers.
 // Keep them with the entry through the depth sort and the hidden group pass.
 static unsigned SceneTags(const CStringW& str, int* drawing = nullptr)
@@ -7615,8 +7797,7 @@ static unsigned SceneTags(const CStringW& str, int* drawing = nullptr)
         if(*p == 'p' && p[1] == '1') vector = true;
         if(*p == 't' && p[1] == '(') transform = true;
 #if VSFM_LINE_MOTION
-        // An animated shutter also benefits from the sharp stamp cache
-        // when the path does not itself scale or turn over time.
+        // A moving shutter can reuse the sharp mask of a fixed shape.
         if(*p == 'm' && p[1] == 'o' && !wcsncmp(p,L"motionblur(",11)) transform = true;
 #endif
         if(*p == '~' && !wcsncmp(p, L"~vmoe~", 6)) p += 6;
@@ -7639,7 +7820,8 @@ struct LSub
 {
     int idx, layer, readorder;
     unsigned tags;
-    int drawing, drawingWriter;
+    int drawing;
+    int drawingWriter;
 };
 
 static int lscomp(const void* ls1, const void* ls2)
@@ -7661,18 +7843,27 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
     bool cut = false; // left before its end
     try
     {
+#ifndef VMOD_PORTABLE
         if(m_libass)
         {
             vsfm::Held held(m_renderLock);
             hr = m_libass->Render(*this, spd, rt, fps, m_hdrPass != 0, bbox, m_videoSize);
         }
-        else hr = RenderFrame(spd, rt, fps, bbox);
+        else
+#endif
+            hr = RenderFrame(spd, rt, fps, bbox);
     }
     catch(...) // (the program's own exceptions, new's among them; not a fault of the processor)
     {
         vsfm::NoteThrown();
         cut = true;
+#ifdef VMOD_PORTABLE
+        // The C API and CSRI adapters can discard a partial frame, even
+        // when the renderer stopped for a reason other than allocation.
+        hr = E_FAIL;
+#else
         hr = S_OK;
+#endif
         bbox = CRect(0, 0, spd.w, spd.h);
     }
     if(!cut && vsfm::Refused() == was) return hr;
@@ -7681,12 +7872,14 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
     // outline, say. The next frame begins afresh
     try
     {
+#ifndef VMOD_PORTABLE
         ForgetTexts();
-#ifdef _VSMOD
-        vsfm::made::Forget();
+        ForgetFonts();
         vert::Forget();
 #endif
-        ForgetFonts();
+#ifdef _VSMOD
+        vsfm::made::Forget();
+#endif
     }
     catch(...) {} // (no memory for a new list of fonts)
     {
@@ -7696,7 +7889,10 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         SetBlendIsolated(false);
 #endif
         vsfm::Held held(m_renderLock);
+#ifndef VMOD_PORTABLE
         if(m_libass) m_libass->Forget();
+#endif
+        if(m_scene->text) m_scene->text->Clear();
         POSITION pos = m_subtitleCache.GetStartPosition();
         while(pos)
         {
@@ -7911,6 +8107,9 @@ static bool NoteSolidBody(CSubtitle* s, int time, int delay, int alpha, CPoint o
 }
 
 #include "ParticleBatch.inl"
+#ifdef VMOD_PARTICLES
+#include "../libass-vmod/gpu/ParticleClient.h"
+#endif
 #include "DynamicDrawings.inl"
 
 // One frame of a script. RenderFrame takes the steps below in this order; what one of them finds is kept here for the rest
@@ -8034,8 +8233,9 @@ bool FrameDraw::TakeLines()
 
     rts.m_sla.AdvanceToSegment(segment, now->subs);
 
-    // (m_share is no hindrance here or below: these runs are blended in the ordinary way alone, which leaves in a
-    // pixel's alpha how much of the picture still shows)
+    // An overlay only changes the alpha rule for special blend modes and
+    // paint sampled from the video (see shares in OverlayMix). Both batch
+    // parsers accept normal, solid colours only. Keep other lines in place.
     if(rts.m_mode == TIME && !rts.m_hdrPass && !rts.m_doOverrideStyle &&
        !rts.m_layoutRes.cx && spd.bpp == 32 && now->subs.GetCount() >= 512 &&
        now->subs.GetCount() <= 131072 && vsfm::CpuCount() > 1 && vsfm::HasAVX2())
@@ -8047,6 +8247,19 @@ bool FrameDraw::TakeLines()
         }
         if(rts.m_particles && rts.m_particles->ready && rts.m_particles->mixed) mixed = rts.m_particles.get();
     }
+#ifdef VMOD_PORTABLE
+    // The SDK replaces the script on load and revokes this guarantee on
+    // the first packet edit. No time-dependent layout or paint is reused.
+    if(rts.m_fixedEvents && !mixed && rts.m_dynamic &&
+       rts.m_dynamic->fixedSegment == segment && !rts.m_dynamic->fixedOrder.empty() &&
+       rts.m_dynamic->fixedOrder.size() == now->subs.GetCount())
+    {
+        subs = rts.m_dynamic->fixedOrder;
+        drawings = (int)subs.size();
+        unseen.assign(subs.size(),0);
+        return true;
+    }
+#endif
     subs.resize(now->subs.GetCount());
     // Inspect the text just once, before sorting. Workers only touch
     // their own slots, never the subtitle cache or shared parser state.
@@ -8337,6 +8550,9 @@ void FrameDraw::FlushGroups(ptrdiff_t upto)
         DrawGlows();
         const CRect rc = rg.rc & CRect(0, 0, spd.w, spd.h);
         if(rg.hide || rc.IsRectEmpty()) continue;
+#ifdef VMOD_CSRI
+        spd.Preserve(rc);
+#endif
         CompositeGroup(spd.bits, spd.pitch, rts.m_groupBufs[g].data(), spd.w * 4, rc, rg.mode, rts.m_hdrPass > 1 || rts.m_hdrPass < 0);
         if(rg.mode == BLEND_NORMAL) layers[g].under = spd.bits;
         box |= rc;
@@ -8404,28 +8620,44 @@ void FrameDraw::Draw()
     size_t firstWord = 0;
     std::vector<WordPaint> notes;
     GlowsWait glowsWait;
-    if(subs.size() >= 128 && vsfm::CpuCount() > 1 && !tags && !rts.m_hdrPass &&
-       !rts.m_layoutRes.cx && spd.bpp == 32 && vsfm::HasAVX2())
+    // The WebAssembly mixer has its own bounded SIMD128 row kernel. The
+    // drawing cache also works on one thread, without native AVX2.
+    const bool nativeBatch = vsfm::CpuCount() > 1 && vsfm::HasAVX2();
+#ifdef __wasm_simd128__
+    const bool canBatch = drawings >= 128;
+#else
+    const bool canBatch = nativeBatch;
+#endif
+    if(subs.size() >= 128 && canBatch && !tags && !rts.m_hdrPass &&
+       !rts.m_layoutRes.cx && spd.bpp == 32)
     {
         if(drawings >= 128 && (!mixed || mixed->ordinary >= 128) && rts.m_mode == TIME &&
            !rts.m_doOverrideStyle && subs.size() <= 131072)
         {
             if(!rts.m_dynamic) rts.m_dynamic = std::make_shared<DynamicDrawings>();
-            if(rts.m_dynamic->Prepare(spd,rts,subs.data(),(int)subs.size(),t,fps,mixed))
+            if(rts.m_dynamic->Prepare(spd,rts,subs.data(),(int)subs.size(),t,fps,mixed,segment))
                 dynamic = rts.m_dynamic.get();
         }
-        // A run made entirely of vector masks has no words to record.
-        // Keep the second (ordered draw) walk unchanged, including recovery.
-        while(firstWord<subs.size() && ((dynamic && dynamic->Ready(firstWord)) ||
+        // A complete batch needs no word layout or arrays of blank bodies.
+        // Leave the ordered draw pass unchanged, including partial fallback.
+        while(firstWord < subs.size() && ((dynamic && dynamic->Ready(firstWord)) ||
               (mixed && mixed->images[firstWord].src))) ++firstWord;
-        if(firstWord<subs.size())
+        if(nativeBatch && firstWord < subs.size())
         {
             bodies.resize(subs.size());
             notes.reserve(subs.size()-firstWord);
             moves.reserve(subs.size()-firstWord);
         }
     }
-    for(size_t i = firstWord; (vsfm::CpuCount() > 1 || casting) && i < subs.size(); i++)
+#ifdef VMOD_PORTABLE
+    // Keep the Windows renderer's first paint order on single-threaded
+    // hosts too. Behind layers call Paint before PaintWords, which would
+    // otherwise project a card before its anchor or shadow is in place.
+    const bool prepareWords = true;
+#else
+    const bool prepareWords = vsfm::CpuCount() > 1 || casting;
+#endif
+    for(size_t i = firstWord; prepareWords && i < subs.size(); i++)
     {
         if((dynamic && dynamic->Ready(i)) || (mixed && mixed->images[i].src)) continue;
         if(!bodies.empty())
@@ -8457,6 +8689,17 @@ void FrameDraw::Draw()
         }, 16, 128);
         if(casting) TakeCasters();
     }
+#ifdef VMOD_PLAIN_BATCH
+    // The solid-body list can contain gaps. Queue the ordinary words
+    // between solid runs and flush them before each direct draw.
+    const bool plain = !tags && !casting && groups.empty() && !rts.m_hdrPass && !PictureRead() &&
+                       !mixed && !dynamic;
+#ifdef __EMSCRIPTEN__
+    PlainBatch batch(spd,plain);
+#else
+    if(spd.backup && spd.backup->plain) spd.backup->plain->Start(spd,plain);
+#endif
+#endif
     for(size_t i = 0; i < subs.size(); i++)
     {
         if(stopped())
@@ -8469,7 +8712,7 @@ void FrameDraw::Draw()
         {
             size_t end = i + 1;
             while(end < subs.size() && dynamic->Ready(end)) ++end;
-            dynamic->Draw(spd,box,i,end,[&](size_t j){ DrawLine(j,NULL); });
+            dynamic->Draw(spd,box,i,end,[&](size_t j) { DrawLine(j,nullptr); });
             i = end - 1;
             continue;
         }
@@ -8485,6 +8728,9 @@ void FrameDraw::Draw()
         {
             size_t end = i + 1;
             while(end < subs.size() && bodies[end].word) ++end;
+#ifdef VMOD_PLAIN_BATCH
+            if(auto* batch = PlainBatch::Current()) batch->Flush();
+#endif
             DrawSolidRun(spd, box, &bodies[i], end - i);
             i = end - 1;
             continue;
@@ -8492,6 +8738,9 @@ void FrameDraw::Draw()
         DrawLine(i, NULL);
     }
 
+#if defined(VMOD_PLAIN_BATCH) && defined(__EMSCRIPTEN__)
+    batch.Finish(&spd,&box);
+#endif
     FlushGroups(subs.size());
     DrawGlows();
     ClearGroups();
@@ -8540,6 +8789,14 @@ void FrameDraw::DrawLine(size_t i, std::vector<WordPaint>* notes)
         return;
     }
 
+#ifdef VMOD_PLAIN_BATCH
+    // Layers and feather clips can sample the frame before reaching
+    // PieceDraw::Mix. Finish the preceding plain run before that happens.
+    if(auto* batch = PlainBatch::Current())
+        if(s->m_layers || s->m_fMade || s->m_fMadeShape || s->m_fMadeVideo || s->m_f3d ||
+           s->m_fOccl || grouped || d.mask || d.maskAt.enable || d.maskAt.feather)
+            batch->Finish();
+#endif
     if(s->m_fOccl) d.alpha = 255 - (int)((255 - d.alpha) * Seen(s) + 0.5);
     // the words' outlines as the script's own tags have them in this frame
     if(s->m_fMadeShape) rts.ShapeMade(s, d.to, d.top, d.org, d.turn);
@@ -8803,6 +9060,7 @@ void FrameDraw::PaintWords(LineDraw& d)
 HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
 {
     const DrawingState state(*this);
+    if(m_scene->text) m_scene->text->Begin();
 
     if(m_size != CSize(spd.w * 8, spd.h * 8) || m_vidrect != CRect(spd.vidrect.left * 8, spd.vidrect.top * 8, spd.vidrect.right * 8, spd.vidrect.bottom * 8))
         Init(CSize(spd.w, spd.h), spd.vidrect);
@@ -8810,7 +9068,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     m_frames++;
 
 #if VSFM_NATIVE_GPU
-    m_scene->gpu.Tidy();
+    m_scene->nativeGpu.Tidy();
     if(m_dynamic) m_dynamic->Tidy();
 #endif
 
@@ -8833,6 +9091,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     return !frame.subs.empty() && !frame.box.IsRectEmpty() ? S_OK : S_FALSE;
 }
 
+#ifndef VMOD_PORTABLE
 // IPersist
 
 STDMETHODIMP CRenderedTextSubtitle::GetClassID(CLSID* pClassID)
@@ -8886,3 +9145,4 @@ STDMETHODIMP CRenderedTextSubtitle::Reload()
     if(!CFile::GetStatus(m_path, s)) return E_FAIL;
     return !m_path.IsEmpty() && Open(m_path, DEFAULT_CHARSET) ? S_OK : E_FAIL;
 }
+#endif

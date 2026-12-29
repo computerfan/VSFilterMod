@@ -1,0 +1,86 @@
+#version 450
+// Adapted from qwe7989199/VSFilterMod, PR #11 (608d2d9), GPL-2.0-or-later.
+#extension GL_GOOGLE_include_directive : require
+#include "particle.glsl"
+
+// Each invocation owns two destination pixels for the whole run. Never
+// parallelize two writes to the same pixel, even for opaque-looking fills.
+layout(local_size_x=16,local_size_y=8) in;
+struct Paint { ivec2 origin; uvec2 size; uint ink, stroke, source, flags; };
+shared Paint batch[128];
+
+// Exact Rasterizer.h ColourOver. Pairs of independent 16-bit lanes
+// fit in a word even after adding 128 and the high byte of each sum.
+uint of255(uint x)
+{
+    x += 128u;
+    return (x + (x >> 8)) >> 8;
+}
+uint blend(uint old, uint tint, uint k)
+{
+    uint a = of255(k*(tint>>24));
+    uint back = 255u-a;
+    const uint rb = 0xff00ffu;
+    uint even = (old&rb)*back + (tint&rb)*a + 0x00800080u;
+    uint odd = ((old>>8)&rb)*back + ((tint>>8)&255u)*a + 0x00800080u;
+    even = ((even + ((even>>8)&rb))>>8)&rb;
+    odd = (odd + ((odd>>8)&rb))&0xff00ff00u;
+    return even|odd;
+}
+
+// Motion rows have a fixed pitch. Sharp coverage is packed by width.
+// Both store body and full coverage in the same order as the CPU painter.
+uint applyPaint(uint old, ivec2 at, Paint c)
+{
+    uvec2 d = uvec2(at-c.origin);
+    if(any(greaterThanEqual(d,c.size))) return old;
+    uint k;
+    if((c.flags&MOTION)!=0) {
+        uint i = d.y*cfg.side+d.x;
+        k = sample16(masks[c.source+(i>>1)],i);
+    } else k = sharp(c.source,d.y*c.size.x+d.x);
+    uint body = k&255u, border = k>>8;
+    if((c.flags&FULL)==0) border -= min(body,border);
+    if((c.stroke>>24)!=0) old = blend(old,c.stroke,border);
+    if((c.ink>>24)!=0) old = blend(old,c.ink,body);
+    return old;
+}
+
+void main()
+{
+    uvec2 cell = gl_WorkGroupID.xy;
+    uint tile = (cell.y+cfg.top/16)*cfg.pitch+cell.x+cfg.left/16;
+    uint first = bins[tile], last = bins[tile+1];
+    uvec2 q = cell*16u+gl_LocalInvocationID.xy;
+    ivec2 at = ivec2(q+uvec2(cfg.left,cfg.top));
+    uint addr = q.y*cfg.width+q.x;
+    bool ok0 = q.x<cfg.width && q.y<cfg.height;
+    bool ok1 = q.x<cfg.width && q.y+8<cfg.height;
+    uint lo = cfg.solid!=0 || !ok0 ? cfg.background : pixels[addr];
+    uint hi = cfg.solid!=0 || !ok1 ? cfg.background : pixels[addr+8*cfg.width];
+    for(uint a=first; a<last; a+=128) {
+        uint n = min(last-a,128u);
+        uint lane = gl_LocalInvocationIndex;
+        if(lane<n) {
+            uint id = bins[a+lane];
+            Job job = readJob(id);
+            uvec4 p = job.paint;
+            uint flags = p.y>>24, r = ((p.y>>16)&15)+((p.y>>20)&15);
+            uvec2 size = uvec2(p.y&255,(p.y>>8)&255);
+            bool motion = (flags&MOTION)!=0;
+            if(motion) size += 2u*r;
+            uint row = job.maskRow;
+            if((job.src>>31)!=0) row=words[16u*(id-1u)+7u];
+            uint src = motion ? row*(cfg.side/2) : job.src;
+            batch[lane] = Paint(xy(p.x),size,p.z,p.w,src,flags);
+        }
+        barrier();
+        for(uint j=0; j<n; ++j) {
+            lo = applyPaint(lo,at,batch[j]);
+            hi = applyPaint(hi,at+ivec2(0,8),batch[j]);
+        }
+        barrier();
+    }
+    if(ok0) pixels[addr] = lo;
+    if(ok1) pixels[addr+8*cfg.width] = hi;
+}

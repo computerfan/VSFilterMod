@@ -4,6 +4,10 @@
 #include "AnchorMatrix.hh"
 #include "MarkRecord.hh"
 
+#ifdef VMOD_HB_GRID
+extern "C" hb_user_data_key_t vmod_mark_grid_key;
+#endif
+
 namespace OT {
 namespace Layout {
 namespace GPOS_impl {
@@ -49,6 +53,23 @@ apply_mark_attachment (hb_ot_apply_context_t *c,
   buffer->unsafe_to_break (glyph_pos, buffer->idx + 1);
   mark_anchor.get_anchor (c, buffer->cur().codepoint, &mark_x, &mark_y);
   glyph_anchor.get_anchor (c, buffer->info[glyph_pos].codepoint, &base_x, &base_y);
+
+#ifdef VMOD_HB_GRID
+  // The enlarged monochrome text grid snaps anchors independently,
+  // before subtracting them or applying any attachment chains. Simulated
+  // bold scales the outlines down but retains the original em here.
+  const int *em = (const int *) hb_font_get_user_data (hb_font_get_parent (c->font),
+                                                      &vmod_mark_grid_key);
+  if (em && c->font->x_scale > 0 && c->font->y_scale > 0)
+  {
+    double sx = (double) *em / c->font->x_scale;
+    double sy = (double) *em / c->font->y_scale;
+    base_x = (float) (64 * floor (base_x * sx + .5));
+    base_y = (float) (64 * floor (base_y * sy + .5));
+    mark_x = (float) (64 * floor (mark_x * sx + .5));
+    mark_y = (float) (64 * floor (mark_y * sy + .5));
+  }
+#endif
 
   if (HB_BUFFER_MESSAGE_MORE && c->buffer->messaging ())
   {

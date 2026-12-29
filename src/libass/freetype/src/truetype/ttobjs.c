@@ -1031,7 +1031,12 @@
       /* Unscaled CVT values are already stored in 26.6 format.            */
       /* Note that this scaling operation is very sensitive to rounding;   */
       /* the integer division by 64 must be applied to the first argument. */
-      exec->cvt[i] = FT_MulFix( face->cvt[i] / 64, size->ttmetrics.scale );
+#ifdef VMOD_TT_MONO
+      if ( VMOD_TT_MONO( exec ) )
+        exec->cvt[i] = vmod_grid_scale( face->cvt[i] / 64, size->ttmetrics.scale );
+      else
+#endif
+        exec->cvt[i] = FT_MulFix( face->cvt[i] / 64, size->ttmetrics.scale );
       FT_TRACE6(( "  %3u: %f (%f)\n",
                   i, (double)face->cvt[i] / 64, (double)exec->cvt[i] / 64 ));
     }

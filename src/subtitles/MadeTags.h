@@ -55,6 +55,14 @@ namespace made
                                    // one more on each side, which holds 0
         float x0, y0;              // where the middle of pixel (0, 0) is, script pixels
         float sx, sy;              // its pixels in a script pixel
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+        // Conservative half-open bounds in plane coordinates. A negative
+        // right edge means the producer cannot guarantee a zero exterior.
+        int content[4] = {0, 0, -1, -1};
+        // A point plane can store a subrectangle. Retain the full grid for
+        // coordinate arithmetic. Subtract the origin only after snapping.
+        int originX = 0, originY = 0, gridW = 0, gridH = 0;
+#endif
         Picture() : frame(NULL), pitch(0), loX(0), hiX(0), loY(0), hiY(0), x0(0), y0(0), sx(1), sy(1)
         {
             for(int k = 0; k < 4; k++) plane[k] = NULL;
@@ -109,6 +117,12 @@ namespace made
         // retain the same pass and channel indices as the ordinary reads.
         struct Jacobi { int field, rhs, gate; float threshold; };
         Jacobi jacobi = {-1, -1, -1, 0};
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+        // Scalar operations on a grid. Whole-picture values still come
+        // from Start(), including the original parameter and time rules.
+        std::vector<int> gridCode, gridConstants;
+        unsigned zeroMask = 0; // output channels that vanish outside direct picture reads
+#endif
 
     private:
         friend class Compiler;
@@ -353,12 +367,34 @@ namespace made
 
     // a layer: how far on the frame it may draw, pixels: left, top, right, bottom (they may lie outside the frame)
     void LayerArea(const Use& u, const Scene& s, const Word& word, int box[4]);
-    // takes a layer's colours, up to kRun pixels of a row at a time, from several threads: red, green, blue and opacity,
-    // not multiplied, as the formulas give them
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+    // A simple layer may be composited into its destination on the device.
+    struct WebTarget
+    {
+        unsigned int* pixels;
+        unsigned pitch;
+        float opacity;
+        const float (*dither)[4];
+    };
+#endif
+    // Takes straight red, green, blue and opacity, up to kRun pixels at a time.
+    // PaintLayer may deliver different rows in parallel. Runs within a
+    // single row must not overlap in time (CSRI saves one span per row).
     class Rows
     {
     public:
         virtual void Run(int x, int y, int n, const float* const colour[4]) = 0;
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+        virtual bool Target(int, int, int, int, WebTarget&) { return false; }
+        // Optional direct output for a scalar field with a one-pixel border.
+        virtual float* Field(int, int, int, int) { return nullptr; }
+        virtual void Blank(int x, int y, int n)
+        {
+            static const float zero[kRun] = {};
+            const float* const c[] = {zero, zero, zero, zero};
+            for(int i = 0; i < n; i += kRun) Run(x + i, y, n - i < kRun ? n - i : kRun, c);
+        }
+#endif
     protected:
         ~Rows() {}
     };

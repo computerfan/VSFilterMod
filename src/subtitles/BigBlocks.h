@@ -1,6 +1,10 @@
 #pragma once
 
+#ifdef VMOD_PORTABLE
+#include "../libass-vmod/platform/Compat.h"
+#else
 #include <windows.h>
+#endif
 #include <stdlib.h>
 #include <vector>
 

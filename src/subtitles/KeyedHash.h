@@ -7,7 +7,16 @@
 #include <stddef.h>
 #include <string.h>
 
+#if defined(VMOD_PORTABLE) && !defined(_WIN32)
+#include <random>
+inline int rand_s(unsigned int* value)
+{
+    *value = std::random_device{}();
+    return 0;
+}
+#else
 extern "C" int __cdecl rand_s(unsigned int* value);
+#endif
 
 namespace vsfm
 {

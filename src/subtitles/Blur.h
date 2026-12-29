@@ -17,6 +17,15 @@
 #include "SeparableFilter.h"
 #include "Parallel.h"
 #include "BigBlocks.h"
+#ifdef __wasm_simd128__
+#include "WasmStampBlur.h"
+#endif
+#ifdef VMOD_WEB_HELPERS
+#include "../libass-vmod/platform/WebPool.h"
+#endif
+#ifdef VMOD_ACCEL
+#include "../libass-vmod/gpu/Device.h"
+#endif
 
 namespace vsfm
 {
@@ -114,29 +123,44 @@ namespace vsfm
         else SumPairs_SSE2<SUB>(rows, weights, n, add, acc, x0, x1);
     }
 
+    // Full overlay rows have 32 samples of padding. The smaller
+    // BlurStamp scratch arrays retain the 16-sample loop above.
+    template<bool SUB> void SumPlane(const RowPair* rows, const int* weights, int n, bool add, int* acc, int x0, int x1)
+    {
+#ifdef __wasm_simd128__
+        WasmBlurSums<SUB>(rows,weights,n,add,acc,x0,x1);
+#else
+        SumPairs<SUB>(rows,weights,n,add,acc,x0,x1);
+#endif
+    }
+
+    inline __m128i ScaleBlock(const int* acc, float k)
+    {
+#ifdef __wasm_simd128__
+        return ScaleBlur8(wasm_v128_load(acc),wasm_v128_load(acc+4),wasm_f32x4_splat(k));
+#else
+        const __m128 f = _mm_set1_ps(k);
+        const __m128i a = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_loadu_si128((const __m128i*)acc)), f));
+        const __m128i b = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_loadu_si128((const __m128i*)(acc + 4))), f));
+        return _mm_packs_epi32(a, b);
+#endif
+    }
+
     // out[x] = acc[x] * k, rounded, for x0 <= x < x1 (0 <= acc < 2^24, the result below 2^15); up to 7 values more
     inline void ScaleRow(const int* acc, float k, short* out, int x0, int x1)
     {
-        const __m128 f = _mm_set1_ps(k);
         for(int x = x0; x < x1; x += 8)
-        {
-            const __m128i a = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_loadu_si128((const __m128i*)(acc + x))), f));
-            const __m128i b = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_loadu_si128((const __m128i*)(acc + x + 4))), f));
-            _mm_storeu_si128((__m128i*)(out + x), _mm_packs_epi32(a, b));
-        }
+            _mm_storeu_si128((__m128i*)(out + x), ScaleBlock(acc+x,k));
     }
 
     // the same into one plane of the overlay, 0 to 255; the other plane stays. Nothing is touched beyond x1
     inline void PutRow(const int* acc, float k, unsigned char* row, int plane, int x0, int x1)
     {
-        const __m128 f = _mm_set1_ps(k);
         const __m128i keep = _mm_set1_epi16(plane ? (short)0x00ff : (short)0xff00), top = _mm_set1_epi16(255);
-        unsigned char last[16];
+        unsigned char last[16] = {};
         for(int x = x0; x < x1; x += 8)
         {
-            const __m128i a = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_loadu_si128((const __m128i*)(acc + x))), f));
-            const __m128i b = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_loadu_si128((const __m128i*)(acc + x + 4))), f));
-            __m128i v = _mm_min_epi16(_mm_packs_epi32(a, b), top);
+            __m128i v = _mm_min_epi16(ScaleBlock(acc+x,k), top);
             if(plane) v = _mm_slli_epi16(v, 8);
             unsigned char* o = row + 2 * x;
             const int n = 2 * (x1 - x);
@@ -278,6 +302,10 @@ namespace vsfm
     {
         const int r = filter.width/2;
         if(h > 48 || r < 1 || r > 5 || !filter.kernel[0]) return false;
+#ifdef __wasm_simd128__
+        return (r <= 3 ? WasmStampBlur<false> : WasmStampBlur<true>)(
+            buf,plane,w,h,filter.kernel+r,r,filter.divisor,kBlurUnit,left,right,top,bottom);
+#else
         if(!HasAVX2()) return false;
         if(w < 16)
         {
@@ -301,6 +329,7 @@ namespace vsfm
             return true;
         }
         return false;
+#endif
     }
 
     // Small two-pass Gaussian for stamps up to 128x128. Same weights,
@@ -364,11 +393,22 @@ namespace vsfm
             if(from[y] < to[y]) top = (std::min)(top, y), bottom = y;
         if(bottom < 0) return true;
         const BlurKernel ker(f);
+#ifdef VMOD_ACCEL
+        if(vmod::accelerate({buf, fine, plane, w, h, ker.tap.data(), ker.r, ker.divisor, direction, 0, 0,
+                             from.data(), to.data()})) return true;
+#endif
         const int rx = direction == 2 ? 0 : ker.r, ry = direction == 1 ? 0 : ker.r;
 
         // the rows that come out, in bands; and the columns each band can hold anything in
         const int y0 = (std::max)(0, top - ry), y1 = (std::min)(h, bottom + ry + 1);
-        const int band = ker.boxes() && ry ? (std::max)(48, ry) : 32;
+        int band = ker.boxes() && ry ? (std::max)(48, ry) : 32;
+#ifdef VMOD_WEB_HELPERS
+        // A large word may be the only word in the frame. A parallel
+        // word job already owns the pool and runs its own passes locally.
+        const bool keep = w<=16384 && ker.r<=4096;
+        const bool split = keep && int64_t(y1-y0)*w>=65536 && WebWorkers().Capacity()>1;
+        if(split) band = 12;
+#endif
         const int bands = (y1 - y0 + band - 1) / band;
         std::vector<int> b0(bands, w), b1(bands, 0);
         for(int k = 0; k < bands; k++)
@@ -398,12 +438,33 @@ namespace vsfm
 
         // across: the covered rows, in the columns the bands that read them need
         const int work = (int)(std::min<long long>)(1 << 20, (long long)w * (direction == 2 ? 1 : ker.boxes() ? 4 : 2));
-        ParallelRows(rows, work, [&](int r0, int r1)
+        struct Scratch
+        {
+            std::vector<short> line;
+            std::vector<int> acc, sum;
+            std::vector<RowPair> pairs;
+        };
+        auto scratch = [&](Scratch& local) -> Scratch& {
+#ifdef VMOD_WEB_HELPERS
+            // Obtain the cache on the worker itself. Limit retained
+            // capacity for both long rows and unusually wide kernels.
+            static thread_local Scratch cache;
+            if(keep) return cache;
+#endif
+            return local;
+        };
+        auto across = [&](int r0, int r1)
         {
             const int m = ker.r + pad;
-            std::vector<short> line((size_t)w + 2 * m, 0);      // line[m + x]: the plane's pixel x, 0 beyond both ends
-            std::vector<int> acc((size_t)w + pad), sum;
-            std::vector<RowPair> pairs(nt);
+            Scratch local;
+            auto& tmp = scratch(local);
+            auto& line = tmp.line;
+            auto& acc = tmp.acc;
+            auto& sum = tmp.sum;
+            auto& pairs = tmp.pairs;
+            line.assign((size_t)w+2*m,0); // line[m + x] is zero beyond both ends
+            acc.resize((size_t)w+pad);
+            pairs.resize(nt);
             for(int k = r0; k < r1; k++)
             {
                 const int y = top + k;
@@ -438,10 +499,23 @@ namespace vsfm
                         const RowPair p = { t ? l - t : l, t && t <= ker.r ? l + t : none.data() };
                         pairs[t] = p;
                     }
-                    SumPairs<false>(pairs.data(), tw.data(), nt, false, acc.data(), c0, c1);
+                    SumPlane<false>(pairs.data(), tw.data(), nt, false, acc.data(), c0, c1);
                     ScaleRow(acc.data(), scale, o, c0, c1);
                     memset(l + a, 0, (size_t)(b - a) * sizeof(short));
                 }
+#ifdef __wasm_simd128__
+                else if(!soft && ker.r<=63)
+                {
+                    WasmBlurPrefix(in-plane,plane,a,b,l,c0-ker.r,c1+ker.r+pad);
+                    for(int j=0; j<nb; ++j)
+                    {
+                        const int t = j<(int)ker.box.size() ? ker.box[j].t : 0;
+                        pairs[j] = {l+t+1,l-t};
+                    }
+                    SumPlane<true>(pairs.data(),bw.data(),nb,false,acc.data(),c0,c1);
+                    ScaleRow(acc.data(),scale,o,c0,c1);
+                }
+#endif
                 else
                 {
                     // s[x]: the sum of the pixels left of x
@@ -457,7 +531,13 @@ namespace vsfm
                 }
                 if(c1 < v1) memset(o + c1, 0, (size_t)(v1 - c1) * sizeof(short));
             }
-        }, 16);
+        };
+#ifdef VMOD_WEB_HELPERS
+        if(split) WebRows(rows,work,across,8,16384);
+        else across(0,rows);
+#else
+        ParallelRows(rows,work,across,16);
+#endif
 
         // down, back into the plane
         auto down = [&](int k)
@@ -465,8 +545,12 @@ namespace vsfm
             const int a = b0[k], b = b1[k];
             if(a >= b) return;
             const int s0 = y0 + k * band, s1 = (std::min)(y1, s0 + band);
-            std::vector<int> acc((size_t)w + pad, 0);
-            std::vector<RowPair> pairs((std::max)(nt, nb));
+            Scratch local;
+            auto& tmp = scratch(local);
+            auto& acc = tmp.acc;
+            auto& pairs = tmp.pairs;
+            acc.resize((size_t)w+pad);
+            pairs.resize((std::max)(nt, nb));
             const float scale = 1.0f / ((float)kBlurUnit * (ry ? ker.divisor : 1));
             for(int y = s0; y < s1; y++)
             {
@@ -483,7 +567,7 @@ namespace vsfm
                         const RowPair p = { t <= ker.r ? Mid(y - t) : none.data(), t && t <= ker.r ? Mid(y + t) : none.data() };
                         pairs[t] = p;
                     }
-                    SumPairs<false>(pairs.data(), tw.data(), nt, false, acc.data(), a, b);
+                    SumPlane<false>(pairs.data(), tw.data(), nt, false, acc.data(), a, b);
                 }
                 else
                 {
@@ -494,12 +578,16 @@ namespace vsfm
                         const RowPair p = { Mid(y + t), Mid(y - 1 - t) };
                         pairs[j] = p;
                     }
-                    SumPairs<true>(pairs.data(), bw.data(), nb, true, acc.data(), a, b);
+                    SumPlane<true>(pairs.data(), bw.data(), nb, true, acc.data(), a, b);
                 }
                 PutRow(acc.data(), scale, o, plane, a, b);
                 if(fine) PutFineRow(acc.data(), scale * kFineUnit, fine + (size_t)w * y, a, b);
             }
         };
+#ifdef VMOD_WEB_HELPERS
+        if(split) WebWorkers().For(bands,down);
+        else
+#endif
         if((long long)(y1 - y0) * w < 16384) for(int k = 0; k < bands; k++) down(k);
         else ParallelFor(bands, down);
         return true;
@@ -520,6 +608,9 @@ namespace vsfm
         if(!n && !side) return true;
         const int kUnit = 16;                                     // 255 * 16 * 16 fits 16 bits
         const int kLoss = (int)(7.5 / 16 * 255 / 64 * kUnit * 16 - 7.5 + 0.5); // (what the shift lets go is part of it)
+#ifdef VMOD_ACCEL
+        if(vmod::accelerate({buf, fine, plane, w, h, nullptr, 0, 1, 0, n, kLoss, nullptr, nullptr, side})) return true;
+#endif
         const size_t pitch = ((size_t)w + 31) & ~(size_t)15;
         unsigned short* const v = (unsigned short*)BigAlloc(pitch * h * sizeof(short));
         if(!v) return false;

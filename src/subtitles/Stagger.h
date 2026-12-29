@@ -1,6 +1,10 @@
 #pragma once
 #include "Limits.h"
+#include "../libass-vmod/AssText.h"
+#include "../libass-vmod/ass_shape.h"
+#ifndef VMOD_PORTABLE
 #include "LetterSize.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -108,8 +112,10 @@ public:
         // Keep surrogate pairs, marks, variation selectors, joined emoji
         // and flag pairs together. Leave contextual scripts in one run.
         const int n = text.GetLength();
+#ifndef VMOD_PORTABLE
         std::vector<WORD> kind(n);
         if(!n || !GetStringTypeW(CT_CTYPE3,text,n,kind.data())) return;
+#endif
         bool group = false;
         for(int i=0; i<n; i++)
             if((text[i]>=0x590 && text[i]<=0x109f) || (text[i]>=0x1780 && text[i]<=0x17ff))
@@ -129,7 +135,11 @@ public:
             {
                 int end = i;
                 const unsigned q = Code(text,end);
+#ifdef VMOD_PORTABLE
+                const bool mark = vmod_mark(q) ||
+#else
                 const bool mark = (kind[i] & (C3_NONSPACING|C3_DIACRITIC|C3_VOWELMARK)) ||
+#endif
                     (q>=0xfe00 && q<=0xfe0f) || (q>=0xe0100 && q<=0xe01ef) ||
                     (q>=0x1f3fb && q<=0x1f3ff) || (q>=0xe0020 && q<=0xe007f);
                 if(!mark && q!=0x200d && c!=0x200d && !(flag && q>=0x1f1e6 && q<=0x1f1ff)) break;
@@ -180,6 +190,35 @@ public:
 
     // Build immutable outlines once per laid-out run. Use prefix advances
     // measured on the whole string so spaces and kerning retain their places.
+    bool Build(const AssPath& run)
+    {
+        // Preserve the shaper's positions, including combined marks, spaces
+        // and contextual forms. The stagger timeline follows logical order.
+        for(Part& p : parts)
+        {
+            p.start = points.size();
+            for(const auto& c : run.clusters)
+            {
+                if(c.index < p.first || c.index >= p.first + p.length) continue;
+                points.insert(points.end(), run.points.begin()+c.begin, run.points.begin()+c.end);
+                types.insert(types.end(), run.types.begin()+c.begin, run.types.begin()+c.end);
+            }
+            p.end = points.size();
+            if(p.end == p.start) continue;
+            double l=1e30, r=-1e30, t=1e30, b=-1e30;
+            for(size_t j=p.start; j<p.end; ++j)
+            {
+                const POINT& pt = points[j];
+                l = min(l,(double)pt.x); r = max(r,(double)pt.x);
+                t = min(t,(double)pt.y); b = max(b,(double)pt.y);
+            }
+            p.x = (l+r)*.5;
+            p.y = (t+b)*.5;
+        }
+        failed = points.empty();
+        return !failed;
+    }
+#ifndef VMOD_PORTABLE
     // grow: the font is that many times smaller than the letters are to be.
     // False if Windows does not give the text in the font's size.
     bool Build(HDC dc, const CStringW& text, int spacing, double grow)
@@ -230,6 +269,7 @@ public:
         failed = points.empty();
         return true;
     }
+#endif
     bool Path(BYTE*& dstTypes, POINT*& dstPoints, size_t& count, double sx, double sy) const
     {
         free(dstTypes); free(dstPoints);

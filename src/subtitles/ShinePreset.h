@@ -104,7 +104,7 @@ public:
                             const float echo = Smooth((float)(edge/max(pixel,feather*.48)));
                             strength = max(strength,.65f*echo);
                         }
-                        rgba[3][i] = strength*(level/255.f)*v[Tint+3];
+                        rgba[3][i] = strength*(level*(1.f/255))*v[Tint+3];
                         any = any || strength > 0;
                     }
                     if(any) out.Run(first,Y,count,row);

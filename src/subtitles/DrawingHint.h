@@ -11,8 +11,13 @@ template<class Program> struct DrawingHint
 
     bool Matches(const CStringW& line) const
     {
+#ifdef VMOD_PORTABLE
+        // SubtitleString copies its storage. Equal text can have different addresses.
+        return text == line;
+#else
         // Holding the ATL copy keeps its shared buffer alive, even across replacements.
         return (LPCWSTR)text == (LPCWSTR)line;
+#endif
     }
 
     const Program* Get(const CStringW& line, int j, int start, Program& local)

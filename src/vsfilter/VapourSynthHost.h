@@ -49,8 +49,8 @@ namespace VapourSynth4 {
 namespace VapourSynth {
     class TextFilter final : public CTextSubFilter {
     public:
-        TextFilter(const wchar_t* file, int charset, float fps, bool libass)
-            : CTextSubFilter(CString(file), charset, fps, libass) {}
+        TextFilter(const wchar_t* file, int charset, float fps, TextRenderer backend)
+            : CTextSubFilter(CString(file), charset, fps, backend) {}
         bool opened() const { return m_pSubPicProvider != nullptr; }
     };
     class BitmapFilter final : public CVobSubFilter {
@@ -114,12 +114,10 @@ namespace VapourSynth {
             auto file = Utf8ToWideChar(name);
             const long refused = vsfm::Refused();
             if(subtitle) {
-                const char* renderer = host.data(in, "renderer");
-                bool libass = renderer && !_stricmp(renderer, "libass");
-                if(renderer && !libass && _stricmp(renderer, "vsfiltermod"))
-                    return "renderer must be \"vsfiltermod\" or \"libass\"";
+                TextRenderer backend;
+                if(const char* error = ParseTextRenderer(host.data(in, "renderer"), backend)) return error;
                 const int charset = host.integer(in, "charset", DEFAULT_CHARSET);
-                text = std::make_unique<TextFilter>(file.get(), charset, rate, libass);
+                text = std::make_unique<TextFilter>(file.get(), charset, rate, backend);
                 if(vsfm::Refused() != refused) return std::string("not enough memory to open ") + name;
                 if(!text->opened()) return std::string("can't open ") + name;
                 if(const char* wrong = text->SetHdrPass(host.number(in, "hdr", 0.f))) return wrong;

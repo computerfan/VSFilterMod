@@ -968,11 +968,22 @@
         else
 #endif /* TT_CONFIG_OPTION_GX_VAR_SUPPORT */
         {
-          for ( ; vec < limit; vec++ )
+#ifdef VMOD_TT_MONO
+          if ( FT_LOAD_TARGET_MODE( loader->load_flags ) == FT_RENDER_MODE_MONO )
           {
-            vec->x = FT_MulFix( vec->x, x_scale );
-            vec->y = FT_MulFix( vec->y, y_scale );
+            for ( ; vec < limit; vec++ )
+            {
+              vec->x = vmod_grid_scale( vec->x, x_scale );
+              vec->y = vmod_grid_scale( vec->y, y_scale );
+            }
           }
+          else
+#endif
+            for ( ; vec < limit; vec++ )
+            {
+              vec->x = FT_MulFix( vec->x, x_scale );
+              vec->y = FT_MulFix( vec->y, y_scale );
+            }
         }
       }
 
@@ -1157,6 +1168,19 @@
         x = FT_MulFix( x, x_scale );
         y = FT_MulFix( y, y_scale );
 
+#ifdef VMOD_TT_MONO
+        /* The enlarged monochrome grid still snaps component offsets
+         * when prep turns off instructions at this size. */
+        if ( !IS_HINTED( loader->load_flags )                              &&
+             FT_LOAD_TARGET_MODE( loader->load_flags ) == FT_RENDER_MODE_MONO &&
+             ( subglyph->flags & ROUND_XY_TO_GRID )                        &&
+             !FT_HAS_MULTIPLE_MASTERS( FT_FACE( loader->face ) ) )
+        {
+          x = FT_PIX_ROUND( x );
+          y = FT_PIX_ROUND( y );
+        }
+        else
+#endif
         if ( subglyph->flags & ROUND_XY_TO_GRID &&
              IS_HINTED( loader->load_flags )    )
         {

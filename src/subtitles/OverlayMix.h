@@ -24,6 +24,71 @@ void DrawParticles(SubPicDesc& spd, CRect& bbox, const ParticleImage* images, si
 void DrawSolidRun(SubPicDesc& spd, CRect& bbox, const SolidBody* bodies, size_t count);
 #endif
 
+#if defined(__EMSCRIPTEN__) || (defined(VMOD_CSRI) && defined(_M_X64))
+#define VMOD_PLAIN_BATCH
+// Batch consecutive plain pieces of the same frame. Each strip replays
+// the original order, including overlapping shadows and karaoke splits.
+class PlainBatch
+{
+    struct Paint
+    {
+        uint64_t mask;
+        int left, top, w, h, offset, split;
+        DWORD first, second;
+        bool body;
+    };
+    struct Piece : Paint
+    {
+        const BYTE* coverage;
+        DWORD* dst;
+        int pitch, step;
+    };
+#ifdef __EMSCRIPTEN__
+    static constexpr int Limit = 128;
+#else
+    static constexpr int Limit = 768;
+#endif
+    Piece pieces[Limit];
+    int count = 0, top = INT_MAX, bottom = 0;
+    int64_t pixels = 0;
+    inline static thread_local PlainBatch* active = nullptr;
+#ifdef __EMSCRIPTEN__
+    template<bool Packed=false>
+#endif
+    void Rows(int first, int last, int from=0, int until=INT_MAX) const;
+#ifdef __EMSCRIPTEN__
+    bool Reuse(int packedHeight=0) const;
+    bool pristine = true;
+    bool Pack(const SubPicDesc& spd, CRect box);
+    bool Masks(DWORD* out, int w, int h) const;
+#else
+    vmod::FrameBackup* backup = nullptr;
+#endif
+    void Clear();
+public:
+#ifdef __EMSCRIPTEN__
+    PlainBatch(const SubPicDesc& spd, bool enable);
+#else
+    PlainBatch() = default;
+    void Start(const SubPicDesc& spd, bool enable);
+    void Commit();
+#endif
+    ~PlainBatch();
+    PlainBatch(const PlainBatch&) = delete;
+    PlainBatch& operator=(const PlainBatch&) = delete;
+    static PlainBatch* Current() { return active; }
+    static void BeforeWrite();
+    bool Pending() const { return count!=0; }
+    bool Add(const RasterizerNfo& info, bool body, DWORD first, DWORD second, uint64_t* id);
+    void Flush();
+#ifdef __EMSCRIPTEN__
+    void Finish(const SubPicDesc* spd=nullptr, const CRect* box=nullptr);
+#else
+    void Finish();
+#endif
+};
+#endif
+
 // Overlay mixer
 class COverlayGetter
 {
@@ -341,6 +406,17 @@ private:
 
 public:
     COverlayAlpha(RasterizerNfo& i, bool under, bool mask) : info(i), underBody(under), matte(mask) {}
+#if defined(_M_X64)
+    bool Simple() const
+    {
+        const auto& c = info.mod_vc;
+        if(matte || underBody || c.hfull!=info.h || c.spd.cx!=info.fw || c.spd.cy!=info.fh ||
+           c.curpos.x!=info.fx || c.curpos.y!=info.fy || info.fx<0 || info.fy<0 ||
+           info.w>info.fw-info.fx || info.h>info.fh-info.fy) return false;
+        if(!c.feather) return c.alphamask!=nullptr;
+        return !c.alphamask && c.feather->x.size()==size_t(info.fw) && c.feather->y.size()==size_t(info.fh);
+    }
+#endif
 
     DWORD getcolor1(int x, int y)
     {
@@ -363,6 +439,10 @@ public:
     }
     DWORD getcolor2(int x, int y) { return getcolor1(x, y); }
 };
+#endif
+
+#if defined(VMOD_CSRI) && defined(_M_X64)
+bool DrawPlainVideo(const RasterizerNfo& info, COverlayGetter* color, bool body, vmod::FrameBackup& backup);
 #endif
 
 class COverlayMixer
@@ -398,6 +478,9 @@ public:
 template<class T> class COverlayAlphaMixer : public T
 {
 private:
+    using T::Info;
+    using T::Color;
+    using T::PixMix;
     // Alpha of layers
     COverlayGetter* Alpha;
 

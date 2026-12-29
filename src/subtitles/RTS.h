@@ -26,14 +26,21 @@
 #include "STS.h"
 #include "Rasterizer.h"
 #include "MatteDepth.h"
+#ifndef VMOD_PORTABLE
 #include "Vertical.h"
+#include "../subpic/ISubPic.h"
+#endif
 #include "TagTable.h"
-#include "..\SubPic\ISubPic.h"
+#ifdef VMOD_ACCEL
+#include "../libass-vmod/gpu/Device.h"
+#endif
+
 
 // a font for a style, borrowed from a cache of the fonts made so far (it is never deleted through this object)
 struct RenderScene;
 namespace vsfm { struct Stagger; class LetterMotion; }
 
+#ifndef VMOD_PORTABLE
 class CMyFont : public CFont
 {
 public:
@@ -47,6 +54,8 @@ public:
     CMyFont(STSStyle& style, int part = 1);
     ~CMyFont();
 };
+
+#endif
 
 class CPolygon;
 
@@ -170,7 +179,9 @@ class CText : public CWord
     std::shared_ptr<vsfm::LetterMotion> m_motion;
     friend class CSubtitle;
     // the outline of the letters of \vert, in the font selected into the text's context
+#ifndef VMOD_PORTABLE
     bool CreateVerticalPath(const std::vector<vert::Part>& parts, const CMyFont& font);
+#endif
 #endif
 
 protected:
@@ -202,6 +213,8 @@ protected:
 public:
     // divide: how many units of the drawing make a script pixel
     CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, int baseline, int divide = 1);
+    CPolygon(STSStyle&& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, int baseline, int divide = 1)
+        : CPolygon(style, str, ktype, kstart, kend, scalex, scaley, baseline, divide) {}
     virtual ~CPolygon();
 
     virtual CWord* Copy();
@@ -488,10 +501,16 @@ public:
     CRect AllocRect(CSubtitle* s, int segment, int entry, int layer, int collisions, int height);
 };
 
+enum class TextRenderer { VSFilterMod, Libass, LibassVmod };
+
+#ifdef VMOD_PORTABLE
+class CRenderedTextSubtitle : public CSimpleTextSubtitle
+#else
 class CLibassRenderer;
 
 [uuid("537DCACA-2812-4a4f-B2C6-1A34C17ADEB0")]
 class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProviderImpl, public ISubStream
+#endif
 {
     CAtlMap<int, CSubtitle*> m_subtitleCache;
 #ifdef _VSMOD
@@ -590,19 +609,28 @@ protected:
     virtual void OnChanged();
     virtual void OnOpened();
 
-    CLibassRenderer* m_libass; // draws the script in this renderer's place; NULL: it does not
-
+#ifndef VMOD_PORTABLE
+    CLibassRenderer* m_libass = nullptr;
 public:
-    // whether libass draws the script (LibassRenderer.h): called before Open. New scripts begin with s_useLibass,
-    // the DirectShow filter's setting
-    void UseLibass(bool use);
-    static bool s_useLibass;
+    // Chosen before Open. Libass alone produces ASS_Image. LibassVmod
+    // supplies libass outlines to the shared effect renderer.
+    void SetRenderer(TextRenderer renderer);
+    static TextRenderer s_renderer;
 
     // whether the graphics card may draw what it does faster than the processor (docs/graphics-card.md): called before
     // the first frame. New scripts begin with s_useGpu, the DirectShow filter's setting. The picture is the same
     void UseGpu(bool use);
     static bool s_useGpu;
     bool m_gpu;
+#else
+public:
+    void SetGpu(const std::shared_ptr<vmod::Gpu>& gpu);
+    void FontsChanged();
+    bool MissingFont() const;
+    // Only an SDK-owned, fully loaded track can promise immutable events.
+    // Streaming edits revoke this before altering text or segment indices.
+    bool m_fixedEvents = false;
+#endif
 
     // the HDR pass (TextSubMod's hdr, as a multiple of SDR white): above 1, Render draws only the light beyond SDR
     // white of the lines that have some, (g-1)/(this-1) of it, and every other line as an occluder; below 0, every
@@ -626,7 +654,11 @@ public:
     RenderScene* m_scene;
     SRWLOCK m_renderLock;
 
+#ifdef VMOD_PORTABLE
+    CRenderedTextSubtitle();
+#else
     CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOverride = NULL, bool doOverride = false);
+#endif
     virtual ~CRenderedTextSubtitle();
 
     virtual void Copy(CSimpleTextSubtitle& sts);
@@ -650,6 +682,9 @@ public:
     CSize GetVideoSize() const { return m_videoSize; }
     void Deinit();
 
+#ifdef VMOD_PORTABLE
+    HRESULT Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox);
+#else
     DECLARE_IUNKNOWN
     STDMETHODIMP NonDelegatingQueryInterface(REFIID riid, void** ppv);
 
@@ -660,7 +695,6 @@ public:
     STDMETHODIMP_(REFERENCE_TIME) GetStop(POSITION pos, double fps);
     STDMETHODIMP_(bool) IsAnimated(POSITION pos);
     STDMETHODIMP Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox);
-    HRESULT RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox);
 
     // IPersist
     STDMETHODIMP GetClassID(CLSID* pClassID);
@@ -671,4 +705,6 @@ public:
     STDMETHODIMP_(int) GetStream();
     STDMETHODIMP SetStream(int iStream);
     STDMETHODIMP Reload();
+#endif
+    HRESULT RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox);
 };

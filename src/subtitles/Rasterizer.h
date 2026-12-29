@@ -23,7 +23,13 @@
 #include "NativeBackend.h"
 
 #include <vector>
+#ifdef __EMSCRIPTEN__
+#include "WebMasks.h"
+#endif
+#ifndef VMOD_PORTABLE
 #include "..\SubPic\ISubPic.h"
+#endif
+
 #ifdef _VSMOD // patch m004. gradient colors
 #include "STS.h"
 
@@ -123,6 +129,9 @@ public:
     const unsigned short* fine[2]; // the finer planes beside src, overlayp values to a row, or NULL
     bool dither;    // \dither
     int ditherX, ditherY; // where in the pattern dst is
+#ifdef VMOD_CSRI
+    vmod::FrameBackup* backup = nullptr; // prepared before the parallel draw
+#endif
     // the coverage of a pixel in one of the planes, 0 to vsfm::kFineCovered; and whether it has any
     int cover(int plane, int x, int r) const
     {
@@ -135,6 +144,15 @@ public:
 #endif
 
     RasterizerNfo();
+
+    // Ordinary mixers own disjoint, clipped rows. Keep each video row
+    // hot between preserving its original pixels and blending into it.
+    void SaveVideoRow(int r) const
+    {
+#ifdef VMOD_CSRI
+        if(backup) backup->SaveRow(fy+r,fx,fx+w);
+#endif
+    }
 
     // how many of the w columns have the first colour, sw[0]: the letters sung. The others have sw[2]
     int Sung() const
@@ -281,6 +299,27 @@ protected:
     bool mTooMuch; // the outline has more edges than there may be
     int mInkHeight; // the bitmap's height before it is made whole pixels with a margin, eighths of a pixel
     byte *mpOverlayBuffer;
+#ifdef __EMSCRIPTEN__
+    // Layout copies words before painting. A copy always starts with its
+    // own mask identity, even if an old buffer address is used again.
+    struct MaskState
+    {
+        uint64_t id = 0, shape = 0;
+        // A direct first paint has no stored span list. Retain its
+        // pen so a later placement (or a copy) can materialize one.
+        int rx=0, ry=0;
+        bool pending=false;
+        std::unique_ptr<vsfm::WebMasks> phases;
+        MaskState() = default;
+        MaskState(const MaskState& s) : rx(s.rx), ry(s.ry) {}
+        MaskState& operator=(const MaskState& s)
+        {
+            if(this!=&s) { Reset(); rx=s.rx; ry=s.ry; }
+            return *this;
+        }
+        void Reset() { rx=ry=0; pending=false; id=shape=0; phases.reset(); }
+    } mWebMask;
+#endif
     // \dither: a plane of the overlay in 256ths of its levels, a value a pixel (the body's, the border's), where a blur
     // has made it soft; NULL: the overlay itself is exact
     unsigned short* mpFine[2];
@@ -311,9 +350,9 @@ protected:
     double MotionReach(int reach[4]) const;
     bool FlatExposure(byte* pixels, unsigned short* const precision[2], bool wide) const;
     void MotionBlur(byte* pixels, unsigned short* const precision[2]);
-    int MotionSamples() const;
     struct MotionSteps;
     void SpreadStamp(const MotionSteps& s, const RECT& ink, int plane);
+    int MotionSamples() const;
     bool MotionPlan(int w, int h, int x0, int y0, MotionSteps& s, bool bands = true) const;
     template<class T, class Put>
     void SpreadPlane(const MotionSteps& s, const T* src, const std::vector<int>& first, const std::vector<int>& last, int w, int h,
@@ -356,12 +395,15 @@ public:
     Rasterizer();
     virtual ~Rasterizer();
 
+#ifndef VMOD_PORTABLE
     bool BeginPath(HDC hdc);
     bool EndPath(HDC hdc, double grow = 1); // grow: the font is that many times smaller than the letters are to be
     bool PartialBeginPath(HDC hdc, bool bClearPath);
     bool PartialEndPath(HDC hdc, long dx, long dy, double grow = 1);
+#endif
     bool ScanConvert();
     bool CreateWidenedRegion(int borderX, int borderY);
+
 #ifdef _VSMOD
     bool CreateBorderRegions(const MOD_BORDERS& borders, double x, double y, double scale);
 #endif

@@ -154,6 +154,35 @@
       <WholeProgramOptimization>false</WholeProgramOptimization>
     </ClCompile>
   </ItemDefinitionGroup>
+  <PropertyGroup>
+    <VmodVulkan Condition="'$(VmodVulkan)'=='' and Exists('$(VULKAN_SDK)\Include\vulkan\vulkan_core.h') and Exists('$(VULKAN_SDK)\Bin\glslangValidator.exe')">true</VmodVulkan>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(VmodVulkan)'=='true' and '$(VSFMEnableGPU)'!='false'">
+    <ClCompile>
+      <PreprocessorDefinitions>VMOD_ACCEL;VMOD_VULKAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(VmodVulkan)'=='true' and '$(VSFMEnableGPU)'!='false'">
+    <ClCompile Include="..\libass-vmod\gpu\Device.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalIncludeDirectories>$(VCToolsInstallDir)include</AdditionalIncludeDirectories>
+      <FloatingPointModel>Precise</FloatingPointModel>
+    </ClCompile>
+    <ClCompile Include="..\libass-vmod\gpu\Vulkan.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalIncludeDirectories>$(VCToolsInstallDir)include;$(VULKAN_SDK)\Include;$(IntDir)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <CustomBuild Include="..\libass-vmod\gpu\blur.comp">
+      <Message>Building libass-vmod Vulkan coverage shader</Message>
+      <Command>"$(VULKAN_SDK)\Bin\glslangValidator.exe" -V --target-env vulkan1.0 -S comp --vn vmodBlurCode -o "$(IntDir)vmod_blur.h" "%(FullPath)"</Command>
+      <Outputs>$(IntDir)vmod_blur.h</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\libass-vmod\gpu\noise.comp">
+      <Message>Building libass-vmod Vulkan noise shader</Message>
+      <Command>"$(VULKAN_SDK)\Bin\glslangValidator.exe" -V --target-env vulkan1.0 -S comp --vn vmodNoiseCode -o "$(IntDir)vmod_noise.h" "%(FullPath)"</Command>
+      <Outputs>$(IntDir)vmod_noise.h</Outputs>
+    </CustomBuild>
+  </ItemGroup>
   <ItemDefinitionGroup Condition="'$(VSFMEnableGPU)'=='false'">
     <ClCompile>
       <PreprocessorDefinitions>VSFM_DISABLE_GPU;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -179,6 +208,9 @@
       <FloatingPointModel>Precise</FloatingPointModel>
     </ClCompile>
     <ClCompile Include="LibassRenderer.cpp" />
+    <ClCompile Include="..\libass-vmod\AssText.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="PackedLines.cpp" />
     <ClCompile Include="Rasterizer.cpp">
       <AssemblerOutput Condition="'$(Configuration)|$(Platform)'=='Release (MOD)|Win32'">AssemblyAndSourceCode</AssemblerOutput>
@@ -233,6 +265,7 @@
     <ClInclude Include="OverlayMix.h" />
     <ClInclude Include="Embolden.h" />
     <ClInclude Include="LetterSize.h" />
+    <ClInclude Include="EffectRandom.h" />
     <ClInclude Include="ExtrudePreset.h" />
     <ClInclude Include="LayerPresets.h" />
     <ClInclude Include="MarkerPreset.h" />
@@ -252,6 +285,9 @@
     <ClInclude Include="MadeCode.h" />
     <ClInclude Include="MadeTags.h" />
     <ClInclude Include="LibassRenderer.h" />
+    <ClInclude Include="..\libass-vmod\AssText.h" />
+    <ClInclude Include="..\libass-vmod\ass_shape.h" />
+    <ClInclude Include="..\libass-vmod\Utf8.h" />
     <ClInclude Include="PackedLines.h" />
     <ClInclude Include="Rasterizer.h" />
     <ClInclude Include="WidenMemo.h" />

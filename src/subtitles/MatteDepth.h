@@ -4,6 +4,9 @@
 // where on the reader's own card a pixel of the frame lies (card)
 #ifdef _VSMOD
 #include <vector>
+#ifdef VMOD_PORTABLE
+#include <cstdint>
+#endif
 
 struct Lit3D;
 class MOD_GRADIENT;
@@ -23,6 +26,9 @@ public:
     double Depth(double u, double v) const;
     // where that point is before anything turns the card or moves the camera; false: nothing of the plane is seen there
     bool Place(double u, double v, double& x, double& y) const;
+#ifdef VMOD_PORTABLE
+    bool Pixel(int64_t u, int64_t v, double& x, double& y) const;
+#endif
 
 private:
     bool flat, straight;            // straight: the depth is given by k, a, b and c alone
@@ -32,6 +38,10 @@ private:
     double at[3], n[3], across[3], along[3], origin[2];
     double k, a, b, c;
     double middle, nearest, farthest;
+#ifdef VMOD_PORTABLE
+    uint64_t serial = 0;
+    double aa, ab, bb, invDen;
+#endif
 
     bool Ray(double u, double v, double from[3], double way[3], double& far_) const;
 };

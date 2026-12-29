@@ -99,7 +99,13 @@ public:
         const float* v = u.value;
         const float scale = (float)sqrt(s.sx*s.sy);
         const float width = v[Width]*scale, stroke = v[Stroke]*scale, soften = v[Soft]*scale;
+#ifdef VMOD_PORTABLE
+        // The Windows release groups join and soft before scaling. A one-ulp
+        // change at an integer moves both distance passes by a whole pixel.
+        const float limit = (v[Join] + v[Soft])*scale + (stroke + width);
+#else
         const float limit = width + stroke + v[Join]*scale + soften;
+#endif
         if(!(limit <= 2048)) return false;
         const bool close = v[Join] > 0;
         const int radius = (int)ceil(limit)+1;
@@ -157,7 +163,8 @@ public:
                         const float alpha = fill+edge;
                         rgba[3][i] = alpha;
                         if(alpha <= 0) continue;
-                        for(int c=0; c<3; c++) rgba[c][i] = (v[Fill+c]*fill+v[Tint+c]*edge)/alpha;
+                        const float scaleRGB = 1.f/alpha;
+                        for(int c=0; c<3; c++) rgba[c][i] = (v[Fill+c]*fill+v[Tint+c]*edge)*scaleRGB;
                         any = true;
                     }
                     if(any) out.Run(x+k,y+j,n,row);

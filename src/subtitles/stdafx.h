@@ -25,6 +25,7 @@
 //
 
 #pragma once
+#ifndef VMOD_PORTABLE
 #include "..\DSUtil\SharedInclude.h"
 
 #define WIN32_LEAN_AND_MEAN		// Exclude rarely-used stuff from Windows headers
@@ -42,3 +43,17 @@
 
 #include <streams.h>
 #include "..\DSUtil\DSUtil.h"
+#else
+#include "../libass-vmod/platform/Compat.h"
+#endif
+
+namespace vsfm {
+inline bool HasSSE2()
+{
+#ifdef VMOD_PORTABLE
+    return true; // native SSE2 or SIMDe
+#else
+    return !!(g_cpuid.m_flags & CCpuID::sse2);
+#endif
+}
+}

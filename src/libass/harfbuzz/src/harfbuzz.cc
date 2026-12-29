@@ -67,3 +67,9 @@
 #include "hb-uniscribe.cc"
 #include "hb-wasm-api.cc"
 #include "hb-wasm-shape.cc"
+
+#ifdef VMOD_HB_GRID
+extern "C" {
+  hb_user_data_key_t vmod_mark_grid_key;
+}
+#endif

@@ -2,7 +2,11 @@
 //
 // AVX is switched on for this file alone, and nobody calls it without having asked the processor and Windows. It holds
 // plain arithmetic: see NoiseShared.h for why no header of the filter may be included.
+#ifdef VMOD_SIMDE
+#include "../libass-vmod/platform/Simd.h"
+#else
 #include <immintrin.h>
+#endif
 #include <string.h>
 #include "NoiseShared.h"
 

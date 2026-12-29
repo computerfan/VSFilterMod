@@ -4305,7 +4305,8 @@
                         FT_UInt     ref1,
                         FT_UInt     ref2,
                         FT_Vector*  in_points,
-                        FT_Vector*  out_points )
+                        FT_Vector*  out_points,
+                        FT_Bool     grid )
   {
     FT_UInt  p, i;
 
@@ -4340,8 +4341,8 @@
       /* delta, inferred delta is zero.  Otherwise interpolate.         */
       if ( in1 != in2 || out1 == out2 )
       {
-        FT_Fixed  scale = in1 != in2 ? FT_DivFix( out2 - out1, in2 - in1 )
-                                     : 0;
+        FT_Fixed  scale = !grid && in1 != in2
+                            ? FT_DivFix( out2 - out1, in2 - in1 ) : 0;
 
 
         for ( p = p1; p <= p2; p++ )
@@ -4352,6 +4353,10 @@
             out += d1;
           else if ( out >= in2 )
             out += d2;
+          else if ( grid )
+            /* Rounding the slope first can move an exact integer
+               just across the truncation boundary below. */
+            out = out1 + FT_MulDiv( out - in1, out2 - out1, in2 - in1 );
           else
             out = out1 + FT_MulFix( out - in1, scale );
 
@@ -4371,7 +4376,8 @@
   tt_interpolate_deltas( FT_Outline*  outline,
                          FT_Vector*   out_points,
                          FT_Vector*   in_points,
-                         FT_Bool*     has_delta )
+                         FT_Bool*     has_delta,
+                         FT_Bool      grid )
   {
     FT_UInt  first_point;
     FT_UInt  end_point;
@@ -4411,7 +4417,7 @@
                                   cur_delta,
                                   point,
                                   in_points,
-                                  out_points );
+                                  out_points, grid );
             cur_delta = point;
           }
 
@@ -4434,7 +4440,7 @@
                                 cur_delta,
                                 first_delta,
                                 in_points,
-                                out_points );
+                                out_points, grid );
 
           if ( first_delta > 0 )
             tt_delta_interpolate( first_point,
@@ -4442,7 +4448,7 @@
                                   cur_delta,
                                   first_delta,
                                   in_points,
-                                  out_points );
+                                  out_points, grid );
         }
       }
     }
@@ -4487,6 +4493,11 @@
     FT_Vector*  points_org = NULL;  /* coordinates in 16.16 format */
     FT_Vector*  points_out = NULL;  /* coordinates in 16.16 format */
     FT_Bool*    has_delta  = NULL;
+#ifdef VMOD_TT_MONO
+    const FT_Bool grid = FT_LOAD_TARGET_MODE( loader->load_flags ) == FT_RENDER_MODE_MONO;
+#else
+    const FT_Bool grid = FALSE;
+#endif
 
     FT_ULong  glyph_start;
 
@@ -4929,7 +4940,7 @@
         tt_interpolate_deltas( outline,
                                points_out,
                                points_org,
-                               has_delta );
+                               has_delta, grid );
 
         FT_TRACE7(( "    point deltas:\n" ));
 
@@ -4941,6 +4952,14 @@
           FT_Pos  point_delta_x = points_out[j].x - points_org[j].x;
           FT_Pos  point_delta_y = points_out[j].y - points_org[j].y;
 
+
+          /* TextOut truncates only the inferred deltas toward zero
+             in design units. Explicit deltas retain their precision. */
+          if ( grid && !has_delta[j] )
+          {
+            point_delta_x = point_delta_x / 65536 * 65536;
+            point_delta_y = point_delta_y / 65536 * 65536;
+          }
 
           point_deltas_x[j] = old_point_delta_x + point_delta_x;
           point_deltas_y[j] = old_point_delta_y + point_delta_y;

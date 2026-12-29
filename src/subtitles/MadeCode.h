@@ -3,7 +3,8 @@
 // Points moved by a script's own code (section 16 of the vmoe ASS document): a WebAssembly module that a tag brings
 // along moves particles, and the filter draws them. A module reaches nothing but its own memory: it cannot import
 // anything, only plain instructions are let through, and what it does in a step is limited by count. On x64 it is
-// compiled when the script is opened, else it is interpreted; both give the same numbers.
+// compiled when the script is opened. Web builds may compile the same metered bytecode in the host engine.
+// The interpreter remains available on all platforms.
 //
 // This file and MadeCode.cpp know nothing of the rest of the filter.
 
@@ -89,7 +90,13 @@ namespace made
         const unsigned char* Memory() const { return memory; } // for the tests
         void Save(State& to) const;
         void Load(const State& from);
-        size_t Bytes() const { return size; }
+        size_t Bytes() const {
+#ifdef __EMSCRIPTEN__
+            return size + inputSize;
+#else
+            return size;
+#endif
+        }
         const std::string& Error() const { return error; }
         long long Spent() const { return spent; } // by the last step
 
@@ -103,6 +110,14 @@ namespace made
         unsigned char* memory;
         unsigned char* globals;
         unsigned size, globalSize, at;
+#ifdef __EMSCRIPTEN__
+        // The host module has its own memory. Only the header and initial
+        // glyph coverage are written by the renderer.
+        bool browser = false;
+        unsigned inputAt = 0, inputSize = 0;
+        long long left = 0;
+        std::unique_ptr<float[]> input;
+#endif
         int count;
         long long spent;
         long long Work() const;

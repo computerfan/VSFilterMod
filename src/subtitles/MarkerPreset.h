@@ -80,7 +80,7 @@ class MarkerPreset final : public Preset
                         if(alpha>0 && v[Grain]>0)
                         {
                             const unsigned j = (unsigned)ToInt(floor(dy/s.sy)) * 2654435761u;
-                            alpha *= 1-v[Grain]*((j>>24)/255.f);
+                            alpha *= 1-v[Grain]*((j>>24)*(1.f/255));
                         }
                         any = any || alpha>0;
                         rgba[3][k] = alpha;
@@ -190,7 +190,7 @@ public:
                             if(alpha>0 && v[Grain]>0)
                             {
                                 const unsigned j = (unsigned)ToInt(floor(dy/s.sy)) * 2654435761u;
-                                alpha *= 1-v[Grain]*((j>>24)/255.f);
+                                alpha *= 1-v[Grain]*((j>>24)*(1.f/255));
                             }
                             any = any || alpha>0;
                             rgba[3][k] = alpha;

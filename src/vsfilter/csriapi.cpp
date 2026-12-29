@@ -52,12 +52,14 @@ static csri_rend csri_vsfilter = "vsfiltermod";
 #else
 static csri_rend csri_vsfilter = "vsfilter";
 #endif
+static csri_rend csri_vmod = "libass-vmod";
 static csri_rend csri_libass = "libass"; // the same scripts, drawn by libass
 
 // What an editor has no way to say, the setting for players says too
-static void TakeSettings(csri_inst* inst)
+static void TakeSettings(csri_inst* inst, csri_rend* renderer)
 {
-    inst->rts->UseLibass(inst->libass);
+    inst->rts->SetRenderer(inst->libass ? TextRenderer::Libass :
+                           renderer == &csri_vmod ? TextRenderer::LibassVmod : TextRenderer::VSFilterMod);
     inst->rts->UseGpu(!!theApp.GetProfileInt(_T("General"), _T("GPU"), 0));
 }
 
@@ -77,7 +79,7 @@ CSRIAPI csri_inst *csri_open_file(csri_rend *renderer, const char *filename, str
     inst->cs = new CCritSec();
     inst->rts = new CRenderedTextSubtitle(inst->cs);
     inst->libass = renderer == &csri_libass;
-    TakeSettings(inst);
+    TakeSettings(inst, renderer);
     if(inst->rts->Open(CString(namebuf), DEFAULT_CHARSET))
     {
         delete[] namebuf;
@@ -102,7 +104,7 @@ CSRIAPI csri_inst *csri_open_mem(csri_rend *renderer, const void *data, size_t l
     inst->cs = new CCritSec();
     inst->rts = new CRenderedTextSubtitle(inst->cs);
     inst->libass = renderer == &csri_libass;
-    TakeSettings(inst);
+    TakeSettings(inst, renderer);
     // libass reads the original file in OnOpened. Native ASS parsing
     // can consume the caller's buffer directly until Open returns.
     CTextFile input;
@@ -345,24 +347,32 @@ static struct csri_info csri_libass_info =
     "libass contributors", // author
     "Copyright (c) 2006-2026 libass contributors" // copyright
 };
+static struct csri_info csri_vmod_info =
+{
+    "libass-vmod_textsub", "0.1.0", "libass-vmod/TextSub",
+    "VSFilterMod and libass contributors", "Copyright (c) VSFilterMod and libass contributors"
+};
 CSRIAPI struct csri_info *csri_renderer_info(csri_rend *rend)
 {
+    if(rend == &csri_vmod) return &csri_vmod_info;
     return rend == &csri_libass ? &csri_libass_info : &csri_vsfilter_info;
 }
-// The filter's own renderer, or libass. Every build of VSFilterMod is listed as vsfiltermod_textsub, so a host cannot tell
+// Every build of VSFilterMod is listed as vsfiltermod_textsub, so a host cannot tell
 // them apart; this one has a name of its own (as pinterf's xy-VSFilter has), and is still found under the common one.
 CSRIAPI csri_rend *csri_renderer_byname(const char *name, const char *specific)
 {
-    csri_rend *rends[] = { &csri_vsfilter, &csri_libass };
+    if(!name) return nullptr;
+    csri_rend *rends[] = { &csri_vsfilter, &csri_libass, &csri_vmod };
 #ifdef _VSMOD
     const char *common = "vsfiltermod_textsub";
 #else
     const char *common = "vsfilter_textsub";
 #endif
-    for(int i = 0; i < 2; i++)
+    for(int i = 0; i < _countof(rends); i++)
     {
         const struct csri_info *info = csri_renderer_info(rends[i]);
-        if((!strcmp(name, info->name) || (i == 0 && !strcmp(name, common))) && (!specific || !strcmp(specific, info->specific)))
+        if((!strcmp(name, info->name) || (i == 0 && !strcmp(name, common)) ||
+            (rends[i] == &csri_vmod && !strcmp(name, "libass-vmod"))) && (!specific || !strcmp(specific, info->specific)))
             return rends[i];
     }
     return 0;
@@ -373,5 +383,5 @@ CSRIAPI csri_rend *csri_renderer_default()
 }
 CSRIAPI csri_rend *csri_renderer_next(csri_rend *prev)
 {
-    return prev == &csri_vsfilter ? &csri_libass : 0;
+    return prev == &csri_vsfilter ? &csri_libass : prev == &csri_libass ? &csri_vmod : 0;
 }

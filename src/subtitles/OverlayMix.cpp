@@ -1,30 +1,39 @@
 
 #include "stdafx.h"
+#include <array>
 #include "OverlayMix.h"
 #include "MatteDepth.h"
 #include "StillNoise.h"
+#ifdef _M_X64
+#include "StampMix.h"
+#endif
+#ifdef VMOD_VULKAN
+#include "../libass-vmod/gpu/Device.h"
+#endif
 #include "Blur.h"
 #include <math.h>
 #include <vector>
 #include <memory>
-#include "Parallel.h"
+#include "DrawingJobs.h"
 #include "BigBlocks.h"
 #include "SeparableFilter.h"
 #include "NoiseClient.h"
 #include "Limits.h"
 #include <climits>
-#include <array>
-#ifdef _M_X64
-#include "StampMix.h"
+#ifdef __EMSCRIPTEN__
+#include "../libass-vmod/platform/Simd.h"
+#endif
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
 #endif
 
 // \group: set while the lines of a group are drawn into the group's own buffer (see groupAtop)
-static __declspec(thread) bool s_isolated = false;
+static thread_local bool s_isolated = false;
 void SetBlendIsolated(bool on) { s_isolated = on; }
-static __declspec(thread) bool s_share = false;
+static thread_local bool s_share = false;
 void SetBlendShare(bool on) { s_share = on; }
 bool BlendShare() { return s_share && !s_isolated; }
-static __declspec(thread) bool s_read = false;
+static thread_local bool s_read = false;
 void SetPictureRead(bool on) { s_read = on; }
 void NotePictureRead(bool frame) { if (frame || !s_isolated) s_read = true; }
 bool PictureRead() { return s_read; }
@@ -310,7 +319,7 @@ COverlayMade::COverlayMade(COverlayGetter& in, const RasterizerNfo& info, const 
     for (size_t k = 0; k < uses.size(); k++) reads = reads || (mine(k) && uses[k].tag->Reads(vsfm::made::pVideo));
     const bool other = reads && scene.late && scene.video;
     film = reads && scene.video && !scene.late;
-    whole = (255 - fade) / 255.0f;
+    whole = (255 - fade) * (1.0f / 255);
     before = other ? scene.video + scene.videoPitch * (word.y + info.yo) + word.x + info.xo : NULL;
     beforePitch = scene.videoPitch;
     if (info.dither || other)
@@ -639,9 +648,9 @@ void COverlayBorders::over(int x, int y, bool second, float add[4], float takes[
         const int cut = i == n ? end : min(end, (int)edge[i][at]);
         if(cut <= prev) continue;
         const DWORD c = color[i - 1];
-        const float a = (cut - prev) * unit * (c >> 24) / 255;
+        const float a = (cut - prev) * unit * (c >> 24) * (1.0f / 255);
         add[3] += a;
-        for(int k = 0; k < 3; k++) add[k] += a * ((c >> (k * 8)) & 255) / 255;
+        for(int k = 0; k < 3; k++) add[k] += a * ((c >> (k * 8)) & 255) * (1.0f / 255);
         prev = cut;
     }
 }
@@ -754,8 +763,8 @@ static __forceinline __m128i NoiseFactor8(__m128i a, int factor)
     return _mm_srli_epi16(_mm_add_epi16(t,_mm_srli_epi16(t,8)),8);
 }
 
-template<bool Faded = false>
-static __declspec(noinline) int MixNoisePixels(DWORD* dst, const byte* s, const DWORD* colors, int count,
+template<bool Faded = false, class Pixel>
+static __declspec(noinline) int MixNoisePixels(DWORD* dst, const byte* s, const Pixel* colors, int count,
                                              int opacityFactor = 255, int fadeFactor = 255)
 {
     const __m256i zero = _mm256_setzero_si256();
@@ -890,7 +899,7 @@ bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot, bool 
         MOD_GRADIENT field = g;
         field.alphas[slot] = 0;
         field.fadalpha = 0;
-        vsfm::ParallelRows(h,w,[&](int begin,int end) {
+        vsfm::DrawingRows(h,w,[&](int begin,int end) {
             if(!span)
             {
                 for(int y=begin; y<end; ++y)
@@ -910,11 +919,12 @@ bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot, bool 
     const int opacity = 255-(g.alphas[slot]&255), fade = 255-g.fadalpha;
     const bool faded = opacity != 255 || fade != 255;
     const bool iso = s_isolated;
-    vsfm::ParallelRows(h,w,[&](int begin,int end) {
+    vsfm::DrawingRows(h,w,[&](int begin,int end) {
         s_isolated = iso;
         for(int y=begin; y<end; ++y)
         {
             const DWORD* row = sheet.get()+(size_t)y*w;
+            info->SaveVideoRow(y);
             const byte* s = base+step*y;
             DWORD* dst = (DWORD*)((char*)info->dst+(ptrdiff_t)info->pitch*y);
             const int done = !packed || !body ? 0 : faded ? MixNoisePixels<true>(dst,s,row,w,opacity,fade) :
@@ -932,30 +942,495 @@ bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot, bool 
 }
 #endif
 
-// Karaoke may use a pattern only before (or after) a word is sung.
-// Ask the actual getter for the plain side's colour. Its fade and HDR
-// rounding need not match the original switch colours.
-static bool PlainFillActive(COverlayGetter* color, int split, int width)
+#ifdef __wasm_simd128__
+// Each lane is in 0..255*255. Match Of255 at both rounding points,
+// first for coverage times opacity, then for the four colour channels.
+static inline v128_t Rounded255(v128_t x)
 {
-    if(color->plain()) return true;
-#ifdef _VSMOD
-    if(split==0 || split==width)
-    {
-        int slot=0;
-        auto* g=color->gradient(slot);
-        return g && g->mode[split ? slot : 1]==0;
-    }
-#endif
-    return false;
+    const v128_t t = wasm_i16x8_add(x, wasm_i16x8_splat(128));
+    return wasm_u16x8_shr(wasm_i16x8_add(t, wasm_u16x8_shr(t, 8)), 8);
 }
 
-// One row of one colour, not blended in any other way than by its opacity, eight pixels at a time: every pixel as PixMix
-// makes it. s: the row's coverage (two bytes a pixel), of the body, or of the border without the body. True when the row
-// is done; without AVX2 it is left to PixMix
+// Keep two alternating channels in each word. The high byte of
+// (x+128) + ((x+128)>>8) is the exact rounded quotient by 255.
+static inline v128_t MixFour(v128_t dst, v128_t rgb, v128_t alpha)
+{
+    const v128_t mask = wasm_i16x8_splat(255);
+    const auto rest = wasm_i16x8_sub(mask, alpha);
+    const auto mix = [&](v128_t d, v128_t c) {
+        const auto x = wasm_i16x8_add(wasm_i16x8_mul(d,rest),wasm_i16x8_mul(c,alpha));
+        const auto y = wasm_i16x8_add(x,wasm_i16x8_splat(128));
+        return wasm_i16x8_add(y,wasm_u16x8_shr(y,8));
+    };
+    const auto rb = mix(wasm_v128_and(dst,mask),wasm_v128_and(rgb,mask));
+    const auto ga = mix(wasm_u16x8_shr(dst,8),wasm_u16x8_shr(rgb,8));
+    return wasm_v128_or(wasm_u16x8_shr(rb,8),wasm_v128_andnot(ga,mask));
+}
+
+template<bool Packed = false>
+static void PlainRow128(DWORD* dst, const byte* s, int x, int end, DWORD color, bool body)
+{
+    const DWORD opacity = color >> 24;
+    if(!opacity || x >= end) return;
+    const v128_t low = wasm_i16x8_splat(255);
+    // RGBA has the reverse channel order and positive alpha. Replacing
+    // (255-A) with A mixes the high byte towards 255 instead of zero.
+    // Nearest division by 255 has no ties, so complementing is exact.
+    if(Packed) color = ((color & 255)<<16) | (color & 0xff00) | ((color>>16)&255);
+    const v128_t solid = wasm_i32x4_splat(Packed ? (color | 0xff000000u) : (color & 0xffffff));
+    const auto cover = [=](v128_t v) {
+        const v128_t in = wasm_v128_and(v, low);
+        return body ? in : wasm_u16x8_sub_sat(wasm_u16x8_shr(v, 8), in);
+    };
+    const auto blend = [=](int x, v128_t k) {
+        if(!wasm_v128_any_true(k)) return;
+        if(opacity == 255 && wasm_i16x8_all_true(wasm_i16x8_eq(k, low)))
+        {
+            wasm_v128_store(dst+x, solid);
+            wasm_v128_store(dst+x+4, solid);
+            return;
+        }
+        const v128_t a = opacity == 255 ? k : Rounded255(wasm_i16x8_mul(k, wasm_i16x8_splat(opacity)));
+        const v128_t d = wasm_v128_load(dst+x);
+        const v128_t e = wasm_v128_load(dst+x+4);
+        const auto p = MixFour(d,solid,wasm_i16x8_shuffle(a,a,0,0,1,1,2,2,3,3));
+        const auto q = MixFour(e,solid,wasm_i16x8_shuffle(a,a,4,4,5,5,6,6,7,7));
+        wasm_v128_store(dst+x,p);
+        wasm_v128_store(dst+x+4,q);
+    };
+    // A rotated word or a wide blur can leave long empty runs. Skip
+    // 32 pixels together before testing or reading their destination.
+    for(; x+32 <= end; x+=32)
+    {
+        const byte* src = s+2*x;
+        const auto a = cover(wasm_v128_load(src)), b = cover(wasm_v128_load(src+16));
+        const auto c = cover(wasm_v128_load(src+32)), d = cover(wasm_v128_load(src+48));
+        if(!wasm_v128_any_true(wasm_v128_or(wasm_v128_or(a,b),wasm_v128_or(c,d)))) continue;
+        blend(x,a); blend(x+8,b); blend(x+16,c); blend(x+24,d);
+    }
+    for(; x+8 <= end; x+=8) blend(x,cover(wasm_v128_load(s+2*x)));
+    for(; x < end; ++x)
+    {
+        const int k = body ? s[2*x] : s[2*x+1] - s[2*x];
+        if(k > 0)
+        {
+            constexpr DWORD flip = Packed ? 0xff000000u : 0;
+            dst[x] = ColourOver(dst[x]^flip, color, Of255(k*opacity))^flip;
+        }
+    }
+}
+#endif
+
+#ifdef VMOD_PLAIN_BATCH
+#ifndef __EMSCRIPTEN__
+static void VideoRow(vmod::FrameBackup* backup, int y, int x, int w, DWORD* dst, const byte* s,
+                     int split, DWORD a, DWORD b, bool body);
+#endif
+
+#ifdef __EMSCRIPTEN__
+PlainBatch::PlainBatch(const SubPicDesc& spd, bool enable)
+#else
+void PlainBatch::Commit()
+{
+    if(active != this) return;
+    backup = nullptr;
+    Finish();
+}
+
+void PlainBatch::Start(const SubPicDesc& spd, bool enable)
+#endif
+{
+    if(active) active->Finish();
+    if(!enable || spd.bpp!=32 || spd.pitch!=4*spd.w) return;
+#ifdef __EMSCRIPTEN__
+    if(BlendShare()
+#ifdef VMOD_WEB_HELPERS
+       || vsfm::WebWorkers().Capacity()>1
+#endif
+       ) active = this;
+#else
+    backup = spd.backup;
+    if(backup && vsfm::HasAVX2()) active = this;
+#endif
+}
+
+PlainBatch::~PlainBatch()
+{
+    // An exception discards the whole frame, including any borrowed masks.
+    if(active == this) active = nullptr;
+}
+
+#ifdef __EMSCRIPTEN__
+template<bool Packed>
+#endif
+void PlainBatch::Rows(int first, int last, int from, int until) const
+{
+    for(int i=0; i<count; ++i)
+    {
+        const auto& p = pieces[i];
+#ifdef __EMSCRIPTEN__
+        const int a = max(0,from-p.left), b = min(p.w,until-p.left);
+        if(b<=a) continue;
+#endif
+        const int end = min(last-p.top,p.h);
+        for(int y=max(first-p.top,0); y<end; ++y)
+        {
+            DWORD* dst = p.dst + ptrdiff_t(y)*p.pitch;
+            const BYTE* s = p.coverage + ptrdiff_t(y)*p.step;
+#ifdef __EMSCRIPTEN__
+            if(p.split>a) PlainRow128<Packed>(dst,s,a,min(b,p.split),p.first,p.body);
+            if(p.split<b) PlainRow128<Packed>(dst,s,max(a,p.split),b,p.second,p.body);
+#else
+            VideoRow(backup,p.top+y,p.left,p.w,dst,s,p.split,p.first,p.second,p.body);
+#endif
+        }
+    }
+}
+
+void PlainBatch::Clear()
+{
+#ifdef __EMSCRIPTEN__
+    pristine = false;
+#endif
+    count = bottom = 0;
+    top = INT_MAX;
+    pixels = 0;
+}
+
+// A second subpixel placement can reuse or replace the same mask between
+// the shadow and its body. Consume pending masks synchronously before
+// either a write or a free. This also works from a rasterizer destructor.
+void PlainBatch::BeforeWrite()
+{
+    if(active && active->count)
+    {
+        active->Rows(active->top,active->bottom);
+        active->Clear();
+    }
+}
+
+bool PlainBatch::Add(const RasterizerNfo& info, bool body, DWORD first, DWORD second, uint64_t* id)
+{
+    uint64_t mask = 0;
+#ifdef __EMSCRIPTEN__
+    if(!id) return false;
+    if(!*id) *id = vsfm::WebMasks::NewId();
+    mask = *id;
+#else
+    // Only the original video surface uses this rollback log. Prepare
+    // both vectors before lending any rows to the worker pool.
+    if(info.mod_grad.maskOn || info.mod_grad.borders || shares(&info) ||
+       info.fx<0 || info.fy<0 || info.w>info.fw-info.fx || info.h>info.fh-info.fy ||
+       !backup->Prepare(info.fbits)) return false;
+#endif
+    const BYTE* src = body ? info.s : info.src;
+    const int at = 2*(info.yo*info.overlayp+info.xo)+int(src-info.src);
+    pieces[count++] = {{mask,info.fx,info.fy,info.w,info.h,at,info.Sung(),first,second,body},
+                       src,info.dst,info.pitch/4,2*info.overlayp};
+    top = min(top,info.fy);
+    bottom = max(bottom,info.fy+info.h);
+    pixels += int64_t(info.w)*info.h;
+    if(count == Limit)
+#ifdef __EMSCRIPTEN__
+        Finish();
+#else
+        Flush();
+#endif
+    return true;
+}
+
+#ifdef __EMSCRIPTEN__
+// A colour change (including a moving karaoke split) often changes a few
+// columns of a long, otherwise identical run. Keep one private composite.
+// Only reuse it over transparent black, and replay *all* overlapping pieces
+// in order inside the changed interval. Nothing here retains borrowed data.
+bool PlainBatch::Reuse(int packedHeight) const
+{
+    if(!count || pixels < 8192 || !BlendShare()) return false;
+    struct Saved
+    {
+        Paint paint[Limit];
+        std::unique_ptr<DWORD[]> image;
+        int count = 0, capacity = 0;
+        bool valid = false, packed = false;
+    };
+    static thread_local Saved saved;
+    int left = INT_MAX, right = 0, from = INT_MAX, until = 0;
+    const bool packed = packedHeight>0;
+    bool same = saved.count==count && saved.packed==packed;
+    saved.packed = packed;
+    const int pitch = pieces[0].pitch;
+    DWORD* frame = pieces[0].dst - ptrdiff_t(pieces[0].top)*pitch - pieces[0].left;
+    for(int i=0; i<count; ++i)
+    {
+        const auto& p = pieces[i];
+        if(p.pitch!=pitch || p.dst!=frame+ptrdiff_t(p.top)*pitch+p.left) return false;
+        left = min(left,p.left);
+        right = max(right,p.left+p.w);
+        const Paint& q = saved.paint[i];
+        same = same && p.mask==q.mask && p.body==q.body && p.offset==q.offset &&
+               p.left==q.left && p.top==q.top && p.w==q.w && p.h==q.h;
+        if(!same) continue;
+        auto change = [&](int a, int b, DWORD prior, DWORD current) {
+            if(a<b && prior!=current)
+            {
+                from = min(from,p.left+a);
+                until = max(until,p.left+b);
+            }
+        };
+        change(0,min(q.split,p.split),q.first,p.first);
+        change(q.split,p.split,q.second,p.first);
+        change(p.split,q.split,q.first,p.second);
+        change(max(q.split,p.split),p.w,q.second,p.second);
+    }
+    saved.count = count;
+    for(int i=0; i<count; ++i) saved.paint[i] = pieces[i];
+    const bool reuse = same && saved.valid;
+    saved.valid = false;
+    const int w = right-left, n = w*(bottom-top);
+    if(!same || n>256*1024 || n>pixels || (from<=left && until>=right)) return false;
+    if(packed)
+    {
+        if(left || top || right!=pitch || bottom!=packedHeight) return false;
+    }
+    else
+    {
+        // A partial flush or another drawing path may already have painted
+        // underneath this run. Check the entire rectangle, including holes.
+        v128_t all = wasm_i32x4_splat(0xff000000), any = all;
+        for(int y=top; y<bottom; ++y)
+        {
+            const DWORD* row = frame+ptrdiff_t(y)*pitch;
+            int x = left;
+            for(; x+4<=right; x+=4)
+            {
+                const auto v = wasm_v128_load(row+x);
+                all = wasm_v128_and(all,v);
+                any = wasm_v128_or(any,v);
+            }
+            for(; x<right; ++x) if(row[x]!=0xff000000u) return false;
+        }
+        if(wasm_v128_any_true(wasm_v128_xor(all,any))) return false;
+    }
+    if(!reuse)
+    {
+        if(n>saved.capacity)
+        {
+            const int capacity = (n+16383)&~16383;
+            auto* next = new(std::nothrow) DWORD[capacity];
+            if(!next) return false;
+            saved.image.reset(next);
+            saved.capacity = capacity;
+        }
+        from = left;
+        until = right;
+    }
+    else if(from>until) from = until = right;
+    if(from<until)
+    {
+        if(packed)
+        {
+            for(int y=top; y<bottom; ++y)
+                std::memset(frame+ptrdiff_t(y)*pitch+from,0,4*(until-from));
+            Rows<true>(top,bottom,from,until);
+        }
+        else Rows(top,bottom,from,until);
+    }
+    for(int y=top; y<bottom; ++y)
+    {
+        DWORD* dst = frame+ptrdiff_t(y)*pitch+left;
+        DWORD* src = saved.image.get()+(y-top)*w;
+        if(from>left) memcpy(dst,src,4*(from-left));
+        if(from<until) memcpy(src+(from-left),dst+(from-left),4*(until-from));
+        if(until<right) memcpy(dst+(until-left),src+(until-left),4*(right-until));
+    }
+    saved.valid = true;
+    return true;
+}
+
+#endif
+
+// An intervening direct draw or a full queue is a barrier. Preserve
+// the ability to batch subsequent pieces after this one is consumed.
+void PlainBatch::Flush()
+{
+#ifdef __EMSCRIPTEN__
+    pristine = false;
+#endif
+    if(active!=this || !count) return;
+    Finish();
+    active=this;
+}
+
+#ifdef __EMSCRIPTEN__
+// A presentation-only region can carry the two coverage bytes once per
+// mask. The fragment program replays the same ordered integer blends.
+// Divide the target into 32-row intervals to limit the per-pixel loop.
+bool PlainBatch::Masks(DWORD* out, int w, int h) const
+{
+    constexpr int Bands=64, Max=48;
+    if(count>Max || h>Bands*32 || w>4096 || w*h<16384 || pixels<49152) return false;
+    constexpr unsigned Prefix=4+4*Bands+12*Max;
+    auto* info = reinterpret_cast<int32_t*>(out);
+    auto* bands=info+4;
+    auto* ops=bands+4*Bands;
+    for(int b=0;b<Bands;++b)
+    {
+        bands[4*b]=count;
+        bands[4*b+1]=0;
+        bands[4*b+2]=w;
+        bands[4*b+3]=0;
+    }
+    struct Group
+    {
+        const BYTE* start;
+        int pitch, x, y, width, height;
+    } groups[Max];
+    int n=0, width=0, height=0;
+    for(int i=0; i<count;)
+    {
+        const auto& p=pieces[i];
+        if(p.offset<0 || !p.step || !p.mask) return false;
+        int l=p.step/2, t=INT_MAX, r=0, b=0;
+        int j=i;
+        for(;j<count && pieces[j].mask==p.mask;++j)
+        {
+            const auto& q=pieces[j];
+            if(q.step!=p.step || q.offset<0 || q.coverage-q.offset!=p.coverage-p.offset) return false;
+            const int x=(q.offset%p.step)/2, y=q.offset/p.step;
+            if(q.w>p.step/2-x) return false;
+            l=min(l,x); r=max(r,x+q.w);
+            t=min(t,y); b=max(b,y+q.h);
+        }
+        for(;i<j;++i)
+        {
+            const auto& q=pieces[i];
+            auto* op=ops+12*i;
+            op[0]=q.left; op[1]=q.top; op[2]=q.w; op[3]=q.h;
+            op[4]=(q.offset%q.step)/2-l-q.left;
+            op[5]=q.offset/q.step-t+height-q.top;
+            op[6]=q.body ? (q.offset&1) : 2;
+            op[7]=q.split;
+            op[8]=int32_t(q.first); op[9]=int32_t(q.second);
+            op[10]=op[11]=0;
+            for(int k=q.top/32;k<=(q.top+q.h-1)/32;++k)
+            {
+                int32_t* band=bands+4*k;
+                band[0]=min(band[0],i); band[1]=i+1;
+                band[2]=min(band[2],q.left); band[3]=max(band[3],q.left+q.w);
+            }
+        }
+        groups[n++]={p.coverage-p.offset,p.step,l,t,r-l,b-t};
+        width=max(width,(r-l+1)&~1);
+        height+=b-t;
+        if(width>4096 || height>4096) return false;
+    }
+    if(Prefix*4+size_t(width)*height*2>size_t(w)*h*4) return false;
+    for(int b=0;b<(h+31)/32;++b)
+        if(bands[4*b+1]-bands[4*b]>12) return false;
+    info[0]=count; info[1]=width; info[2]=height; info[3]=Prefix;
+    BYTE* dst=reinterpret_cast<BYTE*>(out+Prefix);
+    for(int i=0;i<n;++i)
+    {
+        const auto& g=groups[i];
+        const auto* s=g.start+size_t(g.y)*g.pitch+2*g.x;
+        for(int y=0;y<g.height;++y)
+        {
+            std::memcpy(dst,s+size_t(y)*g.pitch,2*g.width);
+            if(g.width<width) std::memset(dst+2*g.width,0,2*(width-g.width));
+            dst+=2*width;
+        }
+    }
+    return true;
+}
+
+// A complete plain batch has no preceding draws and never reads video.
+// Draw into the packed result in final channel order, clearing each strip
+// in the same job. The full-size surface remains transparent for reuse.
+bool PlainBatch::Pack(const SubPicDesc& spd, CRect box)
+{
+    if(!pristine || !spd.packed || !BlendShare() || PictureRead()) return false;
+    box &= CRect(0,0,spd.w,spd.h);
+    if(box.IsRectEmpty() || box.top>top || box.bottom<bottom) return false;
+    const int w=box.Width(), h=box.Height();
+    for(int i=0; i<count; ++i)
+    {
+        const auto& p = pieces[i];
+        if(p.left<box.left || p.w>box.right-p.left || p.pitch!=spd.w ||
+           p.dst!=static_cast<DWORD*>(spd.bits)+size_t(p.top)*spd.w+p.left) return false;
+    }
+    auto* target = spd.packed->Reserve(size_t(w)*h);
+    if(!target) return false;
+    top-=box.top;
+    bottom-=box.top;
+    for(int i=0; i<count; ++i)
+    {
+        auto& p=pieces[i];
+        p.top-=box.top;
+        p.left-=box.left;
+        p.dst=target+size_t(p.top)*w+p.left;
+        p.pitch=w;
+    }
+    if(!Reuse(h))
+    {
+        if(spd.packed->layers && Masks(target,w,h))
+        {
+            *spd.packed->layers=count;
+            spd.packed->ready=true;
+            return true;
+        }
+        auto paint = [&](int a, int b) {
+            std::memset(target+size_t(a)*w,0,4*size_t(b-a)*w);
+            Rows<true>(a,b);
+        };
+        if(pixels>=128*1024) vsfm::DrawingRows(h,1,paint,12,0);
+        else paint(0,h);
+    }
+    spd.packed->ready = true;
+    return true;
+}
+
+void PlainBatch::Finish(const SubPicDesc* spd, const CRect* box)
+#else
+void PlainBatch::Finish()
+#endif
+{
+    if(active != this) return;
+    active = nullptr;
+    if(!count) return;
+#ifdef __EMSCRIPTEN__
+    if((spd && box && Pack(*spd,*box)) || Reuse()) { Clear(); return; }
+#ifdef VMOD_WEB_HELPERS
+    const int band = 12, minimum = 128*1024;
+#endif
+#else
+    // Splitting one ordinary run once avoids waking the pool separately
+    // for shadow, outline and body. Disjoint rows also protect SaveRow.
+    const int band = pixels>=512*1024 ? 16 : 8, minimum = 96*1024;
+#endif
+#if defined(VMOD_WEB_HELPERS) || !defined(__EMSCRIPTEN__)
+    if(pixels >= minimum)
+        vsfm::DrawingRows(bottom-top,1,[&](int a,int b) { Rows(top+a,top+b); },band,0);
+    else
+#endif
+        Rows(top,bottom);
+    Clear();
+}
+#endif
+
+// One normal, unshared colour. The two coverage bytes give the body and
+// the full outline. Return false if the caller must use PixMix instead.
 template<bool Masked = false, bool Padded = false>
 static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, bool body,
                      const DWORD* matte = nullptr, const int* table = nullptr, int shift = 0)
 {
+#ifdef __wasm_simd128__
+    if(!Masked)
+    {
+        PlainRow128(dst, s, x0, x1, color, body);
+        return true;
+    }
+#endif
     if (!Padded && !vsfm::HasAVX2()) return false;
 #ifdef _M_X64
     if(!Masked && !Padded && x1-x0 >= 16)
@@ -1007,6 +1482,60 @@ static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, boo
     if(!Padded) _mm256_zeroupper();
     return true;
 }
+
+// Karaoke may use a pattern only before (or after) a word is sung.
+// Ask the actual getter for the plain side's colour. Its fade and HDR
+// rounding need not match the original switch colours.
+static bool PlainFillActive(COverlayGetter* color, int split, int width)
+{
+    if(color->plain()) return true;
+#ifdef _VSMOD
+    if(split==0 || split==width)
+    {
+        int slot=0;
+        auto* g=color->gradient(slot);
+        return g && g->mode[split ? slot : 1]==0;
+    }
+#endif
+    return false;
+}
+
+#if defined(VMOD_CSRI) && defined(_M_X64)
+static void VideoRow(vmod::FrameBackup* backup, int y, int x, int w, DWORD* dst, const byte* s,
+                     int split, DWORD a, DWORD b, bool body)
+{
+    int left = a>>24 ? 0 : split, right = b>>24 ? w : split;
+    vsfm::TrimSolidRow(s,left,right,body);
+    if(left == right) return;
+    if(backup) backup->SaveRow(y,x+left,x+right);
+    if(left < split) PlainRow(dst,s,left,min(split,right),a,body);
+    if(right > split) PlainRow(dst,s,max(split,left),right,b,body);
+}
+
+// Keep the video row hot between the backup and a plain source-over draw.
+// A successful return consumes the whole piece, including any karaoke split.
+bool DrawPlainVideo(const RasterizerNfo& info, COverlayGetter* color, bool body, vmod::FrameBackup& backup)
+{
+    const int split = info.Sung();
+    if(!PlainFillActive(color,split,info.w) || color->late() || info.dither || info.mod_grad.maskOn ||
+       info.mod_grad.borders || shares(&info) || !vsfm::HasAVX2() ||
+       info.fx<0 || info.fy<0 || info.w>info.fw-info.fx || info.h>info.fh-info.fy ||
+       !backup.Prepare(info.fbits)) return false;
+    const byte* base = body ? info.s : info.src;
+    // A plain getter returns a constant on either side of the split.
+    const DWORD a = split ? color->getcolor1(0,0) : 0;
+    const DWORD b = split < info.w ? color->getcolor2(0,0) : 0;
+    vsfm::ParallelRows(info.h,info.w,[&](int first,int last) {
+        for(int r=first; r<last; ++r)
+        {
+            DWORD* dst = (DWORD*)((char*)info.dst + (ptrdiff_t)info.pitch*r);
+            const byte* s = base + (ptrdiff_t)2*info.overlayp*r;
+            VideoRow(&backup,info.fy+r,info.fx,info.w,dst,s,split,a,b,body);
+        }
+    },16,96*1024);
+    return true;
+}
+#endif
 
 #if defined(_VSMOD) && !defined(_LUA)
 // A run of flat single-colour bodies has no inter-line dependencies except
@@ -1093,15 +1622,18 @@ static void DrawBodies(SubPicDesc& spd, CRect& bbox, const Body* bodies, size_t 
         }
         areas[part] = bounds;
     };
-    if(parts > 1) vsfm::ParallelFor(parts,collect);
+    if(parts > 1) vsfm::DrawingJobs(parts,collect);
     else collect(0);
     CRect visible(0,0,0,0);
     for(int i = 0; i < parts; ++i) visible |= areas[i];
     if(visible.IsRectEmpty()) return;
     DrawGlows();
     bbox |= visible;
+#ifdef VMOD_CSRI
+    spd.Preserve(visible);
+#endif
 
-    vsfm::ParallelFor(rows, [&](int index)
+    vsfm::DrawingJobs(rows, [&](int index)
     {
         for(int part = 0; part < parts; ++part)
         for(const Blit& b : bins[part*rows+index])
@@ -1363,6 +1895,7 @@ static void DitherDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGe
         {
             const int h = H - 1 - r;
             DWORD* const dst = (DWORD*)((char*)I->dst + (ptrdiff_t)I->pitch * r);
+            I->SaveVideoRow(r);
             int x = 0;
 #if defined(_M_X64)
             if(fast) x = FineRow8(*I,dst,r,solid,Body,own);
@@ -1523,23 +2056,55 @@ static void LateDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGett
 #endif
 
 #ifdef _VSMOD
-// A single-channel group matte has only 256 possible inputs. Use the
-// original double precision levels and truncation when making the tables.
-// The per-pixel formula for plain colours then only needs byte lookups.
+// Keep the original double precision levels and truncation before applying
+// the piece's coverage. A screen matte has only 256 possible inputs.
 bool COverlayMasked::DrawPlainMask(RasterizerNfo* info, bool body)
 {
     const MOD_GRADIENT& g = mod_grad;
     const int w = info->w, h = info->h;
-    if(!in->plain() || !g.matteBits || g.maskOn != 2 || g.matteChan == 1 || unsigned(g.matteChan) > 4 || (g.matteCard && g.matteOwn) ||
-       w < 32 || (size_t)w*h < 4096 || info->mod_blendMode != BLEND_NORMAL || shares(info) ||
-       !vsfm::HasAVX2()) return false;
+    if(!in->plain() || !g.matteBits || g.maskOn != 2 || g.matteChan == 1 || unsigned(g.matteChan) > 4 ||
+       w < 32 || (size_t)w*h < 4096 || info->mod_blendMode != BLEND_NORMAL || shares(info)) return false;
+    const bool projected = g.matteCard && g.matteOwn;
+#ifndef VMOD_PORTABLE
+    if(projected || !vsfm::HasAVX2()) return false;
+#endif
     const __int64 x0 = (__int64)g.scrLeft + g.xoffset;
     const __int64 y0 = (__int64)g.scrBottom - g.clipDiff - (h-1);
-    if(x0 < 0 || y0 < 0 || x0+w > g.matteW || y0+h > g.matteH) return false;
+    if(!projected && (x0 < 0 || y0 < 0 || x0+w > g.matteW || y0+h > g.matteH)) return false;
     const uintptr_t dst = (uintptr_t)info->dst, src = (uintptr_t)g.matteBits;
     if(dst >= src && dst-src < (size_t)g.matteW*g.matteH*sizeof(DWORD)) return false;
     const DWORD c1 = in->getcolor1(0,0), c2 = in->getcolor2(0,0);
     const int split = info->Sung();
+    const byte* base = body ? info->s : info->src;
+#ifdef VMOD_PORTABLE
+    if(projected)
+    {
+        if(x0<INT_MIN || x0+w>INT_MAX || y0<INT_MIN || y0+h>INT_MAX) return false;
+        auto draw = [&](int begin, int end) {
+            for(int r=begin; r<end; ++r)
+            {
+                DWORD* out = (DWORD*)((char*)info->dst + (ptrdiff_t)info->pitch*r);
+                const byte* s = base + (ptrdiff_t)2*info->overlayp*r;
+                for(int x=0; x<w; ++x)
+                {
+                    const int k = body ? s[2*x] : s[2*x+1]-s[2*x];
+                    const DWORD color = x<split ? c1 : c2;
+                    if(k<=0 || !(color>>24)) continue;
+                    double level[3];
+                    g.groupMatte((int)x0+x,(int)y0+r,level);
+                    const DWORD a = ((color>>24)*(DWORD)(level[0]*256))>>8;
+                    out[x] = ColourOver(out[x],color,Of255(k*a));
+                }
+            }
+        };
+#ifdef VMOD_WEB_HELPERS
+        vsfm::WebRows(h,w,draw,8,8192);
+#else
+        vsfm::ParallelRows(h,w,draw,8,8192);
+#endif
+        return true;
+    }
+#endif
     int table[2][256];
     for(int k=0; k<256; k++)
     {
@@ -1549,14 +2114,25 @@ bool COverlayMasked::DrawPlainMask(RasterizerNfo* info, bool body)
         table[1][k] = ((c2 >> 24)*a) >> 8;
     }
     const int shift = g.matteChan ? 8*(4-g.matteChan) : 24;
-    const byte* base = body ? info->s : info->src;
     const DWORD* screen = g.matteBits + (size_t)y0*g.matteW + (size_t)x0;
+    const bool packed = vsfm::HasAVX2();
     vsfm::ParallelRows(h, w, [&](int begin, int end) {
         for(int r=begin; r<end; r++)
         {
             DWORD* out = (DWORD*)((char*)info->dst + (ptrdiff_t)info->pitch*r);
             const byte* coverage = base + (ptrdiff_t)2*info->overlayp*r;
             const DWORD* matte = screen + (size_t)g.matteW*r;
+            if(!packed)
+            {
+                for(int x=0; x<w; ++x)
+                {
+                    const int k = body ? coverage[2*x] : coverage[2*x+1]-coverage[2*x];
+                    if(k<=0) continue;
+                    const int a = table[x>=split][(matte[x]>>shift)&255];
+                    out[x] = ColourOver(out[x],x<split ? c1 : c2,Of255(k*a));
+                }
+                continue;
+            }
             if(split) PlainRow<true>(out, coverage, 0, split, c1, body, matte, table[0], shift);
             if(split < w) PlainRow<true>(out, coverage, split, w, c2, body, matte, table[1], shift);
         }
@@ -1613,12 +2189,50 @@ void COverlayMixer::Draw(bool Body)
     const DWORD* const sheet = corners && Info->mod_blendMode==BLEND_NORMAL && !shares(Info)
                                 ? CornerColors(*g,slot,W,H) : nullptr;
 #endif
-    const bool span = g && g->mode[slot] == 3 && g->noise[slot].screen != 2 &&
+    bool span = g && g->mode[slot] == 3 && g->noise[slot].screen != 2 &&
         g->noise[slot].scale >= 40 && g->noise[slot].type != 2 &&
         g->noise[slot].octaves >= 1 && g->noise[slot].octaves <= 6 && vsfm::HasAVX2();
+#ifdef VMOD_VULKAN
+    vmod::NoisePixels field;
+    const uint32_t* colors = nullptr;
+    if(g && g->mode[slot] == 3 && vmod::currentGpu())
+    {
+        const MOD_NOISE& n = g->noise[slot];
+        if(n.screen != 2 && n.type != 2 && n.nstops >= 2 && n.nstops <= 8)
+        {
+            vmod::NoiseJob job = {};
+            job.w = W;
+            job.h = H;
+            job.octaves = n.octaves;
+            job.kind = n.type;
+            job.stops = n.nstops;
+            job.screen = n.screen;
+            job.opacity = 255 - (g->alphas[slot] & 255);
+            job.fade = 255 - g->fadalpha;
+            memcpy(job.colors, n.stops, n.nstops * sizeof(DWORD));
+            g->basecoords(g->xoffset, H-1, n.screen, job.x, job.y);
+            job.cosine = n.cosa;
+            job.sine = n.sina;
+            job.stretch = fabs(n.stretch) > .01 ? n.stretch/100.0 : .0001;
+            job.offset = n.offset;
+            job.scale = n.scale > .5 ? n.scale : .5;
+            job.seedX = n.seed*17.137;
+            job.seedY = n.seed*7.913;
+            job.z = n.z + n.seed*3.271;
+            job.warp = n.warp;
+            job.contrast = n.contrast;
+            colors = field.draw(job, base, (ptrdiff_t)2 * Info->overlayp);
+            if(colors) span = true;
+        }
+    }
+#endif
 #if VSFM_NATIVE_GPU
     vsfm::gpu::Fill device;
-    const DWORD* gpu = span ? device.Get(*g, slot, W, H, base, (ptrdiff_t)2 * Info->overlayp) : nullptr;
+    const DWORD* gpu =
+#ifdef VMOD_VULKAN
+        !colors &&
+#endif
+        span ? device.Get(*g, slot, W, H, base, (ptrdiff_t)2 * Info->overlayp) : nullptr;
     if (gpu)
     {
         vsfm::ParallelRows(H, W, [&](int r0, int r1) {
@@ -1646,10 +2260,23 @@ void COverlayMixer::Draw(bool Body)
             const int h = H - 1 - r;
             const byte* s = base + (ptrdiff_t)2 * Info->overlayp * r;
             DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
+            Info->SaveVideoRow(r);
             if (plain && (!gran || PlainRow(dst, s, 0, gran, Color->getcolor1(0, h), Body))
                 && (gran==W || PlainRow(dst, s, gran, W, Color->getcolor2(0, h), Body)))
                 continue;
 #ifdef _VSMOD
+#ifdef VMOD_VULKAN
+            if(colors)
+            {
+                // NoisePixels holds the mapping until every row has joined.
+                const uint32_t* row = colors + (size_t)r*W;
+                const bool packed = Info->mod_blendMode == BLEND_NORMAL && !shares(Info) && vsfm::HasAVX2();
+                const int done = packed ? MixNoisePixels(dst,s,row,W) : 0;
+                for(int j=done; j<W; ++j)
+                    if(s[2*j]) PixMix(dst+j,row[j],s[2*j],Info->mod_blendMode);
+                continue;
+            }
+#endif
 #if defined(_M_X64)
             if(sheet)
             {
@@ -1688,6 +2315,12 @@ void COverlayMixer::Draw(bool Body)
     };
     if (Color->costly())
         vsfm::ParallelRows(H, W, rows, 4, 2048);
+#if defined(VMOD_PORTABLE)
+    // A flat source can still need a mode (including colour-space
+    // conversions) at every covered pixel. Each band owns its video rows.
+    else if(Info->mod_blendMode != BLEND_NORMAL && Color->plain())
+        vsfm::DrawingRows(H,W,rows,8,16384);
+#endif
 #ifdef _M_X64
     else if(plain)
         vsfm::ParallelRows(H, W, rows, 32, 96*1024);
@@ -1729,6 +2362,61 @@ DWORD COverlayMixerSSE2::SafeSubstract(DWORD a, DWORD b)
 }
 
 
+#if defined(_VSMOD) && defined(_M_X64)
+// A translated vector mask is a contiguous run inside its canvas.
+// A feathered rectangle instead has two separable coverage tables.
+// At a canvas crossing leave the partial block to GetAlphaValue.
+static __declspec(noinline) int ClipCoverage16(const MOD_MOVEVC& c, const byte* row, bool body,
+                                               int x0, int r, int count, unsigned short* out, unsigned& active)
+{
+    const __m256i full = _mm256_set1_epi16(255);
+    int64_t u = int64_t(c.curpos.x)+x0, v = int64_t(c.curpos.y)+r;
+    if(!c.feather && c.enable)
+    {
+        u -= c.pos.x;
+        v -= c.pos.y;
+    }
+    const bool inside = v>=0 && v<c.spd.cy;
+    const auto* const feather = c.feather;
+    __m256i any = _mm256_setzero_si256();
+    int j = 0;
+    for(; j+16<=count; j+=16)
+    {
+        const auto pair = _mm256_loadu_si256((const __m256i*)(row+2*j));
+        const auto a = _mm256_and_si256(pair,full);
+        const auto k = body ? a : _mm256_subs_epu16(_mm256_srli_epi16(pair,8),a);
+        __m256i m;
+        if(feather)
+        {
+            const float* weights = feather->x.data()+u+j;
+            const auto vertical = _mm256_set1_ps(feather->y[v]);
+            auto factor = [&](const float* p) {
+                auto w = _mm256_mul_ps(_mm256_set1_ps(255),_mm256_loadu_ps(p));
+                w = _mm256_add_ps(_mm256_mul_ps(w,vertical),_mm256_set1_ps(0.5f));
+                return _mm256_cvttps_epi32(w);
+            };
+            m = _mm256_permute4x64_epi64(_mm256_packs_epi32(factor(weights),factor(weights+8)),0xd8);
+            if(feather->inverse) m = _mm256_sub_epi16(full,m);
+        }
+        else if(!inside || u+j>=c.spd.cx || u+j+16<=0)
+            m = c.isInverse ? full : _mm256_setzero_si256();
+        else if(u+j<0 || u+j+16>c.spd.cx)
+            break;
+        else
+        {
+            const ptrdiff_t at = (v-c.curpos.y)*c.spd.cx + u+j-c.curpos.x;
+            m = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)(c.alphamask+at)));
+        }
+        const auto result = Over255(_mm256_mullo_epi16(k,m));
+        any = _mm256_or_si256(any,result);
+        _mm256_storeu_si256((__m256i*)(out+j),result);
+    }
+    active = !_mm256_testz_si256(any,any);
+    _mm256_zeroupper();
+    return j;
+}
+#endif
+
 template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
 {
 #ifdef _VSMOD
@@ -1755,6 +2443,7 @@ template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
             const int h = H - 1 - r;
             const byte* s = (Body ? Info->s : Info->src) + (ptrdiff_t)2 * Info->overlayp * r;
             DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
+            Info->SaveVideoRow(r);
             for (int wt = 0; wt < W; ++wt)
             {
                 const DWORD c = Body ? s[wt * 2] : (s[wt * 2 + 1] > s[wt * 2] ? s[wt * 2 + 1] - s[wt * 2] : 0);
@@ -1775,6 +2464,10 @@ template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
     {
         const DWORD a = Color->getcolor1(0,0), b = Color->getcolor2(0,0);
         const byte* base = Body ? Info->s : Info->src;
+#if defined(_M_X64)
+        const auto* simple = dynamic_cast<const COverlayAlpha*>(Alpha);
+        const bool fast = simple && simple->Simple();
+#endif
         vsfm::ParallelRows(H, W, [&](int lo, int hi) {
             unsigned short cover[256];
             for(int r=lo; r<hi; r++)
@@ -1782,12 +2475,17 @@ template<class T> void COverlayAlphaMixer<T>::Draw(bool Body)
                 const int h = H-1-r;
                 const byte* row = base + (ptrdiff_t)2 * Info->overlayp * r;
                 DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
+                Info->SaveVideoRow(r);
                 for(int x=0; x<W; x+=256)
                 {
                     const int count = min(256, W-x);
                     const int split = max(0, min(gran-x, count));
                     unsigned active = 0;
-                    for(int j=0; j<count; j++)
+                    int j = 0;
+#if defined(_M_X64)
+                    if(fast) j = ClipCoverage16(Info->mod_vc,row+2*x,Body,x,r,count,cover,active);
+#endif
+                    for(; j<count; j++)
                     {
                         const byte* p = row + 2*(x+j);
                         const DWORD k = Body ? *p : (p[1] > *p ? p[1]-*p : 0);
@@ -1815,6 +2513,11 @@ template void COverlayAlphaMixer<COverlayMixer>::Draw(bool Body);
 template void COverlayAlphaMixer<COverlayMixerSSE2>::Draw(bool Body);
 
 #ifdef _VSMOD
+#if defined(VMOD_PORTABLE) && defined(_MSC_VER) && !defined(__clang__)
+// Match the Windows Release floating-point model for light buffers and
+// refraction. Reassociation affects the final conversion to 8-bit video.
+#pragma float_control(precise, off, push)
+#endif
 // Three separable box passes for the glass bevel. Reuse the two slope
 // planes before writing slopes. Keep a double accumulator and round to
 // float after each pass, exactly as in the scalar version.
@@ -1962,7 +2665,13 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
             for(int r=r0; r<r1; r++)
             {
                 const size_t start = (size_t)r*w;
+#ifdef __EMSCRIPTEN__
+                // Keep the desktop order of constant reciprocals, highlights and body color.
+                // A one-ulp change can flip the dithered byte at a glass edge.
+                for(int x=0; x<w; x++) hm[start+x] = cvp[start+x] * (1.0f / kCovered);
+#else
                 for(int x=0; x<w; x++) hm[start+x] = cvp[start+x] / (float)kCovered;
+#endif
                 GlassBox(hm+start, slx+start, sly+start, w, 1, rb);
             }
         });
@@ -2064,12 +2773,20 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                     if (v > hi) hi = v;
                 }
                 const float swing = (float)(hi - lo) / hi; // hi >= a > 0
+#ifdef __EMSCRIPTEN__
+                const float hard = swing <= 0.5f ? 0.0f : (swing >= 0.9f ? 1.0f : (swing - 0.5f) * 2.5f);
+#else
                 const float hard = swing <= 0.5f ? 0.0f : (swing >= 0.9f ? 1.0f : (swing - 0.5f) / 0.4f);
+#endif
                 if (hard > 0 && hi > a)
                 {
                     const float top = a + (hi - a) * hard;
                     edge = true;
+#ifdef __EMSCRIPTEN__
+                    opq = top * (float)(col >> 24) * (1.0f / (kCovered * 255.0f));
+#else
                     opq = top * (float)(col >> 24) / (kCovered * 255.0f);
+#endif
                     cover = a / top;
                 }
             }
@@ -2093,7 +2810,15 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 const float fx = sx - ix, fy = sy - iy;
                 const DWORD p00 = buf[(size_t)iy * bw + ix], p01 = buf[(size_t)iy * bw + jx];
                 const DWORD p10 = buf[(size_t)jy * bw + ix], p11 = buf[(size_t)jy * bw + jx];
-                float hl = HK * HI * max(0.0f, gx + gy) / 64.0f * 255.0f;
+                // Keep the positive slope within this expression. Calling
+                // the generic max template can change MSVC's rounding
+                // of the highlight at the final 8-bit boundary.
+                const float slope = gx + gy;
+#ifdef __EMSCRIPTEN__
+                float hl = ((slope < 0 ? 0.f : slope) * (255.0f / 64.0f)) * (HK * HI);
+#else
+                float hl = HK * HI * (slope < 0 ? 0.f : slope) / 64.0f * 255.0f;
+#endif
                 COverlayLit::GlassLight gl;
                 if (Lit)
                 {
@@ -2106,19 +2831,23 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                                     + (((p10 >> k) & 0xff) * (1 - fx) + ((p11 >> k) & 0xff) * fx) * fy;
                     float t;
                     if (!own)
-                        t = v * ((col >> k) & 0xff) / 255.0f + hl;
+                        t = v * ((col >> k) & 0xff) * (1.0f / 255) + hl;
                     else
                     {
                         const int ch = 2 - k / 8; // red, green, blue in GlassLight
-                        const float b = ((col >> k) & 0xff) / 255.0f;
+                        const float b = ((col >> k) & 0xff) * (1.0f / 255);
+#ifdef __EMSCRIPTEN__
+                        const float mine = ((col >> k) & 0xff) * (Lit ? (float)gl.body[ch] : 1.0f);
+#else
                         const float mine = 255.0f * b * (Lit ? (float)gl.body[ch] : 1.0f);
+#endif
                         t = (1 - BODY) * v * b + HK * BODY * mine + hl;
                         if (Lit)
                             t += HK * 255.0f * (float)(gl.spec[ch] * ((1 - gl.metal) + gl.metal * b) + gl.rim[ch]
                                                        + gl.through[ch] * (0.35 + 0.65 * b));
                     }
                     const float d = (float)((dst[c] >> k) & 0xff);
-                    const float u = edge ? d + (t - d) * opq : d + (t - d) * op / 255.0f;
+                    const float u = edge ? d + (t - d) * opq : d + (t - d) * op * (1.0f / 255);
                     acc[k / 8] += u < 0 ? 0 : (u > 255 ? 255 : u);
                 }
             }
@@ -2143,18 +2872,23 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 const float fx = sx - ix, fy = sy - iy;
                 const DWORD p00 = buf[(size_t)iy * bw + ix], p01 = buf[(size_t)iy * bw + jx];
                 const DWORD p10 = buf[(size_t)jy * bw + ix], p11 = buf[(size_t)jy * bw + jx];
-                const float hl = Lit ? 0 : HK * HI * max(0.0f, gx0 + gy0) / 64.0f * 255.0f;
+                const float slope = gx0 + gy0;
+#ifdef __EMSCRIPTEN__
+                const float hl = Lit ? 0 : ((slope < 0 ? 0.f : slope) * (255.0f / 64.0f)) * (HK * HI);
+#else
+                const float hl = Lit ? 0 : HK * HI * (slope < 0 ? 0.f : slope) / 64.0f * 255.0f;
+#endif
                 const float va = ((255 - (p00 >> 24)) * (1 - fx) + (255 - (p01 >> 24)) * fx) * (1 - fy)
                                  + ((255 - (p10 >> 24)) * (1 - fx) + (255 - (p11 >> 24)) * fx) * fy;
                 const float da = (float)(255 - (dst[c] >> 24));
                 float ta = own ? (1 - BODY) * va + BODY * 255 : va;
                 ta = ta + hl > 255 ? 255 : ta + hl;
-                ta = da + (ta - da) * op / 255.0f;
+                ta = da + (ta - da) * op * (1.0f / 255);
                 const int ti = (int)(ta + 0.5f);
                 dst[c] = (DWORD)(255 - (ti < 0 ? 0 : (ti > 255 ? 255 : ti))) << 24 | out;
             }
             else if (Info->share) // what is seen through it is a picture bent, not the one at this place
-                dst[c] = (DWORD)((dst[c] >> 24) * (1 - (edge ? cover * min(1.0f, opq) : op / 255.0f)) + 0.5f) << 24 | out;
+                dst[c] = (DWORD)((dst[c] >> 24) * (1 - (edge ? cover * min(1.0f, opq) : op * (1.0f / 255))) + 0.5f) << 24 | out;
             else
                 dst[c] = (dst[c] & 0xff000000) | out;
         }
@@ -2668,6 +3402,7 @@ private:
     BloomBuf& operator=(const BloomBuf&);
 };
 
+
 // Retain the last filtered light, independent of the frame it is
 // screened onto. The finest rows fit in the filter scratch after the
 // last blur. Only the exact, tightly packed input needs extra storage.
@@ -2781,6 +3516,9 @@ namespace
     struct BloomGlow
     {
         DWORD* bits;        // the picture
+#ifdef VMOD_CSRI
+        vmod::FrameBackup* backup;
+#endif
         ptrdiff_t pitch;
         bool share;
         CRect* got;         // takes in what the glow touches
@@ -2812,6 +3550,9 @@ namespace
         // a light of its own takes along with it and a shared one leaves in place, so that moving letters would flicker
         bool like(const BloomGlow& g) const
         {
+#ifdef VMOD_CSRI
+            if (backup != g.backup) return false;
+#endif
             return R >= 1 && bits == g.bits && got == g.got && share == g.share && R == g.R && F == g.F && HK == 1 && g.HK == 1 && N == g.N
                    && lim.left == g.lim.left && lim.top == g.lim.top && lim.right == g.lim.right && lim.bottom == g.lim.bottom;
         }
@@ -2845,6 +3586,9 @@ void DropGlows()
 void DrawGlows()
 {
     if (!s_waiting || s_waiting->glows.empty()) return;
+#ifdef VMOD_PLAIN_BATCH
+    if(auto* batch = PlainBatch::Current()) batch->Finish();
+#endif
     std::vector<BloomGlow> glows;
     glows.swap(s_waiting->glows);
     s_waiting->held = 0;
@@ -2863,6 +3607,9 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     if (w <= 0 || h <= 0 || !Info->fbits) return;
     BloomGlow g;
     g.bits = (DWORD*)Info->fbits;
+#ifdef VMOD_CSRI
+    g.backup = Info->backup;
+#endif
     g.pitch = Info->pitch;
     g.share = Info->share;
     g.got = s_waiting ? s_waiting->got : NULL;
@@ -2897,7 +3644,12 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 if (a && Alpha) a = (int)Of255(a * Alpha->getcolor1(c, h - 1 - r));
                 if (!a) continue;
                 const DWORD col = c < gran ? Color->getcolor1(c, h - 1 - r) : Color->getcolor2(c, h - 1 - r);
+#ifdef VMOD_PORTABLE
+                // Match the x64 renderer's reciprocal before ordered dithering.
+                const float op = a * (float)(col >> 24) * (1.0f / (kCovered * 255.0f * 255.0f));
+#else
                 const float op = a * (float)(col >> 24) / (kCovered * 255.0f * 255.0f);
+#endif
                 if (op <= 0) continue;
                 float* p = o + c * 3;
                 p[0] = op * (col & 0xff); p[1] = op * ((col >> 8) & 0xff); p[2] = op * ((col >> 16) & 0xff);
@@ -2987,6 +3739,9 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
     const bool avx2 = vsfm::HasAVX2();
     auto screenRow = [&](int y, const float* a, int xa, int xb, BloomBox& bb)
     {
+#ifdef VMOD_CSRI
+        if (g.backup && xb > xa) g.backup->SaveRow(Y0+y,X0+xa,X0+xb);
+#endif
         DWORD* dst = (DWORD*)((char*)g.bits + (ptrdiff_t)(Y0 + y) * g.pitch) + X0;
         std::vector<DWORD> was;
         if (g.share && xb > xa) was.assign(dst + xa, dst + xb);
@@ -3045,8 +3800,23 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
     std::vector<float> kw(2 * kr + 1);
     {
         float sum = 0;
+#ifdef __EMSCRIPTEN__
+        // The desktop renderer rounds the common coefficient once.
+        // The same rounding matters before normalization and dithering.
+        const float scale = -1.0f / (2 * R * R);
+        for (int k = -kr; k <= kr; k++) sum += kw[k + kr] = expf((k * k) * scale);
+        const float exact = 1.f / sum;
+        // MSVC normalizes blocks of 16 with one Newton step after RCPPS.
+        // Its scalar tail uses a correctly rounded reciprocal.
+        const float r = vsfm::ReciprocalEstimate(sum);
+        const float refined = (r + r) - (r * r) * sum;
+        const int packed = (2 * kr + 1) & ~15;
+        for (int k = 0; k < packed; ++k) kw[k] *= refined;
+        for (int k = packed; k <= 2 * kr; ++k) kw[k] *= exact;
+#else
         for (int k = -kr; k <= kr; k++) sum += kw[k + kr] = expf(-(float)(k * k) / (2 * R * R));
         for (int k = 0; k <= 2 * kr; k++) kw[k] /= sum;
+#endif
     }
 
     // pyramid: each level halves the one above it (2x2 average), then gets its own blur.
@@ -3086,7 +3856,11 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
                         const float* ba = inb && xia ? &P[((size_t)yb * pw + xa) * 3] : zero;
                         const float* bb2 = inb && xib ? &P[((size_t)yb * pw + xb) * 3] : zero;
                         float* o = &L[((size_t)y * W + x) * 3];
+#ifdef __EMSCRIPTEN__
+                        for (int ch = 0; ch < 3; ch++) o[ch] = 0.25f * ((aa[ch] + ab2[ch]) + (ba[ch] + bb2[ch]));
+#else
                         for (int ch = 0; ch < 3; ch++) o[ch] = 0.25f * (aa[ch] + ab2[ch] + ba[ch] + bb2[ch]);
+#endif
                     }
                 }
             });
@@ -3263,6 +4037,8 @@ namespace
     struct RaysScratch
     {
         std::vector<float> cov, rim, t1, A, B, G, co;
+        double projection[9];
+        bool retained = false;
         std::vector<int> ci;
     };
     thread_local RaysScratch s_rays;
@@ -3555,6 +4331,197 @@ namespace
         }
         _mm256_zeroupper();
     }
+
+    // The polar scratch is no longer needed after the light has been
+    // projected back to B. Use it to remember the exact nonzero support
+    // of A. A hit still samples the current glyph coverage and video.
+    static bool ProjectRays(RaysScratch& sc, int cw, int ch, int ax0, int ay0, int ax1, int ay1,
+                            double U, double V, double Z, bool avx2)
+    {
+        const std::vector<float>& A = sc.A;
+        std::vector<float>& B = sc.B;
+        std::vector<float>& G = sc.G;
+        const int cwp = cw+2;
+        const double key[] = {U,V,Z,double(cw),double(ch),double(ax0),double(ay0),double(ax1),double(ay1)};
+        const size_t row = size_t(ax1-ax0)*4;
+        const auto input = [&](int y) { return &A[(size_t(y+1)*cwp+ax0+1)*4]; };
+        if(sc.retained && !memcmp(key,sc.projection,sizeof(key)))
+        {
+            int y = ay0;
+            while(y<ay1 && !memcmp(G.data()+(y-ay0)*row,input(y),row*sizeof(float))) ++y;
+            if(y==ay1) return true;
+        }
+        sc.retained = false;
+        const double kPi = 3.14159265358979323846;
+        const double K = 1 + 4.0 / log(Z);
+        const bool inside = U >= ax0 && U <= ax1 && V >= ay0 && V <= ay1;
+        double rmin = 0;
+        if (!inside)
+        {
+            const double ddx = U < ax0 ? ax0 - U : (U > ax1 ? U - ax1 : 0);
+            const double ddy = V < ay0 ? ay0 - V : (V > ay1 ? V - ay1 : 0);
+            rmin = sqrt(ddx * ddx + ddy * ddy);
+        }
+        double rmax = 0;
+        for (int k = 0; k < 4; k++)
+        {
+            const double cxk = (k & 1) ? cw : 0, cyk = (k & 2) ? ch : 0;
+            rmax = max(rmax, sqrt((cxk - U) * (cxk - U) + (cyk - V) * (cyk - V)));
+        }
+        if (!(rmax > rmin)) return false;
+        double th0 = -kPi, th1 = kPi;
+        if (!inside)
+        {
+            const double tc = atan2((ay0 + ay1) / 2.0 - V, (ax0 + ax1) / 2.0 - U);
+            double lo = 0, hi = 0;
+            for (int k = 0; k < 4; k++)
+            {
+                const double cxk = (k & 1) ? ax1 : ax0, cyk = (k & 2) ? ay1 : ay0;
+                double d = atan2(cyk - V, cxk - U) - tc;
+                while (d > kPi) d -= 2 * kPi;
+                while (d < -kPi) d += 2 * kPi;
+                lo = min(lo, d);
+                hi = max(hi, d);
+            }
+            th0 = tc + lo;
+            th1 = tc + hi;
+        }
+        const double R0 = floor(rmin);
+        const int nr = (int)ceil(rmax - R0) + 2;
+        const int nt = inside ? max(8, (int)ceil(2 * kPi * rmax)) : max(2, (int)ceil((th1 - th0) * rmax) + 2);
+        const double dth = inside ? 2 * kPi / nt : (th1 - th0) / (nt - 1);
+
+        // the steps along a ray, the same for every ray: from radius r(k) to r(k+1) = r(k) + 1 the sum is
+        // L(k+1) = E L(k) + T0 a(k) + T1 a(k+1) - (W0 a(i) + W1 a(i+1) + W2 a(i+2)): what it had, now seen from
+        // farther, plus the new step, less what passed below r / Z (i = I3(k))
+        sc.co.resize((size_t)nr * 6);
+        sc.ci.resize(nr);
+        float* E = &sc.co[0];
+        float* T0 = E + nr;
+        float* T1 = T0 + nr;
+        float* W0 = T1 + nr;
+        float* W1 = W0 + nr;
+        float* W2 = W1 + nr;
+        int* I3 = sc.ci.data();
+        for (int k = 0; k + 1 < nr; k++)
+        {
+            const double rk = R0 + k, rho = rk + 1;
+            E[k] = (float)pow(rk / rho, K);
+            double t0 = 0, t1 = 0;
+            RaysPiece(rk, rho, rk, rho, K, t0, t1);
+            T0[k] = (float)t0;
+            T1[k] = (float)t1;
+            double w3[3] = {0, 0, 0};
+            const double qa = max(rk / Z, R0), qb = rho / Z;
+            int i0 = 0;
+            if (qb > qa)
+            {
+                i0 = (int)floor(qa - R0);
+                for (int s = 0; s < 2; s++)
+                {
+                    const double ri = R0 + i0 + s;
+                    const double ua = max(qa, ri), ub = min(qb, ri + 1);
+                    double wi = 0, wi1 = 0;
+                    RaysPiece(ua, ub, ri, rho, K, wi, wi1);
+                    w3[s] += wi;
+                    w3[s + 1] += wi1;
+                }
+            }
+            I3[k] = i0;
+            W0[k] = (float)w3[0];
+            W1[k] = (float)w3[1];
+            W2[k] = (float)w3[2];
+        }
+        const float L0 = R0 == 0 ? (float)((1 - pow(Z, -K)) / K) : 0.0f;
+
+        G.resize((size_t)nt * nr * 4);
+        const RaysRay ray = { (float)U, (float)V, 0, 0, ax0 - 1.0f, ay0 - 1.0f, (float)ax1, (float)ay1, (int)R0, cwp };
+        const float* const Ap = A.data();
+        const size_t down = (size_t)cwp * 4;
+        vsfm::ParallelRows(nt, nr * 4, [&](int j0, int j1)
+        {
+            const int n8 = (nr + 7) & ~7;
+            std::vector<float> a((size_t)(nr + 2) * 4), ws((size_t)n8 * 4);
+            std::vector<int> at(n8);
+            const float* const w00 = ws.data(), * const w10 = w00 + n8, * const w01 = w10 + n8, * const w11 = w01 + n8;
+            RaysRay g = ray;
+            for (int j = j0; j < j1; j++)
+            {
+                const double th = th0 + j * dth;
+                g.ct = (float)cos(th);
+                g.st = (float)sin(th);
+                // the rim's light along the ray, read between the cells' centres
+                if (avx2) RaysSamples_AVX2(g, nr, n8, at.data(), ws.data());
+                else RaysSamples(g, nr, n8, at.data(), ws.data());
+                for (int k = 0; k < nr; k++)
+                {
+                    const float* q = Ap + at[k];
+                    __m128 o = _mm_mul_ps(_mm_loadu_ps(q), _mm_set1_ps(w00[k]));
+                    o = _mm_add_ps(o, _mm_mul_ps(_mm_loadu_ps(q + 4), _mm_set1_ps(w10[k])));
+                    o = _mm_add_ps(o, _mm_mul_ps(_mm_loadu_ps(q + down), _mm_set1_ps(w01[k])));
+                    o = _mm_add_ps(o, _mm_mul_ps(_mm_loadu_ps(q + down + 4), _mm_set1_ps(w11[k])));
+                    _mm_storeu_ps(&a[(size_t)k * 4], o);
+                }
+                for (size_t i = (size_t)nr * 4; i < a.size(); i++) a[i] = 0;
+                float* L = &G[(size_t)j * nr * 4];
+                __m128 l = _mm_mul_ps(_mm_set1_ps(L0), _mm_loadu_ps(&a[0]));
+                _mm_storeu_ps(L, l);
+                for (int k = 0; k + 1 < nr; k++)
+                {
+                    const float* ak = &a[(size_t)k * 4];
+                    const float* ai = &a[(size_t)I3[k] * 4];
+                    const __m128 up = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_set1_ps(E[k]), l), _mm_mul_ps(_mm_set1_ps(T0[k]), _mm_loadu_ps(ak))),
+                                                 _mm_mul_ps(_mm_set1_ps(T1[k]), _mm_loadu_ps(ak + 4)));
+                    const __m128 dn = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_set1_ps(W0[k]), _mm_loadu_ps(ai)), _mm_mul_ps(_mm_set1_ps(W1[k]), _mm_loadu_ps(ai + 4))),
+                                                 _mm_mul_ps(_mm_set1_ps(W2[k]), _mm_loadu_ps(ai + 8)));
+                    l = _mm_sub_ps(up, dn);
+                    _mm_storeu_ps(L + (size_t)(k + 1) * 4, l);
+                }
+            }
+        }, 4);
+
+        // back onto the cells
+        B.resize((size_t)cw * ch * 4);
+        const RaysGrid grid = { U, R0, th0, dth, nr, nt, inside };
+        vsfm::ParallelRows(ch, cw * 6, [&](int y0, int y1)
+        {
+            const int n4 = (cw + 3) & ~3;
+            std::vector<int> ii((size_t)n4 * 2);
+            std::vector<float> ff((size_t)n4 * 2);
+            int* const i0 = ii.data(), * const i1 = i0 + n4;
+            float* const fj = ff.data(), * const fk = fj + n4;
+            for (int yy = y0; yy < y1; yy++)
+            {
+                const double dy = yy + 0.5 - V;
+                if (avx2) RaysRowMap_AVX2(grid, cw, dy, i0, i1, fj, fk);
+                else RaysRowMap(grid, cw, dy, i0, i1, fj, fk);
+                float* o = &B[(size_t)yy * cw * 4];
+                for (int xx = 0; xx < cw; xx++)
+                {
+                    if (i0[xx] < 0)
+                    {
+                        _mm_storeu_ps(o + (size_t)xx * 4, _mm_setzero_ps());
+                        continue;
+                    }
+                    const float* g0 = &G[i0[xx]];
+                    const float* g1 = &G[i1[xx]];
+                    const __m128 vk = _mm_set1_ps(fk[xx]), uk = _mm_set1_ps(1 - fk[xx]);
+                    const __m128 vj = _mm_set1_ps(fj[xx]), uj = _mm_set1_ps(1 - fj[xx]);
+                    const __m128 v = _mm_add_ps(_mm_mul_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(g0), uk), _mm_mul_ps(_mm_loadu_ps(g0 + 4), vk)), uj),
+                                                _mm_mul_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(g1), uk), _mm_mul_ps(_mm_loadu_ps(g1 + 4), vk)), vj));
+                    _mm_storeu_ps(o + (size_t)xx * 4, _mm_max_ps(v, _mm_setzero_ps()));
+                }
+            }
+        });
+        if(row*(ay1-ay0)<=G.size())
+        {
+            for(int y=ay0; y<ay1; ++y)
+                memcpy(G.data()+(y-ay0)*row,input(y),row*sizeof(float));
+            memcpy(sc.projection,key,sizeof(key));
+            sc.retained = true;
+        }
+        return true;
+    }
 }
 
 void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim,
@@ -3566,7 +4533,6 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     const int w = Info->w, h = Info->h;
     if (!(Lr > 0) || !(Kr > 0) || w <= 0 || h <= 0 || !Info->fbits || !(HK > 0)) return;
     RaysScratch& sc = s_rays;
-    const double kPi = 3.14159265358979323846;
 
     // the glyphs' coverage, 0..1, and its box (bands of rows in parallel, each band its own box)
     std::vector<float>& cov = sc.cov;
@@ -3598,7 +4564,11 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                 int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
                 if (a && Alpha) a = (int)Of255(a * Alpha->getcolor1(c, h - 1 - r));
                 if (!a) { o[c] = 0; continue; }
+#ifdef __EMSCRIPTEN__
+                o[c] = a * (1.f / kCovered);
+#else
                 o[c] = a / (float)kCovered;
+#endif
                 if (c < b.x0) b.x0 = c;
                 if (c + 1 > b.x1) b.x1 = c + 1;
                 if (r < b.y0) b.y0 = r;
@@ -3696,10 +4666,8 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         for (int k = 0; k < 3; k++) To->plane[k] = (float*)To->store + n * k;
         To->box = all;
     }
-    const double K = 1 + 4.0 / log(Z);
     std::vector<float>& A = sc.A;
     std::vector<float>& B = sc.B;
-    std::vector<float>& G = sc.G;
     for (size_t si = 0; si < srcs.size(); si++)
     {
         const Src& S = srcs[si];
@@ -3747,7 +4715,14 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                         else
                         {
                             const DWORD col = c < gran ? Color->getcolor1(c, h - 1 - r) : Color->getcolor2(c, h - 1 - r);
+#ifdef __EMSCRIPTEN__
+                            // The x64 build folds the cell scale before ordered dithering.
+                            const float op = e * ((float)(col >> 24) * (cell / (255.0f * 255.0f)));
+#elif defined(VMOD_PORTABLE)
+                            const float op = e * cell * (float)(col >> 24) * (1.0f / (255.0f * 255.0f));
+#else
                             const float op = e * cell * (float)(col >> 24) / (255.0f * 255.0f);
+#endif
                             p[0] += op * (col & 0xff); p[1] += op * ((col >> 8) & 0xff); p[2] += op * ((col >> 16) & 0xff);
                         }
                     }
@@ -3763,167 +4738,8 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         // in it); a cell apart at the far end both ways
         const int ax0 = max(0, (Info->fx + cx0i - X0) / f - 1), ax1 = min(cw, (Info->fx + cx1i - 1 - X0) / f + 2);
         const int ay0 = max(0, cr0 - 1), ay1 = min(ch, cr1 + 1);
-        const bool inside = U >= ax0 && U <= ax1 && V >= ay0 && V <= ay1;
-        double rmin = 0;
-        if (!inside)
-        {
-            const double ddx = U < ax0 ? ax0 - U : (U > ax1 ? U - ax1 : 0);
-            const double ddy = V < ay0 ? ay0 - V : (V > ay1 ? V - ay1 : 0);
-            rmin = sqrt(ddx * ddx + ddy * ddy);
-        }
-        double rmax = 0;
-        for (int k = 0; k < 4; k++)
-        {
-            const double cxk = (k & 1) ? cw : 0, cyk = (k & 2) ? ch : 0;
-            rmax = max(rmax, sqrt((cxk - U) * (cxk - U) + (cyk - V) * (cyk - V)));
-        }
-        if (!(rmax > rmin)) continue;
-        double th0 = -kPi, th1 = kPi;
-        if (!inside)
-        {
-            const double tc = atan2((ay0 + ay1) / 2.0 - V, (ax0 + ax1) / 2.0 - U);
-            double lo = 0, hi = 0;
-            for (int k = 0; k < 4; k++)
-            {
-                const double cxk = (k & 1) ? ax1 : ax0, cyk = (k & 2) ? ay1 : ay0;
-                double d = atan2(cyk - V, cxk - U) - tc;
-                while (d > kPi) d -= 2 * kPi;
-                while (d < -kPi) d += 2 * kPi;
-                lo = min(lo, d);
-                hi = max(hi, d);
-            }
-            th0 = tc + lo;
-            th1 = tc + hi;
-        }
-        const double R0 = floor(rmin);
-        const int nr = (int)ceil(rmax - R0) + 2;
-        const int nt = inside ? max(8, (int)ceil(2 * kPi * rmax)) : max(2, (int)ceil((th1 - th0) * rmax) + 2);
-        const double dth = inside ? 2 * kPi / nt : (th1 - th0) / (nt - 1);
-
-        // the steps along a ray, the same for every ray: from radius r(k) to r(k+1) = r(k) + 1 the sum is
-        // L(k+1) = E L(k) + T0 a(k) + T1 a(k+1) - (W0 a(i) + W1 a(i+1) + W2 a(i+2)): what it had, now seen from
-        // farther, plus the new step, less what passed below r / Z (i = I3(k))
-        sc.co.resize((size_t)nr * 6);
-        sc.ci.resize(nr);
-        float* E = &sc.co[0];
-        float* T0 = E + nr;
-        float* T1 = T0 + nr;
-        float* W0 = T1 + nr;
-        float* W1 = W0 + nr;
-        float* W2 = W1 + nr;
-        int* I3 = sc.ci.data();
-        for (int k = 0; k + 1 < nr; k++)
-        {
-            const double rk = R0 + k, rho = rk + 1;
-            E[k] = (float)pow(rk / rho, K);
-            double t0 = 0, t1 = 0;
-            RaysPiece(rk, rho, rk, rho, K, t0, t1);
-            T0[k] = (float)t0;
-            T1[k] = (float)t1;
-            double w3[3] = {0, 0, 0};
-            const double qa = max(rk / Z, R0), qb = rho / Z;
-            int i0 = 0;
-            if (qb > qa)
-            {
-                i0 = (int)floor(qa - R0);
-                for (int s = 0; s < 2; s++)
-                {
-                    const double ri = R0 + i0 + s;
-                    const double ua = max(qa, ri), ub = min(qb, ri + 1);
-                    double wi = 0, wi1 = 0;
-                    RaysPiece(ua, ub, ri, rho, K, wi, wi1);
-                    w3[s] += wi;
-                    w3[s + 1] += wi1;
-                }
-            }
-            I3[k] = i0;
-            W0[k] = (float)w3[0];
-            W1[k] = (float)w3[1];
-            W2[k] = (float)w3[2];
-        }
-        const float L0 = R0 == 0 ? (float)((1 - pow(Z, -K)) / K) : 0.0f;
-
         const bool avx2 = vsfm::HasAVX2();
-        G.resize((size_t)nt * nr * 4);
-        const RaysRay ray = { (float)U, (float)V, 0, 0, ax0 - 1.0f, ay0 - 1.0f, (float)ax1, (float)ay1, (int)R0, cwp };
-        const float* const Ap = A.data();
-        const size_t down = (size_t)cwp * 4;
-        vsfm::ParallelRows(nt, nr * 4, [&](int j0, int j1)
-        {
-            const int n8 = (nr + 7) & ~7;
-            std::vector<float> a((size_t)(nr + 2) * 4), ws((size_t)n8 * 4);
-            std::vector<int> at(n8);
-            const float* const w00 = ws.data(), * const w10 = w00 + n8, * const w01 = w10 + n8, * const w11 = w01 + n8;
-            RaysRay g = ray;
-            for (int j = j0; j < j1; j++)
-            {
-                const double th = th0 + j * dth;
-                g.ct = (float)cos(th);
-                g.st = (float)sin(th);
-                // the rim's light along the ray, read between the cells' centres
-                if (avx2) RaysSamples_AVX2(g, nr, n8, at.data(), ws.data());
-                else RaysSamples(g, nr, n8, at.data(), ws.data());
-                for (int k = 0; k < nr; k++)
-                {
-                    const float* q = Ap + at[k];
-                    __m128 o = _mm_mul_ps(_mm_loadu_ps(q), _mm_set1_ps(w00[k]));
-                    o = _mm_add_ps(o, _mm_mul_ps(_mm_loadu_ps(q + 4), _mm_set1_ps(w10[k])));
-                    o = _mm_add_ps(o, _mm_mul_ps(_mm_loadu_ps(q + down), _mm_set1_ps(w01[k])));
-                    o = _mm_add_ps(o, _mm_mul_ps(_mm_loadu_ps(q + down + 4), _mm_set1_ps(w11[k])));
-                    _mm_storeu_ps(&a[(size_t)k * 4], o);
-                }
-                for (size_t i = (size_t)nr * 4; i < a.size(); i++) a[i] = 0;
-                float* L = &G[(size_t)j * nr * 4];
-                __m128 l = _mm_mul_ps(_mm_set1_ps(L0), _mm_loadu_ps(&a[0]));
-                _mm_storeu_ps(L, l);
-                for (int k = 0; k + 1 < nr; k++)
-                {
-                    const float* ak = &a[(size_t)k * 4];
-                    const float* ai = &a[(size_t)I3[k] * 4];
-                    const __m128 up = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_set1_ps(E[k]), l), _mm_mul_ps(_mm_set1_ps(T0[k]), _mm_loadu_ps(ak))),
-                                                 _mm_mul_ps(_mm_set1_ps(T1[k]), _mm_loadu_ps(ak + 4)));
-                    const __m128 dn = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_set1_ps(W0[k]), _mm_loadu_ps(ai)), _mm_mul_ps(_mm_set1_ps(W1[k]), _mm_loadu_ps(ai + 4))),
-                                                 _mm_mul_ps(_mm_set1_ps(W2[k]), _mm_loadu_ps(ai + 8)));
-                    l = _mm_sub_ps(up, dn);
-                    _mm_storeu_ps(L + (size_t)(k + 1) * 4, l);
-                }
-            }
-        }, 4);
-
-        // back onto the cells
-        B.resize((size_t)cw * ch * 4);
-        const RaysGrid grid = { U, R0, th0, dth, nr, nt, inside };
-        vsfm::ParallelRows(ch, cw * 6, [&](int y0, int y1)
-        {
-            const int n4 = (cw + 3) & ~3;
-            std::vector<int> ii((size_t)n4 * 2);
-            std::vector<float> ff((size_t)n4 * 2);
-            int* const i0 = ii.data(), * const i1 = i0 + n4;
-            float* const fj = ff.data(), * const fk = fj + n4;
-            for (int yy = y0; yy < y1; yy++)
-            {
-                const double dy = yy + 0.5 - V;
-                if (avx2) RaysRowMap_AVX2(grid, cw, dy, i0, i1, fj, fk);
-                else RaysRowMap(grid, cw, dy, i0, i1, fj, fk);
-                float* o = &B[(size_t)yy * cw * 4];
-                for (int xx = 0; xx < cw; xx++)
-                {
-                    if (i0[xx] < 0)
-                    {
-                        _mm_storeu_ps(o + (size_t)xx * 4, _mm_setzero_ps());
-                        continue;
-                    }
-                    const float* g0 = &G[i0[xx]];
-                    const float* g1 = &G[i1[xx]];
-                    const __m128 vk = _mm_set1_ps(fk[xx]), uk = _mm_set1_ps(1 - fk[xx]);
-                    const __m128 vj = _mm_set1_ps(fj[xx]), uj = _mm_set1_ps(1 - fj[xx]);
-                    const __m128 v = _mm_add_ps(_mm_mul_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(g0), uk), _mm_mul_ps(_mm_loadu_ps(g0 + 4), vk)), uj),
-                                                _mm_mul_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(g1), uk), _mm_mul_ps(_mm_loadu_ps(g1 + 4), vk)), vj));
-                    _mm_storeu_ps(o + (size_t)xx * 4, _mm_max_ps(v, _mm_setzero_ps()));
-                }
-            }
-        });
-        A.swap(B);
+        if(!ProjectRays(sc,cw,ch,ax0,ay0,ax1,ay1,U,V,Z,avx2)) continue;
 
         // Every full-resolution line uses the same pairs of light cells
         // across the picture. Keep their exact float sampling positions.
@@ -3949,7 +4765,7 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                 const int slot = y & 1;
                 float* dst = row.data() + (size_t)(slot+1)*bw*4;
                 if(cached[slot] == y) return dst;
-                const float* in = A.data() + (size_t)y*cw*4;
+                const float* in = B.data() + (size_t)y*cw*4;
                 for(int x=0; x<bw; ++x)
                 {
                     const Tap& tap = taps[x];
@@ -3969,7 +4785,7 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                 const float* covRow = oy >= 0 && oy < h ? &cov[(size_t)oy * w] : NULL;
                 DWORD* const underRow = covRow && Under ? Under + (size_t)oy * w : NULL;
                 // the light of the row's pixels: the shrunk box read back between its cells' centres
-                const float* ar = f == 1 ? A.data() + (size_t)yy*cw*4 : row.data();
+                const float* ar = f == 1 ? B.data() + (size_t)yy*cw*4 : row.data();
                 if (f > 1)
                 {
                     const float gy = (yy + 0.5f) / f - 0.5f;
@@ -4002,6 +4818,9 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                     }
                     continue;
                 }
+#ifdef VMOD_CSRI
+                if (Info->backup) Info->backup->SaveRow(Yfr,X0,X1);
+#endif
                 std::vector<DWORD> was;
                 if (Info->share) was.assign(dst + X0, dst + X0 + bw);
                 int xx = 0;
@@ -4055,6 +4874,10 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     if (!Card->word->Soften(To->plane, 3, To->box.Width(), To->box.Height(), To->box.left - atx, To->box.top - aty)) throw std::bad_alloc();
 }
 
+#if defined(VMOD_PORTABLE) && defined(_MSC_VER) && !defined(__clang__)
+#pragma float_control(pop)
+#endif
+
 RaysLight::~RaysLight() { vsfm::BigFree(store); }
 
 // The light of rays that went through a lens or moves, onto the frame inside lim: as much of what the frame from before the
@@ -4073,6 +4896,9 @@ void LayRays(const RasterizerNfo* Info, const RaysLight& of, const RECT& lim, co
         std::vector<DWORD> was;
         for (int y = r.top + r0; y < r.top + r1; y++)
         {
+#ifdef VMOD_CSRI
+            if (Info->backup) Info->backup->SaveRow(y,r.left,r.right);
+#endif
             DWORD* const dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)y * Info->pitch) + r.left;
             const size_t at = (size_t)of.box.Width() * (y - of.box.top) + r.left - of.box.left;
             const float* const p[3] = { of.plane[0] + at, of.plane[1] + at, of.plane[2] + at };
@@ -4118,7 +4944,8 @@ bool BlendRecolours(MOD_BLEND mode)
 void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const RECT& r, MOD_BLEND mode, bool hdrPass)
 {
     const bool over = mode == BLEND_NORMAL || mode == BLEND_GLASS || mode == BLEND_BLOOM;
-    for (int y = r.top; y < r.bottom; y++)
+    const bool share = s_share;
+    auto composite = [&](int y)
     {
         DWORD* d = (DWORD*)((char*)dst + (ptrdiff_t)y * dpitch);
         const DWORD* s = (const DWORD*)((const char*)src + (ptrdiff_t)y * spitch);
@@ -4146,11 +4973,18 @@ void CompositeGroup(void* dst, int dpitch, const DWORD* src, int spitch, const R
                 const DWORD b = passLight(d[x], blendMixColor(&d[x], &cs, mode), mode, hdrPass ? 0.0f : -1.0f);
                 for (int k = 0; k < 24; k += 8)
                     o |= ((((d[x] >> k) & 0xff) * (255 - a) + ((b >> k) & 0xff) * a) / 255) << k;
-                T = s_share ? 255 - a * (255 - shareLeft(d[x], b)) / 255 : 255 - a;
+                T = share ? 255 - a * (255 - shareLeft(d[x], b)) / 255 : 255 - a;
             }
             d[x] = o | (((d[x] >> 24) * T / 255) << 24);
         }
-    }
+    };
+#ifdef VMOD_PORTABLE
+    vsfm::DrawingRows(r.bottom-r.top, r.right-r.left, [&](int begin, int end) {
+        for(int y = r.top+begin; y < r.top+end; ++y) composite(y);
+    }, 8, over ? 32768 : 16384);
+#else
+    for(int y = r.top; y < r.bottom; ++y) composite(y);
+#endif
 }
 #endif
 
@@ -4450,7 +5284,9 @@ DWORD COverlayLit::light(DWORD c, int x, int y) const
 {
     if (!(c >> 24)) return c;
     double base[3], q[3];
-    for (int k = 0; k < 3; k++) base[k] = ((c >> (8 * (2 - k))) & 0xFF) / 255.0;
+    // Match the desktop reciprocal before applying light intensity.
+    // Division rounds differently for half-integer channel values.
+    for (int k = 0; k < 3; k++) base[k] = ((c >> (8 * (2 - k))) & 0xFF) * (1.0 / 255);
     light(base, x, y, q);
     DWORD out = c & 0xFF000000;
     for (int k = 0; k < 3; k++)
@@ -4465,7 +5301,7 @@ void COverlayLit::lightFine(float c[4], int x, int y) const
 {
     if (!(c[3] > 0)) return;
     double base[3], q[3];
-    for (int k = 0; k < 3; k++) base[k] = c[2 - k] / 255.0;
+    for (int k = 0; k < 3; k++) base[k] = c[2 - k] * (1.0 / 255);
     light(base, x, y, q);
     for (int k = 0; k < 3; k++) c[2 - k] = (float)(q[k] > 0 ? q[k] < 1 ? q[k] * 255 : 255 : 0);
 }
@@ -4697,6 +5533,9 @@ class LayerRows : public vsfm::made::Rows
 {
 public:
     SubPicDesc& spd;
+#ifdef VMOD_CSRI
+    vmod::FrameBackup* backup = nullptr;
+#endif
     DWORD* staged = NULL;
     const CRect* clips;
     int nclips;
@@ -4715,9 +5554,34 @@ public:
     int id;
 
     LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m), bare(NULL), matte(NULL), held(false), deep(NULL), id(0) {}
-    void Run(int x, int y, int n, const float* const c[4])
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+    // Only the plain source-over branch has a complete description in
+    // the WebGPU grid shader. Keep clipping, mattes and HDR on this path.
+    bool Target(int x, int y, int w, int h, vsfm::made::WebTarget& target) override
+    {
+        if(staged || mode != BLEND_NORMAL || mask || mod_vc.feather || matte || held || deep ||
+           bare || film || (light >= 0 && light != 1) || nclips != 1 ||
+           clips[0].left > x || clips[0].right < x + w || clips[0].top > y || clips[0].bottom < y + h ||
+           x < 0 || y < 0 || x + w > spd.w || y + h > spd.h || spd.pitch < 4 * spd.w || spd.pitch % 4) return false;
+        target.pixels = (unsigned int*)((BYTE*)spd.bits + (size_t)y * spd.pitch) + x;
+        target.pitch = (unsigned)spd.pitch / 4;
+        target.opacity = opacity;
+        target.dither = s_bayer4;
+        return true;
+    }
+    void Blank(int x, int y, int n) override
+    {
+        if(!staged) return;
+        const DWORD* src = (const DWORD*)((const char*)spd.bits + (ptrdiff_t)spd.pitch * y) + x;
+        memcpy(staged + (size_t)(y - at.top) * at.Width() + (x - at.left), src, (size_t)n * sizeof(DWORD));
+    }
+#endif
+    void Run(int x, int y, int n, const float* const c[4]) override
     {
         DWORD* dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)spd.pitch * y) + x;
+#ifdef VMOD_CSRI
+        if(backup) backup->SaveRow(y,x,x+n);
+#endif
         if(staged)
         {
             // PaintLayer visits each run exactly once. Keep even the pixels which
@@ -5093,7 +5957,7 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     to.mod_vc.curpos = r.TopLeft();
     to.mod_vc.alphamask = pAlphaMask ? pAlphaMask + (ptrdiff_t)spd.w * r.top + r.left : NULL;
     to.mode = mode;
-    to.opacity = (255 - fade) / 255.0f;
+    to.opacity = (255 - fade) * (1.0f / 255);
     to.light = light;
     to.isolated = s_isolated;
     to.share = BlendShare();
@@ -5107,9 +5971,19 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     if (to.deep) to.id = to.deep->Add(lens3d ? CardPlane(*lens3d) : CardPlane());
     if (scene.late && to.film && mode == BLEND_NORMAL)
     {
+#ifdef VMOD_CSRI
+        spd.Preserve(r);
+#endif
         LateLayer(spd, use, scene, word, to, lens, at, onCard);
         return r;
     }
+#ifdef VMOD_CSRI
+    // PaintLayer owns complete rows. Native presets such as a caption
+    // plate can leave most of their bounding box untouched. Staged video
+    // reads still copy the entire result back after painting.
+    if(!lens && to.film && scene.video == (const unsigned int*)spd.bits) spd.Preserve(r);
+    else if(spd.backup && spd.backup->Prepare(spd.bits)) to.backup = spd.backup;
+#endif
     const bool passed = light >= 0 && to.film && scene.video && mode == BLEND_NORMAL;
     KeptRows bare(passed ? r : CRect(0, 0, 0, 0));
     const unsigned int dark = 0xff000000;
