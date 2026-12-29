@@ -3,13 +3,10 @@ then written in every way its row allows and in those it does not: \bord2 and \b
 new in the table needs a line here, and its name in the docs."""
 import re
 from pathlib import Path
-import numpy as np
-from csri import Dll
 from head import head
 
 ROOT = Path(__file__).resolve().parents[1]
 W, H = 640, 270
-dll, bad = Dll(), 0
 FORE = r'{@\an5\pos(320,135)}Words'
 LINE = r'{@\an5\pos(320,135)\bord4\shad6\3c&H804020&}Words'
 CARD = r'{\3d\an5\pos(320,135)\fry40@}Words'
@@ -74,30 +71,34 @@ def say(ok, name, what):
 
 table = (ROOT / 'src/subtitles/TagTable.h').read_text(encoding='utf-8')
 rows = re.findall(r'^    T\((\w+), +(\w+), +([^)]+)\) ?\\?$', table, re.M)
-docs = ''.join(p.read_text(encoding='utf-8') for p in (ROOT / 'docs').glob('*.md'))
-say(len(rows) > 120 and len({r[0] for r in rows}) == len(rows), '*', '%d rows, no name twice' % len(rows))
-for name, value, flags in rows:
-    full, preset = 'Full' in flags, value == 'Whole' and 'Full' not in flags
-    if value == 'Gone':
-        say((picture(FORE, r'\%s(1)' % name) == picture(FORE, '')).all() and (picture(FORE, '\\%sy2' % name) == picture(FORE, '')).all(), name, 'passed over')
-        continue
-    if full or preset:
-        own = [name, '$' + name[1:]] if name[0] in '1234' else [name]
-        say(any(re.search(r'\\(~vmoe~)?%s(?![a-z0-9])' % re.escape(o), docs) for o in own), name, 'is in the docs')
-    if name not in SHOWN:
-        say(False, name, 'has no scene in this test')
-        continue
-    if SHOWN[name] is None:
-        continue
-    given, lines = SHOWN[name]
-    given = given.strip('&H') if value == 'Hex' else given  # in brackets without them
-    none, seen = picture(lines, ''), picture(lines, r'\%s(%s)' % (name, given))
-    changed = int((none != seen).any(-1).sum())
-    say(changed > 0, name, '%d pixels are its own' % changed)
-    if value in ('Behind', 'Hex', 'Given'):
-        say((picture(lines, '\\' + name + ('&H%s&' % given if value == 'Hex' else given)) == seen).all(), name, 'the same with its value right behind it')
-    if value == 'Brackets':
-        say((picture(lines, r'\%sq(%s)' % (name, given)) == none).all(), name, 'a longer name is no tag')
-    long = picture(lines, r'\~vmoe~%s(%s)' % (name, given))
-    say((long == (seen if full or preset else none)).all(), name, 'the full form is the same' if full or preset else 'has no full form')
-print('FAULTS' if bad else 'fine', bad)
+
+if __name__ == '__main__':
+    from csri import Dll
+    dll, bad = Dll(), 0
+    docs = ''.join(p.read_text(encoding='utf-8') for p in (ROOT / 'docs').glob('*.md'))
+    say(len(rows) > 120 and len({r[0] for r in rows}) == len(rows), '*', '%d rows, no name twice' % len(rows))
+    for name, value, flags in rows:
+        full, preset = 'Full' in flags, value == 'Whole' and 'Full' not in flags
+        if value == 'Gone':
+            say((picture(FORE, r'\%s(1)' % name) == picture(FORE, '')).all() and (picture(FORE, '\\%sy2' % name) == picture(FORE, '')).all(), name, 'passed over')
+            continue
+        if full or preset:
+            own = [name, '$' + name[1:]] if name[0] in '1234' else [name]
+            say(any(re.search(r'\\(~vmoe~)?%s(?![a-z0-9])' % re.escape(o), docs) for o in own), name, 'is in the docs')
+        if name not in SHOWN:
+            say(False, name, 'has no scene in this test')
+            continue
+        if SHOWN[name] is None:
+            continue
+        given, lines = SHOWN[name]
+        given = given.strip('&H') if value == 'Hex' else given  # in brackets without them
+        none, seen = picture(lines, ''), picture(lines, r'\%s(%s)' % (name, given))
+        changed = int((none != seen).any(-1).sum())
+        say(changed > 0, name, '%d pixels are its own' % changed)
+        if value in ('Behind', 'Hex', 'Given'):
+            say((picture(lines, '\\' + name + ('&H%s&' % given if value == 'Hex' else given)) == seen).all(), name, 'the same with its value right behind it')
+        if value == 'Brackets':
+            say((picture(lines, r'\%sq(%s)' % (name, given)) == none).all(), name, 'a longer name is no tag')
+        long = picture(lines, r'\~vmoe~%s(%s)' % (name, given))
+        say((long == (seen if full or preset else none)).all(), name, 'the full form is the same' if full or preset else 'has no full form')
+    print('FAULTS' if bad else 'fine', bad)

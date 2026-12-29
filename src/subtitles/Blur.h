@@ -192,7 +192,7 @@ namespace vsfm
     // the two spans overlap, with at least eight neighbours on the inner
     // side of each. Finish both horizontal passes before replacing any
     // pixels. The overlapping vertical outputs are then identical.
-    template<int Spans, bool Long>
+    template<int Spans, bool Long, bool Short = false>
     inline void BlurStrip_AVX2(unsigned char* buf, int plane, int w, const GaussianKernel& f,
                                int x, int top, int bottom, int h)
     {
@@ -204,6 +204,12 @@ namespace vsfm
         const __m256 first = _mm256_set1_ps((float)kBlurUnit/f.divisor);
         const __m256 last = _mm256_set1_ps(1.f/((float)kBlurUnit*f.divisor));
         const __m256i keep = plane ? mask : _mm256_slli_epi16(mask,8);
+        // A private motion stamp has 32 spare bytes, even on its last
+        // row. For a short row zero the adjacent samples on input and
+        // preserve the entire next row on output, including both planes.
+        const __m256i lanes = _mm256_cmpgt_epi16(_mm256_set1_epi16((short)w),
+            _mm256_setr_epi16(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15));
+        const __m256i write = _mm256_andnot_si256(keep,lanes);
         auto sum = [&](__m256i a, __m256i b, __m256i c, __m256i d, __m256i e, __m256i g, __m256 scale)
         {
             __m256i lo = _mm256_add_epi32(_mm256_madd_epi16(_mm256_unpacklo_epi16(a,b),k01),
@@ -219,7 +225,8 @@ namespace vsfm
                                       _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_cvtepi32_ps(hi),scale)));
         };
         auto input = [&] (const unsigned char* row) {
-            const __m256i p = _mm256_loadu_si256((const __m256i*)row);
+            __m256i p = _mm256_loadu_si256((const __m256i*)row);
+            if(Short) p = _mm256_and_si256(p,lanes);
             return plane ? _mm256_srli_epi16(p,8) : _mm256_and_si256(p,mask);
         };
         // Output extends r rows past the ink and the vertical taps
@@ -258,8 +265,10 @@ namespace vsfm
                 const __m256i g = Long ? _mm256_add_epi16(mid[y-5],mid[y+5]) : zero;
                 const __m256i v = _mm256_min_epi16(mask,sum(mid[y],b,c,d,e,g,last));
                 __m256i* p = (__m256i*)(buf+2*(y*w+base));
-                _mm256_storeu_si256(p,_mm256_or_si256(_mm256_and_si256(_mm256_loadu_si256(p),keep),
-                                                      plane ? _mm256_slli_epi16(v,8) : v));
+                const __m256i out = plane ? _mm256_slli_epi16(v,8) : v;
+                const __m256i old = _mm256_loadu_si256(p);
+                _mm256_storeu_si256(p,Short ? _mm256_blendv_epi8(old,out,write) :
+                    _mm256_or_si256(_mm256_and_si256(old,keep),out));
             }
         }
     }
@@ -268,7 +277,14 @@ namespace vsfm
                                 int left, int right, int top, int bottom)
     {
         const int r = filter.width/2;
-        if(w < 16 || h > 48 || r > 5 || !filter.kernel[0] || !HasAVX2()) return false;
+        if(h > 48 || r < 1 || r > 5 || !filter.kernel[0]) return false;
+        if(!HasAVX2()) return false;
+        if(w < 16)
+        {
+            if(r <= 3) BlurStrip_AVX2<1,false,true>(buf,plane,w,filter,0,top,bottom,h);
+            else BlurStrip_AVX2<1,true,true>(buf,plane,w,filter,0,top,bottom,h);
+            return true;
+        }
         const int lo = (std::max)(0,left-r), hi = (std::min)(w,right+r);
         if(hi-lo <= 16)
         {

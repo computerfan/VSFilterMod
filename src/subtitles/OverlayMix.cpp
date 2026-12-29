@@ -14,6 +14,10 @@
 #include "GlassClient.h"
 #include "Limits.h"
 #include <climits>
+#include <array>
+#ifdef _M_X64
+#include "StampMix.h"
+#endif
 
 // \group: set while the lines of a group are drawn into the group's own buffer (see groupAtop)
 static __declspec(thread) bool s_isolated = false;
@@ -792,22 +796,76 @@ static __declspec(noinline) int MixNoisePixels(DWORD* dst, const byte* s, const 
     return x;
 }
 
-bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot)
+#if defined(_M_X64)
+// Repeated corner fills have a fixed local colour at every point,
+// including holes that a later glyph may expose. Cache no coverage
+// or video. A moving origin on the screen leaves this table valid.
+static const DWORD* CornerColors(MOD_GRADIENT& g, int slot, int w, int h)
+{
+    const size_t area = size_t(w)*h;
+    if(area<8192 || area>512*1024) return nullptr;
+    using Key = std::array<DWORD,10>;
+    const Key key = { DWORD(w),DWORD(h),DWORD(g.width),DWORD(g.height),DWORD(g.xoffset),g.fadalpha,
+        (g.color[slot][0]&0xffffff) | DWORD(g.alpha[slot][0])<<24,
+        (g.color[slot][1]&0xffffff) | DWORD(g.alpha[slot][1])<<24,
+        (g.color[slot][2]&0xffffff) | DWORD(g.alpha[slot][2])<<24,
+        (g.color[slot][3]&0xffffff) | DWORD(g.alpha[slot][3])<<24 };
+    struct Cache
+    {
+        Key previous{}, cached{};
+        std::unique_ptr<DWORD[]> pixels;
+        size_t capacity = 0;
+    };
+    static thread_local Cache cache;
+    if(cache.cached==key) return cache.pixels.get();
+    if(cache.previous!=key)
+    {
+        cache.previous = key;
+        return nullptr;
+    }
+    cache.cached = {};
+    if(cache.capacity<area)
+    {
+        auto* next = new(std::nothrow) DWORD[area];
+        if(!next) return nullptr;
+        cache.pixels.reset(next);
+        cache.capacity = area;
+    }
+    DWORD* dst = cache.pixels.get();
+    vsfm::ParallelRows(h,w,[&](int first,int last) {
+        BYTE full[512];
+        memset(full,255,sizeof(full));
+        for(int r=first; r<last; ++r)
+            for(int x=0; x<w; x+=256)
+                g.gradientRow(x,h-1-r,slot,min(256,w-x),full,dst+size_t(r)*w+x);
+    },8,32768);
+    cache.cached = key;
+    return dst;
+}
+#endif
+
+bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot, bool body)
 {
     RasterizerNfo* const info = mix.Info;
     const int w = info->w, h = info->h;
     const MOD_NOISE& n = g.noise[slot];
     constexpr int limit = sizeof(void*) == 8 ? 4096*2304 : 2048*1152;
-    if(n.speed != 0 || n.screen == 2 || n.type == 2 || !(n.scale >= 40) ||
+    const bool packed = vsfm::HasAVX2();
+    // Use the same colour kernel as the uncached draw. The second
+    // karaoke colour and hollow outlines are evaluated one pixel at a time.
+    const bool span = body && info->Sung() && packed && n.scale >= 40 && n.type != 2;
+    if(n.speed != 0 || n.screen == 2 ||
        n.octaves < 1 || n.octaves > 6 || n.nstops < 2 || n.nstops > 8 ||
-       info->mod_blendMode != BLEND_NORMAL || shares(info) || (double)w*h > limit || w*h < 65536 ||
-       !vsfm::HasAVX2() || !TryAcquireSRWLockExclusive(&lock)) return false;
+       info->mod_blendMode != BLEND_NORMAL || shares(info) || (double)w*h > limit || w*h < 8192 ||
+       (!span && w*h>262144) ||
+       !TryAcquireSRWLockExclusive(&lock)) return false;
     struct Release { SRWLOCK* m; ~Release() { ReleaseSRWLockExclusive(m); } } guard = {&lock};
 
     Signature key = {n,w,h,g.scrLeft,g.scrBottom,g.xoffset,g.clipDiff,
-                     n.screen == 1 ? 0 : g.midX, n.screen == 1 ? 0 : g.midY};
+                     n.screen == 1 ? 0 : g.midX, n.screen == 1 ? 0 : g.midY, span};
     const ptrdiff_t step = (ptrdiff_t)2*info->overlayp;
-    const byte* const base = info->s;
+    const byte* const base = body ? info->s : info->src;
+    const auto coverage = [body](const byte* p) { return body ? int(p[0]) : p[1]-p[0]; };
     if(!sheet || !cached.Same(key))
     {
         // An animated offset or palette never pays for a frame allocation.
@@ -816,9 +874,11 @@ bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot)
         for(int y=0; y<16; ++y)
         {
             const byte* s = base + step*((2*y+1)*h/32);
-            for(int x=0; x<16; ++x) live += s[2*((2*x+1)*w/32)] != 0;
+            for(int x=0; x<16; ++x) live += coverage(s+2*((2*x+1)*w/32)) > 0;
         }
-        if(live < 192) return false;
+        // A small repeated text mask need not fill most of its rectangle.
+        // Avoid making a full sheet for sparse, screen-sized effects.
+        if(live < (w*h<=262144 ? 40 : 192)) return false;
         if(!sheet || cached.w*cached.h != w*h)
         {
             sheet.reset();
@@ -832,6 +892,13 @@ bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot)
         field.alphas[slot] = 0;
         field.fadalpha = 0;
         vsfm::ParallelRows(h,w,[&](int begin,int end) {
+            if(!span)
+            {
+                for(int y=begin; y<end; ++y)
+                    for(int x=0; x<w; ++x)
+                        sheet[(size_t)y*w+x] = field.getmixcolor(x,h-1-y,slot);
+                return;
+            }
             BYTE full[2*256];
             memset(full,255,sizeof(full));
             for(int y=begin; y<end; ++y)
@@ -851,18 +918,37 @@ bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot)
             const DWORD* row = sheet.get()+(size_t)y*w;
             const byte* s = base+step*y;
             DWORD* dst = (DWORD*)((char*)info->dst+(ptrdiff_t)info->pitch*y);
-            const int done = faded ? MixNoisePixels<true>(dst,s,row,w,opacity,fade) : MixNoisePixels(dst,s,row,w);
+            const int done = !packed || !body ? 0 : faded ? MixNoisePixels<true>(dst,s,row,w,opacity,fade) :
+                                                            MixNoisePixels(dst,s,row,w);
             for(int x=done; x<w; ++x)
-                if(s[2*x])
-                {
-                    const DWORD a = div_255_fast(div_255_fast((row[x]>>24)*opacity)*fade);
-                    mix.PixMix(dst+x,(row[x]&0xffffff)|(a<<24),s[2*x],BLEND_NORMAL);
-                }
+            {
+                const int k = coverage(s+2*x);
+                if(k<=0) continue;
+                const DWORD a = div_255_fast(div_255_fast((row[x]>>24)*opacity)*fade);
+                mix.PixMix(dst+x,(row[x]&0xffffff)|(a<<24),(BYTE)k,BLEND_NORMAL);
+            }
         }
     },4,2048);
     return true;
 }
 #endif
+
+// Karaoke may use a pattern only before (or after) a word is sung.
+// Ask the actual getter for the plain side's colour. Its fade and HDR
+// rounding need not match the original switch colours.
+static bool PlainFillActive(COverlayGetter* color, int split, int width)
+{
+    if(color->plain()) return true;
+#ifdef _VSMOD
+    if(split==0 || split==width)
+    {
+        int slot=0;
+        auto* g=color->gradient(slot);
+        return g && g->mode[split ? slot : 1]==0;
+    }
+#endif
+    return false;
+}
 
 // One row of one colour, not blended in any other way than by its opacity, eight pixels at a time: every pixel as PixMix
 // makes it. s: the row's coverage (two bytes a pixel), of the body, or of the border without the body. True when the row
@@ -872,6 +958,10 @@ static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, boo
                      const DWORD* matte = nullptr, const int* table = nullptr, int shift = 0)
 {
     if (!Padded && !vsfm::HasAVX2()) return false;
+#ifdef _M_X64
+    if(!Masked && !Padded && x1-x0 >= 16)
+        x0 += vsfm::SolidPixels((unsigned char*)(dst+x0),s+2*x0,x1-x0,color,body);
+#endif
     const __m256i low = _mm256_set1_epi16(0x00ff), half = _mm256_set1_epi16(128);
     const __m256i opacity = _mm256_set1_epi16((short)(color >> 24)), zero = _mm256_setzero_si256();
     const __m256i c = _mm256_unpacklo_epi8(_mm256_set1_epi32((int)(color & 0xffffff)), zero);
@@ -1017,6 +1107,14 @@ static void DrawBodies(SubPicDesc& spd, CRect& bbox, const Body* bodies, size_t 
         for(int part = 0; part < parts; ++part)
         for(const Blit& b : bins[part*rows+index])
         {
+#ifdef _M_X64
+            if(trimmed)
+            {
+                BYTE* dst = (BYTE*)spd.bits + (ptrdiff_t)b.y*spd.pitch + 4*b.x;
+                vsfm::StampPixels(dst, spd.pitch, b.src, b.stride, b.w, b.h, b.color, b.outline, b.full);
+                continue;
+            }
+#endif
             for(int r = 0; r < b.h; ++r)
             {
                 DWORD* dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)(b.y+r)*spd.pitch) + b.x;
@@ -1053,6 +1151,9 @@ bool COverlayBorders::DrawSolid(COverlayMixer& mixer)
     if(!in->plain() || width < 24 || info->mod_blendMode!=BLEND_NORMAL || shares(info) ||
         (body && info->s!=src+1) || !vsfm::HasAVX2()) return false;
     const DWORD first = in->getcolor1(0,0);
+#ifdef _M_X64
+    const bool opaquePair = n == 1 && (first & color[0]) >= 0xff000000u;
+#endif
     const bool isolated = s_isolated;
     vsfm::ParallelRows(height,width,[&](int a,int b)
     {
@@ -1075,6 +1176,21 @@ bool COverlayBorders::DrawSolid(COverlayMixer& mixer)
                 const __m128i end = _mm_srli_epi16(pair,8);
                 const __m128i coverage = _mm_subs_epu16(end,start);
                 if(_mm_movemask_epi8(_mm_cmpeq_epi16(coverage,none))==0xffff) continue;
+#ifdef _M_X64
+                // With one opaque ring and full coverage, the two ink
+                // weights are the inner mask and its complement. No video
+                // contributes and the inverse coverage byte is zero.
+                if(opaquePair && _mm_testc_si128(coverage,low))
+                {
+                    const __m128i z = _mm_loadu_si128((const __m128i*)(edge[0]+at));
+                    const __m256i outer = _mm256_set1_epi32(color[0] & 0xffffff);
+                    const __m256i fill = _mm_testz_si128(z,low) ? outer :
+                        _mm_testc_si128(z,low) ? _mm256_set1_epi32(first & 0xffffff) :
+                        vsfm::StampInk(first).Blend(outer,_mm_and_si128(z,low));
+                    _mm256_storeu_si256((__m256i*)(dst+x),fill);
+                    continue;
+                }
+#endif
                 __m128i mixed = none;
                 __m256i col = _mm256_set1_epi32((int)color[n-1]);
                 for(int i=n-1; i>=0; i--)
@@ -1167,6 +1283,56 @@ static __forceinline void FineMix(DWORD& dst, const float* p, float a, float t, 
     }
 }
 
+#if defined(_M_X64)
+// Keep coverage times opacity rounded before the division by 255.
+// Reassociating the two products moves some pixels across a dither threshold.
+#pragma float_control(precise, on, push)
+template<int Shift>
+static __forceinline __m256i FineChannel8(__m256i old, float color, __m256 alpha, __m256 threshold)
+{
+    const __m256 d = _mm256_cvtepi32_ps(_mm256_and_si256(_mm256_srli_epi32(old,Shift),_mm256_set1_epi32(255)));
+    const __m256 diff = _mm256_sub_ps(_mm256_set1_ps(color),d);
+    const __m256 value = _mm256_add_ps(d,_mm256_mul_ps(diff,alpha));
+    return _mm256_slli_epi32(_mm256_cvttps_epi32(_mm256_add_ps(value,threshold)),Shift);
+}
+
+// The threshold pattern repeats every eight pixels. Preserve FineMix's
+// multiply and round order, including the complementary alpha threshold.
+static __declspec(noinline) int FineRow8(const RasterizerNfo& I, DWORD* dst, int y,
+                                         const float* color, bool body, int plane)
+{
+    float t[8];
+    for(int i=0; i<8; ++i) t[i] = Threshold8(I.ditherX+i,I.ditherY+y);
+    const auto threshold = _mm256_loadu_ps(t);
+    const auto inverse = _mm256_sub_ps(_mm256_set1_ps(1),threshold);
+    const auto opacity = _mm256_set1_ps(color[3]);
+    const auto scale = _mm256_set1_ps(1/(255.0f*vsfm::kFineCovered));
+    const ptrdiff_t row = ptrdiff_t(I.overlayp)*y;
+    int x = 0;
+    for(; x+8<=I.w; x+=8)
+    {
+        auto coverage = [&](int k) {
+            if(I.fine[k]) return _mm_loadu_si128((const __m128i*)(I.fine[k]+row+x));
+            const auto v = _mm_loadu_si128((const __m128i*)(I.src+2*(row+x)));
+            return k ? _mm_and_si128(v,_mm_set1_epi16(-256)) : _mm_slli_epi16(v,8);
+        };
+        const auto cover = body ? coverage(plane) : _mm_subs_epu16(coverage(1),coverage(0));
+        if(_mm_testz_si128(cover,cover)) continue;
+        const auto amount = _mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(cover));
+        const auto alpha = _mm256_mul_ps(_mm256_mul_ps(amount,opacity),scale);
+        const auto old = _mm256_loadu_si256((const __m256i*)(dst+x));
+        const auto b = FineChannel8<0>(old,color[0],alpha,threshold);
+        const auto g = FineChannel8<8>(old,color[1],alpha,threshold);
+        const auto r = FineChannel8<16>(old,color[2],alpha,threshold);
+        const auto a = FineChannel8<24>(old,0,alpha,inverse);
+        _mm256_storeu_si256((__m256i*)(dst+x),_mm256_or_si256(_mm256_or_si256(b,g),_mm256_or_si256(r,a)));
+    }
+    _mm256_zeroupper();
+    return x;
+}
+#pragma float_control(pop)
+#endif
+
 // \dither: a piece mixed in floats and rounded up or down by an even pattern, so that a soft edge, a gradient or a fade
 // shows no steps where its levels are far apart. What comes out as a whole level is that level: the thresholds lie
 // between 0 and 1. The mean over the pattern is what the mixing gave. Alpha: the clip mask, or NULL
@@ -1187,11 +1353,22 @@ static void DitherDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGe
             Color->fine1(0, 0, one);
             Color->fine2(0, 0, two);
         }
+#if defined(_M_X64)
+        const float* solid = gran==W ? one : two;
+        bool fast = plain && !Alpha && !share && mode==BLEND_NORMAL && W>=8 &&
+                    (!gran || gran==W) && vsfm::HasAVX2();
+        for(int i=0; fast && i<4; ++i)
+            fast = solid[i]>=0 && solid[i]<=255;
+#endif
         for (int r = r0; r < r1; r++)
         {
             const int h = H - 1 - r;
             DWORD* const dst = (DWORD*)((char*)I->dst + (ptrdiff_t)I->pitch * r);
-            for (int x = 0; x < W; x++)
+            int x = 0;
+#if defined(_M_X64)
+            if(fast) x = FineRow8(*I,dst,r,solid,Body,own);
+#endif
+            for (; x < W; x++)
             {
                 const int cover = Body ? I->cover(own, x, r) : I->cover(1, x, r) - I->cover(0, x, r);
                 if (cover <= 0) continue;
@@ -1416,16 +1593,27 @@ void COverlayMixer::Draw(bool Body)
     const int gran = Info->Sung();
     const byte* base = Body ? Info->s : Info->src;
     const bool iso = s_isolated;
-    const bool plain = Info->mod_blendMode == BLEND_NORMAL && Color->plain();
+    const bool normal = Info->mod_blendMode == BLEND_NORMAL && PlainFillActive(Color,gran,W);
+#ifdef _VSMOD
+    const bool plain = normal && !shares(Info);
+#else
+    const bool plain = normal;
+#endif
 #ifdef _VSMOD
     int slot = 0;
-    MOD_GRADIENT* g = Body && gran >= W && W >= 96 ? Color->gradient(slot) : NULL;
+    MOD_GRADIENT* g = (gran==W || !gran) && W >= 96 ? Color->gradient(slot) : NULL;
+    if(g && !gran) slot = 1;
     if(g && g->mode[slot] == 3)
         if(vsfm::StillNoise* memo = vsfm::CurrentStillNoise())
-            if(memo->Draw(*this,*g,slot)) return;
+            if(memo->Draw(*this,*g,slot,Body)) return;
+    if(!Body || (g && !gran && g->mode[slot]!=1)) g = NULL;
     // Nearby pixels share very few lattice cells at small scales. Leave those
     // fills, perspective coordinates and wrapped colours on the scalar path.
     const bool corners = g && g->packedGradient(slot,W,H) && vsfm::HasAVX2();
+#if defined(_M_X64)
+    const DWORD* const sheet = corners && Info->mod_blendMode==BLEND_NORMAL && !shares(Info)
+                                ? CornerColors(*g,slot,W,H) : nullptr;
+#endif
     const bool span = g && g->mode[slot] == 3 && g->noise[slot].screen != 2 &&
         g->noise[slot].scale >= 40 && g->noise[slot].type != 2 &&
         g->noise[slot].octaves >= 1 && g->noise[slot].octaves <= 6 && vsfm::HasAVX2();
@@ -1459,10 +1647,20 @@ void COverlayMixer::Draw(bool Body)
             const int h = H - 1 - r;
             const byte* s = base + (ptrdiff_t)2 * Info->overlayp * r;
             DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
-            if (plain && PlainRow(dst, s, 0, max(0, min(gran, W)), Color->getcolor1(0, h), Body)
-                && PlainRow(dst, s, max(0, min(gran, W)), W, Color->getcolor2(0, h), Body))
+            if (plain && (!gran || PlainRow(dst, s, 0, gran, Color->getcolor1(0, h), Body))
+                && (gran==W || PlainRow(dst, s, gran, W, Color->getcolor2(0, h), Body)))
                 continue;
 #ifdef _VSMOD
+#if defined(_M_X64)
+            if(sheet)
+            {
+                const DWORD* row = sheet+size_t(r)*W;
+                const int done = MixNoisePixels(dst,s,row,W);
+                for(int x=done; x<W; ++x)
+                    if(s[2*x]) PixMix(dst+x,row[x],s[2*x],Info->mod_blendMode);
+                continue;
+            }
+#endif
             if (span || corners)
             {
                 // The kernel may leave uncovered outputs untouched. Initialize
@@ -1491,6 +1689,10 @@ void COverlayMixer::Draw(bool Body)
     };
     if (Color->costly())
         vsfm::ParallelRows(H, W, rows, 4, 2048);
+#ifdef _M_X64
+    else if(plain)
+        vsfm::ParallelRows(H, W, rows, 32, 96*1024);
+#endif
     else
         rows(0, H);
 }
@@ -2055,6 +2257,21 @@ static void bloomSumRows(float* o, const float* const* rows, const float* w, int
     }
 }
 
+#ifdef _M_X64
+// Test the actual light. Colours, clips and blended pieces can vary per
+// pixel even when the style uses a neutral colour.
+static bool bloomNeutral(const float* img, int W, int x0, int y0, int x1, int y1)
+{
+    for (int y = y0; y < y1; ++y)
+    {
+        const float* p = img + (size_t(y)*W+x0)*3;
+        for (int x = x0; x < x1; ++x, p += 3)
+            if (p[0] != p[1] || p[0] != p[2]) return false;
+    }
+    return true;
+}
+#endif
+
 static void bloomBlur(float* img, float* tmp, int W, int H, const std::vector<float>& kw,
                       int kr, int& bx0, int& by0, int& bx1, int& by1)
 {
@@ -2062,22 +2279,30 @@ static void bloomBlur(float* img, float* tmp, int W, int H, const std::vector<fl
     // Both passes run along rows, one tap at a time, adding the taps in the same order for every pixel;
     // rows are independent, so bands of them go to several threads.
     const int cx0 = max(0, bx0 - kr), cx1 = min(W, bx1 + kr), cy0 = max(0, by0 - kr), cy1 = min(H, by1 + kr);
-    const int n = (cx1 - cx0) * 3;
     const int ry0 = by0, ry1 = by1;
     const bool avx2 = vsfm::HasAVX2();
+    const bool wide = avx2 && cx1-cx0 >= 64 && bx1-bx0 >= 2*kr;
+#ifdef _M_X64
+    // Only the middle of a two-pass blur needs the packed plane. Keep
+    // the same tap order and restore all three channels before resampling.
+    const bool neutral = wide && kr >= 8 && bloomNeutral(img, W, bx0, by0, bx1, by1);
+#else
+    constexpr bool neutral = false;
+#endif
+    const int channels = neutral ? 1 : 3;
+    const int n = (cx1 - cx0) * channels;
     vsfm::ParallelRows(ry1 - ry0, cx1 - cx0, [&](int r0, int r1)
     {
         // Give the horizontal pass the same ordered SIMD dot products as
         // the vertical one. A band reuses a single zero-padded scanline,
         // avoiding a read and a write of every destination for every tap.
-        const bool wide = avx2 && n >= 192 && bx1-bx0 >= 2*kr;
         std::vector<float> line;
         std::vector<const float*> starts;
         if(wide)
         {
-            line.resize((size_t)n + 6*kr);
+            line.resize((size_t)n + 2*channels*kr);
             starts.resize(2*kr + 1);
-            for (int k = 0; k <= 2*kr; ++k) starts[k] = line.data() + 3*k;
+            for (int k = 0; k <= 2*kr; ++k) starts[k] = line.data() + channels*k;
         }
         for (int y = ry0 + r0; y < ry0 + r1; y++)
         {
@@ -2085,7 +2310,11 @@ static void bloomBlur(float* img, float* tmp, int W, int H, const std::vector<fl
             float* o = &tmp[((size_t)y * W + cx0) * 3];
             if(wide)
             {
-                memcpy(line.data() + 3*(bx0-cx0+kr), row + 3*bx0, (size_t)(bx1-bx0)*3*sizeof(float));
+                float* dst = line.data() + channels*(bx0-cx0+kr);
+                if (neutral)
+                    for (int x = bx0; x < bx1; ++x) dst[x-bx0] = row[3*x];
+                else
+                    memcpy(dst, row + 3*bx0, (size_t)(bx1-bx0)*3*sizeof(float));
                 bloomSumRows(o, starts.data(), kw.data(), 2*kr+1, n, true);
                 continue;
             }
@@ -2110,6 +2339,11 @@ static void bloomBlur(float* img, float* tmp, int W, int H, const std::vector<fl
             const int k0 = max(-kr, ry0 - y), k1 = min(kr, ry1 - 1 - y);
             for (int k = k0; k <= k1; k++) rows[k - k0] = &tmp[((size_t)(y + k) * W + cx0) * 3];
             bloomSumRows(o, rows.data(), &kw[0] + (k0 + kr), max(0, k1 - k0 + 1), n, avx2);
+            if (neutral)
+            {
+                // Expand in place from the right to protect unread samples.
+                for (int i = n; i-- > 0;) o[3*i] = o[3*i+1] = o[3*i+2] = o[i];
+            }
         }
     });
     bx0 = cx0; bx1 = cx1; by0 = cy0; by1 = cy1;
@@ -2197,7 +2431,7 @@ static inline void maskSpan(int m, int x, int& lo, int& hi)
     if (x + (int)b1 + 1 > hi) hi = x + (int)b1 + 1;
 }
 
-// DrawBloom's screen, eight pixels at a time (AVX2) from x0 while eight are left: dst[x] and the glow a[x * 3 ..];
+// DrawBloom's screen, eight pixels at a time (AVX2) from x0 while eight are left: dst[x] and the glow starting at a;
 // returns where it stopped, and widens [lo, hi) by what it wrote
 static int BloomScreenRow_AVX2(DWORD* dst, const float* a, int x0, int x1, int X0, float K, float HK, const float* tone,
                                const float* bay, int& lo, int& hi)
@@ -2212,7 +2446,7 @@ static int BloomScreenRow_AVX2(DWORD* dst, const float* a, int x0, int x1, int X
     for (; x + 8 <= x1; x += 8)
     {
         // eight pixels of three floats: c0 the first of each, c1 the second, c2 the third
-        const float* p = a + (size_t)x * 3;
+        const float* p = a + (size_t)(x - x0) * 3;
         const __m256 v0 = _mm256_loadu_ps(p), v1 = _mm256_loadu_ps(p + 8), v2 = _mm256_loadu_ps(p + 16);
         const __m256 c0 = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(v0, v1, 0x92), v2, 0x24), p0);
         const __m256 c1 = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(v0, v1, 0x24), v2, 0x49), p1);
@@ -2224,9 +2458,20 @@ static int BloomScreenRow_AVX2(DWORD* dst, const float* a, int x0, int x1, int X
         const __m256i px = _mm256_loadu_si256((const __m256i*)q);
         __m256i any = _mm256_setzero_si256();
         __m256i o = _mm256_and_si256(px, _mm256_set1_epi32((int)0xff000000));
-        o = _mm256_or_si256(o, screenCh8<0>(px, px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c0))), d, any));
-        o = _mm256_or_si256(o, screenCh8<8>(px, px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c1))), d, any));
-        o = _mm256_or_si256(o, screenCh8<16>(px, px, _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c2))), d, any));
+        const __m256 g0 = _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c0)));
+        __m256 g1 = g0, g2 = g0;
+#ifdef _M_X64
+        // A neutral glow needs just one pair of table gathers per pixel.
+        const __m256 equal = _mm256_and_ps(_mm256_cmp_ps(c0, c1, _CMP_EQ_OQ), _mm256_cmp_ps(c0, c2, _CMP_EQ_OQ));
+        if (_mm256_movemask_ps(equal) != 0xff)
+#endif
+        {
+            g1 = _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c1)));
+            g2 = _mm256_mul_ps(vHK, bloomTone8(tone, _mm256_mul_ps(vK, c2)));
+        }
+        o = _mm256_or_si256(o, screenCh8<0>(px, px, g0, d, any));
+        o = _mm256_or_si256(o, screenCh8<8>(px, px, g1, d, any));
+        o = _mm256_or_si256(o, screenCh8<16>(px, px, g2, d, any));
         _mm256_maskstore_epi32((int*)q, _mm256_castps_si256(act), o);
         maskSpan(am, x, lo, hi);
     }
@@ -2472,10 +2717,87 @@ private:
     BloomBuf& operator=(const BloomBuf&);
 };
 
+// Retain the last filtered light, independent of the frame it is
+// screened onto. The finest rows fit in the filter scratch after the
+// last blur. Only the exact, tightly packed input needs extra storage.
+struct BloomField
+{
+    std::unique_ptr<float[]> input;
+    size_t capacity = 0;
+    int width = 0, height = 0, levels = 0;
+    float radius = 0, falloff = 0;
+    BloomBox lit;
+    RECT result = {};
+    bool valid = false;
+#ifdef _M_X64
+    // After a miss, watch a component that changed. During a fade it
+    // can keep changing each frame. This only defers storage. A cache
+    // hit always requires an exact comparison of every input row.
+    ptrdiff_t sample = -1;
+    float previous = 0;
+#endif
+
+    bool match(const float* light, int w, int h, const BloomBox& b, int n, float r, float f)
+    {
+        if(!valid || width!=w || height!=h || levels!=n || radius!=r || falloff!=f ||
+           b.x0!=lit.x0 || b.x1!=lit.x1 || b.y0!=lit.y0 || b.y1!=lit.y1) return false;
+        const size_t row = size_t(b.x1-b.x0)*3;
+        for(int y=b.y0; y<b.y1; ++y)
+        {
+            const float* src = light+(size_t(y)*w+b.x0)*3;
+            const float* cached = input.get()+(y-b.y0)*row;
+            if(!memcmp(cached,src,row*sizeof(float))) continue;
+#ifdef _M_X64
+            for(size_t i=0; i<row; ++i)
+                if(src[i]!=cached[i])
+                {
+                    sample = src+i-light;
+                    previous = cached[i];
+                    break;
+                }
+#endif
+            return false;
+        }
+        return true;
+    }
+
+    bool begin(const float* light, int w, int h, const BloomBox& b, int n, float r, float f)
+    {
+        valid = false; // any failure during filtering invalidates the previous result
+        const size_t row = size_t(b.x1-b.x0)*3, count = row*(b.y1-b.y0);
+        if(count>(1u<<20) || size_t(w)*h*3>(1u<<23)) return false;
+#ifdef _M_X64
+        if(sample>=0 && w==width && h==height && b.x0==lit.x0 && b.x1==lit.x1 &&
+           b.y0==lit.y0 && b.y1==lit.y1)
+        {
+            const float now = light[sample];
+            if(now!=previous)
+            {
+                previous = now;
+                return false;
+            }
+        }
+        sample = -1;
+#endif
+        if(count>capacity)
+        {
+            auto* next = new(std::nothrow) float[count];
+            if(!next) return false;
+            input.reset(next);
+            capacity = count;
+        }
+        for(int y=b.y0; y<b.y1; ++y)
+            memcpy(input.get()+(y-b.y0)*row,light+(size_t(y)*w+b.x0)*3,row*sizeof(float));
+        width = w; height = h; lit = b; levels = n; radius = r; falloff = f;
+        return true;
+    }
+};
+
 // the buffers of DrawBloom, kept between calls (one set per thread)
 struct BloomScratch
 {
     BloomBuf lv[8], tmp, acc, up;
+    BloomField field;
     void trim()
     {
         // a very large bloom (most of a big frame) gives its buffers back to the pool
@@ -2484,6 +2806,7 @@ struct BloomScratch
         if (tmp.cap > big) tmp.drop();
         if (acc.cap > big) acc.drop();
         if (up.cap > big) up.drop();
+        if (field.levels==1 ? !acc.p : !tmp.p) field.valid = false;
     }
 };
 static thread_local BloomScratch s_bloom;
@@ -2732,6 +3055,66 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
         }
     });
 
+    // The first pixel in a is column xa, even for a scratch row
+    // whose allocation starts there instead of column zero.
+    const bool avx2 = vsfm::HasAVX2();
+    auto screenRow = [&](int y, const float* a, int xa, int xb, BloomBox& bb)
+    {
+        DWORD* dst = (DWORD*)((char*)g.bits + (ptrdiff_t)(Y0 + y) * g.pitch) + X0;
+        std::vector<DWORD> was;
+        if (g.share && xb > xa) was.assign(dst + xa, dst + xb);
+        int x = xa;
+        if (avx2)
+        {
+            int lo = INT_MAX, hi = INT_MIN;
+            x = BloomScreenRow_AVX2(dst, a, xa, xb, X0, K, HK, tone, s_bayer4[(Y0 + y) & 3], lo, hi);
+            if (lo < hi) { bb.add(lo, y); bb.add(hi - 1, y); }
+        }
+        for (; x < xb; x++)
+        {
+            const float* p = a + (x - xa) * 3;
+            if (p[0] + p[1] + p[2] < 0.0005f) continue;
+            DWORD o = dst[x] & 0xff000000;
+            for (int ch = 0; ch < 3; ch++)
+            {
+                const float v = HK * bloomTone(tone, K * p[ch]);
+                const int dv = (dst[x] >> (8 * ch)) & 0xff;
+                // ordered dither, not rounding: the HDR pass multiplies the glow, and its steps with it
+                const int nv = dv + (int)(v * (255 - dv) + s_bayer4[(Y0 + y) & 3][(X0 + x) & 3]);
+                o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
+            }
+            dst[x] = o;
+            bb.add(x, y);
+        }
+        if (!was.empty()) shareRow(was.data(), dst + xa, xb - xa);
+    };
+    std::vector<BloomBox> hit;
+    auto screenImage = [&](const BloomBuf& image, const RECT& ab)
+    {
+        hit.resize((ab.bottom - ab.top + BAND - 1) / BAND + 1);
+        vsfm::ParallelRows(ab.bottom - ab.top, ab.right - ab.left, [&](int r0, int r1)
+        {
+            for (int y = ab.top + r0; y < ab.top + r1; y++)
+                screenRow(y, &image[((size_t)y * bw + ab.left) * 3], ab.left, ab.right, hit[r0 / BAND]);
+        }, BAND);
+    };
+    auto bounds = [&]()
+    {
+        BloomBox hitBox;
+        for (size_t i = 0; i < hit.size(); i++) hitBox.add(hit[i]);
+        if (!hitBox.empty())
+        {
+            out.left = X0 + hitBox.x0; out.top = Y0 + hitBox.y0; out.right = X0 + hitBox.x1; out.bottom = Y0 + hitBox.y1;
+        }
+    };
+    if(S.field.match(L0.p,bw,bh,litBox,N,R,F))
+    {
+        screenImage(N==1 ? S.acc : S.tmp,S.field.result);
+        bounds();
+        return;
+    }
+    const bool save = S.field.begin(L0.p,bw,bh,litBox,N,R,F);
+
     std::vector<float> kw(2 * kr + 1);
     {
         float sum = 0;
@@ -2802,39 +3185,6 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
             for (int i = 0, n = (ab.right - ab.left) * 3; i < n; i++) o[i] = a[i] * wN;
         }
     }
-    // the screen of row y of the finest level: a + x * 3 is its pixel x
-    const bool avx2 = vsfm::HasAVX2();
-    auto screenRow = [&](int y, const float* a, int xa, int xb, BloomBox& bb)
-    {
-        DWORD* dst = (DWORD*)((char*)g.bits + (ptrdiff_t)(Y0 + y) * g.pitch) + X0;
-        std::vector<DWORD> was;
-        if (g.share && xb > xa) was.assign(dst + xa, dst + xb);
-        int x = xa;
-        if (avx2)
-        {
-            int lo = INT_MAX, hi = INT_MIN;
-            x = BloomScreenRow_AVX2(dst, a, xa, xb, X0, K, HK, tone, s_bayer4[(Y0 + y) & 3], lo, hi);
-            if (lo < hi) { bb.add(lo, y); bb.add(hi - 1, y); }
-        }
-        for (; x < xb; x++)
-        {
-            const float* p = a + x * 3;
-            if (p[0] + p[1] + p[2] < 0.0005f) continue;
-            DWORD o = dst[x] & 0xff000000;
-            for (int ch = 0; ch < 3; ch++)
-            {
-                const float v = HK * bloomTone(tone, K * p[ch]);
-                const int dv = (dst[x] >> (8 * ch)) & 0xff;
-                // ordered dither, not rounding: the HDR pass multiplies the glow, and its steps with it
-                const int nv = dv + (int)(v * (255 - dv) + s_bayer4[(Y0 + y) & 3][(X0 + x) & 3]);
-                o |= (DWORD)(nv > 255 ? 255 : nv) << (8 * ch);
-            }
-            dst[x] = o;
-            bb.add(x, y);
-        }
-        if (!was.empty()) shareRow(was.data(), dst + xa, xb - xa);
-    };
-    std::vector<BloomBox> hit;
     bool screened = false;
 
     for (int k = N - 2; k >= 0; k--)
@@ -2898,7 +3248,7 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
             }
             for (; i < nx; i++) one(i);
         };
-        // the finest level is not kept: each row of it is screened as soon as it is summed
+        // Screen the finest rows immediately, retaining only bounded fields.
         const bool last = k == 0;
         if (last)
         {
@@ -2931,7 +3281,8 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
                 const float* t = coarse(iy);
                 const float* b2 = coarse(jy);
                 const float* s0 = &lv[k][((size_t)y * W + x0) * 3];
-                float* o = last ? rows.data() + 2 * rn : &up[((size_t)y * W + x0) * 3];
+                float* o = !last ? &up[((size_t)y * W + x0) * 3] :
+                           save ? &tmp[((size_t)y * W + x0) * 3] : rows.data() + 2 * rn;
                 const float gy = 1 - fy;
                 // level k is not zero only inside box[k]
                 const RECT& lb = box[k];
@@ -2949,28 +3300,19 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
                     for (int i = i0; i < i1; i++) o[i] = t[i] * gy + b2[i] * fy + s0[i] * wk;
                     for (int i = i1, n = nx * 3; i < n; i++) o[i] = t[i] * gy + b2[i] * fy;
                 }
-                if (last) screenRow(y, o - (ptrdiff_t)x0 * 3, x0, x0 + nx, hit[r0 / BAND]);
+                if (last) screenRow(y, o, x0, x0 + nx, hit[r0 / BAND]);
             }
         }, last ? BAND : 8);
         if (!last) acc.swap(up);
         ab = ub;
     }
 
-    // a single level: screen it onto the video
-    if (!screened)
+    if (!screened) screenImage(acc, ab);
+    bounds();
+    if (save)
     {
-        hit.resize((ab.bottom - ab.top + BAND - 1) / BAND + 1);
-        vsfm::ParallelRows(ab.bottom - ab.top, ab.right - ab.left, [&](int r0, int r1)
-        {
-            for (int y = ab.top + r0; y < ab.top + r1; y++)
-                screenRow(y, &acc[(size_t)y * bw * 3], ab.left, ab.right, hit[r0 / BAND]);
-        }, BAND);
-    }
-    BloomBox hitBox;
-    for (size_t i = 0; i < hit.size(); i++) hitBox.add(hit[i]);
-    if (!hitBox.empty())
-    {
-        out.left = X0 + hitBox.x0; out.top = Y0 + hitBox.y0; out.right = X0 + hitBox.x1; out.bottom = Y0 + hitBox.y1;
+        S.field.result = ab;
+        S.field.valid = true;
     }
 }
 

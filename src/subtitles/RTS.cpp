@@ -899,7 +899,6 @@ struct WordPaint
     CWord* w;
     CPoint p, org;
     bool full; // the whole paint, or the outline already made drawn again at another subpixel offset
-    bool ok;
 };
 
 static thread_local std::vector<WordPaint>* s_paintNotes = NULL;
@@ -984,7 +983,7 @@ void CWord::Paint(CPoint p, CPoint org)
         if(!m_fNoted)
         {
             m_fNoted = true;
-            WordPaint n = { this, p, org, !m_fDrawn, false };
+            WordPaint n = { this, p, org, !m_fDrawn };
             s_paintNotes->push_back(n);
         }
         return;
@@ -1020,7 +1019,7 @@ void CWord::Paint(CPoint p, CPoint org)
 
         if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.beReach, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges())) return;
     }
-    else if(m_motionDirty || (m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
+    else if(NeedsRasterize(p))
     {
         Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.beReach, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges());
     }
@@ -1077,7 +1076,7 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full)
 
         if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.beReach, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges())) return;
     }
-    else if(m_motionDirty || (m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
+    else if(NeedsRasterize(p))
     {
         Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.beReach, m_style.fGaussianBlurX, m_style.fGaussianBlurY, FineEdges());
     }
@@ -1142,16 +1141,26 @@ void CWord::UseShapedPath(CPoint p)
 // paints the words noted in a frame: the outlines one at a time, the rest on all cores
 static void PaintNoted(std::vector<WordPaint>& notes)
 {
-    for(size_t i = 0; i < notes.size(); i++)
+    size_t count = 0;
+    for(const WordPaint& n : notes)
     {
-        notes[i].w->m_fNoted = false;
-        notes[i].ok = notes[i].w->PaintPath(notes[i].full);
+        n.w->m_fNoted = false;
+        if(!n.w->PaintPath(n.full)) continue;
+        // A cached word can move by whole pixels or only change colour.
+        // Record its position here without waking a helper for it.
+        if(!n.full && !n.w->NeedsRasterize(n.p))
+        {
+            n.w->PaintApart(n.p,n.org,false);
+            continue;
+        }
+        notes[count++] = n;
     }
-    vsfm::ParallelFor((int)notes.size(), [&](int i)
+    auto paint = [&](int i)
     {
         const WordPaint& n = notes[i];
-        if(n.ok) n.w->PaintApart(n.p, n.org, n.full);
-    });
+        n.w->PaintApart(n.p, n.org, n.full);
+    };
+    vsfm::ParallelFor((int)count,paint);
     notes.clear();
 }
 
@@ -7642,7 +7651,7 @@ struct LSub
 {
     int idx, layer, readorder;
     unsigned tags;
-    int drawing;
+    int drawing, drawingWriter;
 };
 
 static int lscomp(const void* ls1, const void* ls2)
@@ -8063,8 +8072,9 @@ bool FrameDraw::TakeLines()
             const STSEntry& e = rts.GetAt(ls.idx);
             ls.layer = e.layer;
             ls.readorder = e.readorder;
+            ls.drawingWriter = -1;
 #ifdef _VSMOD
-            if(rts.m_dynamic && (ls.drawing = rts.m_dynamic->Drawing(ls.idx,e.str)) != 0)
+            if(rts.m_dynamic && (ls.drawing = rts.m_dynamic->Drawing(ls.idx,e.str,ls.drawingWriter)) != 0)
             {
                 ls.tags = 0;
                 if(ls.drawing < 0) ls.drawing = 0;

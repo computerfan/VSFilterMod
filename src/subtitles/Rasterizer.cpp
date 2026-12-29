@@ -29,6 +29,11 @@
 #include "Parallel.h"
 #include "BigBlocks.h"
 #include "WidenMemo.h"
+#ifdef _M_X64
+#include "SpanCoverage.h"
+#endif
+#include "ScanMemo.h"
+#include "WidenReach.h"
 #include <type_traits>
 #include "Limits.h"
 #include "Refused.h"
@@ -655,6 +660,14 @@ bool Rasterizer::ScanConvert()
     mPathOffsetX = (int)minx;
     mPathOffsetY = (int)miny;
 
+    bool keepPath = false;
+    static thread_local vsfm::ScanMemo<POINT,tSpanBuffer> memo;
+    if(!mFill.way && memo.Find(mpPathTypes,mpPathPoints,mPathPoints,mOutline,keepPath))
+    {
+        _TrashPath();
+        return true;
+    }
+
     // Initialize edge buffer.  We use edge 0 as a sentinel.
 
     mEdgeNext = 1;
@@ -756,9 +769,8 @@ bool Rasterizer::ScanConvert()
         _EvaluateLine(lastp.x, lastp.y, firstp.x, firstp.y);
     mEdgeTurned = 0;
 
-    // Free the path since we don't need it anymore.
-
-    _TrashPath();
+    // A repeated path may supply the key for the completed span list.
+    if(!keepPath || mTooMuch) _TrashPath();
 
     if(mTooMuch)
     {
@@ -781,76 +793,17 @@ bool Rasterizer::ScanConvert()
     std::vector<int> heap;
 
     mOutline.reserve(mEdgeNext / 2);
-
-    __int64 y = 0;
-
-    for(y = 0; y < mHeight; ++y)
+    for(__int64 y=0; y<mHeight; ++y)
     {
-        int count = 0;
-
-        // Detangle scanline into edge heap.
-
-        for(size_t ptr = (mpScanBuffer[y] & size_t(-1)); ptr; ptr = mpEdgeBuffer[ptr].next)
-        {
-            heap.push_back(mpEdgeBuffer[ptr].posandflag);
-        }
-
-        // Sort edge heap.  Note that we conveniently made the opening edges
-        // one more than closing edges at the same spot, so we won't have any
-        // problems with abutting spans.
-
-        std::sort(heap.begin(), heap.end()/*begin() + heap.size()*/);
-
-        // Process edges and add spans.  Since we only check for a non-zero
-        // winding number, it doesn't matter which way the outlines go!
-
-        std::vector<int>::iterator itX1 = heap.begin();
-        std::vector<int>::iterator itX2 = heap.end(); // begin() + heap.size();
-
-        size_t x1, x2;
-
-        // one way alone: the edges that begin it count up from nothing, and the others down
-        if(way)
-        {
-            const int begins = way > 0 ? 0 : 1;
-            for(; itX1 != itX2; ++itX1)
-            {
-                const size_t x = *itX1;
-                if((x & 1) == begins)
-                {
-                    if(++count == 1) x1 = x >> 1;
-                }
-                else if(--count == 0)
-                {
-                    x2 = x >> 1;
-                    if(x2 > x1)
-                        mOutline.push_back(std::pair<__int64, __int64>((y << 32) + x1 + 0x4000000040000000i64, (y << 32) + x2 + 0x4000000040000000i64));
-                }
-            }
-        }
-
-        for(; itX1 != itX2; ++itX1)
-        {
-            size_t x = *itX1;
-
-            if(!count)
-                x1 = (x >> 1);
-
-            if(x & 1)
-                ++count;
-            else
-                --count;
-
-            if(!count)
-            {
-                x2 = (x >> 1);
-
-                if(x2 > x1)
-                    mOutline.push_back(std::pair<__int64, __int64>((y << 32) + x1 + 0x4000000040000000i64, (y << 32) + x2 + 0x4000000040000000i64)); // G: damn Avery, this is evil! :)
-            }
-        }
-
+        if(!mpScanBuffer[y]) continue;
         heap.clear();
+        for(size_t ptr = mpScanBuffer[y]; ptr; ptr = mpEdgeBuffer[ptr].next)
+            heap.push_back(mpEdgeBuffer[ptr].posandflag);
+        vsfm::SortEdges(heap.data(),heap.size());
+        const unsigned __int64 row = (y<<32)+0x4000000040000000LL;
+        vsfm::ScanSpans(heap.data(),heap.data()+heap.size(),way,[&](size_t a, size_t b) {
+            if(b>a) mOutline.emplace_back(row+a,row+b);
+        });
     }
 
     // Dump the edge and scan buffers, since we no longer need them.
@@ -875,6 +828,12 @@ bool Rasterizer::ScanConvert()
         free(mpScanBuffer);
     mpEdgeBuffer = NULL;
     mpScanBuffer = NULL;
+
+    if(keepPath)
+    {
+        memo.Keep(mpPathTypes,mpPathPoints,mPathPoints,mOutline);
+        _TrashPath();
+    }
 
     // All done!
 
@@ -1071,38 +1030,9 @@ static bool WidenRows(std::vector<WidenSpan>& dst, const std::vector<WidenSpan>&
         while(i < n && (__int64)(src[i].first >> 32) < r0 + (__int64)r) i++;
         k.at[r] = i;
     }
-    // step[d] = w[d - 1] - w[d]: how much wider the pen is a row nearer its middle
-    int most = 0;
-    for(int d = 1; d <= ry; d++) most = max(most, w[d - 1] - w[d]);
-    k.below.assign(most + 2, 0);
-    for(int v = 1; v <= most + 1; v++)
-        for(int d = ry; d >= 1; d--)
-            if(w[d - 1] - w[d] < v) { k.below[v] = d; break; }
-    auto reach = [&](__int64 need) { return need <= 0 ? 0 : need > most ? ry : k.below[(size_t)need]; };
-    // a span s at d from its row is covered there by a span s' of the next row nearer at d - 1 when s' starts no more
-    // than the step after s and ends no less than the step before it: need = min over s' of max(a' - a, b - b'), least
-    // at the s' where a' + b' passes a + b, as a' - a grows from one s' to the next and b - b' falls
     k.reachDown.resize(n);
     k.reachUp.resize(n);
-    for(int r = 0; r < nr; r++)
-        for(int side = 0; side < 2; side++)
-        {
-            const int q = side ? r - 1 : r + 1;
-            std::vector<int>& out = side ? k.reachUp : k.reachDown;
-            const size_t j0 = q >= 0 && q < nr ? k.at[q] : 0, je = q >= 0 && q < nr ? k.at[q + 1] : 0;
-            size_t j = j0;
-            for(size_t i = k.at[r]; i < k.at[r + 1]; i++)
-            {
-                const __int64 a = (__int64)(src[i].first & 0xffffffff), b = (__int64)(src[i].second & 0xffffffff);
-                while(j < je && (__int64)(src[j].first & 0xffffffff) + (__int64)(src[j].second & 0xffffffff) < a + b) j++;
-                __int64 need = INT_MAX;
-                if(j < je)
-                    need = min(need, max((__int64)(src[j].first & 0xffffffff) - a, b - (__int64)(src[j].second & 0xffffffff)));
-                if(j > j0)
-                    need = min(need, max((__int64)(src[j - 1].first & 0xffffffff) - a, b - (__int64)(src[j - 1].second & 0xffffffff)));
-                out[i] = reach(need);
-            }
-        }
+    vsfm::WidenReach(src, k.at.data(), nr, w, ry, k.reachUp.data(), k.reachDown.data(), k.below);
     long long work = 0;
     for(size_t i = 0; i < n; i++) work += 1 + (long long)k.reachDown[i] + k.reachUp[i];
     if(work > vsfm::kMostWidening) return false;
@@ -1578,13 +1508,18 @@ static void MotionWrite(const MotionBand& b, byte* overlay, unsigned short* fine
         const float* a = b.row(y);
         byte* o = overlay + 2 * (size_t)y * w;
         int x = x0;
-        for(; avx2 && x + 8 <= x1; x += 8)
+        // On narrow stamps the last vector often covers just a few
+        // new pixels. Rewriting the overlap is exact because the sums
+        // are immutable and the other plane is preserved.
+        while(avx2 && x + 8 <= x1)
         {
             const __m256i iv = _mm256_cvttps_epi32(_mm256_add_ps(_mm256_loadu_ps(a + x), _mm256_set1_ps(0.5f)));
             __m128i p = _mm_min_epu16(_mm_packus_epi32(_mm256_castsi256_si128(iv), _mm256_extracti128_si256(iv, 1)), top);
             if(plane) p = _mm_slli_epi16(p, 8);
             __m128i* q = (__m128i*)(o + 2 * x);
             _mm_storeu_si128(q, _mm_or_si128(_mm_and_si128(_mm_loadu_si128(q), keep), p));
+            x += 8;
+            if(x < x1 && x+8 > x1) x = x1-8;
         }
         for(; x < x1; x++)
         {
@@ -1625,7 +1560,7 @@ int Rasterizer::MotionSamples() const
 
 // the steps for w x h pixels that lie on the overlay from column x0 and row y0 on; false: it hardly moves. There are as
 // many as the overlay's longest way has pixels, wherever the pixels are
-bool Rasterizer::MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const
+bool Rasterizer::MotionPlan(int w, int h, int x0, int y0, MotionSteps& s, bool bands) const
 {
     if(!mMotionOn || w <= 0 || h <= 0) return false;
     const int K = s.K = MotionSamples();
@@ -1651,6 +1586,9 @@ bool Rasterizer::MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const
         }
     s.R = (int)min(ceil(reach) + 2, (double)h);
     s.RX = (int)min(ceil(reachX) + 3, (double)w);
+    // A stamp writes a single band and never consults the per-step
+    // vertical bounds used to partition a large overlay.
+    if(!bands) return true;
     const double cx = (8.0 * x0 + 4.0 + mOffsetX) / 8, cy = (8.0 * y0 + 4.0 + mOffsetY) / 8;
     for(int j = 0; j < K; j++)
     {
@@ -1668,6 +1606,50 @@ bool Rasterizer::MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const
     }
     return true;
 }
+
+#ifdef _M_X64
+// Round the horizontal and vertical products in the same order as MotionRow_AVX2.
+#pragma float_control(precise, on, push)
+// One step of uniform translation. As in MotionRow_AVX2, each lane
+// gets the right-hand share of its left neighbour before it is added
+// to the band. Shifting before the vertical multiply lets both rows
+// share one permute, including the carry between groups of eight.
+template<class T>
+static void TranslateRow_AVX2(const T* src, int width, float* a, float* b,
+                              float weight, float x, float y)
+{
+    const __m256 scale = _mm256_set1_ps(weight);
+    const __m256 fx = _mm256_set1_ps(x), gx = _mm256_set1_ps(1 - x);
+    const __m256 fy = _mm256_set1_ps(y), gy = _mm256_set1_ps(1 - y);
+    const __m256i rot = _mm256_setr_epi32(7,0,1,2,3,4,5,6);
+    __m256 carry = _mm256_setzero_ps();
+    // The input copy has eight spare elements. The band's right
+    // guard has room for a last carry even after a full group.
+    for(int i = 0; i <= width; i += 8)
+    {
+        __m256 v;
+        if(std::is_same<T, byte>::value && width-i >= 8)
+            v = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)(src+i))));
+        else Eight(src+i, width-i, v);
+        v = _mm256_mul_ps(v,scale);
+        const __m256 l = _mm256_mul_ps(v,gx);
+        const __m256 u = _mm256_permutevar8x32_ps(_mm256_mul_ps(v,fx),rot);
+        const __m256 r = _mm256_blend_ps(u,carry,1);
+        carry = u;
+        if(a)
+        {
+            const __m256 t = _mm256_add_ps(_mm256_mul_ps(l,gy),_mm256_mul_ps(r,gy));
+            _mm256_storeu_ps(a+i,_mm256_add_ps(_mm256_loadu_ps(a+i),t));
+        }
+        if(b)
+        {
+            const __m256 t = _mm256_add_ps(_mm256_mul_ps(l,fy),_mm256_mul_ps(r,fy));
+            _mm256_storeu_ps(b+i,_mm256_add_ps(_mm256_loadu_ps(b+i),t));
+        }
+    }
+}
+#pragma float_control(pop)
+#endif
 
 // \shutter: motion blur of one plane of w x h pixels: every pixel becomes the mean of what passes over it while the
 // shutter is open (followed back along the move at the pixel), one sample per pixel of the longest way. Each pixel
@@ -1713,6 +1695,29 @@ void Rasterizer::SpreadPlane(const MotionSteps& s, const T* src, const std::vect
                 const float* m = mMo[tau < 0 ? 0 : 1];
                 // the rows that can land in the band at this step: y + dy from d0 - 1 to d1
                 const int ya = max(s0, (int)floor(d0 - 1 - s.dyHi[j]) - 1), yb = min(s1, (int)ceil(d1 - s.dyLo[j]) + 1);
+#ifdef _M_X64
+                if(!m[1] && !m[2] && !m[4] && !m[5])
+                {
+                    const float x = (float)(t*m[0]), y = (float)(t*m[3]);
+                    const float dx = floorf(x), dy = floorf(y);
+                    // The band's reach may have been clamped to the image.
+                    // Only use the fast path if all nine columns fit.
+                    if(fabsf(dx) <= min(RX,1<<24) && fabsf(dy) <= min(R,1<<24))
+                    {
+                        const int ix = (int)dx, iy = (int)dy;
+                        for(int sy = max(ya,d0-1-iy); sy < min(yb,d1-iy); ++sy)
+                        {
+                            const int left = first[sy], width = last[sy]-left;
+                            if(width <= 0) continue;
+                            const int dst = sy+iy, pos = left+ix-b.xb0;
+                            float* const a = dst<d0 ? nullptr : b.acc+(size_t)(dst-d0)*b.cwp+pos;
+                            float* const z = dst+1>=d1 ? nullptr : b.acc+(size_t)(dst+1-d0)*b.cwp+pos;
+                            TranslateRow_AVX2(src+(size_t)sy*w+left,width,a,z,wk,x-dx,y-dy);
+                        }
+                        continue;
+                    }
+                }
+#endif
                 for(int sy = ya; sy < yb; sy++)
                 {
                     if(first[sy] >= last[sy]) continue;
@@ -1952,6 +1957,68 @@ void Rasterizer::SpreadOverlay(byte* pixels, unsigned short* const precision[2],
 // ten-pixel sharp stamp just beyond 32. Keep its short exposure on
 // the same AVX2 path without allocating and scanning a full overlay.
 static const int kStampSide = 48;
+#ifdef _M_X64
+#pragma float_control(precise, on, push)
+// An axis-aligned affine map has the same horizontal weights on every
+// row that starts at the same column. Reserve one zero lane so the
+// right-hand contribution of the last pixel stays inside the vector.
+// Decline before writing the overlay if the ordinary kernel would take
+// a different accumulation order on any of the eight lanes.
+static bool ShortRows(const MotionBand& b, const RECT& ink, const int* first, const int* last,
+                      int lo, int hi, const byte* src, int w, const float m[2][6],
+                      double cx, double cy, const double* times, int count, float weight)
+{
+    if(hi-lo >= 8 || ink.bottom-ink.top > 12 || m[0][2] || m[0][4] || m[1][2] || m[1][4]) return false;
+    __m256 pixels[12];
+    for(int y = ink.top; y < ink.bottom; ++y)
+    {
+        if(first[y] == last[y]) continue;
+        if(first[y] != lo) return false;
+        __m256 v;
+        Eight(src+y*w+lo, last[y]-lo, v);
+        pixels[y-ink.top] = _mm256_mul_ps(v, _mm256_set1_ps(weight));
+    }
+    const __m256 one = _mm256_set1_ps(1.f);
+    for(int j = 0; j < count; ++j)
+    {
+        const double t = fabs(times[j]);
+        const float* f = m[times[j] < 0 ? 0 : 1];
+        const double x = t*(f[0]+f[1]*cx), slope = t*f[1];
+        const __m256 dx = _mm256_mul_ps(_mm256_set1_ps((float)slope), _mm256_setr_ps(0,1,2,3,4,5,6,7));
+        const __m256 e = _mm256_add_ps(_mm256_set1_ps((float)(x+slope*lo)), dx);
+        const __m256 fe = _mm256_floor_ps(e);
+        const float base = _mm256_cvtss_f32(fe);
+        if(!(fabs(base) <= kStampSide) ||
+           _mm256_movemask_ps(_mm256_cmp_ps(fe, _mm256_set1_ps(base), _CMP_EQ_OQ)) != 255) return false;
+        const int x0 = lo + (int)base;
+        if(!b.col(x0) || !b.col(x0+8)) return false;
+        const __m256 fx = _mm256_sub_ps(e, fe);
+        for(int y = ink.top; y < ink.bottom; ++y)
+        {
+            if(first[y] == last[y]) continue;
+            const float g = (float)(t*(f[3]+f[5]*(y+cy)));
+            const float fg = floorf(g);
+            if(!(fabs(fg) <= kStampSide)) return false;
+            float* row = b.row(y+(int)fg);
+            if(!row || y+(int)fg+1 >= b.d1) return false;
+            const __m256 fy = _mm256_set1_ps(g-fg);
+            const __m256 v = pixels[y-ink.top];
+            const __m256 l = _mm256_mul_ps(v, _mm256_sub_ps(one,fx));
+            const __m256 r = _mm256_permutevar8x32_ps(_mm256_mul_ps(v,fx), _mm256_setr_epi32(7,0,1,2,3,4,5,6));
+            for(int k = 0; k < 2; ++k)
+            {
+                const __m256 a = k ? fy : _mm256_sub_ps(one,fy);
+                const __m256 sum = _mm256_add_ps(_mm256_mul_ps(l,a), _mm256_mul_ps(r,a));
+                float* dst = row + x0 + k*b.cwp;
+                _mm256_storeu_ps(dst, _mm256_add_ps(_mm256_loadu_ps(dst), sum));
+            }
+        }
+    }
+    return true;
+}
+#pragma float_control(pop)
+#endif
+
 void Rasterizer::SpreadStamp(const MotionSteps& s, const RECT& ink, int plane)
 {
     const int w = mOverlayWidth, h = mOverlayHeight;
@@ -1983,6 +2050,14 @@ void Rasterizer::SpreadStamp(const MotionSteps& s, const RECT& ink, int plane)
     std::fill(b.acc,b.acc+(b.d1-b.d0)*b.cwp,0.f);
     const float wk = 1.f / s.K;
     const double cx = (4.0+mOffsetX)/8, cy = (4.0+mOffsetY)/8;
+#ifdef _M_X64
+    if(ShortRows(b,ink,first,last,lo,hi,src,w,mMo,cx,cy,s.taus,s.K,wk))
+    {
+        MotionWrite(b,mpOverlayBuffer,nullptr,w,plane,max(0,b.xb0),min(w,b.xb0+b.cwp),true);
+        return;
+    }
+    std::fill(b.acc,b.acc+(b.d1-b.d0)*b.cwp,0.f);
+#endif
     for(int j = 0; j < s.K; ++j)
     {
         const double tau = s.taus[j], t = fabs(tau);
@@ -2002,8 +2077,9 @@ void Rasterizer::MotionStamp(bool wide, const RECT& ink)
 {
     const int w = mOverlayWidth, h = mOverlayHeight;
     MotionSteps s;
-    if(!MotionPlan(w,h,0,0,s)) return;
-    if(w <= kStampSide && h <= kStampSide && vsfm::HasAVX2())
+    const bool singleBand = w <= kStampSide && h <= kStampSide && vsfm::HasAVX2();
+    if(!MotionPlan(w,h,0,0,s,!singleBand)) return;
+    if(singleBand)
     {
         SpreadStamp(s,ink,0);
         if(wide) SpreadStamp(s,ink,1);
@@ -2033,6 +2109,11 @@ bool Rasterizer::BlurAfterMotion(bool wide, double blurX, double blurY)
     }
     const auto& filter = *tmp.kernel;
     if(w < filter.width || h < filter.width) return true;
+    const int direction = !blurX ? 2 : !blurY ? 1 : 0;
+    // One short vector already covers the row. Do not scan the entire
+    // stamp just to find the first and last occupied rows.
+    if(!direction && w <= 16 && vsfm::BlurNarrowStamp(mpOverlayBuffer,plane,w,h,filter,0,w,0,h))
+        return true;
     auto& from = tmp.from;
     auto& to = tmp.to;
     from.resize(h); to.resize(h);
@@ -2047,8 +2128,7 @@ bool Rasterizer::BlurAfterMotion(bool wide, double blurX, double blurY)
         left = min(left,from[y]); right = max(right,to[y]);
     }
     if(left >= right) return true;
-    const int direction = !blurX ? 2 : !blurY ? 1 : 0;
-    if(!direction && vsfm::BlurNarrowStamp(mpOverlayBuffer,plane,w,h,filter,left,right,top,bottom))
+    if(!direction && w > 16 && vsfm::BlurNarrowStamp(mpOverlayBuffer,plane,w,h,filter,left,right,top,bottom))
         return true;
     if(!direction && w <= 128 && h <= 128 && filter.width/2 <= vsfm::kBlurTaps && filter.kernel[0] > 0)
         return vsfm::BlurStamp(mpOverlayBuffer,plane,w,h,filter,from,to);
@@ -2786,6 +2866,9 @@ bool Rasterizer::Rasterize(int xsub, int ysub, double fBlur, double beReach, dou
 
         for(ptrdiff_t i = countof(pOutline) - 1; i >= 0; i--)
         {
+#ifdef _M_X64
+            vsfm::AccumulatePlane(pixels+i, mOverlayWidth, from[i].data(), to[i].data(), *pOutline[i], xsub, ysub);
+#else
             tSpanBuffer::iterator it = pOutline[i]->begin();
             tSpanBuffer::iterator itEnd = pOutline[i]->end();
 
@@ -2820,15 +2903,19 @@ bool Rasterizer::Rasterize(int xsub, int ysub, double fBlur, double beReach, dou
                     }
                 }
             }
+#endif
         }
 
         // from the 8 x 8 points of a pixel to 255ths
         for(int y = 0; y < mOverlayHeight; y++)
         {
             byte* const row = pixels + 2 * (size_t)mOverlayWidth * y;
-            const __m128i low = _mm_set1_epi16(0x00ff), half = _mm_set1_epi16(32);
             int x = min(from[0][y], from[1][y]);
             const int end = max(to[0][y], to[1][y]);
+#ifdef _M_X64
+            vsfm::ResolveCoverage(row, x, end, mOverlayWidth);
+#else
+            const __m128i low = _mm_set1_epi16(0x00ff), half = _mm_set1_epi16(32);
             for(; x + 8 <= end; x += 8)
             {
                 __m128i* const p = (__m128i*)(row + 2 * x);
@@ -2842,6 +2929,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, double fBlur, double beReach, dou
                 row[2 * x] = (byte)((row[2 * x] * kCovered + 32) >> 6);
                 row[2 * x + 1] = (byte)((row[2 * x + 1] * kCovered + 32) >> 6);
             }
+#endif
         }
     };
 #ifdef _VSMOD

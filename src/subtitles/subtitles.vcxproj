@@ -262,6 +262,12 @@
     <ClInclude Include="NativeBackend.h" />
     <ClInclude Include="SeparableFilter.h" />
     <ClInclude Include="Blur.h" />
+    <ClInclude Include="DrawingHint.h" />
+    <ClInclude Include="DrawingPose.inl" />
+    <ClInclude Include="ScanMemo.h" />
+    <ClInclude Include="SpanCoverage.h" />
+    <ClInclude Include="StampMix.h" />
+    <ClInclude Include="WidenReach.h" />
     <ClInclude Include="SSF.h" />
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="ComputeSession.h" />

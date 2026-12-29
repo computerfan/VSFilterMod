@@ -121,6 +121,10 @@ public:
     bool m_fNoted;
     bool PaintPath(bool full);
     bool HasPaintedPath() const { return m_fDrawn; }
+    bool NeedsRasterize(CPoint p) const
+    {
+        return m_motionDirty || (m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7);
+    }
     void PaintApart(CPoint p, CPoint org, bool full);
 #ifdef _VSMOD
     // \3d: the frame's camera the word is seen through (-1: drawn flat), where its line puts the word's body and where

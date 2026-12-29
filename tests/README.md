@@ -37,6 +37,7 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_samples.py` | [`samples`](../docs/made-tags.md#smooth-edges-and-colours) of a made tag: every pixel is the mean of the formulas at the 4, 8 or 16 places in it; opacity, layers and clamping; stripes in turned letters; mistakes in the item turn the tag off |
 | `t_grad.py` | a plain colour beside a gradient, an image or a pattern ([what changed in r5.3.1-vmod](../docs/tags.md#a-plain-colour-beside-a-gradient)): `\1c` after `\1vc`, the two fills of a karaoke line, colours with alpha and under a fade, a colour reached by `\t` on a gradient |
 | `t_letters.py` | a pattern [on the letters](../docs/tags.md#a-pattern-on-the-letters-screen-2): small marks drawn as part of the word show where a point of it is seen when it is scaled, turned, leaned or put on a card, and the pattern (`\1noise`, `\mask`, `lx` `ly` of a made tag, in fills and layers) has to be there as it is on the word at rest; a tag with names of its own called `lx`, `ly`, `lw` |
+| `t_drawing_program.py` | over a thousand moving drawings against per-event painting, with different colours, motion blur, segment changes and seeks |
 | `t_drawing_scale.py` | [drawings at `\p2` and up](../docs/tags.md#drawings-in-perspective-p2-and-up): the same drawing at every `\p` gives the same picture, turned, far away, shaken by `\rnd` or `\jitter`, on a `\3d` card, and as a clip |
 | `t_embolden.py` | [`\embolden`](../docs/tags.md#thicker-and-thinner-strokes-embolden): letters that are boxes, with every pixel worked out; a drawing with the tag against the larger drawing under every other tag; figures that go round either way, mirrored ones, and strokes that have become too thin |
 | `t_large_letters.py` | [very large letters](../docs/tags.md#very-large-letters): in fonts whose letters are boxes, every pixel at sizes far above those that Windows makes, with letters that are wider than the rest, and under every other tag |
@@ -178,6 +179,26 @@ python -X utf8 tests/check_noise_gpu.py $new --reference $ref --modes default cp
 ```
 
 The scale test covers 11 scenes at several sizes, explicit LayoutRes, nonsequential timestamps and repeated frames. It emphasizes effects whose rendering changed upstream. The GPU checks exercise actual device selection and compare every frame against the reference DLL. For systems without the optional GPU backends, omit `--require-device` to test CPU fallback.
+
+## Timings for individual tags and combinations
+
+Use the reference and candidate paths above. Run each mode in a separate process. The automatic mode allows either the CPU or the graphics card, as chosen by each filter. Keep the same fonts and power settings for both builds and leave the machine idle.
+
+```powershell
+foreach ($mode in 'cpu','auto') {
+    python -X utf8 tests/bench_render.py $ref $new --mode $mode --high-qos --check-effect > "tags-$mode.csv"
+    python -X utf8 tests/bench_render.py $ref $new --mode $mode --high-qos --combinations > "mix-$mode.csv"
+}
+python -X utf8 tests/check_render_hdr.py $ref $new
+```
+
+`bench_render.py` opens separate CSRI tracks on a 1920 × 1080 gradient. It balances which filter goes first over each pair of frames. It times only `csri_render` and compares all four bytes of each pixel, including warm-up frames. Any differing frame fails the run. The CSV gives the median of the per-round means for each filter, then candidate time divided by reference time. An empty ratio means the reference left the background unchanged throughout the timed frames. Each visible scene counts once in the summary.
+
+The single-tag pass uses seven rounds with six warm-up and 36 timed frames each. `--check-effect` also removes each tag and checks both builds at 2200, 2700 and 3300 ms outside the timing loop. `\hdr` leaves SDR unchanged. `check_render_hdr.py` checks the tag on RGB24 frames through VapourSynth in separate host processes. It requires a working VapourSynth Python environment with no other copy of the plugin loaded. Use `--candidate-renderer` to exercise a named TextSubMod renderer in the candidate.
+
+The combinations use three rounds with four warm-up and ten timed frames. Some overrides can hide an earlier effect or move the whole line outside the picture. For a longer run of selected scenes use `--combinations --names sweep/bord linked/vert --rounds 7 --warmup 6 --frames 36`. Keep the original and repeated results separate.
+
+For the short motion-blur masks, build `tests/blur_strip.cpp` in an x64 Native Tools prompt with `cl /O2 /EHsc /fp:fast /std:c++17 tests\blur_strip.cpp`. Run `blur_strip.exe` on an AVX2 CPU. This compares both planes and the surrounding bytes with the generic two-pass filter.
 
 ## GPU comparisons
 
