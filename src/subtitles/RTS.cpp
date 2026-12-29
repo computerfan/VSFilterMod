@@ -28,6 +28,7 @@
 #include "OverlayMix.h"
 #include "StillNoise.h"
 #include "NoiseClient.h"
+#include "GlassClient.h"
 #include "ParticleClient.h"
 #include "Parallel.h"
 #include "SeparableFilter.h"
@@ -214,6 +215,7 @@ struct RenderScene
     std::vector<Caster3D> casters;
 #if VSFM_NATIVE_GPU
     vsfm::gpu::Host gpu;
+    vsfm::gpu::GlassHost glass;
 #endif
 };
 
@@ -222,6 +224,12 @@ vsfm::gpu::Host* vsfm::gpu::CurrentHost()
 {
     RenderScene* s = (RenderScene*)vsfm::CurrentScene();
     return s ? &s->gpu : nullptr;
+}
+
+vsfm::gpu::GlassHost* vsfm::gpu::CurrentGlassHost()
+{
+    RenderScene* s = (RenderScene*)vsfm::CurrentScene();
+    return s ? &s->glass : nullptr;
 }
 #endif
 
@@ -3640,6 +3648,7 @@ void CRenderedTextSubtitle::UseGpu(bool use, bool anew)
 #if VSFM_NATIVE_GPU
     m_dynamic.reset(); // the device for particles is in it
     m_scene->gpu.Allow(use);
+    m_scene->glass.Allow(use);
 #endif
 }
 
@@ -8804,6 +8813,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 
 #if VSFM_NATIVE_GPU
     m_scene->gpu.Tidy();
+    m_scene->glass.Tidy();
     if(m_dynamic) m_dynamic->Tidy();
 #endif
 

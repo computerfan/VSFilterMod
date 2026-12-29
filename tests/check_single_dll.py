@@ -20,6 +20,7 @@ from bench_gpu_clip import Job
 from check_noise_gpu import script
 from check_particle_gpu import shutter
 from csri import Dll
+from t_glass_gpu import body
 
 
 def setting():
@@ -54,6 +55,7 @@ def check_resources(dll, cpu_only):
         paths = [root / 'compute/spirv' / (name + '.spv') for name in (
             'expose', 'composite', 'exposeLarge', 'exposeRotated', 'exposeSmallRotated', 'exposeExtended', 'noise')]
         paths.append(root / 'noise/noise.comp')
+        paths += [root / 'compute/spirv' / (name + '.spv') for name in ('glassBlur', 'glassSlope', 'glassDraw', 'glassLay')]
         for index, path in enumerate(paths, 31001):
             res = kernel.FindResourceW(handle, index, 10)  # RT_RCDATA
             if cpu_only:
@@ -84,7 +86,7 @@ def child(dll, mode, cycles):
     for name in list(os.environ):
         if name.startswith('VSFILTERMOD_') or name in ('VULKAN_SDK', 'VK_SDK_PATH'):
             del os.environ[name]
-    os.environ.update(VSFILTERMOD_PARTICLE_TRACE='1', VSFILTERMOD_NOISE_TRACE='1')
+    os.environ.update(VSFILTERMOD_PARTICLE_TRACE='1', VSFILTERMOD_NOISE_TRACE='1', VSFILTERMOD_GLASS_TRACE='1')
     if mode == 'cpu':
         os.environ['VSFILTERMOD_GPU_BACKEND'] = 'cpu'
     if mode == 'reuse':
@@ -101,7 +103,8 @@ def child(dll, mode, cycles):
     reopen = fault in ('hold', 'hold-init')
     job = Job()
     data = [(shutter(25000, 360), 1920, 1080),
-            (script(1280, 720, 1).replace(b'360,.42,1,4,', b'360,.42,5,4,'), 1280, 720)]
+            (script(1280, 720, 1).replace(b'360,.42,1,4,', b'360,.42,5,4,'), 1280, 720),
+            (body('lit').replace(b'0:00:01.00', b'0:00:00.00'), 1280, 720)]
     count = 1 if mode == 'close' else 14
     results = []
     times = []
@@ -188,6 +191,16 @@ def child(dll, mode, cycles):
                           unload_ms=times, hashes=results)))
 
 
+def check_glass(fault, trace):
+    """what the trace says of glass when a frame of it is spoilt, or takes too long, with the automatic choice"""
+    if fault in ('runtime', 'entry', 'vulkan-runtime'):
+        assert trace.count('VSFM glass unavailable ') == 1 and 'VSFM glass render ' not in trace, (fault, trace)
+    elif fault in ('different', 'probe-different'):
+        assert trace.count('VSFM glass mismatch ') == 1 and 'VSFM glass render ' not in trace, (fault, trace)
+    elif fault in ('status', 'probe-timeout'):
+        assert trace.count('VSFM glass fallback ') == 1 and 'VSFM glass render ' not in trace, (fault, trace)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('dll', type=Path)
@@ -234,11 +247,12 @@ def main():
         hashes = result.pop('hashes')
         if mode == 'reference':
             expected = hashes
-        target = [expected[0], expected[len(expected)//2]] * cycles if mode == 'close' else expected
+        each = len(expected)//3
+        parts = [expected[k*each:(k+1)*each] for k in range(3)]
+        target = [frames[0] for frames in parts] * cycles if mode == 'close' else expected
         if fault in ('hold', 'hold-init') or mode == 'reuse':
-            half = len(expected)//2
             target = []
-            for frames in (expected[:half], expected[half:]):
+            for frames in parts:
                 if mode == 'reuse':
                     target.extend(frames + frames[::-1])
                 elif fault == 'hold-init':
@@ -249,10 +263,11 @@ def main():
         result['mode'] = mode
         result['particle_gpu'] = trace.count('VSFM particles render ')
         result['noise_gpu'] = trace.count('VSFM noise render ')
+        result['glass_gpu'] = trace.count('VSFM glass render ')
         result['gl_checked'] = trace.count('VSFM noise verified backend=2')
         result['deferred_gl'] = trace.count('VSFM noise probe-gl ')
         if mode == 'reuse':
-            for effect, probes in [('particles', 6), ('noise', 4)]:
+            for effect, probes in [('particles', 6), ('noise', 4), ('glass', 4)]:
                 taken = result[effect+'_reused'] = trace.count(f'VSFM {effect} reuse ')
                 if args.require_device:
                     assert taken == 1, trace
@@ -260,7 +275,10 @@ def main():
                     assert trace.count(f'VSFM {effect} render ') >= 2, trace
         if fault:
             result['fault'] = fault
-            for effect in (['noise'] if mode == 'opengl' else ['particles', 'noise']):
+            for effect in (['noise'] if mode == 'opengl' else ['particles', 'noise', 'glass']):
+                if effect == 'glass' and (mode == 'auto' or fault.startswith('probe-')):
+                    check_glass(fault, trace)
+                    continue
                 if fault == 'vulkan-runtime':
                     assert 'VSFM particles unavailable ' in trace and not result['particle_gpu'], trace
                     assert 'VSFM noise verified backend=1' not in trace and result['gl_checked'] >= 2, trace
@@ -295,7 +313,7 @@ def main():
                     assert f'VSFM {effect} render ' in trace, (mode, fault, trace)
                     continue
                 tag = 'mismatch' if fault == 'different' else (
-                    'unavailable' if fault in ('startup', 'runtime', 'entry') and effect == 'particles' else 'fallback')
+                    'unavailable' if fault in ('startup', 'runtime', 'entry') and effect != 'noise' else 'fallback')
                 assert trace.count(f'VSFM {effect} {tag} ') == 1, (mode, fault, trace)
                 if fault == 'hold':
                     assert trace.count(f'VSFM {effect} launch ') == 2, (mode, fault, trace)
@@ -306,17 +324,18 @@ def main():
             assert ' mismatch ' not in trace, (mode, trace)
         # ('off' leaves the choice to the setting GPU, which is 0 unless the user of this PC has changed it)
         if mode == 'cpu' or args.cpu_only or mode == 'off' and not setting():
-            assert 'VSFM particles' not in trace and 'VSFM noise' not in trace
+            assert 'VSFM particles' not in trace and 'VSFM noise' not in trace and 'VSFM glass' not in trace
         if mode == 'no-vulkan':
-            assert not result['particle_gpu'] and 'VSFM noise verified backend=1' not in trace
+            assert not result['particle_gpu'] and not result['glass_gpu'] and 'VSFM noise verified backend=1' not in trace
             if args.require_device:
-                assert 'VSFM particles unavailable' in trace
+                assert 'VSFM particles unavailable' in trace and 'VSFM glass unavailable' in trace
         if args.require_device and not fault and mode in ('auto', 'staging'):
             # (both were timed, and the processor may have won. The forced cases above and below need the card)
             assert result['particle_gpu'] or 'VSFM particles cpu ' in trace, (mode, trace)
             assert result['noise_gpu'] or 'VSFM noise selected backend=0' in trace, (mode, trace)
+            assert result['glass_gpu'] or 'VSFM glass cpu ' in trace, (mode, trace)
             if mode == 'staging':
-                assert 'ready-staged' in trace and 'VSFM noise direct' not in trace
+                assert 'ready-staged' in trace and 'VSFM noise direct' not in trace and 'VSFM glass ready-direct' not in trace
         print(json.dumps(result), flush=True)
 
 

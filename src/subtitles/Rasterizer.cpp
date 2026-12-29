@@ -3547,7 +3547,7 @@ CRect PieceDraw::Mix(const CRect& limit)
     MatteDepth* const deep = Rasterizer::DepthOf(spd.bits); // the word is itself read by how far away it is
     const int id = deep ? deep->Add(plane) : 0;
     if(held) DrawHeld(&info, colour.get(), alpha, body, deep, id);
-    else if(blend == BLEND_GLASS) DrawGlass(&info, colour.get(), alpha, body, lit);
+    else if(blend == BLEND_GLASS) DrawGlass(&info, colour.get(), alpha, body, lit, rays || deep);
     else if(alpha && sse2) COverlayAlphaMixer<COverlayMixerSSE2>(&info, colour.get(), alpha).Draw(body);
     else if(alpha) COverlayAlphaMixer<COverlayMixer>(&info, colour.get(), alpha).Draw(body);
     else if(sse2) COverlayMixerSSE2(&info, colour.get()).Draw(body);
@@ -3591,7 +3591,12 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     const CRect area = inside & CRect(corner, CSize(mOverlayWidth, mOverlayHeight));
     if(area.IsRectEmpty()) return nothing;
 
-    if(mod_blendMode != BLEND_BLOOM || mod_grad.maskOn == 2) DrawGlows(); // those that wait go below this, or are its matte
+    // Those that wait go below this, or are its matte. Glass waits on if this neither lies there nor looks further around:
+    // for the matte of a group, for the picture as it was (tiles, rays) or for colours made from it. New glass sees to it itself
+    if(mod_blendMode != BLEND_BLOOM || mod_grad.maskOn == 2) DrawGlowsAlone();
+    if(mod_grad.maskOn == 2 || mod_vc.tiles || (s_madeScene && s_madeScene->video) ||
+       (typ == 0 && mod_grad.raysK > 0 && mod_grad.raysL > 0)) DrawGlass();
+    else if(mod_blendMode != BLEND_BLOOM && mod_blendMode != BLEND_GLASS) DrawGlass(spd.bits, &area);
 
     // patch m006. moveable vector clip
     mod_vc.hfull = area.Height();

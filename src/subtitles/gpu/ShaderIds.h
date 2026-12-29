@@ -6,3 +6,7 @@
 #define VSFM_EXTENDED      31006
 #define VSFM_NOISE_VK      31007
 #define VSFM_NOISE_GL      31008
+#define VSFM_GLASS_BLUR    31009
+#define VSFM_GLASS_SLOPE   31010
+#define VSFM_GLASS_DRAW    31011
+#define VSFM_GLASS_LAY     31012

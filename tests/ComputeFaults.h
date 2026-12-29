@@ -30,6 +30,9 @@ struct ComputeFaults
     static bool preparing(const Header& p) { return p.prepare != 0; }
     static bool vkNoise(const Header& p) { return p.backend == Vulkan; }
     static bool vkNoise(const particles::Packet&) { return false; }
+    static bool preparing(const glass::Header&) { return false; }
+    static bool vkNoise(const glass::Header&) { return false; }
+    static void spoil(glass::Header& p) { memset(glass::PictureOf(&p), 0xff, 4ull*p.picture); }
     static bool preparing(const particles::Packet& p) { return p.prepare != 0; }
     static void spoil(Header& p) { memset(Output(&p), 0xff, 4ull*p.data[0]*p.data[1]); }
     static void spoil(particles::Packet& p) { p.pixels[0] ^= 1; }

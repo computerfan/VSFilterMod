@@ -89,7 +89,7 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | `src/libass` | libass and the libraries it needs |
 | `src/wamr` | WebAssembly Micro Runtime, which runs the programs of [points](made-tags.md#points-tags-with-a-program) |
 | `src/zlib`, `src/zstd`, `src/xz` | the three decoders that open [packed lines](packed-lines.md); zlib reads PNG pictures as well |
-| `src/subtitles/gpu`, `tools/compute`, `tools/noise`, `tools/particles` | drawing [on the GPU](graphics-card.md): the calls to the driver, and the shaders |
+| `src/subtitles/gpu`, `tools/compute`, `tools/noise`, `tools/particles`, `tools/glass` | drawing [on the GPU](graphics-card.md): the calls to the driver, and the shaders |
 | `vapoursynth/sdk` | the headers of VapourSynth's API 3 and API 4 |
 | `docs` | these pages |
 
@@ -124,6 +124,6 @@ WebAssembly Micro Runtime is cut down to what running a module needs: no threads
 
 ## Compute resources
 
-The normal x64 build embeds seven precompiled Vulkan shaders and one OpenGL source in `VSFilterMod.dll`. The Windows SDK supplies OpenGL declarations. `tools/compute/headers` contains the Khronos Vulkan 1.0 and 1.1 declarations and the host-memory extension, extracted from header version 350 under Apache 2.0. The filter resolves entry points at runtime. Win32 stays CPU-only.
+The normal x64 build embeds eleven precompiled Vulkan shaders and one OpenGL source in `VSFilterMod.dll`. The Windows SDK supplies OpenGL declarations. `tools/compute/headers` contains the Khronos Vulkan 1.0 and 1.1 declarations and the host-memory extension, extracted from header version 350 under Apache 2.0. The filter resolves entry points at runtime. Win32 stays CPU-only.
 
-Run `python tools/compute/bake.py --check` to check the GLSL and SPIR-V hashes without any GPU SDK. To change a shader, set `VULKAN_SDK` to the Vulkan SDK directory containing glslc, spirv-val and glslangValidator and run `python tools/compute/bake.py`. Commit the shader sources, binaries and updated hashes together. The `--verify` option recompiles into a temporary directory and compares the resulting bytes. Different compiler versions may produce different bytes. Use `--headers` only when updating the bundled Vulkan declarations, then review the header diff and licence.
+Run `python tools/compute/bake.py --check` to check the GLSL and SPIR-V hashes without any GPU SDK. To change a shader, set `VULKAN_SDK` to the Vulkan SDK directory containing glslc, spirv-val and glslangValidator and run `python tools/compute/bake.py`. For the shaders of glass alone, `--glass` needs only glslc and spirv-val, which the Android NDK has too: then `VULKAN_SDK` is its folder `shader-tools/windows-x86_64`. Commit the shader sources, binaries and updated hashes together. The `--verify` option recompiles into a temporary directory and compares the resulting bytes. Different compiler versions may produce different bytes. Use `--headers` only when updating the bundled Vulkan declarations, then review the header diff and licence.

@@ -8,9 +8,11 @@ from check_noise_gpu import script
 from check_particle_gpu import shutter
 from check_single_dll import setting
 from csri import Dll
+from t_glass_gpu import body
 
 W, H = 1280, 720
-SCENES = {'particles': shutter(24000, 360), 'noise': script(W, H, 1).replace(b'360,.42,1,4,', b'360,.42,5,4,')}
+SCENES = {'particles': shutter(24000, 360), 'noise': script(W, H, 1).replace(b'360,.42,1,4,', b'360,.42,5,4,'),
+          'glass': body('lit').replace(b'0:00:01.00', b'0:00:00.00')}
 TIMES = [.33 + k * .039 for k in range(12)]
 
 
@@ -32,7 +34,7 @@ def child(mode):
         return all(np.array_equal(s.draw(TIMES[k]), want[name][k]) for k in times)
     same = True
     copies = {name: [dll.open(data, w=W, h=H) for _ in range(3 if mode == 'three' else 1)] for name, data in SCENES.items()}
-    with ThreadPoolExecutor(6) as pool:
+    with ThreadPoolExecutor(9) as pool:
         def all_draw(which=lambda k: True):
             return all(list(pool.map(lambda a: draw(*a), [(n, s) for n, c in copies.items() for k, s in enumerate(c) if which(k)])))
         same &= all_draw()
@@ -62,7 +64,7 @@ def child(mode):
 
 def run(mode):
     env = {k: v for k, v in os.environ.items() if not k.startswith('VSFILTERMOD_') or k == 'VSFILTERMOD_DLL'}
-    env.update(VSFILTERMOD_PARTICLE_TRACE='1', VSFILTERMOD_NOISE_TRACE='1')
+    env.update(VSFILTERMOD_PARTICLE_TRACE='1', VSFILTERMOD_NOISE_TRACE='1', VSFILTERMOD_GLASS_TRACE='1')
     r = subprocess.run([sys.executable, '-X', 'utf8', __file__, mode], env=env, capture_output=True, encoding='utf-8', errors='replace')
     if r.returncode or 'same' not in r.stdout:
         print(r.stderr[-3000:])

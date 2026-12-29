@@ -1,0 +1,363 @@
+#version 450
+// \blend(glass), as DrawGlassPiece in OverlayMix.cpp draws it: the same steps in the same order and precision, so that
+// both give the same picture. A float is divided through double, which rounds as the processor does.
+// PASS 0: one box pass of the bevel. 1: the slopes. 2: the glass, beside the picture. 3: from there onto the picture.
+// Each works on a list of tiles, 8 by 8 pixels, of all the pieces that can be done at once.
+layout(local_size_x=8, local_size_y=8) in;
+struct Piece {
+    int w, h, bw, bh;            // the piece, and the part of the picture it reads
+    int ox, oy, flags, box;      // where it begins in that part; the radius of the bevel's box passes
+    uint cover, colours;         // in data[]
+    int sung;                    // without colours of its own: so many columns have first, the others second
+    uint first;
+    uint second, picture, pitch, place; // where the part it reads begins, and its own pixels in the planes
+    float bend, light, body, hdr;
+    float rise; int lamps; uint lampAt; int lens;
+    double g[32];
+};
+const int Bevel=1, Lit=2, Own=4, Group=8, Share=16, Colours=32;
+layout(std430, binding=0) readonly buffer Pieces { Piece piece[256]; double lamp[]; };
+layout(std430, binding=1) readonly buffer Input { uint data[]; };
+layout(std430, binding=2) buffer Picture { uint picture[]; };
+layout(std430, binding=3) buffer Planes { float plane[]; }; // three to a piece: the height and the two slopes
+layout(std430, binding=4) buffer Drawn { uint drawn[]; };
+layout(push_constant) uniform Step { uint tiles, across, from, to; };
+uint which;
+#define p piece[which]
+
+bool pixel(out ivec2 q) {
+    uint t=data[tiles+gl_WorkGroupID.x];
+    which=t>>24;
+    q=ivec2(t&0xfffu,(t>>12)&0xfffu)*8+ivec2(gl_LocalInvocationID.xy);
+    return q.x<p.w && q.y<p.h;
+}
+int cover(int c, int r) {
+    uint i=uint(r)*(uint(p.w+7)&~7u)+uint(c);
+    return int((data[p.cover+(i>>2)]>>((i&3u)*8u))&255u);
+}
+uint size() { return uint(p.w)*uint(p.h); }
+uint at(ivec2 q) { return p.place*3u+uint(q.y)*uint(p.w)+uint(q.x); }
+uint inside(int c, int r) { return at(ivec2(clamp(c,0,p.w-1),clamp(r,0,p.h-1))); }
+float over255(float x) { precise double r=double(x)/255.0lf; return float(r); } // (precise: or it is multiplied by 1/255)
+
+#if PASS == 0
+float value(int c, int r) { return from==3u ? over255(float(cover(c,r))) : plane[at(ivec2(c,r))+from*size()]; }
+void main() {
+    ivec2 q;
+    if(!pixel(q) || (p.flags&Bevel)==0) return;
+    precise double sum=0;
+    if(across!=0u) for(int i=max(0,q.x-p.box); i<=min(p.w-1,q.x+p.box); ++i) sum+=double(value(i,q.y));
+    else for(int i=max(0,q.y-p.box); i<=min(p.h-1,q.y+p.box); ++i) sum+=double(value(q.x,i));
+    precise double mean=sum/double(2*p.box+1);
+    plane[at(q)+to*size()]=float(mean);
+}
+
+#elif PASS == 1
+int covered(int c, int r) { return cover(clamp(c,0,p.w-1),clamp(r,0,p.h-1)); }
+void main() {
+    ivec2 q;
+    if(!pixel(q)) return;
+    precise float gx, gy;
+    if((p.flags&Bevel)!=0) {
+        gx=(plane[inside(q.x+1,q.y)]-plane[inside(q.x-1,q.y)])*p.rise;
+        gy=(plane[inside(q.x,q.y+1)]-plane[inside(q.x,q.y-1)])*p.rise;
+    } else {
+        const float hard=0.250980392156862745f; // 64/255
+        gx=float(covered(q.x+1,q.y)-covered(q.x-1,q.y))*hard;
+        gy=float(covered(q.x,q.y+1)-covered(q.x,q.y-1))*hard;
+    }
+    plane[at(q)+size()]=gx;
+    plane[at(q)+2u*size()]=gy;
+}
+
+#elif PASS == 2
+vec2 slope(int c, int r) { uint i=inside(c,r); return vec2(plane[i+size()],plane[i+2u*size()]); }
+uint film(int x, int y) { return picture[p.picture+uint(y)*p.pitch+uint(x)]; }
+float part(uint v, int k) { return float((v>>k)&255u); }
+
+// The lights: COverlayLit::glassPoint and glassLight
+#define G(i) p.g[i]
+#define G3(i) dvec3(p.g[i],p.g[i+1],p.g[i+2])
+#define L(i,k) lamp[p.lampAt+uint(i)*16u+uint(k)]
+#define L3(i,k) dvec3(L(i,k),L(i,k+1),L(i,k+2))
+const int Tilt=0, Left=1, Bottom=2, Shine=3, Cx=4, Cy=5, Zoom=6, Ortho=7, Eye=8, Right=11, Down=14, Ahead=17, At=20, Normal=23,
+          Ambient=26, Diffuse=27, Specular=28, Metal=29, Through=30;
+
+double dot3(dvec3 a, dvec3 b) { precise double r=a.x*b.x+a.y*b.y+a.z*b.z; return r; }
+double root(dvec3 a) { return sqrt(dot3(a,a)); }
+
+// 1 / 19 to 1, the odd ones, and 1 / 12! to 1 / 0!
+const double Odd[10]=double[](0.052631578947368418lf, 0.058823529411764705lf, 0.066666666666666666lf, 0.076923076923076927lf, 0.090909090909090912lf, 0.1111111111111111lf, 0.14285714285714285lf, 0.20000000000000001lf, 0.33333333333333331lf, 1.0lf);
+const double Factorial[13]=double[](2.08767569878681e-09lf, 2.505210838544172e-08lf, 2.7557319223985888e-07lf, 2.7557319223985893e-06lf, 2.4801587301587302e-05lf, 0.00019841269841269841lf, 0.0013888888888888889lf, 0.0083333333333333332lf, 0.041666666666666664lf, 0.16666666666666666lf, 0.5lf, 1.0lf, 1.0lf);
+
+// x to the y, x above 0: the logarithm by the series of atanh, the power by its own, each good to about 1e-15
+double power(double x, double y) {
+    uvec2 b=unpackDouble2x32(x);
+    int e=int((b.y>>20)&0x7ffu)-1022;
+    precise double m=packDouble2x32(uvec2(b.x,(b.y&0xfffffu)|0x3fe00000u));
+    if(m<0.70710678118654752lf) { m*=2; --e; }
+    precise double z=(m-1)/(m+1), q=z*z, s=0.047619047619047616lf;
+    for(int k=0; k<10; ++k) s=s*q+Odd[k];
+    precise double t=(double(e)*0.69314718055994531lf+2*z*s)*y;
+    if(t<-700) return 0;
+    precise double n=floor(t*1.4426950408889634lf+0.5lf);
+    precise double f=(t-n*0.693147180369123816490lf)-n*1.90821492927058770002e-10lf, r=1.6059043836821613e-10lf;
+    for(int k=0; k<13; ++k) r=r*f+Factorial[k];
+    precise double v=r*packDouble2x32(uvec2(0u,uint(int(n)+1023)<<20));
+    return v;
+}
+
+dvec3 P=dvec3(0), V=dvec3(0), N0=dvec3(0), A=dvec3(0), B=dvec3(0), amb=dvec3(0);
+double la=0, lb=0;
+dvec3 way[16];
+double att[16], back[16];
+int number[16], reach=0;
+
+dvec3 card(double u, double v) {
+    precise dvec3 o=G3(Eye), dir=G3(Ahead);
+    if(p.lens==4) {
+        precise double a=(u-G(Cx))/G(Ortho), b=(v-G(Cy))/G(Ortho);
+        o=o+G3(Right)*a+G3(Down)*b;
+    } else {
+        precise double a=(u-G(Cx))/G(Zoom), b=(v-G(Cy))/G(Zoom);
+        dir=dir+(G3(Right)*a+G3(Down)*b);
+    }
+    double dn=dot3(dir,G3(Normal));
+    if(abs(dn)<1e-9lf) return G3(At);
+    precise double t=dot3(G3(At)-o,G3(Normal))/dn;
+    precise dvec3 r=o+t*dir;
+    return r;
+}
+double falloff(int i, double dist) {
+    const int fall=int(L(i,1));
+    const double radius=L(i,11), far=L(i,12);
+    if(fall==1) {
+        if(dist<=radius) return 1;
+        if(far<=0 || dist>=radius+far) return 0;
+        precise double s=(dist-radius)/far, r=1-s*s*(3-2*s);
+        return r;
+    }
+    if(fall==2) {
+        const double r=max(radius,1.0lf);
+        precise double f=r*r/(dist*dist);
+        return dist<=r ? 1.0lf : f;
+    }
+    return 1;
+}
+void glassPoint(int x, int y) {
+    precise double u=G(Left)+double(x), v=G(Bottom)-double(y);
+    P=card(u,v);
+    V=p.lens==4 ? -G3(Ahead) : G3(Eye)-P;
+    double vl=root(V);
+    if(vl<1e-9lf) vl=1;
+    V=V/vl;
+    N0=G3(Normal);
+    if(dot3(N0,V)<0) N0=-N0;
+    A=card(u+1,v)-P;
+    B=card(u,v+1)-P;
+    la=root(A);
+    lb=root(B);
+    amb=dvec3(0);
+    reach=0;
+    for(int i=0; i<p.lamps; ++i) {
+        const int type=int(L(i,0));
+        if(type==3) { amb+=L3(i,8); continue; }
+        precise double a=1;
+        precise dvec3 d;
+        if(type==2) d=-L3(i,5);
+        else {
+            d=L3(i,2)-P;
+            const double dist=root(d);
+            if(dist<1e-6lf) continue;
+            d=d/dist;
+            a=falloff(i,dist);
+            if(type==1) {
+                const double cs=-dot3(d,L3(i,5));
+                if(cs<=L(i,14)) continue;
+                if(cs<L(i,13)) { precise double s=(cs-L(i,14))/(L(i,13)-L(i,14)); a*=s*s*(3-2*s); }
+            }
+            if(!(a>0)) continue;
+        }
+        way[reach]=d; att[reach]=a; number[reach]=i;
+        back[reach]=G(Through)>0 ? -dot3(N0,d) : 0.0lf;
+        ++reach;
+    }
+}
+struct GlassLight { dvec3 body, spec, rim, through; };
+GlassLight glassLight(double hu, double hv, double rim) {
+    precise dvec3 a=A+hu*la*N0, b=B+hv*lb*N0;
+    precise dvec3 N=dvec3(a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x);
+    const double nn=root(N);
+    N=nn>1e-12lf ? N/nn : N0;
+    if(dot3(N,V)<0) N=-N;
+    precise double tn=dot3(N,N0), lean=1-tn*tn, tilt=sqrt(max(0.0lf,lean));
+    precise dvec3 along=dvec3(0);
+    double alongs=0;
+    if(G(Through)>0) { along=N-tn*N0; alongs=root(along); }
+    precise dvec3 dif=dvec3(0), spe=dvec3(0), th=dvec3(0);
+    for(int j=0; j<reach; ++j) {
+        const dvec3 d=way[j];
+        const double nl=dot3(N,d);
+        if(nl<=0 && !(back[j]>0)) continue;
+        const dvec3 rgb=L3(number[j],8);
+        if(nl>0) {
+            dif+=rgb*nl*att[j];
+            if(G(Specular)>0) {
+                precise dvec3 H=d+V;
+                const double hl=root(H);
+                if(hl>1e-9lf) {
+                    precise double nh=dot3(N,H)/hl;
+                    if(nh>0) { precise double sp=power(nh,G(Shine))*att[j]; spe+=rgb*sp; }
+                }
+            }
+        }
+        if(back[j]>0) {
+            precise dvec3 lt=d+back[j]*N0;
+            const double ltl=root(lt);
+            precise double cf=ltl>1e-9lf && alongs>1e-9lf ? dot3(along,lt)/(ltl*alongs) : 0.0lf;
+            precise double kk=back[j]*(0.6lf+2.5lf*tilt*(0.5lf+0.5lf*cf))*att[j]*G(Through);
+            th+=rgb*kk;
+        }
+    }
+    precise double t2r=rim*tilt*tilt;
+    precise GlassLight g;
+    g.body=G(Ambient)*amb+2*G(Diffuse)*dif;
+    g.spec=G(Specular)*spe;
+    g.rim=t2r*(amb+dif);
+    g.through=th;
+    return g;
+}
+
+const vec2 spots[4]=vec2[4](vec2(-0.375,-0.125),vec2(0.125,-0.375),vec2(0.375,0.125),vec2(-0.125,0.375));
+
+vec2 slopeAt(float x, float y) {
+    const float xf=floor(x), yf=floor(y);
+    precise float fx=x-xf, fy=y-yf;
+    const int c=int(xf), r=int(yf);
+    precise vec2 s=(slope(c,r)*(1-fx)+slope(c+1,r)*fx)*(1-fy)+(slope(c,r+1)*(1-fx)+slope(c+1,r+1)*fx)*fy;
+    return s;
+}
+// what is seen through the glass: four pixels of the picture and the place between them
+struct Seen { uint a, b, c, d; float fx, fy; };
+Seen seen(float x, float y) {
+    precise float mx=float(p.bw)-1.001f, my=float(p.bh)-1.001f;
+    x=x<0 ? 0 : x>mx ? mx : x;
+    y=y<0 ? 0 : y>my ? my : y;
+    const int ix=int(x), iy=int(y), jx=ix+1<p.bw ? ix+1 : ix, jy=iy+1<p.bh ? iy+1 : iy;
+    precise float fx=x-float(ix), fy=y-float(iy);
+    return Seen(film(ix,iy),film(jx,iy),film(ix,jy),film(jx,jy),fx,fy);
+}
+float mixed(Seen s, vec4 v) { precise float r=(v.x*(1-s.fx)+v.y*s.fx)*(1-s.fy)+(v.z*(1-s.fx)+v.w*s.fx)*s.fy; return r; }
+uint of255(uint x) { return (x+128u+((x+128u)>>8))>>8; }
+int whole(float x) { precise float r=x+0.5f; return clamp(int(r),0,255); }
+
+void main() {
+    ivec2 q;
+    if(!pixel(q)) return;
+    const int c=q.x, r=q.y;
+    const uint here=p.place+uint(r)*uint(p.w)+uint(c);
+    const uint under=film(p.ox+c,p.oy+r);
+    drawn[here]=under;
+    const int a=cover(c,r);
+    if(a==0) return;
+    const uint col=(p.flags&Colours)!=0 ? data[p.colours+uint(r)*uint(p.w)+uint(c)] : c<p.sung ? p.first : p.second;
+    const int op=int(of255(uint(a)*(col>>24)));
+    if(op<=0) return;
+    const bool lit=(p.flags&Lit)!=0, own=(p.flags&Own)!=0;
+    const vec2 g0=slope(c,r);
+    // does the slope change across this pixel?
+    const vec2 dl=abs(slope(c-1,r)-g0), dr=abs(slope(c+1,r)-g0), du=abs(slope(c,r-1)-g0), dd=abs(slope(c,r+1)-g0);
+    const vec2 most=max(max(dl,dr),max(du,dd));
+    const int ns=most.x>0.75f || most.y>0.75f ? 4 : 1;
+    // an edge or not?
+    precise float opaque=0, covers=1;
+    bool edge=false;
+    if(a<255) {
+        int lo=a, hi=a;
+        for(int k=0; k<9; ++k) {
+            const int cc=c+k%3-1, rr=r+k/3-1;
+            const int v=cc<0 || cc>=p.w || rr<0 || rr>=p.h ? 0 : cover(cc,rr);
+            lo=min(lo,v); hi=max(hi,v);
+        }
+        precise double part=double(hi-lo)/double(hi);
+        const float swing=float(part);
+        precise float above=swing-0.5f;
+        precise double slant=double(above)/double(0.4f);
+        const float hard=swing<=0.5f ? 0.0f : swing>=0.9f ? 1.0f : float(slant);
+        if(hard>0 && hi>a) {
+            precise float top=float(a)+float(hi-a)*hard, o=top*float(col>>24);
+            edge=true;
+            precise double most=double(o)/65025.0lf, share=double(a)/double(top);
+            opaque=float(most);
+            covers=float(share);
+        }
+    }
+    if(lit) glassPoint(c,p.h-1-r);
+    precise vec3 acc=vec3(0);
+    for(int j=0; j<ns; ++j) {
+        vec2 d=vec2(0), g=g0;
+        if(ns>1) { d=spots[j]; g=slopeAt(float(c)+d.x,float(r)+d.y); }
+        precise float sx=float(p.ox+c)+d.x+p.bend*g.x*0.015625f, sy=float(p.oy+r)+d.y+p.bend*g.y*0.015625f;
+        const Seen s=seen(sx,sy);
+        precise float lean=g.x+g.y, high=p.hdr*p.light*max(0.0f,lean)*0.015625f*255.0f;
+        GlassLight gl;
+        if(lit) {
+            precise double hu=G(Tilt)*double(g.x)/64, hv=G(Tilt)*double(g.y)/64;
+            gl=glassLight(hu,hv,double(p.light));
+            high=0;
+        }
+        for(int k=0; k<3; ++k) {
+            const int b8=8*k;
+            const float v=mixed(s,vec4(part(s.a,b8),part(s.b,b8),part(s.c,b8),part(s.d,b8)));
+            precise float t;
+            if(!own) { precise float m=v*part(col,b8); t=over255(m)+high; }
+            else {
+                const int e=2-k; // red, green, blue in GlassLight
+                const float b=over255(part(col,b8));
+                precise float mine=255.0f*b*(lit ? float(gl.body[e]) : 1.0f);
+                t=(1-p.body)*v*b+p.hdr*p.body*mine+high;
+                if(lit) {
+                    precise double m=gl.spec[e]*((1-G(Metal))+G(Metal)*double(b))+gl.rim[e]+gl.through[e]*(0.35lf+0.65lf*double(b));
+                    t=t+p.hdr*255.0f*float(m);
+                }
+            }
+            const float dst=part(under,b8);
+            precise float more=(t-dst)*float(op);
+            precise float u=edge ? dst+(t-dst)*opaque : dst+over255(more);
+            acc[k]+=u<0 ? 0 : u>255 ? 255 : u;
+        }
+    }
+    uint o=0;
+    for(int k=0; k<3; ++k) {
+        const float dst=part(under,8*k);
+        precise float m=ns>1 ? acc[k]*0.25f : acc[k];
+        precise float t=edge ? dst+(m-dst)*covers : m;
+        o|=uint(whole(t))<<(8*k);
+    }
+    if((p.flags&Group)!=0) {
+        // inside a \group the coverage is refracted along with the colour, and the highlight covers too
+        precise float sx=float(p.ox+c)+p.bend*g0.x*0.015625f, sy=float(p.oy+r)+p.bend*g0.y*0.015625f;
+        const Seen s=seen(sx,sy);
+        precise float lean=g0.x+g0.y, high=lit ? 0 : p.hdr*p.light*max(0.0f,lean)*0.015625f*255.0f;
+        const float va=mixed(s,vec4(float(255u-(s.a>>24)),float(255u-(s.b>>24)),float(255u-(s.c>>24)),float(255u-(s.d>>24))));
+        const float da=float(255u-(under>>24));
+        precise float ta=own ? (1-p.body)*va+p.body*255 : va;
+        ta=ta+high>255 ? 255 : ta+high;
+        precise float more=(ta-da)*float(op), t=da+over255(more);
+        drawn[here]=uint(255-whole(t))<<24|o;
+    }
+    else if((p.flags&Share)!=0) {
+        precise float k=edge ? covers*min(1.0f,opaque) : over255(float(op));
+        precise float t=float(under>>24)*(1-k)+0.5f;
+        drawn[here]=uint(t)<<24|o;
+    }
+    else drawn[here]=(under&0xff000000u)|o;
+}
+
+#else
+void main() {
+    ivec2 q;
+    if(!pixel(q)) return;
+    picture[p.picture+uint(p.oy+q.y)*p.pitch+uint(p.ox+q.x)]=drawn[p.place+uint(q.y)*uint(p.w)+uint(q.x)];
+}
+#endif

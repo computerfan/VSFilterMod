@@ -5,6 +5,7 @@
 #include "ComputeSession.h"
 #include "gpu/Drawings.h"
 #include "gpu/Noise.h"
+#include "gpu/Glass.h"
 #include <new>
 #ifdef VSFM_GPU_FAULT_TEST
 #include "../../tests/ComputeFaults.h"
@@ -143,8 +144,8 @@ struct Pending
 
 static Pending& Counts(Effect kind)
 {
-    static Pending pending[2];
-    return pending[kind == Effect::Noise ? 1 : 0];
+    static Pending pending[3];
+    return pending[(int)kind];
 }
 
 // Editors can close and reopen the same script for every change. Reuse
@@ -190,8 +191,8 @@ struct IdleDevice
 static IdleDevice& Slot(Effect effect)
 {
     // Separate device requirements, one idle slot per effect per plugin.
-    static IdleDevice slots[2];
-    return slots[effect == Effect::Noise ? 1 : 0];
+    static IdleDevice slots[3];
+    return slots[(int)effect];
 }
 
 bool Reuse(Effect effect, Compute& fresh, bool mapped)
@@ -292,11 +293,12 @@ struct Session::State
     // Which GPU it is, for the trace
     void Tell(const char* name) const
     {
-        const bool noise = effect == Effect::Noise;
+        static const struct { const wchar_t* variable; const char* title; } names[] = {
+            {L"VSFILTERMOD_PARTICLE_TRACE", "particles"}, {L"VSFILTERMOD_NOISE_TRACE", "noise"}, {L"VSFILTERMOD_GLASS_TRACE", "glass"}};
+        const auto& mine = names[(int)effect];
         wchar_t flag[4];
-        if(GetEnvironmentVariableW(noise ? L"VSFILTERMOD_NOISE_TRACE" : L"VSFILTERMOD_PARTICLE_TRACE", flag, _countof(flag)) != 1 ||
-           flag[0] != L'1') return;
-        const std::string msg = std::string("VSFM ")+(noise ? "noise" : "particles")+" device "+name+"\n";
+        if(GetEnvironmentVariableW(mine.variable, flag, _countof(flag)) != 1 || flag[0] != L'1') return;
+        const std::string msg = std::string("VSFM ")+mine.title+" device "+name+"\n";
         OutputDebugStringA(msg.c_str());
         const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
         DWORD written;
@@ -304,6 +306,7 @@ struct Session::State
     }
 
     static bool NeedsWindow(const particles::Packet&) { return false; }
+    static bool NeedsWindow(const glass::Header&) { return false; }
     static bool NeedsWindow(const Header& packet) { return (packet.available & OpenGL) != 0; }
 
     template<class Packet, class Draw>
@@ -370,6 +373,32 @@ struct Session::State
             });
             Retire(renderer.vk, mapped);
         }
+        else if(effect == Effect::Glass)
+        {
+            auto& packet = *static_cast<glass::Header*>(memory);
+            Glass renderer;
+            const Gate::Last last;
+            renderer.vk.wanted = Wanted();
+            renderer.init(&packet, mapped);
+            Gate::Leave();
+            packet.available |= renderer.direct ? 3 : 1;
+            Tell(renderer.vk.name.c_str());
+            Serve(packet, [&] { return renderer.run(packet); });
+            Retire(renderer.vk, mapped);
+        }
+        else if(effect == Effect::Glass)
+        {
+            auto& packet = *static_cast<glass::Header*>(memory);
+            Glass renderer;
+            const Gate::Last last;
+            renderer.vk.wanted = Wanted();
+            renderer.init(&packet, mapped);
+            Gate::Leave();
+            packet.available |= renderer.direct ? 3 : 1;
+            Tell(renderer.vk.name.c_str());
+            Serve(packet, [&] { return renderer.run(packet); });
+            Retire(renderer.vk, mapped);
+        }
         else
         {
             auto& packet = *static_cast<Header*>(memory);
@@ -430,13 +459,14 @@ void* Session::StartThread(Effect effect, unsigned requested)
     busy = InterlockedCompareExchange(&pending.open, 1, 0) != 0;
     InterlockedExchange(&pending.wanted, busy);
     if(busy) return nullptr;
-    const size_t bytes = effect == Effect::Noise ? MapBytes : particles::MapBytes;
+    const size_t bytes = effect == Effect::Noise ? MapBytes : effect == Effect::Glass ? glass::MapBytes : particles::MapBytes;
     std::unique_ptr<State> s(new(std::nothrow) State(effect, requested, bytes));
     if(!s) InterlockedExchange(&pending.open, 0);
     if(!s || !s->stop || !s->work || !s->done || !s->memory) return nullptr;
     // VirtualAlloc supplies zeroed, page-aligned storage. Start the lifetime
     // of the trivial packet before handing it to either thread.
     if(effect == Effect::Noise) ::new(s->memory) Header{};
+    else if(effect == Effect::Glass) ::new(s->memory) glass::Header{};
     else
     {
         auto packet = ::new(s->memory) particles::Packet;

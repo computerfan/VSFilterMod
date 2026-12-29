@@ -2,11 +2,11 @@
 
 [中文](graphics-card.zh-CN.md)
 
-> New in r5.3.1-vmod.1. By qwe7989199 ([#11](https://github.com/computerfan/VSFilterMod/pull/11)).
+> New in r5.3.1-vmod.1. Particles and noise by qwe7989199 ([#11](https://github.com/computerfan/VSFilterMod/pull/11)).
 
-The filter draws subtitles on the CPU. For two kinds of heavy work the 64-bit filter can use the GPU (the graphics card) instead: particles made of thousands of lines, and large noise patterns. The picture is the same, bit for bit. Only the time differs.
+The filter draws subtitles on the CPU. For three kinds of heavy work the 64-bit filter can use the GPU (the graphics card) instead: particles made of thousands of lines, large noise patterns, and glass. The picture is the same, bit for bit. Only the time differs.
 
-It is **off** until you switch it on. All else is always drawn by the CPU: text, borders, `\bloom`, `\rays`, glass, light, `\3d` cards and the blur of a lens.
+It is **off** until you switch it on. All else is always drawn by the CPU: text, borders, `\bloom`, `\rays`, `\3d` cards, the light on them and the blur of a lens.
 
 ## Is it for me?
 
@@ -15,6 +15,7 @@ It is **off** until you switch it on. All else is always drawn by the CPU: text,
 | ordinary lines, karaoke, signs | no. The GPU is never touched |
 | a run of 16,384 or more small moving drawings with [`\motionblur`](tags.md#flat-line-motion-blur) on the screen at once. With shadows, half as many are enough | yes |
 | [`\$noise`](tags.md#moving-pattern-noise) over a large area, from about a quarter of a Full HD picture | often |
+| [`\glass`](tags.md#glass-glass) on lines of many letters, or on large ones | yes. [Less for some](#what-the-gpu-draws), such as letters with `\rays` |
 | the same particles without `\motionblur` | no. The CPU is quicker than the way to the GPU and back |
 
 It pays most where one frame is drawn after the other: in Aegisub, and when you burn a script into a video with AviSynth or VapourSynth. A player with [madVR](install.md#mpc-be-and-other-directshow-players) draws that way too. In other players several frames are drawn at once, each on a thread of its own, and only one of these threads has the GPU. There the gain is small.
@@ -27,6 +28,9 @@ A frame at 1920 × 1080, drawn one after the other on a PC with 24 threads and a
 | 50,000 of them | 24 ms | 15 ms |
 | noise over the whole picture, 4 octaves | 15 ms | 15 ms |
 | the same with 6 octaves | 22 ms | 16 ms |
+| 20 letters of glass, each a line of its own | 3 ms | 0.6 ms |
+| 40 of them on cards with two lights | 10 ms | 2.6 ms |
+| a word of glass in `\fs420` on such a card | 13 ms | 9 ms |
 
 The slower the CPU beside the GPU, the more there is to gain.
 
@@ -90,7 +94,7 @@ Nothing else has to be installed. Without such a GPU, or when it fails, the CPU 
 
 - **It starts in the background.** The CPU draws until the GPU is ready, half a second or so.
 - **It is tested first.** The first frames of each kind are drawn by both, and compared. When a single byte differs, the GPU is not used. It is chosen only when it is more than 10% faster, the way there and back included. Later frames are not compared.
-- **It takes memory,** 130 to 220 MB on the PC above. One script at a time has the GPU, whatever the number of windows, clips or threads. The others draw on the CPU. After 20 seconds without work for it, or 3 when another script is waiting, the GPU is let go and its memory is free again.
+- **It takes memory,** 130 to 220 MB for each kind of work on the PC above. One script at a time has the GPU, whatever the number of windows, clips or threads. The others draw on the CPU. After 20 seconds without work for it, or 3 when another script is waiting, the GPU is let go and its memory is free again.
 - **A driver that crashes takes the program with it.** The filter can go back to the CPU after an error, but not after that. If a player closes by itself since you switched this on, switch it off.
 - **After a failure** the GPU is left alone until you open the script again. Switching the setting off and on tries it once more.
 
@@ -108,6 +112,15 @@ Nothing else has to be installed. Without such a GPU, or when it fails, the CPU 
 - The size of the noise is 40 pixels of the video or more, with 1 to 6 octaves and 2 to 8 colours.
 - Not in perspective, and not in the syllable a `\kf` is just running through.
 
+**Glass.** Lines with [`\glass`](tags.md#glass-glass), flat or on a `\3d` card with lights, in a `\group` and under a `\mask` too. The CPU makes the shape of the letters and their colours. The GPU rounds the bevel, bends the picture behind, and works out the light.
+
+- A frame has at least 32,768 pixels of glass. A small letter counts as 6,144.
+- The way to the GPU and back takes as long as one small letter does on the CPU. So letters wait for each other and go together, until another line is drawn where one of them lies.
+- A script can help: with a highlight over each letter, put all the highlights into a higher layer than the glass. If they lie between the letters in the order of drawing, each letter makes the way alone.
+- A letter with `\rays` makes it alone too, as its rays fall on the next one.
+- Not where a card with `\cast` casts a shadow, not with more than 16 lights on a card, and not where the camera has one of the three fisheye lenses ([`\lens`](tags.md#lenses-lens) 1 to 3).
+- One line of glass has at most 1.5 million pixels.
+
 ## Looking closer
 
 These environment variables are for tests. Set them before the program starts, and they stand above the setting.
@@ -117,10 +130,11 @@ These environment variables are for tests. Set them before the program starts, a
 | `VSFILTERMOD_GPU_BACKEND` | `cpu`: the CPU draws. `auto`: the faster one, as with the setting. `vulkan`: the GPU, even where it is slower |
 | `VSFILTERMOD_PARTICLE_BACKEND` | the same for particles alone |
 | `VSFILTERMOD_NOISE_BACKEND` | the same for noise alone. `opengl` is there too |
+| `VSFILTERMOD_GLASS_BACKEND` | the same for glass alone |
 | `VSFILTERMOD_GPU_DEVICE` | the name of [the GPU to use](#more-than-one-gpu), in place of `GPUDevice` |
 | `VSFILTERMOD_NOISE_SPLIT` | `1`: with `auto`, GPU and CPU share a large noise area when both are about as fast |
 | `VSFILTERMOD_GPU_STAGING` | `1`: copy the picture through a buffer of the driver, even where the GPU can write to the filter's memory |
-| `VSFILTERMOD_PARTICLE_TRACE`, `VSFILTERMOD_NOISE_TRACE` | `1`: tell what happens, on standard error and in the debugger |
+| `VSFILTERMOD_PARTICLE_TRACE`, `VSFILTERMOD_NOISE_TRACE`, `VSFILTERMOD_GLASS_TRACE` | `1`: tell what happens, on standard error and in the debugger |
 
 What the trace says:
 
@@ -128,7 +142,7 @@ What the trace says:
 |---|---|
 | `launch`, `ready`, `ready-direct`, `ready-staged` | the GPU is being started; it is ready, writing to the filter's memory or through a buffer |
 | `device` | the name of the GPU |
-| `busy` | another script has the GPU |
+| `busy` | another script has the GPU, or two earlier starts are still being closed |
 | `reuse` | the device of a script that was just closed is taken over, as in an editor that opens the script again after each change |
 | `compile`, `compiled` | a shader for another kind of motion is being made ready, or is ready |
 | `probe-gl`, `gl-ready`, `gl-unavailable` | OpenGL is tried after Vulkan |
@@ -144,8 +158,9 @@ How it chooses, in detail:
 
 - For particles, the kinds are told apart by their number, whether they are smeared, and the size of the picture. The first three frames of a kind are drawn by both, and so is the first with another shader. When the CPU wins, it draws the next 120 runs of this kind, then both are tried again; every time it wins again, it draws four times as many before the next try.
 - For noise, the kinds are told apart by the area, the octaves and the `warp`. The first two frames are drawn by both. Vulkan comes first. OpenGL is tried when Vulkan does not start, or needs more than half of the CPU's time.
+- For glass, the kinds are told apart by the number of letters that go together, their pixels, and whether they are lit. The first two of a kind are drawn by both. When the CPU wins, it draws the next 250 of this kind.
 - Starting may take 10 seconds, a frame half a second. After that the GPU counts as failed, and the script is drawn by the CPU to its end.
 - While a driver does not answer, no other script tries it.
-- All calls to the driver come from a thread of the filter's own. It holds the DLL until it is through, up to a second after the script was closed.
+- All calls to the driver come from threads of the filter's own, one for each kind of work. Only one of them at a time makes its device or ends. Each holds the DLL until it is through, up to a second after the script was closed.
 
-The shaders are in `tools/particles` and `tools/noise`. [Building](building.md#compute-resources) says how to change them, and [the tests](../tests/README.md#gpu-comparisons) how to compare two builds.
+The shaders are in `tools/particles`, `tools/noise` and `tools/glass`. [Building](building.md#compute-resources) says how to change them, and [the tests](../tests/README.md#gpu-comparisons) how to compare two builds.

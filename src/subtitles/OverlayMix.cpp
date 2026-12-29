@@ -11,6 +11,7 @@
 #include "BigBlocks.h"
 #include "SeparableFilter.h"
 #include "NoiseClient.h"
+#include "GlassClient.h"
 #include "Limits.h"
 #include <climits>
 
@@ -1616,6 +1617,9 @@ template void COverlayAlphaMixer<COverlayMixerSSE2>::Draw(bool Body);
 // Three separable box passes for the glass bevel. Reuse the two slope
 // planes before writing slopes. Keep a double accumulator and round to
 // float after each pass, exactly as in the scalar version.
+// In the order it is written, as the compiler may not change here: the GPU (tools/glass) does the same and gives the same
+// picture, and so does every build of the filter
+#pragma float_control(precise, on, push)
 static void GlassBox(float* line, float* scratch, float* next, int n, int step, int radius)
 {
     float* plane[] = {line, scratch, next, line};
@@ -1683,61 +1687,49 @@ static __declspec(noinline) void GlassColumns(float* line, float* scratch, float
 // gently, as on a blurred or a faded line, there is no edge: the whole pixel shows the glass at its own opacity and
 // keeps its light. A pixel across which the slope changes, as on a narrow bevel, is worked out at several places and
 // takes their mean.
-void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit)
+int GlassPiece::box() const
 {
-    const int w = Info->w, h = Info->h;
-    if (w <= 0 || h <= 0 || !Info->fbits) return;
-    const float S = Info->mod_grad.glass, HI = Info->mod_grad.glassHi;
-    const float BV = Info->mod_grad.glassBevel;
-    const float BODY = min(1.0f, max(0.0f, Info->mod_grad.glassBody));
-    const bool own = Lit || BODY > 0; // the glass has a colour or light of its own
-    const float HK = Info->hdrK < 0 ? 1.0f : Info->hdrK; // the HDR pass: on the glass's own light only
-    // the bevel's rise per pixel where it is steepest
-    const double TILT = tan(min(85.0, max(0.0, (double)Info->mod_grad.glassAngle)) * 3.14159265358979 / 180);
-    const bool iso = s_isolated;      // per thread: read it here, not in the workers
-    const int M = (int)min(256.0f, fabs(S) + 2.0f);
-    const int x0 = max(0, Info->fx - M), x1 = min(Info->fw, Info->fx + w + M);
-    const int y0 = max(0, Info->fy - M), y1 = min(Info->fh, Info->fy + h + M);
-    const int bw = x1 - x0, bh = y1 - y0;
-    if (bw <= 0 || bh <= 0) return;
+    const double sg = max(0.5, bevel / 2.0);
+    return max(1, (int)(sqrt(sg * sg + 0.25) - 0.5 + 0.5));
+}
+
+float GlassPiece::rise() const
+{
+    const double rb = box();
+    return (float)(2.5066282746 * sqrt(rb * (rb + 1)) / 2 * 64);
+}
+
+typedef std::unique_ptr<void, decltype(&vsfm::BigFree)> GlassBuffer;
+static GlassBuffer NewGlassBuffer(size_t bytes)
+{
+    GlassBuffer p(vsfm::BigAlloc(bytes), &vsfm::BigFree);
+    if(!p) throw std::bad_alloc();
+    return p;
+}
+
+void DrawGlassPiece(const GlassPiece& g, COverlayGetter& Color, int gran, const COverlayLit* Lit)
+{
+    const int w = g.w, h = g.h;
+    const float S = g.bend, HI = g.light, BV = g.bevel, BODY = g.body, HK = g.hdr;
+    const double TILT = g.tilt;
+    const bool own = g.own;
+    const CRect seen = g.reads();
+    const int x0 = seen.left, y0 = seen.top, bw = seen.Width(), bh = seen.Height();
+    const byte* const cvp = g.cover;
     // Each plane is fully overwritten. The shared pool also bounds the
     // idle storage when an animated card repeatedly changes its extents.
-    using Buffer = std::unique_ptr<void, decltype(&vsfm::BigFree)>;
-    auto acquire = [](size_t bytes) {
-        Buffer p(vsfm::BigAlloc(bytes), &vsfm::BigFree);
-        if(!p) throw std::bad_alloc();
-        return p;
-    };
     const size_t count = (size_t)w*h;
-    Buffer image = acquire((size_t)bw*bh*sizeof(DWORD));
-    Buffer coverage = acquire(count);
-    Buffer slopeX = acquire(count*sizeof(float)), slopeY = acquire(count*sizeof(float));
-    Buffer height(nullptr, &vsfm::BigFree);
-    if(BV > 0) height = acquire(count*sizeof(float));
+    GlassBuffer image = NewGlassBuffer((size_t)bw*bh*sizeof(DWORD));
+    GlassBuffer slopeX = NewGlassBuffer(count*sizeof(float)), slopeY = NewGlassBuffer(count*sizeof(float));
+    GlassBuffer height(nullptr, &vsfm::BigFree);
+    if(BV > 0) height = NewGlassBuffer(count*sizeof(float));
     DWORD* const buf = static_cast<DWORD*>(image.get());
-    byte* const cvp = static_cast<byte*>(coverage.get());
     float* const hm = static_cast<float*>(height.get());
     float* const slx = static_cast<float*>(slopeX.get());
     float* const sly = static_cast<float*>(slopeY.get());
     for (int y = 0; y < bh; y++)
-        memcpy(&buf[(size_t)y * bw], (const char*)Info->fbits + (ptrdiff_t)(y0 + y) * Info->pitch + (ptrdiff_t)x0 * 4, (size_t)bw * 4);
+        memcpy(&buf[(size_t)y * bw], (const char*)g.bits + (ptrdiff_t)(y0 + y) * g.pitch + (ptrdiff_t)x0 * 4, (size_t)bw * 4);
 
-    const byte* base = Body ? Info->s : Info->src;
-    const int gran = Info->Sung();
-    // every pixel's coverage, 0..255, worked out once: it is read many times below
-    vsfm::ParallelRows(h, Alpha ? w * 2 : w, [&](int r0, int r1)
-    {
-        for (int r = r0; r < r1; r++)
-        {
-            const byte* row = base + 2 * Info->overlayp * r;
-            for (int c = 0; c < w; c++)
-            {
-                int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
-                if (Alpha) a = (int)Of255(a * Alpha->getcolor1(c, h - 1 - r));
-                cvp[(size_t)r * w + c] = (byte)a;
-            }
-        }
-    });
     auto cov = [&](int c, int r) -> int
     {
         if (c < 0) c = 0; else if (c >= w) c = w - 1;
@@ -1751,10 +1743,8 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     float hk = 0;
     if (BV > 0)
     {
-        const double sg = max(0.5, BV / 2.0);
-        const int rb = max(1, (int)(sqrt(sg * sg + 0.25) - 0.5 + 0.5));
-        const double se = sqrt((double)rb * (rb + 1));
-        hk = (float)(2.5066282746 * se / 2 * 64);
+        const int rb = g.box();
+        hk = g.rise();
         vsfm::ParallelRows(h, w * 6, [&](int r0, int r1)
         {
             for(int r=r0; r<r1; r++)
@@ -1820,19 +1810,19 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     static const float spots[4][2] = {{-0.375f, -0.125f}, {0.125f, -0.375f}, {0.375f, 0.125f}, {-0.125f, 0.375f}};
     const int NS = 4;
 
-    vsfm::ParallelRows(h, (own || BV > 0 || Color->costly()) ? w * 8 : w, [&](int r0, int r1)
+    vsfm::ParallelRows(h, (own || BV > 0 || Color.costly()) ? w * 8 : w, [&](int r0, int r1)
     {
     COverlayLit::GlassPoint gp;
     if(Lit && w >= 16 && w <= 16384 && r1-r0 > 1) gp.hits.resize(w+1);
     for (int r = r0; r < r1; r++)
     {
-        DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)r * Info->pitch);
+        DWORD* dst = (DWORD*)((char*)g.bits + (ptrdiff_t)(g.fy + r) * g.pitch) + g.fx;
         const int hh = h - 1 - r;
         for (int c = 0; c < w; c++)
         {
             const int a = cov(c, r);
             if (a == 0) continue;
-            const DWORD col = c < gran ? Color->getcolor1(c, hh) : Color->getcolor2(c, hh);
+            const DWORD col = c < gran ? Color.getcolor1(c, hh) : Color.getcolor2(c, hh);
             const int op = (int)Of255(a * (col >> 24)); // 0..255
             if (op <= 0) continue;
             const size_t at = (size_t)r * w + c;
@@ -1882,8 +1872,8 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                     dy = spots[j][1];
                     slopeAt(c + dx, r + dy, gx, gy);
                 }
-                float sx = (float)(Info->fx + c - x0) + dx + S * gx / 64.0f;
-                float sy = (float)(Info->fy + r - y0) + dy + S * gy / 64.0f;
+                float sx = (float)(g.fx + c - x0) + dx + S * gx / 64.0f;
+                float sy = (float)(g.fy + r - y0) + dy + S * gy / 64.0f;
                 if (sx < 0) sx = 0; else if (sx > bw - 1.001f) sx = bw - 1.001f;
                 if (sy < 0) sy = 0; else if (sy > bh - 1.001f) sy = bh - 1.001f;
                 const int ix = (int)sx, iy = (int)sy;
@@ -1929,11 +1919,11 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 const int ti = (int)(t + 0.5f);
                 out |= (DWORD)(ti < 0 ? 0 : (ti > 255 ? 255 : ti)) << k;
             }
-            if (iso)
+            if (g.group)
             {
                 // inside a \group the coverage is refracted along with the colour, and the highlight covers too
-                float sx = (float)(Info->fx + c - x0) + S * gx0 / 64.0f;
-                float sy = (float)(Info->fy + r - y0) + S * gy0 / 64.0f;
+                float sx = (float)(g.fx + c - x0) + S * gx0 / 64.0f;
+                float sy = (float)(g.fy + r - y0) + S * gy0 / 64.0f;
                 if (sx < 0) sx = 0; else if (sx > bw - 1.001f) sx = bw - 1.001f;
                 if (sy < 0) sy = 0; else if (sy > bh - 1.001f) sy = bh - 1.001f;
                 const int ix = (int)sx, iy = (int)sy;
@@ -1951,13 +1941,72 @@ void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
                 const int ti = (int)(ta + 0.5f);
                 dst[c] = (DWORD)(255 - (ti < 0 ? 0 : (ti > 255 ? 255 : ti))) << 24 | out;
             }
-            else if (Info->share) // what is seen through it is a picture bent, not the one at this place
+            else if (g.share) // what is seen through it is a picture bent, not the one at this place
                 dst[c] = (DWORD)((dst[c] >> 24) * (1 - (edge ? cover * min(1.0f, opq) : op / 255.0f)) + 0.5f) << 24 | out;
             else
                 dst[c] = (dst[c] & 0xff000000) | out;
         }
     }
     });
+}
+#pragma float_control(pop)
+
+#if VSFM_NATIVE_GPU
+static bool GlassWaits(const GlassPiece& g, GlassBuffer& cover, COverlayGetter& Color, int sung, const COverlayLit* Lit);
+#endif
+
+void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit, bool now)
+{
+    const int w = Info->w, h = Info->h;
+    if (w <= 0 || h <= 0 || !Info->fbits) return;
+    GlassPiece g;
+    g.bits = Info->fbits;
+    g.pitch = Info->pitch;
+    g.fw = Info->fw;
+    g.fh = Info->fh;
+    g.fx = Info->fx;
+    g.fy = Info->fy;
+    g.w = w;
+    g.h = h;
+    g.bend = Info->mod_grad.glass;
+    g.light = Info->mod_grad.glassHi;
+    g.bevel = Info->mod_grad.glassBevel;
+    g.body = min(1.0f, max(0.0f, Info->mod_grad.glassBody));
+    g.hdr = Info->hdrK < 0 ? 1.0f : Info->hdrK; // the HDR pass: on the glass's own light only
+    g.tilt = tan(min(85.0, max(0.0, (double)Info->mod_grad.glassAngle)) * 3.14159265358979 / 180);
+    g.own = Lit || g.body > 0;
+    g.group = s_isolated;
+    g.share = Info->share;
+    const CRect seen = g.reads();
+    if (seen.Width() <= 0 || seen.Height() <= 0) return;
+    // every pixel's coverage, 0..255, worked out once: it is read many times
+    GlassBuffer coverage = NewGlassBuffer((size_t)w * h);
+    byte* const cvp = static_cast<byte*>(coverage.get());
+    const byte* base = Body ? Info->s : Info->src;
+    vsfm::ParallelRows(h, Alpha ? w * 2 : w, [&](int r0, int r1)
+    {
+        for (int r = r0; r < r1; r++)
+        {
+            const byte* row = base + 2 * Info->overlayp * r;
+            for (int c = 0; c < w; c++)
+            {
+                int a = Body ? row[c * 2] : (row[c * 2 + 1] > row[c * 2] ? row[c * 2 + 1] - row[c * 2] : 0);
+                if (Alpha) a = (int)Of255(a * Alpha->getcolor1(c, h - 1 - r));
+                cvp[(size_t)r * w + c] = (byte)a;
+            }
+        }
+    });
+    g.cover = cvp;
+    const int sung = Info->Sung();
+#if VSFM_NATIVE_GPU
+    if (GlassWaits(g, coverage, *Color, sung, Lit))
+    {
+        if (now) DrawGlass();
+        return;
+    }
+#endif
+    DrawGlass(g.bits, &seen);
+    DrawGlassPiece(g, *Color, sung, Lit);
 }
 #endif
 #ifdef _VSMOD
@@ -2498,6 +2547,9 @@ namespace
         std::vector<BloomGlow> glows;
         size_t held;        // floats
         CRect* got;
+#if VSFM_NATIVE_GPU
+        vsfm::gpu::GlassQueue glass; // all of it is older than the glows
+#endif
         WaitingGlows() : held(0), got(NULL) {}
     };
     thread_local WaitingGlows* s_waiting = NULL;
@@ -2518,8 +2570,28 @@ void DropGlows()
     if (!s_waiting) return;
     s_waiting->glows.clear();
     s_waiting->held = 0;
+#if VSFM_NATIVE_GPU
+    s_waiting->glass.Drop();
+#endif
+}
+#if VSFM_NATIVE_GPU
+static bool GlassWaits(const GlassPiece& g, GlassBuffer& cover, COverlayGetter& Color, int sung, const COverlayLit* Lit)
+{
+    return s_waiting && s_waiting->glass.Take(g, cover, Color, sung, Lit);
+}
+#endif
+void DrawGlass(const void* bits, const RECT* area)
+{
+#if VSFM_NATIVE_GPU
+    if (s_waiting && s_waiting->glass.Touches((const DWORD*)bits, area)) s_waiting->glass.Draw();
+#endif
 }
 void DrawGlows()
+{
+    DrawGlass();
+    DrawGlowsAlone();
+}
+void DrawGlowsAlone()
 {
     if (!s_waiting || s_waiting->glows.empty()) return;
     std::vector<BloomGlow> glows;
@@ -2619,6 +2691,7 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
     const RECT at = g.region(g.box, g.pieces.size() > 1);
     const int X0 = at.left, X1 = at.right, Y0 = at.top, Y1 = at.bottom, bw = X1 - X0, bh = Y1 - Y0;
     if (bw <= 0 || bh <= 0) return;
+    DrawGlass(g.bits, &at);
     const float* const tone = bloomToneTable(); // made now, before the threads share it
 
     BloomScratch& S = s_bloom;
@@ -3943,6 +4016,8 @@ double COverlayLit::shadow(size_t i, const double P[3], const double Lp[3]) cons
     return vis;
 }
 
+// The way to a light and the place on a card, in the order they are written: the glass on the GPU does the same
+#pragma float_control(precise, on, push)
 static double LightFalloff(const Light3D& l, double dist)
 {
     switch (l.fall)
@@ -4051,6 +4126,8 @@ void COverlayLit::facing(const double P[3], double V[3], double N[3]) const
         for (int k = 0; k < 3; k++) N[k] = -N[k];
 }
 
+#pragma float_control(pop)
+
 void COverlayLit::light(const double base[3], int x, int y, double q[3]) const
 {
     const Lit3D& L = lit;
@@ -4128,6 +4205,7 @@ void COverlayLit::lightFine(float c[4], int x, int y) const
     for (int k = 0; k < 3; k++) c[2 - k] = (float)(q[k] > 0 ? q[k] < 1 ? q[k] * 255 : 255 : 0);
 }
 
+#pragma float_control(precise, on, push)
 // \blend(glass) on a lit card: the light on the glass's bevel. Across a pixel to the right the bevel rises hu times
 // that pixel's width towards the eye, across one down hv; its normal takes the diffuse and specular light. The
 // highlight (rim) reflects the lights' colour on the bevel's slopes, more the steeper they are. Light from behind
@@ -4279,6 +4357,46 @@ void COverlayLit::glassLight(GlassPoint& q, double hu, double hv, double rim, Gl
         g.through[k] = th[k];
     }
     g.metal = L.mat.metal;
+}
+#pragma float_control(pop)
+
+COverlayLit::COverlayLit(const COverlayLit& of)
+    : lit(of.lit), lights(of.lights), casters(of.casters), left(of.left), bottom(of.bottom), shine(of.shine)
+{
+}
+
+bool COverlayLit::shaded() const
+{
+    for (size_t i = 0; i < casters.size(); i++) if (!casters[i].empty()) return true;
+    return false;
+}
+
+void COverlayLit::numbers(double card[30], std::vector<double>& lamps) const
+{
+    const Lit3D& L = lit;
+    double* to = card;
+    *to++ = left;
+    *to++ = bottom;
+    *to++ = shine;
+    *to++ = L.cx;
+    *to++ = L.cy;
+    *to++ = L.zoom;
+    *to++ = L.ortho;
+    for (const float* v : { L.c, L.r, L.d, L.f, L.p0, L.n })
+        for (int k = 0; k < 3; k++) *to++ = v[k];
+    *to++ = L.mat.ambient;
+    *to++ = L.mat.diffuse;
+    *to++ = L.mat.specular;
+    *to++ = L.mat.metal;
+    *to++ = L.mat.transmission;
+    lamps.assign(lights.size() * 16, 0);
+    for (size_t i = 0; i < lights.size(); i++)
+    {
+        const Light3D& l = lights[i];
+        const double v[] = { (double)l.type, (double)l.fall, l.pos[0], l.pos[1], l.pos[2], l.dir[0], l.dir[1], l.dir[2],
+                             l.rgb[0], l.rgb[1], l.rgb[2], l.radius, l.distance, l.cosIn, l.cosOut };
+        std::copy(v, v + 15, &lamps[i * 16]);
+    }
 }
 
 bool COverlayLit::raySource(size_t i, double& u, double& v, double rgb[3]) const

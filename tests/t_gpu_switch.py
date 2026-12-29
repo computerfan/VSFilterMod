@@ -114,7 +114,7 @@ def page(p, get, saved, names):
 
 
 def run(name, ahead):
-    env = {k: v for k, v in os.environ.items() if not k.startswith('VSFILTERMOD_') or k == 'VSFILTERMOD_DLL'}; env.update(VSFILTERMOD_PARTICLE_TRACE='1', VSFILTERMOD_NOISE_TRACE='1')
+    env = {k: v for k, v in os.environ.items() if not k.startswith('VSFILTERMOD_') or k == 'VSFILTERMOD_DLL'}; env.update(VSFILTERMOD_PARTICLE_TRACE='1', VSFILTERMOD_NOISE_TRACE='1', VSFILTERMOD_GLASS_TRACE='1')
     n, log = tempfile.mkstemp(prefix='vsfm_t_gpu_switch_', suffix='.txt'); home = tempfile.mkdtemp(prefix='vsfm_t_gpu_switch_')   # what the filter says of the card: the player reads it too
     try:
         again = not ahead and twice(home)
@@ -129,8 +129,8 @@ def run(name, ahead):
 def main():
     bad = 0
     def check(ok, what): nonlocal bad; bad += not ok; print(('ok  ' if ok else 'BAD ') + what, flush=True)
-    with ThreadPoolExecutor(2) as pool:
-        jobs = [(name, ahead) for ahead in (2, 0) for name in ('noise', 'particles')]
+    with ThreadPoolExecutor(3) as pool:
+        jobs = [(name, ahead) for ahead in (2, 0) for name in ('noise', 'particles', 'glass')]
         for (name, ahead), (said, words) in zip(jobs, pool.map(lambda a: run(*a), jobs)):
             what = '%s, %s' % (name, 'drawn ahead by 2 threads' if ahead else 'one frame after the other')
             check('shown' in said and 'NOTHING' not in said, what + ': the script is seen'); check(' same' in said, what + ': the pictures of the processor, on, off, on again, after nine hasty changes and after the page')

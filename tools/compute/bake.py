@@ -10,13 +10,15 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 PARTICLES = HERE.parent / 'particles'
 NOISE = HERE.parent / 'noise/noise.comp'
+GLASS = HERE.parent / 'glass/glass.comp'
 OUT = HERE / 'spirv'
 VARIANTS = [('expose', 0, 0), ('composite', 0, 0), ('exposeLarge', 1, 0),
             ('exposeRotated', 1, 1), ('exposeSmallRotated', 0, 1), ('exposeExtended', 2, 1)]
+PASSES = ['glassBlur', 'glassSlope', 'glassDraw', 'glassLay']
 
 
 def sources():
-    return [NOISE, *sorted(p for p in PARTICLES.iterdir() if p.suffix in ('.glsl', '.comp', '.inc'))]
+    return [NOISE, GLASS, *sorted(p for p in PARTICLES.iterdir() if p.suffix in ('.glsl', '.comp', '.inc'))]
 
 
 def digest(folder):
@@ -24,12 +26,25 @@ def digest(folder):
         return hashlib.sha256(data).hexdigest()
     return {'glsl': {p.name: sha(p.read_bytes().replace(b'\r\n', b'\n')) for p in sources()},
             'spirv': {name: sha((folder / (name + '.spv')).read_bytes())
-                      for name in ['noise'] + [v[0] for v in VARIANTS]}}
+                      for name in ['noise'] + PASSES + [v[0] for v in VARIANTS]}}
+
+
+def runner(folder, sdk):
+    tools = sdk / 'Bin' if (sdk / 'Bin').is_dir() else sdk
+    def run(name, *args):
+        subprocess.run([tools / (name + '.exe'), *args], check=True, cwd=folder)
+    return run
+
+
+def bake_glass(folder, sdk):
+    run = runner(folder, sdk)
+    for n, name in enumerate(PASSES):
+        run('glslc', '--target-env=vulkan1.1', GLASS, f'-DPASS={n}', '-O', '-o', name + '.spv')
+        run('spirv-val', '--target-env', 'vulkan1.1', name + '.spv')
 
 
 def bake(folder, sdk):
-    def run(name, *args):
-        subprocess.run([sdk / 'Bin' / (name + '.exe'), *args], check=True, cwd=folder)
+    run = runner(folder, sdk)
     for name, large, rotated in VARIANTS:
         shader = PARTICLES / ('composite.comp' if name == 'composite' else 'expose.comp')
         run('glslc', '--target-env=vulkan1.1', shader, f'-DLARGE={large}', f'-DROTATED={rotated}',
@@ -38,6 +53,7 @@ def bake(folder, sdk):
     run('glslc', NOISE, '-O', '-o', 'noise.spv')
     run('spirv-val', 'noise.spv')
     run('glslangValidator', '-G', NOISE, '-o', 'verify.gl.spv')
+    bake_glass(folder, sdk)
 
 
 def headers(sdk):
@@ -60,6 +76,7 @@ def main():
     ap.add_argument('--check', action='store_true', help='check source and binary hashes without the SDK')
     ap.add_argument('--verify', action='store_true', help='recompile in a temporary directory and compare')
     ap.add_argument('--headers', action='store_true', help='also refresh the bundled Vulkan declarations')
+    ap.add_argument('--glass', action='store_true', help='only the shaders of glass: glslc and spirv-val are enough')
     args = ap.parse_args()
     manifest = OUT / 'sha256.json'
     if args.check or args.verify:
@@ -72,7 +89,12 @@ def main():
     sdk = Path(os.environ['VULKAN_SDK'])
     with tempfile.TemporaryDirectory(prefix='vsfm-shaders-') as tmp:
         folder = Path(tmp)
-        bake(folder, sdk)
+        if args.glass:
+            for name in ['noise'] + [v[0] for v in VARIANTS]:
+                (folder / (name + '.spv')).write_bytes((OUT / (name + '.spv')).read_bytes())
+            bake_glass(folder, sdk)
+        else:
+            bake(folder, sdk)
         result = digest(folder)
         if args.verify:
             if result != digest(OUT):

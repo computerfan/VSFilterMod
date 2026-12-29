@@ -1,6 +1,7 @@
 {
   "glsl": {
     "noise.comp": "0a7691d3bbb9697f963d13d6cad093e8cc8dee8ad5a3d248628a1efdda97130e",
+    "glass.comp": "1d0ca1a1d8474311f97eb105e4bdb34c7e005bc48f3833f560186b3026a56e76",
     "composite.comp": "8627f3087102867450305bb902ba6edb61d10cae919dbf974ba9661a26030db7",
     "expose.comp": "dde59478952256fcc87ab0fc70ee85dadb35cbe7da2245df5e8969c284d552f0",
     "exposure.inc": "82c986dbaa48746de281c9764be84cbfcd156bf5c1c51e245ba45594d4bb55a8",
@@ -9,6 +10,10 @@
   },
   "spirv": {
     "noise": "a6965db357da8f328104d9d89476cfb1a1dcd11ef4730a4299c6ebf3d955433c",
+    "glassBlur": "f959d072071b970a9b9e3f16c511dd022c246195a4ece92e9a07dc4b03a06126",
+    "glassSlope": "4a8cbbf0961b47e0765072a5fc3cc462be1c5e1f72d2e6c739a1d12261b831fe",
+    "glassDraw": "761a7307d01bf9b992e7722590f0ec2c6baa38969d87b4387584ece85ccf5fc8",
+    "glassLay": "cb17b4962eab8c892100d2747ada5153ee7eb10d95f8e0be46fb8b8c70bf7c87",
     "expose": "d49fb333b7cbe3f441826a5842bdd4dfd822014ae1e9cc0a7e542d1d32dbb314",
     "composite": "cbda75632647939e49ff78723950f49875815a8ca3657a02441a8b0fb6635da4",
     "exposeLarge": "f1be9ffc9bff3e3f74d2eba4e387deaf63f69590717daeadf79abac9ddcad3d5",

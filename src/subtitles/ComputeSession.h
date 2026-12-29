@@ -37,7 +37,7 @@ inline int64_t Now()
     return t.QuadPart;
 }
 
-enum class Effect { Drawings, Noise };
+enum class Effect { Drawings, Noise, Glass };
 constexpr unsigned Reused = 1u << 17;
 bool Reuse(Effect effect, Compute& fresh, bool mapped);
 

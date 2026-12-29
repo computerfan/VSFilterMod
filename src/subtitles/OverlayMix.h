@@ -254,6 +254,7 @@ private:
 
 public:
     COverlayLit(Colours inner, const Lit3D& l, const MOD_GRADIENT& m, const Rasterizer* self);
+    COverlayLit(const COverlayLit& of); // the card and its lights without any colours, for glass that is drawn later
 
     DWORD getcolor1(int x, int y) { return light(in->getcolor1(x, y), x, y); }
     DWORD getcolor2(int x, int y) { return light(in->getcolor2(x, y), x, y); }
@@ -287,6 +288,11 @@ public:
     // \rays: light i of the scene, where it is seen on the frame and its colour times its intensity (red, green,
     // blue); false for an ambient light or one the camera cannot see
     size_t lightCount() const { return lights.size(); }
+    // For glass on the GPU (GlassClient.cpp), which has no shadows and not all lenses: the card as 30 numbers, and each
+    // light as 16
+    bool shaded() const;
+    int lens() const { return lit.lens; }
+    void numbers(double card[30], std::vector<double>& lamps) const;
     bool raySource(size_t i, double& u, double& v, double rgb[3]) const;
     // \rays: how much of light i reaches the card from behind at the getter's column x, row y (0 from the front)
     double rayLight(size_t i, int x, int y) const;
@@ -430,8 +436,30 @@ public:
 };
 Colours SoftColours(Colours of, const RasterizerNfo& card, const RasterizerNfo& shown, const CRect& through, CPoint sharp, bool Body,
                     const Rasterizer& word);
-// \blend(glass): refracts the video behind the line by the slope of its coverage
-void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit);
+// \blend(glass): refracts the video behind the line by the slope of its coverage. now: it cannot wait (see below)
+void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit, bool now);
+// A piece of glass on its way onto the picture. Its colours and its lights are beside it
+struct GlassPiece
+{
+    DWORD* bits;                         // the picture
+    int pitch, fw, fh;
+    int fx, fy, w, h;                    // where on it
+    float bend, light, bevel, body, hdr; // \glass's first four values, and the factor of the HDR pass
+    double tilt;                         // the bevel's rise per pixel where it is steepest
+    bool own;                            // the glass has a colour or light of its own
+    bool group, share;                   // it goes into the layer of a \group; the picture's alpha tells what still shows
+    const byte* cover;                   // w * h, 0 to kCovered
+
+    CRect place() const { return CRect(CPoint(fx, fy), CSize(w, h)); }
+    CRect reads() const                  // the part of the picture seen through it
+    {
+        const int m = (int)min(256.0f, fabs(bend) + 2.0f);
+        return CRect(max(0, fx - m), max(0, fy - m), min(fw, fx + w + m), min(fh, fy + h + m));
+    }
+    int box() const;                     // the bevel is the coverage after three box passes each way: their radius,
+    float rise() const;                  // and what makes a slope of the difference of two pixels
+};
+void DrawGlassPiece(const GlassPiece& g, COverlayGetter& Color, int sung, const COverlayLit* Lit);
 // \mask(name,front) of a group that is in the picture: the line goes between what of the matte is in front of it and what is
 // behind; with behind and z, onto the matte's cards. deep: as in NoteDepth, or NULL
 void DrawHeld(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, MatteDepth* deep, int id);
@@ -440,7 +468,10 @@ void NoteDepth(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out);
 // While one of these lives, the glows drawn on its thread wait, so that several can be worked out as one. DrawGlows draws
 // those that wait: before anything else is drawn or a picture is read, and at the end of the frame. DropGlows forgets
-// them. What a glow touches is not known until then: SetGlowBox names the box that takes it in, for the glows to come
+// them. What a glow touches is not known until then: SetGlowBox names the box that takes it in, for the glows to come.
+// Glass waits too where the GPU draws it (GlassClient.h), but only until something is drawn or read in its place, so
+// several lines of it go there at once. DrawGlass draws it: that which sees a pixel of area on the picture bits, and
+// with it all other, or all there is. DrawGlows draws both, DrawGlowsAlone the glows and the glass that is under them
 class GlowsWait
 {
     void* was;
@@ -452,6 +483,8 @@ public:
 };
 void SetGlowBox(CRect* got);
 void DrawGlows();
+void DrawGlowsAlone();
+void DrawGlass(const void* bits = NULL, const RECT* area = NULL);
 void DropGlows();
 // For \rays, a word that a lens or a move smears: its coverage without them, two bytes a pixel, at box on its bitmap
 struct SharpCard
