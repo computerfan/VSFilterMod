@@ -31,9 +31,7 @@
 #include "WidenMemo.h"
 #include "WidenReach.h"
 #include "ScanMemo.h"
-#ifdef __EMSCRIPTEN__
 #include "WidenBits.h"
-#endif
 #ifdef VMOD_WEB_HELPERS
 #include "../libass-vmod/platform/WebPool.h"
 #endif
@@ -1057,11 +1055,13 @@ static bool WidenRows(std::vector<WidenSpan>& dst, const std::vector<WidenSpan>&
     const __int64 r0 = (__int64)(src.front().first >> 32), r1 = (__int64)(src.back().first >> 32);
     const int nr = (int)(r1 - r0 + 1);
     const size_t n = src.size();
-#ifdef __EMSCRIPTEN__
+    // one span a row, each touching the next: the outline of a simple shape
     auto& dense = vsfm::WidenBits::Scratch();
-    if(!coverage && n == (size_t)nr && n*(2LL*ry+1) <= vsfm::kMostWidening &&
-       dense.Connected(dst,src,w,ry)) return true;
+    if(
+#ifdef __EMSCRIPTEN__
+       !coverage &&
 #endif
+       n == (size_t)nr && n*(2LL*ry+1) <= vsfm::kMostWidening && dense.Connected(dst,src,w,ry)) return true;
     k.at.resize(nr + 1);
     for(size_t i = 0, r = 0; r <= (size_t)nr; r++)
     {

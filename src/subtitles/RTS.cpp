@@ -1169,9 +1169,6 @@ void CWord::UseShapedPath(CPoint p)
 // paints the words noted in a frame: the outlines one at a time, the rest on all cores
 static void PaintNoted(std::vector<WordPaint>& notes)
 {
-#ifdef VMOD_WEB_HELPERS
-    double edges = 0;
-#endif
     size_t count = 0;
     for(const WordPaint& n : notes)
     {
@@ -1185,9 +1182,6 @@ static void PaintNoted(std::vector<WordPaint>& notes)
             continue;
         }
         notes[count++] = n;
-#ifdef VMOD_WEB_HELPERS
-        edges = (std::max)(edges,n.w->m_style.fBlur);
-#endif
     }
     auto paint = [&](int i)
     {
@@ -1195,11 +1189,16 @@ static void PaintNoted(std::vector<WordPaint>& notes)
         n.w->PaintApart(n.p, n.org, n.full);
     };
 #ifdef VMOD_WEB_HELPERS
-    if(count>=2 && vmod::canPaintOnWorkers(edges))
-        vsfm::WebWorkers().For((int)count,paint);
-    else
+    // Only the owner can wait for the GPU. The helpers share the words
+    // which never ask for it, then the owner paints the others.
+    const auto shared = std::stable_partition(notes.begin(),notes.begin()+count,
+        [](const WordPaint& n) { return vmod::canPaintOnWorkers(n.w->m_style.fBlur); });
+    const int first = int(shared-notes.begin());
+    if(first >= 2) vsfm::WebWorkers().For(first,paint);
+    for(int i = first>=2 ? first : 0; i < (int)count; ++i) paint(i);
+#else
+    vsfm::ParallelFor((int)count,paint);
 #endif
-        vsfm::ParallelFor((int)count,paint);
     notes.clear();
 }
 

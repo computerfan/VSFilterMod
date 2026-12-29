@@ -25,6 +25,13 @@ for n in (1,2,3,5,.5,1.5,2.7,9,20):
     g=draw(box%(220,130,'\\be%g'%n,200,200,100,100))[...,1]; r=int((n/4)**.5+.5); m=int(n+1); w=be(c,n); w[:130-r]=w[230+r:]=0; w[:,:220-r]=w[:,420+r:]=0; i=(slice(129+m,231-m),slice(219+m,421-m)); e=np.abs(g-w)[i]; check('\\be%g inside the box'%n,e.max()<=1.2,'most %.2f'%e.max())
     y,x=np.nonzero(g); o=r-(n%1==0); check('... and to the left and up it reaches as far as in Masaiki\'s VSFilterMod',(220-x.min(),130-y.min())==(o,o),'%d and %d pixels, there %d'%(220-x.min(),130-y.min(),o))
 a,b,m=(draw(box%(220,130,q,200,200,100,100),t=5) for q in ('\\be2','\\be1','\\be1\\t(3000,5000,\\be2)')); check('\\t(\\be2) goes from \\be1 to \\be2 through every strength between',(m==draw(box%(220,130,'\\be1.5',200,200,100,100))).all() and not (m==a).all() and not (m==b).all())
+# a large \be works in tiles and a wide border of a simple shape has a way of its own: neither may show. A dot far away in the same drawing moves the tiles, and gives the rows more than one piece.
+# \be leaves the outermost pixels of its picture as they are, so both drawings have a dot there
+oval='m 200 150 b 200 95 270 60 370 60 b 470 60 540 95 540 150 b 540 205 470 240 370 240 b 270 240 200 205 200 150'; slant='m 210 70 l 530 120 420 250 230 200'
+for q in ('\\be4','\\be17','\\be60','\\be33.4','\\bord9','\\bord20','\\bord30\\3a&H60&','\\bord10\\be60','\\bord12\\be20\\1a&HFF&\\3c&HFFFFFF&','\\bord9\\blur4'):
+    for name,form in (('an oval',oval),('a slanted shape',slant)):
+        a,b=(draw('{\\an7\\pos(0,0)\\bord0%s\\p1}%s'%(q,form+more))[30:,100:] for more in (' m 0 0 l 3 0 3 3 0 3',' m 13 9 l 16 9 16 12 13 12 m 15 150 l 18 150 18 153')); check('%s of %s is the same wherever a dot far away in the drawing is'%(q,name),a.any() and (a==b).all(),'most %d'%np.abs(a-b).max())
+c=np.zeros((H,W)); c[60:300,100:540]=1; g=draw(box%(100,60,'\\be60',440,440,240,240))[...,1]; e=np.abs(g-be(c,60))[121:239,161:479]; check('\\be60 inside a large box',e.max()<=1.2,'most %.2f'%e.max())
 # the letters: opaque and not blurred, their edges are 64ths of full coverage; and full coverage is full
 g=draw('{\\pos(320,180)}Stay sharp')[...,1]; v=np.unique(g); check('letters without blur have the 65 levels of 8 x 8 points',set(v)<=set((np.arange(65)*255+32)>>6) and v[-1]==255,'%d levels'%len(v))
 g=draw(box%(100,100,'\\1c&H336699&',400,400,100,100),back=(9,9,9)); check('a filled box has exactly its colour',(g[110:190,110:490]==(0x33,0x66,0x99)).all() or (g[110:190,110:490]==(0x99,0x66,0x33)).all(),str(g[150,300]))

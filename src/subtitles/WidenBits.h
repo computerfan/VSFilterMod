@@ -10,6 +10,10 @@
 #endif
 #ifdef _MSC_VER
 #include <intrin.h>
+#ifndef VMOD_SIMDE
+#include <immintrin.h>
+#include "SeparableFilter.h"
+#endif
 #endif
 
 namespace vsfm {
@@ -283,7 +287,7 @@ public:
     bool Connected(Buffer& dst, const Buffer& src, const int* pen, int ry)
     {
         const size_t n = src.size();
-        if(n < 16 || n > 65536 || ry < 1 || ry > 64 || !dst.empty()) return false;
+        if(n < 16 || n > 65536 || ry < 1 || ry > 256 || !dst.empty()) return false;
         const uint64_t top = src.front().first >> 32;
         if(top < unsigned(ry) || (src.back().first >> 32) - top + 1 != n) return false;
         const unsigned radius = pen[0];
@@ -302,8 +306,11 @@ public:
             dst.reserve(rows);
         }
         catch(const std::bad_alloc&) { return false; }
-        unsigned widths[129];
+        unsigned widths[513];
         for(int d = 0; d <= ry; ++d) widths[ry-d] = widths[ry+d] = pen[d];
+#if defined(_MSC_VER) && !defined(VMOD_SIMDE)
+        const bool avx2 = HasAVX2();
+#endif
         for(size_t i = 0; i < n; ++i)
         {
             const unsigned a = unsigned(src[i].first), b = unsigned(src[i].second);
@@ -319,12 +326,27 @@ public:
                 wasm_v128_store(r+j,wasm_u32x4_max(wasm_v128_load(r+j),wasm_i32x4_add(y,w)));
             }
 #endif
+#if defined(_MSC_VER) && !defined(VMOD_SIMDE)
+            if(avx2)
+            {
+                const __m256i x = _mm256_set1_epi32(int(a)), y = _mm256_set1_epi32(int(b));
+                for(; j+8 <= 2*ry+1; j+=8)
+                {
+                    const __m256i w = _mm256_loadu_si256((const __m256i*)(widths+j));
+                    _mm256_storeu_si256((__m256i*)(l+j),_mm256_min_epu32(_mm256_loadu_si256((const __m256i*)(l+j)),_mm256_sub_epi32(x,w)));
+                    _mm256_storeu_si256((__m256i*)(r+j),_mm256_max_epu32(_mm256_loadu_si256((const __m256i*)(r+j)),_mm256_add_epi32(y,w)));
+                }
+            }
+#endif
             for(; j <= 2*ry; ++j)
             {
                 l[j] = (std::min)(l[j],a-widths[j]);
                 r[j] = (std::max)(r[j],b+widths[j]);
             }
         }
+#if defined(_MSC_VER) && !defined(VMOD_SIMDE)
+        if(avx2) _mm256_zeroupper();
+#endif
         for(size_t y = 0; y < rows; ++y)
         {
             const uint64_t row = (top+y-ry) << 32;

@@ -16,6 +16,7 @@
 #include <cstring>
 #include "SeparableFilter.h"
 #include "Parallel.h"
+#include "DrawingJobs.h"
 #include "BigBlocks.h"
 #ifdef __wasm_simd128__
 #include "WasmStampBlur.h"
@@ -593,6 +594,206 @@ namespace vsfm
         return true;
     }
 
+    // \be works in 16ths of the overlay's levels: 255 * 16 * 16 fits 16 bits. A row of the overlay (or of its finer
+    // plane) into these, and back
+    const int kEdgeUnit = 16;
+    inline void EdgeRead(const unsigned char* in, const unsigned short* soft, unsigned short* o, int w)
+    {
+        if(soft) for(int x = 0; x < w; x++) o[x] = (unsigned short)((soft[x] + kFineUnit / kEdgeUnit / 2) / (kFineUnit / kEdgeUnit));
+        else for(int x = 0; x < w; x++) o[x] = (unsigned short)(in[2 * x] * kEdgeUnit);
+    }
+    inline void EdgeWrite(const unsigned short* p, unsigned char* o, unsigned short* fine, int w)
+    {
+        for(int x = 0; x < w; x++) o[2 * x] = (unsigned char)((p[x] + kEdgeUnit / 2) / kEdgeUnit);
+        if(fine) for(int x = 0; x < w; x++) fine[x] = (unsigned short)(p[x] * (kFineUnit / kEdgeUnit));
+    }
+
+    // one row of a pass, from x on to end, kEdgeWide values at a time at the most: sums across (1 2 1), and three rows of
+    // them made the new values. last gathers what changed
+#ifdef VMOD_SIMDE
+    const int kEdgeWide = 8;
+#else
+    const int kEdgeWide = 16;
+#endif
+    inline void EdgeSums(const unsigned short* p, unsigned short* o, int x, int end)
+    {
+#ifndef VMOD_SIMDE
+        if(HasAVX2())
+        {
+            for(; x < end; x += 16)
+            {
+                const __m256i c = _mm256_loadu_si256((const __m256i*)(p + x));
+                const __m256i e = _mm256_add_epi16(_mm256_loadu_si256((const __m256i*)(p + x - 1)), _mm256_loadu_si256((const __m256i*)(p + x + 1)));
+                _mm256_storeu_si256((__m256i*)(o + x), _mm256_add_epi16(e, _mm256_add_epi16(c, c)));
+            }
+            _mm256_zeroupper();
+            return;
+        }
+#endif
+        for(; x < end; x += 8)
+        {
+            const __m128i c = _mm_loadu_si128((const __m128i*)(p + x));
+            const __m128i e = _mm_add_epi16(_mm_loadu_si128((const __m128i*)(p + x - 1)), _mm_loadu_si128((const __m128i*)(p + x + 1)));
+            _mm_storeu_si128((__m128i*)(o + x), _mm_add_epi16(e, _mm_add_epi16(c, c)));
+        }
+    }
+    inline __m128i EdgeMix(unsigned short* p, const unsigned short* const* s, int x, int end, int kLoss, __m128i last)
+    {
+#ifndef VMOD_SIMDE
+        if(HasAVX2())
+        {
+            const __m256i loss = _mm256_set1_epi16((short)kLoss);
+            __m256i moved = _mm256_setzero_si256();
+            for(; x < end; x += 16)
+            {
+                const __m256i c = _mm256_loadu_si256((const __m256i*)(p + x)), m = _mm256_loadu_si256((const __m256i*)(s[1] + x));
+                const __m256i q = _mm256_add_epi16(_mm256_add_epi16(_mm256_loadu_si256((const __m256i*)(s[0] + x)), _mm256_loadu_si256((const __m256i*)(s[2] + x))), _mm256_add_epi16(m, m));
+                const __m256i same = _mm256_cmpeq_epi16(q, _mm256_slli_epi16(c, 4));
+                const __m256i o = _mm256_srli_epi16(_mm256_subs_epu16(q, _mm256_andnot_si256(same, loss)), 4);
+                moved = _mm256_or_si256(moved, _mm256_xor_si256(o, c));
+                _mm256_storeu_si256((__m256i*)(p + x), o);
+            }
+            const __m128i both = _mm_or_si128(_mm256_castsi256_si128(moved), _mm256_extracti128_si256(moved, 1));
+            _mm256_zeroupper();
+            return _mm_or_si128(last, both);
+        }
+#endif
+        const __m128i loss = _mm_set1_epi16((short)kLoss);
+        for(; x < end; x += 8)
+        {
+            const __m128i c = _mm_loadu_si128((const __m128i*)(p + x)), m = _mm_loadu_si128((const __m128i*)(s[1] + x));
+            const __m128i q = _mm_add_epi16(_mm_add_epi16(_mm_loadu_si128((const __m128i*)(s[0] + x)), _mm_loadu_si128((const __m128i*)(s[2] + x))), _mm_add_epi16(m, m));
+            const __m128i same = _mm_cmpeq_epi16(q, _mm_slli_epi16(c, 4));
+            const __m128i o = _mm_srli_epi16(_mm_subs_epu16(q, _mm_andnot_si128(same, loss)), 4);
+            last = _mm_or_si128(last, _mm_xor_si128(o, c));
+            _mm_storeu_si128((__m128i*)(p + x), o);
+        }
+        return last;
+    }
+
+    // Many passes of \be (see EdgeBlur) over v. A pass changes nothing where all is alike, and a value gets one pixel
+    // farther with each, so the picture is done in tiles, kEdgeStage passes at a time: a tile with as many pixels around
+    // it holds all that these passes read. Where the two are of one value the tile stays as it is; the others are made in
+    // a scratch of their own, so any number at once. There too, a pass goes only over the stretch of each row that something
+    // uneven has reached by then. The values are those of whole passes, one after another. v has w
+    // values a row and is left with the result; spare is as large. After the passes the two may have changed places
+#ifdef VMOD_SIMDE
+    const int kEdgeStage = 16, kEdgeTileX = 64, kEdgeTileY = 32;
+#else
+    const int kEdgeStage = 16, kEdgeTileX = 256, kEdgeTileY = 64;
+#endif
+    inline void EdgePasses(unsigned short*& v, unsigned short*& spare, size_t pitch, int w, int h, int n, int kLoss)
+    {
+        const int across = (w + kEdgeTileX - 1) / kEdgeTileX, down = (h + kEdgeTileY - 1) / kEdgeTileY;
+        std::vector<unsigned char> moved(down);
+        for(int left = n; left > 0; left -= kEdgeStage)
+        {
+            const int passes = (std::min)(left, kEdgeStage);
+            const unsigned short* const from = v;
+            unsigned short* const to = spare;
+            std::fill(moved.begin(), moved.end(), (unsigned char)0);
+            auto tiles = [&](int j)
+            {
+                // a row of the scratch: the tile, what is around it, and room for the vector loops to write past its end
+                enum { kRow = kEdgeTileX + 2 * kEdgeStage + 4 * kEdgeWide, kRows = kEdgeTileY + 2 * kEdgeStage };
+                static thread_local std::vector<unsigned short> room;
+                room.resize(kRow * (kRows + 3));
+                unsigned short* const t = room.data();
+                const int y0 = j * kEdgeTileY, y1 = (std::min)(h, y0 + kEdgeTileY);
+                const int top = (std::max)(0, y0 - passes), bottom = (std::min)(h, y1 + passes), rows = bottom - top;
+                for(int i = 0; i < across; i++)
+                {
+                    const int x0 = i * kEdgeTileX, x1 = (std::min)(w, x0 + kEdgeTileX);
+                    const int a = (std::max)(0, x0 - passes), b = (std::min)(w, x1 + passes), cols = b - a;
+                    const unsigned short one = from[pitch * top + a];
+                    const __m128i ones = _mm_set1_epi16((short)one);
+                    bool even = true;
+                    for(int y = top; y < bottom && even; y++)
+                    {
+                        const unsigned short* const p = from + pitch * y;
+                        __m128i other = _mm_setzero_si128();
+                        int x = a;
+                        for(; x + 8 <= b; x += 8) other = _mm_or_si128(other, _mm_xor_si128(_mm_loadu_si128((const __m128i*)(p + x)), ones));
+                        for(; x < b; x++) if(p[x] != one) even = false;
+                        if(_mm_movemask_epi8(_mm_cmpeq_epi8(other, _mm_setzero_si128())) != 0xffff) even = false;
+                    }
+                    if(even)
+                    {
+                        for(int y = y0; y < y1; y++) memcpy(to + pitch * y + x0, from + pitch * y + x0, (x1 - x0) * sizeof(short));
+                        continue;
+                    }
+                    for(int y = 0; y < rows; y++) memcpy(t + kRow * y, from + pitch * (top + y) + a, cols * sizeof(short));
+                    unsigned short* const sums = t + kRow * kRows;
+                    // the stretch of each row where a value differs from the one after it or the one below: a pixel can
+                    // only change in pass p if one of these is no farther than p from it
+                    struct Stretch { int from, to; };
+                    const Stretch none = { 1 << 20, -(1 << 20) };
+                    Stretch near1[kRows + 2], near2[kRows + 2], go[kRows + 2]; // (row y at y + 1)
+                    Stretch *reach = near1, *next = near2;
+                    reach[0] = reach[rows + 1] = next[0] = next[rows + 1] = none;
+                    for(int y = 0; y < rows; y++)
+                    {
+                        const unsigned short* const p = t + kRow * y;
+                        const unsigned short* const q = y + 1 < rows ? p + kRow : p;
+                        auto uneven = [&](int x) { return p[x] != q[x] || (x + 1 < cols && p[x] != p[x + 1]); };
+                        int x = 0, e = cols;
+                        while(x < e && !uneven(x)) x++;
+                        while(e > x && !uneven(e - 1)) e--;
+                        if(x < e) reach[y + 1].from = x, reach[y + 1].to = e;
+                        else reach[y + 1] = none;
+                    }
+                    __m128i last = _mm_setzero_si128();
+                    for(int pass = 1; pass <= passes; pass++)
+                    {
+                        // The picture's outermost pixels stay. Elsewhere what is right gets a pixel narrower with each pass
+                        const int l = a ? pass : 1, r = b < w ? cols - pass : cols - 1;
+                        const int u = top ? pass : 1, d = bottom < h ? rows - pass : rows - 1;
+                        if(l >= r || u >= d) break;
+                        for(int y = 1; y <= rows; y++)
+                        {
+                            next[y].from = (std::min)(reach[y].from, (std::min)(reach[y - 1].from, reach[y + 1].from)) - 1;
+                            next[y].to = (std::max)(reach[y].to, (std::max)(reach[y - 1].to, reach[y + 1].to)) + 1;
+                        }
+                        std::swap(reach, next);
+                        // kEdgeWide at a time: what is past a stretch comes out as it was
+                        for(int y = 0; y < rows + 2; y++)
+                        {
+                            const int x = (std::max)(l, reach[y].from), e = (std::min)(r, reach[y].to);
+                            if(y > u && y <= d && x < e) go[y].from = x, go[y].to = x + ((e - x + kEdgeWide - 1) & -kEdgeWide);
+                            else go[y] = none;
+                        }
+                        unsigned short* s[3] = { sums, sums + kRow, sums + 2 * kRow };
+                        auto sum = [&](int y, unsigned short* o)
+                        {
+                            // as far as the rows need it that read it: the one before, itself and the one after
+                            EdgeSums(t + kRow * y, o, (std::min)(go[y].from, (std::min)(go[y + 1].from, go[y + 2].from)),
+                                     (std::max)(go[y].to, (std::max)(go[y + 1].to, go[y + 2].to)));
+                        };
+                        sum(u - 1, s[0]);
+                        sum(u, s[1]);
+                        last = _mm_setzero_si128();
+                        for(int y = u; y < d; y++)
+                        {
+                            sum(y + 1, s[2]);
+                            unsigned short* const p = t + kRow * y;
+                            const unsigned short edge = p[r];
+                            last = EdgeMix(p, s, go[y + 1].from, go[y + 1].to, kLoss, last);
+                            p[r] = edge; // (the picture's last column, or a value no later pass reads)
+                            unsigned short* const f = s[0];
+                            s[0] = s[1], s[1] = s[2], s[2] = f;
+                        }
+                    }
+                    if(_mm_movemask_epi8(_mm_cmpeq_epi8(last, _mm_setzero_si128())) != 0xffff) moved[j] = 1;
+                    for(int y = y0; y < y1; y++) memcpy(to + pitch * y + x0, t + kRow * (y - top) + x0 - a, (x1 - x0) * sizeof(short));
+                }
+            };
+            if((long long)w * h * passes >= 1 << 19) DrawingJobs(down, tiles);
+            else for(int j = 0; j < down; j++) tiles(j);
+            std::swap(v, spare);
+            if(std::find(moved.begin(), moved.end(), 1) == moved.end()) break; // the other passes would change nothing
+        }
+    }
+
     // \be: each pixel becomes the mean of itself (4 parts), its four neighbours (2 each) and the four at the corners (1
     // each), and that n times. The outermost pixels stay as they are. This always rounded down, in 64ths of full
     // coverage, which took half of a 64th away with each pass wherever the coverage is not even: a part of its look, so
@@ -606,28 +807,28 @@ namespace vsfm
         const double part = strength - floor(strength);
         const int side = (int)(256 * part / (1 + 3 * part)); // 256ths that each neighbour gets
         if(!n && !side) return true;
-        const int kUnit = 16;                                     // 255 * 16 * 16 fits 16 bits
+        const int kUnit = kEdgeUnit;
         const int kLoss = (int)(7.5 / 16 * 255 / 64 * kUnit * 16 - 7.5 + 0.5); // (what the shift lets go is part of it)
 #ifdef VMOD_ACCEL
         if(vmod::accelerate({buf, fine, plane, w, h, nullptr, 0, 1, 0, n, kLoss, nullptr, nullptr, side})) return true;
 #endif
         const size_t pitch = ((size_t)w + 31) & ~(size_t)15;
-        unsigned short* const v = (unsigned short*)BigAlloc(pitch * h * sizeof(short));
+        unsigned short* v = (unsigned short*)BigAlloc(pitch * h * sizeof(short));
         if(!v) return false;
-        struct Free { unsigned short* p; ~Free() { BigFree(p); } } freed = { v };
-        for(int y = 0; y < h; y++)
+        struct Free { unsigned short* p; ~Free() { if(p) BigFree(p); } } freed = { v };
+        // one pass needs little: tiles are for many of them over a large picture. (Without the memory: whole passes)
+        unsigned short* spare = n >= 4 && (long long)w * h >= 16384 ? (unsigned short*)BigAlloc(pitch * h * sizeof(short)) : NULL;
+        const Free freed2 = { spare };
+        DrawingRows(h, w, [=](int first, int end)
         {
-            const unsigned char* const in = buf + 2 * (size_t)w * y + plane;
-            unsigned short* const o = v + pitch * y;
-            const unsigned short* const soft = fine ? fine + (size_t)w * y : NULL;
-            if(soft) for(int x = 0; x < w; x++) o[x] = (unsigned short)((soft[x] + kFineUnit / kUnit / 2) / (kFineUnit / kUnit));
-            else for(int x = 0; x < w; x++) o[x] = (unsigned short)(in[2 * x] * kUnit);
-        }
+            for(int y = first; y < end; y++) EdgeRead(buf + 2 * (size_t)w * y + plane, fine ? fine + (size_t)w * y : NULL, v + pitch * y, w);
+        }, 32, 1 << 18);
+        if(spare) EdgePasses(v, spare, pitch, w, h, n, kLoss);
 
         // rows of sums across: 1 2 1
         std::vector<unsigned short> sums(3 * pitch, 0);
         const __m128i loss = _mm_set1_epi16((short)kLoss);
-        for(int pass = 0; pass < n; pass++)
+        for(int pass = spare ? n : 0; pass < n; pass++)
         {
             unsigned short* s[3] = { sums.data(), sums.data() + pitch, sums.data() + 2 * pitch };
             auto across = [&](int y, unsigned short* o)
@@ -699,13 +900,10 @@ namespace vsfm
             }
         }
 
-        for(int y = 0; y < h; y++)
+        DrawingRows(h, w, [=](int first, int end)
         {
-            unsigned char* const o = buf + 2 * (size_t)w * y + plane;
-            const unsigned short* const p = v + pitch * y;
-            for(int x = 0; x < w; x++) o[2 * x] = (unsigned char)((p[x] + kUnit / 2) / kUnit);
-            if(fine) for(int x = 0; x < w; x++) fine[(size_t)w * y + x] = (unsigned short)(p[x] * (kFineUnit / kUnit));
-        }
+            for(int y = first; y < end; y++) EdgeWrite(v + pitch * y, buf + 2 * (size_t)w * y + plane, fine ? fine + (size_t)w * y : NULL, w);
+        }, 32, 1 << 18);
         return true;
     }
 }

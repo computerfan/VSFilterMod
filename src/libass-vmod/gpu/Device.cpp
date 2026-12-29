@@ -14,6 +14,7 @@
 #include <emscripten.h>
 #ifdef VMOD_WEB_HELPERS
 #include <emscripten/threading.h>
+#include "../platform/WebPool.h"
 #endif
 #endif
 
@@ -242,6 +243,11 @@ public:
         // data per row and has lower dispatch costs than WebGL readback.
         const uint64_t work=uint64_t(n)*j.edges;
         if(j.edges < firstGpuEdge()) return false;
+#ifdef VMOD_WEB_HELPERS
+        // The passes skip what is even and share out the rest. From four
+        // threads on they are done before the GPU's result can be read.
+        if(vsfm::WebWorkers().Capacity()>=4) return false;
+#endif
         if(pairedEdges) return work>=24u*1024*1024;
         return n>=512u*1024 && work>=96u*1024*1024;
 #else

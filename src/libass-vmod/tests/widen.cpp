@@ -228,7 +228,7 @@ int main()
     }
     for(int trial=0; trial<256; ++trial)
     {
-        const int ry = 1+trial%64, rx = rng()%97;
+        const int ry = 1+trial, rx = rng()%97;
         const int height = 16+rng()%300;
         std::vector<int> pen(ry+1);
         for(int d=0; d<=ry; ++d)
