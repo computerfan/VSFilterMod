@@ -198,6 +198,7 @@ LayoutResY: 1080
 | letters, where the video is stored narrower than it is shown (a DVD of 720x480, shown at 16:9) | as wide as if it were not | as wide as on the video the script was made for |
 | speed of `Banner;` and `Scroll up;` with a small delay | at most one pixel of the video in a millisecond | at most one pixel of `LayoutRes` in a millisecond |
 | `\fsvp`, `\fshp`, `\jitter` ([more](#what-be-fsvp-and-jitter-count-in)) | pixels of the video | pixels of `LayoutRes` |
+| `\rnd`, `\rndx`, `\rndy`, `\rndz` ([more](#what-rnd-counts-in)) | a 1 is 1/8 of a pixel of the video | a 1 is 1/8 of a pixel of `LayoutRes` |
 | `\be` ([more](#what-be-fsvp-and-jitter-count-in)) | so many passes over the pixels of the video | so many more passes as the video is larger than `LayoutRes` |
 
 The tags of this filter that have a length, such as `\bloom`, `\rays`, `\glass` and `\dof`, are in script pixels already, and a `\3d` card has the camera of its scene.
@@ -208,7 +209,7 @@ One script with `PlayResX: 640`, `PlayResY: 360` and without `ScaledBorderAndSha
 
 `{\bord5\blur2\frx40}Layout` with a border of 5 pixels of the video
 
-![The same line on a video of 640x360 and on one of 1920x1080. Without the keys the border on the large video is a third as wide; with them it is as on the small one.](img/layoutres.png)
+![The same line on a video of 640x360 and on one of 1920x1080. Without the keys the border on the large video is a third as wide and the word leans much more; with them both are as on the small one.](img/layoutres.png)
 
 **What to write.** In a new script, the same size as `PlayRes`. Every length is then in one unit. For an old script, the size of the video it was made on, as stored in the file. Leave the keys alone in a script that has them: they say what its numbers mean. Aegisub 3.5 offers to add them when you open a video.
 
@@ -668,7 +669,7 @@ The text above says pixels, but a 1 is **1/8 of a pixel of the video**: `\rnd8` 
 | r5.3.1-vmod | 1 script pixel: 8 times as far on a video of the script's size, with other random shapes |
 | from r5.3.1-vmod.1 | 1/8 of a pixel of the video, or of `LayoutRes`, as in the branch `main` of Masaiki's VSFilterMod |
 
-A script made with r5.3.1-vmod gets as rough as it was when each of its values is multiplied by 8: `\rnd1.5` becomes `\rnd12`. Scripts made with an older version need no change.
+A script made with r5.3.1-vmod gets as rough as it was when each of its values is multiplied by 8: `\rnd1.5` becomes `\rnd12`. On a video of another size than the script it also needs `LayoutResX` and `LayoutResY` of the size of `PlayRes`. This holds up to `\rnd4` of r5.3.1-vmod. Larger values meet the end of the random numbers, as above: they come out rougher than they were, and farther to the right and down. Scripts made with an older version need no change.
 
 ### Seed for `\rnd`
 
@@ -2551,6 +2552,8 @@ A depth channel holds one distance for each pixel. Nuke's manual warns that a Z 
 
 ## Old scripts
 
+Some tag changes in r5.3.1-vmod were wrong and are taken back in r5.3.1-vmod.1: `\blur`, `\xblur`, `\yblur`, `\fsvp`, `\fshp`, `\jitter`, `\rnd`, `\rndx`, `\rndy` and `\rndz` count as they did before it. Only scripts made with r5.3.1-vmod need new values for them.
+
 What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 
 | Tag | Before | In r5.3.1-vmod.1 | To keep the old look |
@@ -2581,7 +2584,7 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | see-through colours, and `\$vc` with four equal colours | up to a level or two off | exact ([more](#a-see-through-colour-to-the-level)) | – |
 | `\frx`, `\fry` on a drawing at `\p2` to `\p5` | a perspective that is far too strong | as at `\p1` ([more](#drawings-in-perspective-p2-and-up)) | – |
 | drawings at `\p6` and up, `\clip(6,...)` and up | too small: 62 percent at 6, half of that with every step | as large as written ([more](#drawings-in-perspective-p2-and-up)) | write the drawing smaller |
-| `\rnd`, `\rndx`, `\rndy`, `\rndz` | 1 was 1 script pixel in r5.3.1-vmod | 1 is 1/8 of a pixel of the video, as from r1 to r5.3.1 ([more](#what-rnd-counts-in)) | multiply the values of a script made with r5.3.1-vmod by 8 |
+| `\rnd`, `\rndx`, `\rndy`, `\rndz` | 1 was 1 script pixel in r5.3.1-vmod | 1 is 1/8 of a pixel of the video, as from r1 to r5.3.1 ([more](#what-rnd-counts-in)) | multiply the values of a script made with r5.3.1-vmod by 8, up to `\rnd4`; for a video of another size than the script, also give `LayoutResX` and `LayoutResY` the size of `PlayRes` |
 | `\jitter` on a drawing at `\p2` and up | divided by the scale of the drawing | as far as letters | divide the value by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |
 | `\z` and `\pos(x,y,z)` on a drawing at `\p2` and up with `\3d` | divided by the scale of the drawing | script pixels ([more](#depth-of-a-drawing-on-a-card)) | divide the depth by 2 at `\p2`, 4 at `\p3`, 8 at `\p4` |
 | `\kf` on letters with a border or a blur | too fast, and through early | at one speed over the letters ([more](#the-edge-of-a-sung-syllable-kf)) | – |

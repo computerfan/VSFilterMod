@@ -35,6 +35,12 @@ for name, tags in LOOKS:
     say((not n[0] and min(n[1:]) > 50) if leans else not any(n), 'the size of PlayRes, %s: %s pixels other than without the keys, at 1, 1.5, 2 and 3 times the size%s' % (name, n, ': it leans less' if leans else ''))
 n = off(draw(times(P, 2), text(r'\frz30'), layout=P, style='Box'), draw(times(P, 2), text(r'\frz30'), style='Box')); say(not n, 'the size of PlayRes, a box behind the text: %d' % n)
 
+# \rnd moves the points by 1/8 of a pixel of the video, or of the size that is named: as rough on every video then, and without the keys half as rough at twice the size
+def rough(k, tags, **a): return float(np.abs(draw(times(P, k), text(tags), **a) - draw(times(P, k), text(''), **a)).mean())
+for tags in (r'\rnd16', r'\rndx16', r'\rndy16'):
+    one = rough(1, tags); r = [rough(k, tags, **a) / one for k, a in ((2, {}), (2, {'layout': P}), (3, {'layout': P}))]
+    say(.4 < r[0] < .6 and max(abs(q - 1) for q in r[1:]) < .05, '%s: %.2f times as rough at twice the size without the keys, %.2f and %.2f times at twice and three times with them' % (tags, *r))
+
 # on the video it names, a script without ScaledBorderAndShadow is as without the keys, its perspective too
 for name, tags in LOOKS:
     v = times(P, 2); n = off(draw(v, text(tags), layout=v, bas='no'), draw(v, text(tags), bas='no')); say(not n, 'the video it names, ScaledBorderAndShadow: no, %s: %d' % (name, n))
