@@ -93,9 +93,9 @@ struct Question
             for(auto& gpu : c.suitable(true, bytes, 5)) q->names.push_back(gpu.label);
         }
         catch(...) {}
+        InterlockedExchange(&Asking(), 0); // (first: whoever waits may ask again at once)
         SetEvent(q->done);
         q->Release();
-        InterlockedExchange(&Asking(), 0);
         FreeLibraryAndExitThread(dll, 0);
     }
 };
