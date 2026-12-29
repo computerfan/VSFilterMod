@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>字幕逐帧对照 · libass-vmod</title>
+<style>
+*{box-sizing:border-box}
+:root{--paper:#f4f5f2;--ink:#142d38;--quiet:#536771;--line:#d9e0de;--teal:#006b61;--mint:#e0f2eb;--rust:#aa441b;--gold:#ffb454}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+button,select,input{color:inherit;font:inherit;background:white;border:1px solid #c8d3d0;border-radius:7px;padding:7px 11px;min-width:0}
+button,select{cursor:pointer}button:hover:not(:disabled){background:#e9f3ee}
+button:disabled{opacity:.48;cursor:default}
+button[aria-pressed="true"],button[aria-pressed="true"]:hover{background:var(--ink);color:white;border-color:var(--ink)}
+:focus-visible{outline:3px solid #00877a;outline-offset:2px}
+[hidden]{display:none!important}
+h1,h2,p,figure,pre{margin:0}
+main{max-width:1512px;padding:22px clamp(14px,3vw,54px) 30px;margin:auto}
+header,.row,.switch,.numbers,.pair,.pager{display:flex;align-items:center;gap:10px}
+header,.row{justify-content:space-between;flex-wrap:wrap}
+header{padding-bottom:18px;border-bottom:1px solid var(--line)}
+.brand{font:700 14px/1 ui-monospace,Consolas,monospace;color:var(--teal);display:flex;align-items:center;gap:11px}
+.logo{width:28px;height:21px;display:inline-block;border:2px solid var(--teal);border-radius:4px;position:relative}
+.logo:before,.logo:after{content:"";position:absolute;bottom:4px;left:4px;width:9px;height:3px;background:var(--teal)}
+.logo:after{left:15px;width:5px}
+.rev,code,pre,.mono{font-family:ui-monospace,Consolas,monospace}
+.rev{font-size:12px;color:var(--quiet)}
+h1{font-size:clamp(24px,3.2vw,33px);letter-spacing:-.04em;font-weight:720}
+h2{font-size:21px;line-height:1.3;overflow-wrap:anywhere}
+.overview{padding:20px 0 15px;gap:24px}
+small,.muted,figcaption{font-size:13px;color:var(--quiet)}
+.numbers{gap:24px;flex-wrap:wrap}.numbers div{display:grid;gap:1px}
+.numbers strong{font-weight:660;font-size:23px;line-height:1.2}
+.good{color:var(--teal)}.bad{color:var(--rust)}
+.switch{gap:4px;flex-wrap:wrap}.switch button{padding:7px 14px}
+.workspace{display:grid;grid-template-columns:260px minmax(0,1fr);gap:18px;align-items:start}
+aside,article{background:#fff;border:1px solid var(--line);border-radius:13px;overflow:hidden}
+aside{display:flex;flex-direction:column}
+.filters{display:grid;gap:9px;padding:14px;border-bottom:1px solid var(--line)}
+.filters>*{width:100%}.filters .row{font-size:13px;color:var(--quiet)}
+.reset{padding:0;color:var(--teal);border:none;font-size:13px}
+#list{max-height:clamp(360px,55vh,713px);overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain;padding:6px}
+#list button{width:100%;margin:1px 0;display:flex;justify-content:space-between;align-items:center;border:none;text-align:left;padding:9px;gap:6px}
+#list button[aria-current="true"]{background:var(--mint);box-shadow:inset 3px 0 var(--teal)}
+#list b{display:block;font-weight:620;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#list span:first-child{min-width:0}
+#list span:last-child{font:600 13px ui-monospace,Consolas,monospace;white-space:nowrap}
+article{padding:18px;display:grid;gap:15px}
+#scene{display:grid;gap:13px;min-width:0}
+.pager button{padding:4px 12px;font-size:19px;line-height:1.3}
+.pager output{min-width:72px;text-align:center;font-size:13px}
+#subtitle,#identity{overflow-wrap:anywhere}
+#subtitle{margin-top:4px}
+.pair{gap:12px;align-items:start}.pair>*{min-width:0;flex:1}
+figcaption{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap}
+figcaption b{font-weight:600;color:var(--ink)}
+canvas{display:block;max-width:100%;width:100%;border-radius:7px;background:#203040;cursor:crosshair}
+#inspect{display:grid;grid-template-columns:minmax(0,1.17fr) minmax(0,1fr);gap:16px;align-items:start}
+#inspect .pair{gap:7px}
+.sample-map{position:relative;overflow:hidden}
+#locator{position:absolute;pointer-events:none;width:22px;height:22px;border-radius:50%;transform:translate(-50%,-50%);border:1.5px solid #46ffda;box-shadow:0 0 0 1px #142d3877}
+#inspect canvas{image-rendering:pixelated}
+#inspect .pair canvas{cursor:default}
+#metrics{display:flex;gap:20px;flex-wrap:wrap;padding:12px 0;border-block:1px solid var(--line)}
+#metrics div{display:flex;gap:8px;align-items:baseline}
+#metrics b{font-size:17px}
+#point{font-size:12px;line-height:1.7;padding-top:7px;overflow-wrap:anywhere}
+#zoom{padding:1px 5px;font-size:12px;height:24px}
+.legend{display:flex;align-items:center;gap:5px;font-size:12px}
+.dot{display:inline-block;background:#ffd276;width:9px;height:9px;border-radius:2px}
+.dot.major{background:#ff6744;margin-left:4px}
+#selection{font-size:13px;background:#eff5f2;border-radius:7px;padding:9px 12px;line-height:1.7;overflow-wrap:anywhere}
+#selection.warn{background:#fff1e3;color:#81380f}
+#selection strong{font-weight:650}
+#evidence{padding-top:4px;font-size:13px;color:var(--quiet)}
+details{font-size:13px;color:var(--quiet);min-width:0}summary{cursor:pointer;color:var(--teal);font-weight:600}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f5f4;padding:12px;border-radius:6px;margin:9px 0;color:var(--ink)}
+footer{margin-top:15px;line-height:1.8;font-size:13px;color:var(--quiet);overflow-wrap:anywhere}
+#error{padding:16px;color:var(--rust)}
+#empty{padding:60px 18px;text-align:center;color:var(--quiet)}
+@media (max-width:1100px){main{padding:16px}.workspace{grid-template-columns:223px minmax(0,1fr);gap:12px}
+article{padding:14px}#inspect{grid-template-columns:1fr 1fr;gap:12px}.numbers{gap:16px}
+.numbers strong{font-size:19px}#metrics{gap:13px}.overview{gap:14px}}
+@media (max-width:820px){.workspace{display:flex;flex-direction:column;align-items:stretch}
+aside{order:2}.filters{grid-template-columns:1fr 1fr}.filters .row{grid-column:1/-1}
+#list{max-height:270px}.numbers{width:100%;justify-content:space-between}#inspect{grid-template-columns:1fr 1fr}
+header{gap:13px}.overview{padding-top:13px}.rev{font-size:11px}}
+@media (max-width:560px){.filters,#inspect{grid-template-columns:1fr}.compare{display:grid;grid-template-columns:1fr}
+.numbers{display:grid;grid-template-columns:repeat(2,1fr)}.numbers div{display:flex;gap:7px;align-items:baseline}
+header .rev{display:none}.pager{gap:5px}.switch button{padding:7px 9px}main{padding:11px}
+#metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px}#metrics b{font-size:15px}
+#metrics div{gap:5px}#inspect .pair{max-width:410px}}
+</style>
+<main>
+<header>
+  <span class="brand"><span class="logo" aria-hidden="true"></span>libass-vmod</span>
+  <span class="rev" id="build"></span>
+  <div class="switch" aria-label="样例集">
+    <button id="fonts" aria-pressed="true">字体排版</button>
+    <button id="tags" aria-pressed="false">固定标签</button>
+  </div>
+</header>
+<section class="row overview">
+  <div><h1>字幕逐帧对照</h1><p class="muted" id="summary"></p></div>
+  <div class="numbers">
+    <div><small>总帧数</small><strong id="total"></strong></div>
+    <div><small>完全一致</small><strong class="good" id="equal"></strong></div>
+    <div><small>有差异</small><strong class="bad" id="different"></strong></div>
+    <div><small>差异像素合计</small><strong id="pixels"></strong></div>
+  </div>
+</section>
+<div class="workspace">
+  <aside aria-label="筛选帧">
+    <div class="filters">
+      <input id="query" type="search" placeholder="搜索字体、文件、文字或标签" aria-label="搜索字体、文件、文字或标签">
+      <select id="group" aria-label="样例分组"></select>
+      <select id="filter" aria-label="帧状态">
+        <option value="all">全部帧</option><option value="diff">仅有差异</option>
+        <option value="small">仅差 1 至 10 个像素</option><option value="exact">仅完全一致</option>
+        <option value="cross">系统与指定字体画面不同</option>
+        <option value="missing">GDI 主字体不在指定文件中</option>
+      </select>
+      <input type="number" min="0" step="1" id="minimum" placeholder="最少差异像素数" aria-label="最少差异像素数">
+      <select id="sort" aria-label="排序">
+        <option value="source">按测试顺序</option><option value="changed">按差异像素数降序</option>
+        <option value="percent">按归一化误差降序</option>
+      </select>
+      <div class="row"><span id="count"></span><button class="reset" id="reset">重置筛选</button></div>
+    </div>
+    <div id="list" aria-label="帧列表"></div>
+  </aside>
+  <article>
+    <div class="row">
+      <div class="switch" aria-label="与原版比较的对象">
+        <button id="native" aria-pressed="true">系统选字 · CSRI</button>
+        <button id="web" aria-pressed="false">指定字体 · Wasm</button>
+        <button id="aligned" aria-pressed="false">原版选字 · Wasm</button>
+      </div>
+      <div class="pager">
+        <button id="prev" aria-label="上一帧" title="上一帧（←）">←</button>
+        <output id="pos"></output>
+        <button id="next" aria-label="下一帧" title="下一帧（→）">→</button>
+      </div>
+    </div>
+    <p id="empty" hidden>没有符合条件的帧。<button class="reset" id="clear">显示全部</button></p>
+    <p id="error" role="alert" hidden></p>
+    <section id="scene">
+      <div><h2 id="family"></h2><p id="subtitle" class="muted"></p></div>
+      <div id="selection" hidden><strong id="picked"></strong><p id="provided"></p></div>
+      <div class="pair compare">
+        <figure><figcaption><b>原版 VSFilterMod</b>GDI</figcaption><canvas id="left" aria-label="原版画面"></canvas></figure>
+        <figure><figcaption><b>libass-vmod</b><span id="engine"></span></figcaption><canvas id="right" aria-label="移植版画面"></canvas></figure>
+      </div>
+      <div id="metrics">
+        <div><small>差异像素</small><b id="changed"></b></div>
+        <div><small>差值 &gt; 4</small><b id="over4"></b></div>
+        <div><small>最大差值</small><b id="peak"></b></div>
+        <div><small>归一化误差</small><b id="percent"></b></div>
+      </div>
+      <div id="inspect">
+        <figure>
+          <figcaption><b>差异位置</b><span class="legend"><i class="dot"></i>1–4 <i class="dot major"></i>5–255</span></figcaption>
+          <div class="sample-map"><canvas id="map" aria-label="差异像素位置"></canvas><i id="locator" aria-hidden="true"></i></div>
+        </figure>
+        <figure>
+          <figcaption><b>局部对照</b><span>原版 / 移植版</span>
+            <select id="zoom" aria-label="局部倍率"><option value="2">2×</option><option value="4" selected>4×</option><option value="8">8×</option><option value="16">16×</option></select>
+          </figcaption>
+          <div class="pair"><canvas id="zoomA" aria-label="原版局部"></canvas><canvas id="zoomB" aria-label="移植版局部"></canvas></div>
+          <div id="point" class="mono"></div>
+        </figure>
+      </div>
+      <p id="evidence"></p>
+      <details><summary>查看 ASS 对白和比较方法</summary>
+        <pre id="dialogue" dir="ltr"></pre>
+        <p id="method"></p>
+        <p id="identity"></p>
+        <p>差值取单个像素各通道绝对差的最大值。归一化误差为所有像素差值之和除以原版文字相对背景的总强度，可能超过 100%。</p>
+        <p>绿色圆圈标出取样点，默认选择差值最大的像素。一致帧以画面中心为起点。点击任意一张全图可移动取样点，左右方向键可逐帧查看。</p>
+      </details>
+    </section>
+  </article>
+</div>
+<footer>
+  <p id="limits"></p>
+  <p>本页仅包含实际渲染结果，可离线使用。坐标从左上角的 (0, 0) 开始。缩略图可能经过浏览器缩放，统计值来自原始分辨率。</p>
+  <details><summary>查看构建与数据来源</summary><p id="source" class="mono"></p></details>
+</footer>
+</main>
+<script id="data" type="application/json">/*GALLERY_DATA*/</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const data = JSON.parse($('data').textContent);
+$('data').remove();
+const {frames, width: W, height: H} = data;
+const groups = {
+  generated:'自制 TrueType', latin:'拉丁文字', cjk:'中日韩文字', additional:'扩展字体',
+  variable:'可变字体', holdout:'第一轮 · 常规字体', 'holdout-variable':'第一轮 · 可变字体',
+  scripts:'第二轮 · 多语言', postscript:'PostScript', tags:'固定标签'
+};
+const byId = ['left','right','map'].map($);
+for (const el of byId) { el.width = W; el.height = H; }
+const [left, right, map] = byId.map(el => el.getContext('2d', {willReadFrequently:true}));
+const zooms = ['zoomA','zoomB'].map(id => {
+  const el = $(id);
+  el.width = 320; el.height = 208;
+  return el.getContext('2d');
+});
+const fmt = n => n.toLocaleString('zh-CN');
+const label = f => f.family || '\\' + f.name;
+const sample = f => f.family ? f.name.split(' \\fn')[0] : '';
+function style(f) {
+  if (!f.family) return '固定标签';
+  const size = /\\fs(\d+)/.exec(f.name)?.[1];
+  return [size && '字号 ' + size, /\\b1/.test(f.name) ? '粗体' : '常规', /\\i1/.test(f.name) && '斜体'].filter(Boolean).join(' · ');
+}
+const audited = frames.filter(f => f.group !== 'tags').every(f => f.selection);
+let tags = false, mode = 'native', current = null, view = [], set = [], index = -1;
+let epoch = 0, target = null, differences = null;
+const stats = f => mode === 'native' ? f.csri : f[mode] || f.visible || f.csri;
+const txt = (id, value) => { $(id).textContent = value; };
+const pressed = (id, value) => $(id).setAttribute('aria-pressed', String(value));
+const build = [data.upstream && 'VSFilterMod ' + data.upstream, data.revision && 'libass-vmod ' + data.revision].filter(Boolean).join('  /  ');
+txt('build', build);
+txt('source', build + ' · JSON SHA-256 ' + data.report + (data.skipped.length ? ' · 缺少字体 ' + data.skipped.join('、') : ''));
+$('tags').hidden = !frames.some(f => f.group === 'tags');
+function summary() {
+  pressed('fonts', !tags); pressed('tags', tags);
+  for (const id of ['native','web','aligned']) pressed(id,mode === id);
+  $('aligned').hidden = tags || !audited;
+  $('filter').querySelector('[value="missing"]').hidden = tags || !audited;
+  set = frames.filter(f => (f.group === 'tags') === tags);
+  const diff = set.filter(f => stats(f).changed).length;
+  txt('summary', (tags ? '每个启用标签各一例' : new Set(set.map(f => f.family)).size + ' 个字体家族') +
+    ' · ' + W + ' × ' + H + ' · 2200 ms');
+  txt('total', fmt(set.length)); txt('equal', fmt(set.length - diff)); txt('different', fmt(diff));
+  txt('pixels', fmt(set.reduce((a,f) => a + stats(f).changed, 0)));
+  txt('engine', mode !== 'native' ? 'Node / Wasm' : 'Windows / CSRI');
+  txt('method', mode === 'aligned' ? '保持 ASS 不变。每个样例单独传入 GDI 选中的文件，默认字体使用 GDI 返回的家族名。对照不透明 RGBA。' :
+    mode === 'web' ? '原版 CSRI 视频结果和 Node 中的 Wasm 都转换为不透明 RGBA，按指定文件加载字体。' :
+    '原版和独立库均按 Windows 字体家族名调用。统计比较 CSRI 的四个字节，含反向覆盖率。图片显示 RGB，不透明视频忽略第四字节。');
+  txt('limits', tags ? '固定样例使用本机 Arial 和 Times New Roman。该组仅检查给定文字、参数和时间点。' :
+    '字体结果是开发回归。两轮新增样例已参与后续调试。顶部统计覆盖当前整个样例集，筛选只调整列表。');
+}
+function reset(initial = false) {
+  $('query').value = $('minimum').value = '';
+  $('group').replaceChildren(new Option('全部分组', ''));
+  for (const id of new Set(set.map(f => f.group))) $('group').add(new Option(groups[id] || id, id));
+  $('group').hidden = tags;
+  $('filter').value = initial && !tags && set.some(f => stats(f).changed) ? 'diff' : 'all';
+  $('sort').value = initial && !tags ? 'changed' : 'source';
+  refresh(initial ? null : current);
+}
+function matches(f) {
+  const diff = stats(f).changed;
+  if (diff < Number($('minimum').value)) return false;
+  switch ($('filter').value) {
+    case 'diff': return diff > 0;
+    case 'exact': return !diff;
+    case 'small': return diff > 0 && diff <= 10;
+    case 'cross': return !f.webSame;
+    case 'missing': return f.selection && !f.selection.supplied;
+    default: return true;
+  }
+}
+function refresh(keep) {
+  const q = $('query').value.toLowerCase().trim(), group = $('group').value;
+  view = set.filter(f => (!group || f.group === group) && matches(f) &&
+    (!q || [f.family, f.name, f.dialogue, f.selection?.face, f.selection?.file, ...(f.files || [])].join(' ').toLowerCase().includes(q)));
+  const sort = $('sort').value;
+  if (sort !== 'source') view.sort((a,b) => stats(b)[sort] - stats(a)[sort]);
+  txt('count', '筛选结果  ' + view.length + ' / ' + set.length);
+  const items = document.createDocumentFragment();
+  for (const [i, f] of view.entries()) {
+    const button = document.createElement('button');
+    const heading = document.createElement('span'), title = document.createElement('b');
+    const detail = document.createElement('small'), result = document.createElement('span');
+    const {changed} = stats(f);
+    title.textContent = label(f);
+    detail.textContent = style(f) + (f.group === 'generated' ? ' · ' + sample(f) : '');
+    result.textContent = changed ? fmt(changed) : '一致';
+    result.className = changed ? 'bad' : 'good';
+    heading.append(title,detail); button.append(heading,result);
+    button.title = f.name; button.addEventListener('click', () => select(i));
+    items.append(button);
+  }
+  $('list').replaceChildren(items);
+  index = -1;
+  select(view.length ? Math.max(0,view.indexOf(keep)) : -1);
+}
+function loadImage(encoded) {
+  const img = new Image();
+  img.src = 'data:image/png;base64,' + encoded;
+  return img.decode().then(() => img);
+}
+function inspect(x,y) {
+  if (!differences) return;
+  x = Math.max(0,Math.min(W-1,x)); y = Math.max(0,Math.min(H-1,y));
+  target = [x,y];
+  $('locator').style.left = ((x+.5)*100/W) + '%';
+  $('locator').style.top = ((y+.5)*100/H) + '%';
+  const mag = Number($('zoom').value), side = 320 / mag, high = 208 / mag;
+  const colors = [];
+  for (const [i, ctx] of [left,right].entries()) {
+    const z = zooms[i];
+    z.fillStyle = '#122432'; z.fillRect(0,0,320,208); z.imageSmoothingEnabled = false;
+    const x0 = x - Math.floor(side/2), y0 = y - Math.floor(high/2);
+    z.drawImage(ctx.canvas,x0,y0,side,high,0,0,320,208);
+    z.strokeStyle = '#46ffda'; z.lineWidth = 1;
+    z.strokeRect((x-x0)*mag-.5,(y-y0)*mag-.5,mag+1,mag+1);
+    colors.push('#' + Array.from(ctx.getImageData(x,y,1,1).data.slice(0,3), v => v.toString(16).padStart(2,'0')).join('').toUpperCase());
+  }
+  txt('point', '(' + x + ', ' + y + ')  ' + colors.join(' → ') + '  Δ ' + differences[4*(y*W+x)]);
+}
+async function draw(f, s, key) {
+  const original = loadImage(f.original);
+  const second = f[mode + 'Image'] || f.native;
+  const [a,b,d] = await Promise.all([original, second ? loadImage(second) : original, s.map && loadImage(s.map)]);
+  if (key !== epoch) return;
+  left.drawImage(a,0,0); right.drawImage(b,0,0);
+  map.clearRect(0,0,W,H);
+  if (d) map.drawImage(d,0,0);
+  differences = map.getImageData(0,0,W,H).data;
+  const image = left.getImageData(0,0,W,H);
+  for (let i=0; i<differences.length; i+=4) {
+    const v = differences[i];
+    if (v) {
+      image.data[i] = 255; image.data[i+1] = v > 4 ? 103 : 210; image.data[i+2] = v > 4 ? 68 : 118;
+    } else {
+      image.data[i] = 12 + image.data[i]*.25;
+      image.data[i+1] = 20 + image.data[i+1]*.25;
+      image.data[i+2] = 28 + image.data[i+2]*.25;
+    }
+  }
+  map.putImageData(image,0,0);
+  inspect(...(s.point || [W>>1,H>>1]));
+  $('scene').style.visibility = 'visible';
+  $('scene').setAttribute('aria-busy','false');
+}
+function select(i) {
+  const key = ++epoch;
+  differences = target = null;
+  $('error').hidden = true;
+  $('scene').hidden = i < 0;
+  $('next').disabled = i < 0 || i + 1 >= view.length;
+  $('prev').disabled = i <= 0;
+  $('empty').hidden = i >= 0;
+  txt('pos', (i + 1) + ' / ' + view.length);
+  const list = $('list');
+  list.children[index]?.removeAttribute('aria-current');
+  current = view[i]; index = i;
+  if (!current) return;
+  const button = list.children[i];
+  button.setAttribute('aria-current','true');
+  const box = list.getBoundingClientRect(), row = button.getBoundingClientRect();
+  if (row.top < box.top) list.scrollTop += row.top - box.top - 6;
+  else if (row.bottom > box.bottom) list.scrollTop += row.bottom - box.bottom + 6;
+  const f = current, s = stats(f);
+  txt('family', label(f));
+  txt('subtitle', f.family ? [style(f), sample(f), groups[f.group] || f.group].join('  /  ') : f.dialogue.split(',,').at(-1));
+  for (const id of ['changed','over4','peak']) txt(id, fmt(s[id]));
+  $('changed').className = s.changed ? 'bad' : 'good';
+  txt('percent', s.percent.toFixed(4) + '%');
+  txt('dialogue', f.dialogue);
+  const diffLabel = value => value ? '一致' : '不同';
+  const p = f.selection;
+  $('selection').hidden = !p;
+  if (p) {
+    const weight = '字重请求 ' + p.requestedWeight + (p.baseWeight ? '，文件基础字重 ' + p.baseWeight : '') + (p.variable ? '（可变字体）' : '');
+    txt('picked', '原版 GDI 选中 ' + p.face + '  ·  ' + p.file + '  ·  ' + weight);
+    const selected = mode === 'aligned' ? p.file : f.files.join('、');
+    const verdict = mode === 'aligned' ? '已按原版主字体文件重新渲染' :
+      p.supplied ? '包含原版主字体文件' : '缺少原版主字体文件';
+    txt('provided', (mode === 'native' ? '本组 Web 指定文件' : 'Wasm 本次输入') + '  ' + selected + '  ·  ' + verdict);
+    $('selection').className = !p.supplied && mode !== 'aligned' ? 'warn' : '';
+  }
+  txt('identity', p ? '主字体文件 SHA-256  ' + p.sha256 +
+    '。按本例家族、字号、字重、斜体和字符集查询 GDI。集合文件中的子字体、可变轴和逐字符回退仍可能影响结果。' : '');
+  const aligned = mode === 'aligned';
+  const notes = ['系统选字与' + (aligned ? '原版选字' : '指定字体') + ' Wasm 可见像素' + diffLabel(aligned ? f.alignedSame : f.webSame)];
+  if ('attached' in f) notes.push('同文件的原生 C API 与 Wasm ' + diffLabel(aligned ? p.webMatchesAttached : f.attached));
+  txt('evidence', notes.join('。') + '。点击上方画面可移动取样点。');
+  $('scene').style.visibility = 'hidden';
+  $('scene').setAttribute('aria-busy','true');
+  draw(f,s,key).catch(error => {
+    if (key !== epoch) return;
+    $('scene').hidden = true; $('error').hidden = false;
+    txt('error','图像无法读取。' + error.message);
+  });
+}
+for (const id of ['fonts','tags']) $(id).onclick = () => {
+  if (tags === (id === 'tags')) return;
+  tags = id === 'tags';
+  if (tags && mode === 'aligned') mode = 'web';
+  summary(); reset(true);
+};
+for (const id of ['native','web','aligned']) $(id).onclick = () => {
+  mode = id;
+  // Switching comparison sources must not silently jump to another frame.
+  if (current && !matches(current)) {
+    $('filter').value = 'all';
+    $('minimum').value = '';
+  }
+  summary(); refresh(current);
+};
+for (const id of ['reset','clear']) $(id).onclick = () => reset();
+for (const id of ['group','query','filter','sort','minimum']) $(id).oninput = () => refresh(current);
+$('prev').onclick = () => select(index-1);
+$('next').onclick = () => select(index+1);
+$('zoom').onchange = () => { if (target) inspect(...target); };
+for (const canvas of byId) canvas.onclick = event => {
+  const r = canvas.getBoundingClientRect();
+  inspect(Math.floor((event.clientX-r.left)*W/r.width), Math.floor((event.clientY-r.top)*H/r.height));
+};
+window.onkeydown = e => {
+  if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  const id = e.key === 'ArrowLeft' ? 'prev' : e.key === 'ArrowRight' ? 'next' : '';
+  if (id) { e.preventDefault(); $(id).click(); }
+};
+summary(); reset(true);
+</script>
+</html>

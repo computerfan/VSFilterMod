@@ -1,0 +1,283 @@
+cmake_minimum_required(VERSION 3.20)
+project(libass-vmod VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+set(SRC "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set(ASS "${SRC}/libass")
+set(SUB "${SRC}/subtitles")
+if(MSVC)
+  # Keep the low-memory handler private to this DLL, as in VSFilterMod.
+  if(NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  endif()
+  add_compile_options(/utf-8 /bigobj)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE)
+elseif(EMSCRIPTEN)
+  # Native Wasm exception handling keeps JavaScript trampolines out of
+  # the C++ stack when a WebGPU dispatch suspends a render through JSPI.
+  add_compile_options(-fwasm-exceptions -msimd128)
+  option(VMOD_WEB_THREADS "Build the optional hosted Worker with a shared Wasm heap" OFF)
+  if(VMOD_WEB_THREADS)
+    add_compile_options(-pthread)
+    add_link_options(-pthread)
+  endif()
+endif()
+
+include(dependencies.cmake)
+include(interpreter.cmake)
+
+set(effects Encoding.cpp gpu/Device.cpp ${SUB}/RTS.cpp ${SUB}/Rasterizer.cpp ${SUB}/OverlayMix.cpp ${SUB}/MatteDepth.cpp
+    ${SUB}/MadeCode.cpp ${SUB}/MadeTags.cpp ${SUB}/PackedLines.cpp
+    ${SUB}/NoiseRow.cpp ${SUB}/STS.cpp ${SUB}/Refused.cpp)
+if(EMSCRIPTEN)
+  set(web_dest web)
+  if(VMOD_WEB_THREADS)
+    set(web_dest web/parallel)
+  endif()
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/gpu/blur.comp" VMOD_BLUR_SHADER)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gpu/blur.comp")
+  configure_file(web/gpu.mjs.in gpu.mjs @ONLY)
+  foreach(file player.mjs libass-vmod.mjs libass-vmod.d.mts worker.mjs worker.d.mts render-worker.mjs bitmap.mjs webgpu.mjs grid.mjs particles.mjs)
+    configure_file("web/${file}" "${file}" COPYONLY)
+    if(NOT VMOD_WEB_THREADS OR NOT file MATCHES "(^worker\\.mjs$|\\.d\\.mts$)")
+      install(FILES "web/${file}" DESTINATION ${web_dest})
+    endif()
+  endforeach()
+  install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/ass-vmod.mjs"
+    "${CMAKE_CURRENT_BINARY_DIR}/ass-vmod.wasm"
+    "${CMAKE_CURRENT_BINARY_DIR}/gpu.mjs" DESTINATION ${web_dest})
+  foreach(file index.html start.mjs demo.mjs local-fonts.mjs style.css sky.svg sample.ass player.mts)
+    configure_file("web/demo/${file}" "demo/${file}" COPYONLY)
+    if(NOT VMOD_WEB_THREADS)
+      install(FILES "web/demo/${file}" DESTINATION web/demo)
+    endif()
+  endforeach()
+  include(CTest)
+  if(BUILD_TESTING)
+    find_program(VMOD_NODE node NO_CMAKE_FIND_ROOT_PATH)
+    if(VMOD_NODE)
+      add_test(NAME vmod-web COMMAND "${VMOD_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/web.mjs"
+        "${CMAKE_CURRENT_BINARY_DIR}")
+      add_test(NAME vmod-points COMMAND "${VMOD_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/points.mjs"
+        "${CMAKE_CURRENT_BINARY_DIR}")
+      set_tests_properties(vmod-points PROPERTIES TIMEOUT 30)
+      add_test(NAME vmod-player COMMAND "${VMOD_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/player.mjs"
+        "${CMAKE_CURRENT_BINARY_DIR}")
+      add_test(NAME vmod-local-fonts COMMAND "${VMOD_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/local-fonts.mjs"
+        "${CMAKE_CURRENT_BINARY_DIR}")
+    endif()
+  endif()
+  add_executable(ass-vmod vmod.cpp AssText.cpp ${effects})
+  target_compile_definitions(ass-vmod PRIVATE VMOD_PARTICLES)
+  set_target_properties(ass-vmod PROPERTIES SUFFIX ".mjs")
+  set(vmod_runtime HEAPU8,HEAP32,UTF8ToString)
+  if(VMOD_WEB_THREADS)
+    # Start the helpers before a render can block waiting for them.
+    # Never queue a thread creation that needs the caller's event loop.
+    # Keep fixed-length JS views over growable Wasm memory. Firefox
+    # WebGL rejects texSubImage2D on a resizable ArrayBufferView.
+    set(VMOD_WEB_HELPERS 7 CACHE STRING "Maximum helper threads for the hosted Worker")
+    if(NOT VMOD_WEB_HELPERS MATCHES "^([1-9]|1[0-5])$")
+      message(FATAL_ERROR "VMOD_WEB_HELPERS must be between 1 and 15")
+    endif()
+    target_compile_definitions(ass-vmod PRIVATE VMOD_WEB_HELPERS=${VMOD_WEB_HELPERS})
+    # Respect a small host (or a privacy-limited core count). Publish
+    # the actual pool size once, before any C++ job can start.
+    set(vmod_pool "Math.min(${VMOD_WEB_HELPERS},(globalThis.navigator?.hardwareConcurrency||4)>>>1)")
+    target_link_options(ass-vmod PRIVATE "-sPTHREAD_POOL_SIZE=Module['vmodHelpers']=${vmod_pool}"
+      -sPTHREAD_POOL_SIZE_STRICT=2 -sDEFAULT_PTHREAD_STACK_SIZE=4194304
+      -sINITIAL_MEMORY=67108864)
+    string(APPEND vmod_runtime ",PThread")
+  endif()
+  # Emscripten 7 no longer reads Module.wasmBinary by default. Keep the
+  # usual module hooks as well as support for embedded / preloaded bytes.
+  string(JOIN "," vmod_module_options
+    ENVIRONMENT arguments canvas dynamicLibraries elementPointerLock
+    instantiateWasm locateFile monitorRunDependencies noExitRuntime noInitialRun
+    onAbort onExit onRuntimeInitialized postRun preInit preRun print printErr
+    setStatus statusMessage stderr stdin stdout thisProgram wasm websocket wasmBinary)
+  set_property(TARGET ass-vmod APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/points-library.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/webgpu-library.js")
+  target_link_options(ass-vmod PRIVATE --no-entry -fwasm-exceptions -msimd128
+    "--js-library=${CMAKE_CURRENT_SOURCE_DIR}/web/points-library.js"
+    "--js-library=${CMAKE_CURRENT_SOURCE_DIR}/web/webgpu-library.js"
+    -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=4194304 -sMODULARIZE -sEXPORT_ES6
+    -sENVIRONMENT=web,worker,node -sEXPORTED_FUNCTIONS=_malloc,_free
+    "-sINCOMING_MODULE_JS_API=${vmod_module_options}"
+    "-sEXPORTED_RUNTIME_METHODS=${vmod_runtime}")
+else()
+  add_library(ass-vmod SHARED vmod.cpp AssText.cpp ${effects})
+  option(VMOD_CSRI "Export CSRI player entry points" ON)
+  if(VMOD_CSRI)
+    target_sources(ass-vmod PRIVATE csri.cpp platform/FrameBackup.cpp)
+    target_compile_definitions(ass-vmod PRIVATE VMOD_CSRI)
+  endif()
+  set_target_properties(ass-vmod PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 0 PREFIX "lib")
+  if(UNIX AND NOT APPLE)
+    target_link_options(ass-vmod PRIVATE -Wl,--no-undefined)
+    find_package(Threads REQUIRED)
+    target_link_libraries(ass-vmod PRIVATE Threads::Threads)
+  endif()
+  if(WIN32)
+    target_link_libraries(ass-vmod PRIVATE gdi32 advapi32)
+  endif()
+  if(UNIX)
+    find_package(Iconv)
+    if(Iconv_FOUND)
+      target_compile_definitions(ass-vmod PRIVATE VMOD_ICONV)
+      target_link_libraries(ass-vmod PRIVATE Iconv::Iconv)
+    endif()
+  endif()
+  include(GNUInstallDirs)
+  install(TARGETS ass-vmod)
+  install(FILES libass-vmod.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  if(VMOD_CSRI)
+    install(FILES ${SRC}/vsfilter/csri.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(FILES ${SRC}/vsfilter/csri/stream.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/csri)
+  endif()
+endif()
+target_include_directories(ass-vmod PRIVATE ${ASS}/libass ${SRC}/libpng ${SRC}/zlib
+  ${SRC}/xz ${SRC}/zstd/lib ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(ass-vmod PRIVATE VMOD_PORTABLE VMOD_BUILD VMOD_ACCEL _VSMOD UNICODE _UNICODE)
+target_link_libraries(ass-vmod PRIVATE vmod-ass vmod-ft vmod-codecs vmod-interpreter)
+option(VMOD_VULKAN "Build optional Vulkan support when the SDK is available" ON)
+if(VMOD_VULKAN AND NOT EMSCRIPTEN)
+  find_path(VMOD_VULKAN_HEADERS vulkan/vulkan_core.h HINTS "$ENV{VULKAN_SDK}/Include" "$ENV{VULKAN_SDK}/include")
+  find_program(VMOD_GLSLANG glslangValidator HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin" NO_CMAKE_FIND_ROOT_PATH)
+  if(VMOD_VULKAN_HEADERS AND VMOD_GLSLANG)
+    set(blur_header "${CMAKE_CURRENT_BINARY_DIR}/vmod_blur.h")
+    set(noise_header "${CMAKE_CURRENT_BINARY_DIR}/vmod_noise.h")
+    add_custom_command(OUTPUT "${noise_header}"
+      COMMAND "${VMOD_GLSLANG}" -V --target-env vulkan1.0 -S comp --vn vmodNoiseCode
+        -o "${noise_header}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/noise.comp"
+      DEPENDS gpu/noise.comp VERBATIM)
+    add_custom_command(OUTPUT "${blur_header}"
+      COMMAND "${VMOD_GLSLANG}" -V --target-env vulkan1.0 -S comp --vn vmodBlurCode
+        -o "${blur_header}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/blur.comp"
+      DEPENDS gpu/blur.comp VERBATIM)
+    target_sources(ass-vmod PRIVATE gpu/Vulkan.cpp "${blur_header}" "${noise_header}")
+    target_include_directories(ass-vmod PRIVATE "${VMOD_VULKAN_HEADERS}" "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(ass-vmod PRIVATE VMOD_VULKAN)
+    if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+      function(vmod_particle_kernel id source large rotated)
+        set(out "${CMAKE_CURRENT_BINARY_DIR}/vmod_particle${id}.h")
+        add_custom_command(OUTPUT "${out}"
+          COMMAND "${VMOD_GLSLANG}" -V --target-env vulkan1.0 -S comp
+            "-DLARGE=${large}" "-DROTATED=${rotated}" --vn "vmodParticle${id}"
+            -o "${out}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/${source}.comp"
+          DEPENDS gpu/${source}.comp gpu/particle.glsl gpu/exposure.glsl VERBATIM)
+        target_sources(ass-vmod PRIVATE "${out}")
+      endfunction()
+      vmod_particle_kernel(0 expose 0 0)
+      vmod_particle_kernel(1 composite 0 0)
+      vmod_particle_kernel(2 expose 1 0)
+      vmod_particle_kernel(3 expose 1 1)
+      vmod_particle_kernel(4 expose 0 1)
+      vmod_particle_kernel(5 expose 2 1)
+      target_compile_definitions(ass-vmod PRIVATE VMOD_PARTICLES)
+    endif()
+    target_link_libraries(ass-vmod PRIVATE ${CMAKE_DL_LIBS})
+  else()
+    message(STATUS "Vulkan headers or glslangValidator unavailable. Building CPU backend.")
+  endif()
+endif()
+if(MSVC AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "ARM|arm")
+  set_source_files_properties(${SUB}/NoiseRow.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+  if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    target_sources(ass-vmod PRIVATE platform/StampAVX2.cpp platform/FrameAVX2.cpp)
+    set_source_files_properties(platform/StampAVX2.cpp platform/FrameAVX2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    set_source_files_properties(vmod.cpp PROPERTIES COMPILE_DEFINITIONS VMOD_FRAME_AVX2)
+    set_source_files_properties(${SUB}/Rasterizer.cpp PROPERTIES COMPILE_DEFINITIONS VMOD_EXTERNAL_STAMP)
+  endif()
+else()
+  # Portable aliases lower the existing SSE and AVX kernels to the target ISA.
+  find_path(SIMDE_INCLUDE_DIR simde/x86/avx2.h)
+  if(NOT SIMDE_INCLUDE_DIR)
+    include(FetchContent)
+    FetchContent_Declare(simde GIT_REPOSITORY https://github.com/simd-everywhere/simde.git
+      GIT_TAG 71fd833d9666141edcd1d3c109a80e228303d8d7)
+    FetchContent_MakeAvailable(simde)
+    set(SIMDE_INCLUDE_DIR ${simde_SOURCE_DIR})
+  endif()
+  target_include_directories(ass-vmod SYSTEM PRIVATE ${SIMDE_INCLUDE_DIR})
+  target_compile_definitions(ass-vmod PRIVATE VMOD_SIMDE)
+  target_compile_options(ass-vmod PRIVATE -ffp-contract=off -Wno-psabi)
+  if(EMSCRIPTEN AND BUILD_TESTING AND VMOD_NODE)
+    set(vmod_web_checks widen coverage straight wasm-stamps)
+    if(VMOD_WEB_THREADS)
+      list(APPEND vmod_web_checks web-pool)
+    endif()
+    foreach(check IN LISTS vmod_web_checks)
+      add_executable(vmod-${check} tests/${check}.cpp)
+      target_compile_definitions(vmod-${check} PRIVATE VMOD_PORTABLE VMOD_SIMDE UNICODE _UNICODE)
+      target_include_directories(vmod-${check} SYSTEM PRIVATE ${SIMDE_INCLUDE_DIR})
+      target_link_options(vmod-${check} PRIVATE -fwasm-exceptions -msimd128 -sALLOW_MEMORY_GROWTH -sENVIRONMENT=node)
+      set_target_properties(vmod-${check} PROPERTIES SUFFIX ".cjs"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+      add_test(NAME vmod-${check} COMMAND "${VMOD_NODE}" "$<TARGET_FILE:vmod-${check}>")
+    endforeach()
+    if(VMOD_WEB_THREADS)
+      target_compile_definitions(vmod-web-pool PRIVATE VMOD_WEB_HELPERS=1)
+      target_link_options(vmod-web-pool PRIVATE -sPTHREAD_POOL_SIZE=1 -sPTHREAD_POOL_SIZE_STRICT=2
+        -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAP32)
+      set_tests_properties(vmod-web-pool PROPERTIES TIMEOUT 30)
+    endif()
+  endif()
+endif()
+
+if(NOT EMSCRIPTEN)
+  target_include_directories(ass-vmod PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+  include(CTest)
+  if(BUILD_TESTING)
+    add_executable(vmod-replay tests/replay.cpp)
+    target_link_libraries(vmod-replay PRIVATE ass-vmod)
+    add_executable(vmod-smoke tests/smoke.c)
+    target_link_libraries(vmod-smoke PRIVATE ass-vmod)
+    add_test(NAME vmod-smoke COMMAND vmod-smoke)
+    add_executable(vmod-drawings tests/drawings.cpp)
+    target_compile_definitions(vmod-drawings PRIVATE VMOD_PORTABLE UNICODE _UNICODE)
+    add_test(NAME vmod-drawings COMMAND vmod-drawings)
+    add_executable(vmod-widen tests/widen.cpp)
+    add_test(NAME vmod-widen COMMAND vmod-widen)
+    if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+      add_executable(vmod-coverage tests/coverage.cpp)
+      target_compile_definitions(vmod-coverage PRIVATE VMOD_PORTABLE UNICODE _UNICODE)
+      add_test(NAME vmod-coverage COMMAND vmod-coverage)
+      add_executable(vmod-stamps tests/stamps.cpp)
+      target_compile_definitions(vmod-stamps PRIVATE VMOD_PORTABLE UNICODE _UNICODE)
+      add_test(NAME vmod-stamps COMMAND vmod-stamps)
+      set_tests_properties(vmod-stamps PROPERTIES SKIP_RETURN_CODE 77)
+      add_executable(vmod-framepixels tests/framepixels.cpp platform/FrameAVX2.cpp)
+      target_compile_definitions(vmod-framepixels PRIVATE VMOD_PORTABLE VMOD_FRAME_AVX2 UNICODE _UNICODE)
+      add_test(NAME vmod-framepixels COMMAND vmod-framepixels)
+      set_tests_properties(vmod-framepixels PROPERTIES SKIP_RETURN_CODE 77)
+      add_executable(vmod-modules tests/modules.cpp ${SUB}/MadeCode.cpp)
+      target_compile_definitions(vmod-modules PRIVATE VMOD_PORTABLE UNICODE _UNICODE
+        VMOD_EXPECT_JIT=$<BOOL:${VMOD_FAST_JIT}>)
+      target_link_libraries(vmod-modules PRIVATE vmod-interpreter)
+      add_test(NAME vmod-modules COMMAND vmod-modules)
+      if(VMOD_FAST_JIT)
+        add_test(NAME vmod-modules-restricted COMMAND vmod-modules --restricted)
+        set_tests_properties(vmod-modules-restricted PROPERTIES SKIP_RETURN_CODE 77)
+      endif()
+    endif()
+    if(VMOD_CSRI)
+      add_executable(vmod-backup tests/backup.cpp platform/FrameBackup.cpp)
+      target_compile_definitions(vmod-backup PRIVATE VMOD_PORTABLE VMOD_CSRI UNICODE _UNICODE)
+      add_test(NAME vmod-backup COMMAND vmod-backup)
+      add_executable(vmod-stream tests/stream.c)
+      target_include_directories(vmod-stream PRIVATE ${SRC}/vsfilter)
+      target_link_libraries(vmod-stream PRIVATE ass-vmod)
+      add_test(NAME vmod-stream COMMAND vmod-stream)
+      set_tests_properties(vmod-stream PROPERTIES ENVIRONMENT "LIBASS_VMOD_GPU=off")
+    endif()
+  endif()
+endif()

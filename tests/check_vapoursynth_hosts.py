@@ -34,6 +34,7 @@ def main():
     p.add_argument('--compare', type=Path)
     p.add_argument('--gallery', type=Path)
     p.add_argument('--modern', action='store_true', help='also check error returns in the new bridge')
+    p.add_argument('--vmod', action='store_true', help='also exercise the libass-vmod renderer')
     a = p.parse_args()
     if not __debug__:
         p.error('remove -O, the tests use assertions')
@@ -116,12 +117,21 @@ def main():
         check('rgb/regular', rgb, motion, [0, 27, 65, 91, 0])
         check('rgb/direct', rgb, direct, [0, 28, 49, 86, 0], blend_video=True)
         check('rgb/libass', rgb, dialogue, [0, 30, 62, 0], renderer='libass')
+        if a.vmod:
+            for fmt in [vs.YUV420P10, vs.YUV422P16, vs.YUV444P8]:
+                check('vmod/' + str(fmt), clip(fmt), motion, [0, 27, 87, 41, 0],
+                      accurate=True, renderer='libass-vmod')
+            check('vmod/text', rgb, dialogue, [30, 62, 0, 30], renderer='LIBASS-VMOD')
+            check('vmod/direct', rgb, direct, [0, 28, 49, 86, 0], blend_video=True, renderer='libass-vmod')
         vfr = work/'timestamps.txt'
         vfr.write_text('# timecode format v2\n' + ''.join(f'{n*40}\n' for n in range(115)), encoding='ascii')
         idx = [0, 27, 36, 44, 56, 61, 42, 0]
         expected = check('timing/fps', src, motion, idx, fps=25)
         actual = check('timing/vfr', src, motion, idx, vfr=str(vfr))
         assert actual == expected
+        if a.vmod:
+            assert check('vmod/fps', src, motion, idx, fps=25, renderer='libass-vmod') == check(
+                'vmod/vfr', src, motion, idx, vfr=str(vfr), renderer='libass-vmod')
         if a.gallery:
             gallery = a.gallery.resolve(strict=True)
             timeline = json.loads(gallery.with_name('example-timeline.json').read_text(encoding='utf8'))

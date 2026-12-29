@@ -37,6 +37,8 @@ class Dll:
 class Script:
     def __init__(s, dll, script, renderer, w, h, stream=False):
         s.d = dll.d; s.w, s.h = w, h
+        if renderer is None:
+            renderer = os.environ.get('VSFILTERMOD_RENDERER')
         r = s.d.csri_renderer_byname(renderer.encode(), None) if renderer else s.d.csri_renderer_default()
         assert r, 'no renderer ' + str(renderer)
         if stream: s.x = s.d.csri_query_ext(r, b'csri.stream.ass').contents; s.p = s.x.init(r, script, len(script), None)
