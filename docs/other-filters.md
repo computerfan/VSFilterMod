@@ -52,7 +52,7 @@ A branch of xy-VSFilter for AviSynth and players. It has none of VSFilterMod's t
 
 ### libass
 
-It draws the tags of ASS and has none of VSFilterMod's. This filter's DLL [holds it too](install.md#libass).
+It draws the tags of ASS and has none of VSFilterMod's. This filter's DLL [holds it too](install.md#libass), and a second time with this filter's effects, as [libass-vmod](install.md#libass-vmod).
 
 ### MPC-HC and MPC-BE
 

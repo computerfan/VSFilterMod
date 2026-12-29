@@ -1,14 +1,24 @@
-# libass-vmod preview
+# libass-vmod
+
+> New in r5.3.1-vmod.1. By qwe7989199 ([#13](https://github.com/computerfan/VSFilterMod/pull/13)).
 
 [中文快速上手](libass-vmod.zh-CN.md)
 
-This branch adds a renderer that uses libass, HarfBuzz and FreeType for glyphs and the VSFilterMod parser, timeline, rasterizer and effects for the picture. It takes the same [tags](tags.md), [script-defined effects](made-tags.md) and [packed lines](packed-lines.md). A browser, a native player and the Windows plugin can use the same script.
+VSFilterMod asks Windows for its letters. libass-vmod is a renderer that uses libass, HarfBuzz and FreeType for them instead, and the VSFilterMod parser, timeline, rasterizer and effects for the picture. It takes the same [tags](tags.md), [script-defined effects](made-tags.md) and [packed lines](packed-lines.md). A browser, a native player and the Windows plugin can use the same script.
 
-The reference for existing behavior is [computerfan/VSFilterMod on master](https://github.com/computerfan/VSFilterMod/tree/master). The Windows plugin still defaults to `vsfiltermod`. The `libass` option continues to use ordinary libass. Text can differ between the new backend and Windows GDI, even with the same font file. Compare both the font selection and the glyph outlines when checking differences.
+It comes in three forms:
+
+- **In `VSFilterMod.dll`,** beside the filter's own renderer and ordinary libass. [Choose it](#windows-and-native-players) in Aegisub, AviSynth, VapourSynth or a player.
+- **As a library for other programs,** with a C interface and CSRI, [built from the source](#building).
+- **As a player for web pages,** in WebAssembly, [built from the source](#building) too.
+
+The filter still draws with its own renderer, `vsfiltermod`, unless you choose another, and `libass` is ordinary libass as before. The filter's own renderer is what this one is held against. Drawings are the same in both, and so are many fonts. With others the edges of the letters differ a little, or a letter stands a pixel beside its place, even with the same font file. Compare both the font selection and the glyph outlines when checking differences.
+
+One difference is large: vertical text in `.otf` fonts such as `@Noto Sans CJK SC` has its full size here, also without [`\vert1`](tags.md#vertical-text-vert). The filter's own renderer draws it as small as Windows makes it, so a script that makes up for that with a larger `\fs` comes out too large in libass-vmod.
 
 ## Web player
 
-For an offline preview, open `libass-vmod.html`. It contains the demo, renderer, Worker and Wasm. The bundled sample draws paths and needs no installed fonts. Drag in subtitles, fonts, optional PNGs and a video together. The preview uses local files and browser video decoders. Edits are applied with Ctrl+Enter. Saving produces a download. Legacy encodings are read-only in the editor.
+The [build](#building) makes a preview that works without a server, `libass-vmod.html`. It contains the demo, renderer, Worker and Wasm. The bundled sample draws paths and needs no installed fonts. Drag in subtitles, fonts, optional PNGs and a video together. The preview uses local files and browser video decoders. Edits are applied with Ctrl+Enter. Saving produces a download. Legacy encodings are read-only in the editor.
 
 In the preview, click **使用系统字体** under **本地资源** or in the missing-font message to enable [Local Font Access](https://developer.mozilla.org/docs/Web/API/Window/queryLocalFonts). Only this click requests the font list. The [demo helper](../src/libass-vmod/web/demo/local-fonts.mjs) preloads faces referenced by dialogue styles, common overrides and SRT tags. Script attachments and manually supplied files are registered first. Each track can preload up to 32 local faces and 128 MiB. The page keeps the selection in memory, matches again on edits or track changes and redraws at the same time when a font is added. Click **停用系统字体** to unload the local faces. Browser permissions are managed in site settings. Use manual TTF, OTF or TTC files if the browser, origin or permissions block access, or the preview cannot identify the requested names in legacy encodings, packed events or complex effects.
 
@@ -131,7 +141,7 @@ The demo reports the rate of presented frames. Without a video it advances one 3
 
 ## Windows and native players
 
-| Host | Selection in a build from this branch |
+| Host | How to choose it |
 |---|---|
 | Aegisub, Windows plugin | `CSRI/libass-vmod_textsub` |
 | AviSynth+ | `TextSubMod(clip, "song.ass", renderer="libass-vmod")` or `MaskSubMod(..., renderer="libass-vmod")` |
@@ -143,7 +153,7 @@ Windows can associate the same missing Han glyph with different cell sizes on di
 
 For native integration see [libass-vmod.h](../src/libass-vmod/libass-vmod.h) and [the C smoke test](../src/libass-vmod/tests/smoke.c). Serialize calls per handle. The C API supports RGBA, BGRA, premultiplied variants, packed regions and in-place video compositing. Status values are defined in the header. `vmod_track_info` and `vmod_warning` expose track metadata and warnings.
 
-The standalone library can use Vulkan for the same coverage operations and selected noise fills on devices supporting FP64. Use `vmod_set_gpu` in the C API. In the standalone CSRI adapter and a Vulkan-enabled Windows plugin, set `LIBASS_VMOD_GPU=auto` or `on` before opening the stream. In the plugin this only applies to `libass-vmod`. Vulkan stays off by default.
+The standalone library can use Vulkan for the same coverage operations and selected noise fills on devices supporting FP64. Use `vmod_set_gpu` in the C API. In the standalone CSRI adapter, set `LIBASS_VMOD_GPU=auto` or `on` before opening the stream. The same holds for a Windows plugin [built with `/p:VmodVulkan=true`](building.md#build), where it only applies to `libass-vmod`. The released plugin is built without it. There the filter's own [GPU setting](graphics-card.md) counts for this renderer too: particles, noise and glass. Both are off by default.
 
 In the standalone Win64 CSRI adapter, auto mode opens the Vulkan device on the first eligible job. Forced mode and explicit C calls to `vmod_set_gpu` still try to open it immediately. Empty frames and vector paths can skip font setup until the first text run. Account for this when measuring the first text or filter frame.
 

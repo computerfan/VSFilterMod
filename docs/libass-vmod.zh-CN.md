@@ -1,6 +1,8 @@
-# libass-vmod 网页预览版
+# libass-vmod 网页播放器
 
-这份预览版用 libass、HarfBuzz 和 FreeType 处理文字，字幕解析、特效和合成与 VSFilterMod 共用代码。已有功能以 [computerfan 的 master](https://github.com/computerfan/VSFilterMod/tree/master) 为对照。Windows 版仍保留原来的 VSFilterMod 和普通 libass。
+> 自 r5.3.1-vmod.1 起提供，作者 qwe7989199（[#13](https://github.com/computerfan/VSFilterMod/pull/13)）。
+
+libass-vmod 用 libass、HarfBuzz 和 FreeType 处理文字，字幕解析、特效和合成与 VSFilterMod 共用代码。已有功能以 VSFilterMod 自己的渲染器为对照。Windows 版 `VSFilterMod.dll` 内含这个渲染器，默认仍使用原来的 VSFilterMod，普通 libass 也保留，选用方法见[英文说明](libass-vmod.md#windows-and-native-players)。发布包只有 Windows 插件，网页播放器和独立库需要[从源码构建](libass-vmod.md#building)。
 
 ## 直接看效果
 

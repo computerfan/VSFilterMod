@@ -126,7 +126,7 @@ TextSubMod(clip, string file, int charset, float fps, string vfr, bool utf8,
            bool accurate, bool blend_video, float hdr, string renderer, bool gpu)
 VobSub(clip, string file, bool utf8, bool accurate)
 MaskSubMod(string file, int width, int height, float fps, int length,
-           int charset, string vfr, bool utf8, bool accurate)
+           int charset, string vfr, bool utf8, bool accurate, string renderer)
 ```
 
 `TextSubMod` takes RGB32, RGB24, YUY2, and planar YUV 4:2:0, 4:2:2 and 4:4:4 with 8, 10 or 16 bits. *(10 and 16 bits, 4:2:2 and 4:4:4: r5.3.1-vmod)*
@@ -161,7 +161,7 @@ VapourSynth talks to its filters in one of two ways, API 3 and API 4. The filter
 | `accurate` | false | more exact colours at 10 and 16 bits, about twice as slow. In AviSynth: r5.3.1-vmod |
 | `blend_video` | false | *(r5.3.1-vmod)* blend modes, glass, bloom and rays see the video. Needs an RGB clip (RGB32 in AviSynth) |
 | `hdr` | 0 | *(r5.3.1-vmod)* draws one of the passes of an [HDR render](hdr.md#burning-into-a-video): 203 or more the light that colours have beyond white, where the number is the brightest light the script names, in cd/m², -1 what the lines hide |
-| `renderer` | `"vsfiltermod"` | *(r5.3.1-vmod)* `"libass"`: [libass](#libass) draws the script |
+| `renderer` | `"vsfiltermod"` | *(r5.3.1-vmod)* `"libass"`: [libass](#libass) draws the script. *(r5.3.1-vmod.1)* `"libass-vmod"`: [the letters of libass with this filter's tags](#libass-vmod). `MaskSubMod`: r5.3.1-vmod.1 |
 | `gpu` | false | *(r5.3.1-vmod.1)* [the GPU](graphics-card.md) may draw particles, noise and glass, where it is faster. 64-bit only |
 
 ### Timecode files
@@ -348,9 +348,17 @@ The DLL also holds [libass](https://github.com/libass/libass), the renderer that
 
 What the two draw differently is on the page [Beside other renderers](other-filters.md).
 
-## libass-vmod on this branch
+## libass-vmod
 
-[libass-vmod](libass-vmod.md) combines libass text layout with the filter’s effects. The preview builds offer `CSRI/libass-vmod_textsub`, `renderer="libass-vmod"` in `TextSubMod` and AviSynth+ `MaskSubMod`, or `Text\Libass` set to 2 for DirectShow. See the [Web SDK and offline preview](libass-vmod.md#web-player) for browsers. The default renderer stays the same.
+> New in r5.3.1-vmod.1.
+
+[libass-vmod](libass-vmod.md) is a third renderer in the DLL. libass, HarfBuzz and FreeType choose the fonts and shape the letters, in place of Windows, and this filter does the rest, so it draws [all of the tags](tags.md). It is off unless you choose it:
+
+- **Aegisub:** the subtitles provider `CSRI/libass-vmod_textsub`.
+- **AviSynth, VapourSynth:** `TextSubMod(..., renderer="libass-vmod")`, in AviSynth `MaskSubMod(..., renderer="libass-vmod")` too.
+- **DirectShow players:** the DWORD `Libass` of the section above, set to 2.
+
+By qwe7989199 ([#13](https://github.com/computerfan/VSFilterMod/pull/13)).
 
 ## HDR
 
