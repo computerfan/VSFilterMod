@@ -154,9 +154,8 @@
       <WholeProgramOptimization>false</WholeProgramOptimization>
     </ClCompile>
   </ItemDefinitionGroup>
-  <PropertyGroup>
-    <VmodVulkan Condition="'$(VmodVulkan)'=='' and Exists('$(VULKAN_SDK)\Include\vulkan\vulkan_core.h') and Exists('$(VULKAN_SDK)\Bin\glslangValidator.exe')">true</VmodVulkan>
-  </PropertyGroup>
+  <!-- libass-vmod's own Vulkan path, which needs the Vulkan SDK: only with /p:VmodVulkan=true, so that every PC builds
+       the same filter whether it has the SDK or not -->
   <ItemDefinitionGroup Condition="'$(VmodVulkan)'=='true' and '$(VSFMEnableGPU)'!='false'">
     <ClCompile>
       <PreprocessorDefinitions>VMOD_ACCEL;VMOD_VULKAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
