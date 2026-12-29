@@ -23,7 +23,18 @@ static __forceinline V fade(V x)
 // values. Even a warped octave usually stays in one cell for many pixels.
 struct Cell
 {
-    int key;
+    // Each octave keeps the same z plane across the whole span.
+    int key, plane;
+    double ordinate, z, w;
+    void start(double height)
+    {
+        key = -1;
+        ordinate = height;
+        const double f = floor(height);
+        plane = (int)f & 255;
+        z = height - f;
+        w = nfade(z);
+    }
     struct Edge
     {
         unsigned char a, b;
@@ -49,7 +60,7 @@ struct Cell
         }
     }
 
-    V sample(V xx, V yy, double zz)
+    V sample(V xx, V yy)
     {
         const V fx = _mm256_floor_pd(xx), fy = _mm256_floor_pd(yy);
         const __m128i low = _mm_set1_epi32(255);
@@ -61,36 +72,41 @@ struct Cell
             double X[4], Y[4], out[4];
             _mm256_storeu_pd(X, xx);
             _mm256_storeu_pd(Y, yy);
-            for(int i = 0; i < 4; i++) out[i] = pnoise3(X[i], Y[i], zz);
+            for(int i = 0; i < 4; i++) out[i] = pnoise3(X[i], Y[i], ordinate);
             return _mm256_loadu_pd(out);
         }
-        const double fz = floor(zz), z = zz - fz;
-        const int Z = (int)fz & 255;
-        // Bit 24 keeps the initial all-zero key distinct from the origin.
-        const int id = k | (Z << 16) | (1 << 24);
-        if(id != key) prepare(id, Z);
+        if(k != key) prepare(k, plane);
         const V x = sub(xx, fx), y = sub(yy, fy);
-        const V u = fade(x), v = fade(y), w = all(nfade(z));
+        const V u = fade(x), v = fade(y);
         const V d[12] = {x, sub(all(0), x), sub(x, all(1)), sub(all(1), x),
                           y, sub(all(0), y), sub(y, all(1)), sub(all(1), y),
                           all(z), all(-z), all(z - 1), all(1 - z)};
         return lerp(lerp(lerp(edge[0].dot(d), edge[1].dot(d), u), lerp(edge[2].dot(d), edge[3].dot(d), u), v),
-                    lerp(lerp(edge[4].dot(d), edge[5].dot(d), u), lerp(edge[6].dot(d), edge[7].dot(d), u), v), w);
+                    lerp(lerp(edge[4].dot(d), edge[5].dot(d), u), lerp(edge[6].dot(d), edge[7].dot(d), u), v), all(w));
     }
 };
 
-static V field(Cell* cells, V x, V y, double z, int count)
+static void start(Cell* cells, double z, int count)
 {
-    V sum = cells[0].sample(x, y, z);
+    cells[0].start(z);
+    for(int i = 1; i < count; ++i)
+    {
+        z = z * 1.6 + 5.3;
+        cells[i].start(z);
+    }
+}
+
+static V field(Cell* cells, V x, V y, int count)
+{
+    V sum = cells[0].sample(x, y);
     double amp = 1, norm = 1;
     for(int i = 1; i < count; i++)
     {
         x = add(mul(x, all(2.03)), all(17.1));
         y = add(mul(y, all(2.03)), all(3.7));
-        z = z * 1.6 + 5.3;
         amp *= 0.5;
         norm += amp;
-        sum = add(sum, mul(all(amp), cells[i].sample(x, y, z)));
+        sum = add(sum, mul(all(amp), cells[i].sample(x, y)));
     }
     return _mm256_div_pd(sum, all(norm));
 }
@@ -102,7 +118,13 @@ void vsfm::NoiseLevels(const NoiseSpan& n, int count, const unsigned char* cover
     const double stretch = fabs(n.stretch) > 0.01 ? n.stretch / 100.0 : 0.0001;
     const double z = n.z + n.seed * 3.271;
     const V sc = all(n.scale);
-    Cell cells[4 + 6] = {}; // two octaves for each warp, one to six for the fill
+    Cell cells[4 + 6]; // two octaves for each warp, one to six for the fill
+    if(n.warp != 0)
+    {
+        start(cells, z, 2);
+        start(cells+2, z + 1.9, 2);
+    }
+    start(cells+4, z, n.octaves);
     for(int r = 0; r + 4 <= count; r += 4)
     {
         const unsigned char* a = coverage + 2*r;
@@ -114,12 +136,12 @@ void vsfm::NoiseLevels(const NoiseSpan& n, int count, const unsigned char* cover
         V y = add(_mm256_div_pd(py, sc), all(n.seed * 7.913));
         if(n.warp != 0)
         {
-            const V qx = field(cells, add(x, all(1.7)), add(y, all(9.2)), z, 2);
-            const V qy = field(cells+2, add(x, all(8.3)), add(y, all(2.8)), z + 1.9, 2);
+            const V qx = field(cells, add(x, all(1.7)), add(y, all(9.2)), 2);
+            const V qy = field(cells+2, add(x, all(8.3)), add(y, all(2.8)), 2);
             x = add(x, mul(all(n.warp), qx));
             y = add(y, mul(all(n.warp), qy));
         }
-        const V f = field(cells+4, x, y, z, n.octaves);
+        const V f = field(cells+4, x, y, n.octaves);
         const V pos = _mm256_andnot_pd(all(-0.), f);
         const V level = n.type == 1 ? sub(all(1), mul(pos, all(2.4))) : add(mul(f, all(0.9)), all(0.5));
         _mm256_storeu_pd(t + r, add(mul(sub(level, all(0.5)), all(n.contrast)), all(0.5)));
