@@ -15,6 +15,37 @@ namespace gpu {
 
 std::wstring (*ChosenDevice)() = nullptr;
 
+// Windows holds its loader lock while a thread ends, and the driver cleans up after the thread then, for which it takes
+// locks of its own. Making a device it holds these, and may load a library, which takes the loader lock. If two threads
+// do both at once, neither goes on, and soon the whole program stands still. So one thread at a time is let in here: to
+// make a device, and from before it gives one up until it is gone. Then it does not leave: Windows frees the mutex when
+// the thread is no more, which is after the driver's part.
+struct Gate
+{
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, nullptr);
+    ~Gate() { if(mutex) CloseHandle(mutex); }
+
+    static HANDLE Mutex()
+    {
+        static Gate gate;
+        return gate.mutex;
+    }
+
+    // false: stop came first
+    static bool Enter(HANDLE stop = nullptr)
+    {
+        const HANDLE waits[] = {Mutex(), stop};
+        return WaitForMultipleObjects(stop ? 2 : 1, waits, FALSE, INFINITE) != WAIT_OBJECT_0+1;
+    }
+    static void Leave() { ReleaseMutex(Mutex()); }
+
+    // Beside a renderer, declared after it: the last to come in before the renderer goes, and the thread with it
+    struct Last
+    {
+        ~Last() { Enter(); }
+    };
+};
+
 static std::string Wanted()
 {
     wchar_t s[256];
@@ -52,6 +83,7 @@ struct Question
     {
         Question* q = static_cast<Question*>(arg);
         HMODULE dll = q->dll;
+        Gate::Enter();
         try
         {
             Compute c;
@@ -297,7 +329,11 @@ struct Session::State
         // A failed channel closes without offering its device. Wait for
         // the host's stop before reading the final disposition. Drop the
         // entire packet before the bounded wait on this worker thread.
-        if(WaitForSingleObject(stop, 0) != WAIT_OBJECT_0 || !recycle || !device.releaseWork()) return;
+        if(WaitForSingleObject(stop, 0) != WAIT_OBJECT_0 || !recycle) return;
+        Gate::Enter();
+        const bool idle = device.releaseWork();
+        Gate::Leave();
+        if(!idle) return;
         if(!VirtualFree(memory, 0, MEM_RELEASE)) return;
         memory = nullptr;
         // No unbounded driver call is pending while the slot is idle.
@@ -313,22 +349,32 @@ struct Session::State
         faults.reset(new ComputeFaults);
 #endif
         const bool mapped = !Compute::useStaging();
+        if(!Gate::Enter(stop)) return;
         if(effect == Effect::Drawings)
         {
             auto& packet = *static_cast<particles::Packet*>(memory);
             particles::Drawings renderer;
+            const Gate::Last last;
             packet.available = 0;
             renderer.vk.wanted = Wanted();
             renderer.init(&packet, mapped);
+            Gate::Leave();
             packet.available |= renderer.direct ? 3 : 1;
             Tell(renderer.vk.name.c_str());
-            Serve(packet, [&] { return renderer.run(packet); });
+            Serve(packet, [&] {
+                if(!packet.prepare) return renderer.run(packet);
+                if(!Gate::Enter(stop)) return false;
+                const bool made = renderer.run(packet);
+                Gate::Leave();
+                return made;
+            });
             Retire(renderer.vk, mapped);
         }
         else
         {
             auto& packet = *static_cast<Header*>(memory);
             Noise noise(mapped, Wanted());
+            const Gate::Last last;
             for(unsigned k=0; k<2; k++)
             {
                 if(WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
@@ -339,13 +385,16 @@ struct Session::State
                     break;
                 }
             }
+            Gate::Leave();
             if(packet.available & Both)
                 Serve(packet, [&] {
                     if(!packet.prepare) return noise.draw(packet);
                     // Only initialize WGL on this thread. The renderer keeps
                     // using CPU colours until the second candidate is ready.
-                    if(packet.prepare != OpenGL || requested != Both ||
-                       (packet.available & OpenGL) || !noise.prepare(1, &packet)) return false;
+                    if(packet.prepare != OpenGL || requested != Both || (packet.available & OpenGL) || !Gate::Enter(stop)) return false;
+                    const bool made = noise.prepare(1, &packet);
+                    Gate::Leave();
+                    if(!made) return false;
                     packet.available |= OpenGL;
                     Tell(noise.gpu[1]->name());
                     return true;
