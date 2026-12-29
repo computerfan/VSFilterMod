@@ -110,7 +110,7 @@ def page(p, get, saved, names):
     full = ['Automatic'] + names; r += [items() == (full, 0, usable)]
     if usable:   # as many clicks as leave it on; "Apply changes immediately" is on, as it is at first
         r += [ticked() == 1]; u.SendMessageW(box, 0xf5, 0, 0); r += [ticked() == 0, not get(), saved() == 0, items() == (['Automatic'], 0, False)]; u.SendMessageW(box, 0xf5, 0, 0); r += [ticked() == 1, get(), saved() == 1, items() == (full, 0, True)]
-        for k in range(len(names), -1, -1): pick(k); r += [saved('GPUDevice') == ([''] + names)[k], items() == (full, k, True)]
+        for k in range(len(names), -1, -1): pick(k); r += [(saved('GPUDevice') or '') == ([''] + names)[k], items() == (full, k, True)]
     call(q, 5); call(q, 7, 0, None, types=(C.c_ulong, P)); call(q, 3, None, types=(P,)); u.DestroyWindow(W.HWND(parent)); return r
 
 
@@ -142,6 +142,7 @@ def main():
             if not drawn['on']: print('(no card for %s here)' % name); continue
             check(all(drawn[k] for k in ('on again', 'hasty', 'page')), what + ': the card draws once it is switched on, after nine hasty changes too: %s' % drawn); late = re.findall(r'VSFM %s (?!released).*' % name, parts['off']); check(not late, what + ': not after it is switched off%s' % (': %s' % late[:3] if late else ''))
             names = eval(re.search(r'GPUs: (.*)', words)[1]); by = [sorted(set(re.findall(r'VSFM %s device (.*)' % name, parts.get('gpu %d' % k, '')))) for k in range(4)]
+            if not names: print('(OpenGL drew: Vulkan has no GPU to choose from here)'); continue
             want = [names[-1:], names[:1], names[:1], names[:1]]; vk = [[a for a in b if a in names] for b in by]   # (OpenGL has a name of its own for it, "NAME/PCIe/SSE2")
             print('     GPUs:', names); check(names and vk == want and all(a.startswith(names[0]) for b in by for a in b), what + ': the GPU that was chosen by its name draws, or the best one: %s' % by)
             if not ahead and len(names) > 1: check(names[1] == names[0] + ' #2', what + ': two of one name are told apart')

@@ -127,11 +127,13 @@ if __name__ == '__main__':
     has = any('glass ready' in words for _, _, words in results)
     device = re.search(r'glass device (.*)', ''.join(words for _, _, words in results))
     print('GPU: %s' % (device.group(1).strip() if device else 'none'))
+    # without a GPU that can do it (as on GitHub) the processor draws all of them, and the pictures must be the same all the more
+    fine = ('',) if has else ('', 'unavailable')
     # the processor draws those with shadows of other cards and those of a fisheye lens
     for code, out, words in results:
         if code: bad += 1; print('WRONG: ended with %d' % code, words[-2000:])
         for q in out.splitlines():
             m = re.match(r'(.*): (\w+), worst (\d+), (\d+) pixels, GPU (\d+) \((.*)\)', q); name = m.group(1)
-            ok = m.group(3) == '0' and not m.group(6) and (name.startswith('random') or (m.group(2) == 'shown' and (not has or (int(m.group(5)) == 0) == (name in ('fisheye', 'shadows')))))
+            ok = m.group(3) == '0' and m.group(6) in fine and (name.startswith('random') or (m.group(2) == 'shown' and (not has or (int(m.group(5)) == 0) == (name in ('fisheye', 'shadows')))))
             bad += not ok; print('ok   ' if ok else 'WRONG', q)
     sys.exit(bad > 0)

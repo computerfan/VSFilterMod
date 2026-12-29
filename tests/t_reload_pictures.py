@@ -44,10 +44,13 @@ try:
     p.play()
 
     def shown():
-        """the middle of the next frame; none yet where the filter still draws"""
+        """the middle of the next frame. Drawn ahead, it comes from a thread of its own, a moment later"""
         global t
         t += 1 / 24
-        out = p.frame(bytes(W * H * 4), t)
+        p.frame(bytes(W * H * 4), t)
+        late = time.time() + 5
+        while p.out is None and time.time() < late: time.sleep(.002)
+        out = p.out
         return out and tuple(int(v) for v in np.frombuffer(out, np.uint8).reshape(H, W, 4)[H // 2, W // 2, 2::-1])
     used = []
     for save in range(SAVES):
