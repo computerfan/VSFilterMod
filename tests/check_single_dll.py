@@ -290,7 +290,8 @@ def main():
                         continue
                 if fault == 'hold-init':
                     assert trace.count(f'VSFM {effect} launch ') == 3, (mode, fault, trace)
-                    assert trace.count(f'VSFM {effect} unavailable ') == 2, (mode, fault, trace)
+                    # (the third and the fourth wait for the two that still close)
+                    assert trace.count(f'VSFM {effect} busy ') == 2, (mode, fault, trace)
                     assert f'VSFM {effect} render ' in trace, (mode, fault, trace)
                     continue
                 tag = 'mismatch' if fault == 'different' else (

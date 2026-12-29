@@ -3614,6 +3614,7 @@ CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock, STSStyle *styleOve
 
     m_scene = new RenderScene();
     InitializeSRWLock(&m_renderLock);
+    m_gpu = false;
     UseGpu(s_useGpu);
 }
 
@@ -3632,11 +3633,13 @@ void CRenderedTextSubtitle::UseLibass(bool use)
     m_libass = use ? new CLibassRenderer() : NULL;
 }
 
-void CRenderedTextSubtitle::UseGpu(bool use)
+void CRenderedTextSubtitle::UseGpu(bool use, bool anew)
 {
+    if(m_gpu == use && !anew) return;
     m_gpu = use;
 #if VSFM_NATIVE_GPU
-    m_scene->gpu.allowed = use;
+    m_dynamic.reset(); // the device for particles is in it
+    m_scene->gpu.Allow(use);
 #endif
 }
 

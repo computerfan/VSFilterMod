@@ -13,6 +13,92 @@
 namespace vsfm {
 namespace gpu {
 
+std::wstring (*ChosenDevice)() = nullptr;
+
+static std::string Wanted()
+{
+    wchar_t s[256];
+    const DWORD n = GetEnvironmentVariableW(L"VSFILTERMOD_GPU_DEVICE", s, _countof(s));
+    const std::wstring name = n && n < _countof(s) ? std::wstring(s) : ChosenDevice ? ChosenDevice() : std::wstring();
+    std::string text(name.size()*3, 0); // UTF-8, as the driver writes it
+    text.resize(name.empty() ? 0 : WideCharToMultiByte(CP_UTF8, 0, name.data(), (int)name.size(), &text[0], (int)text.size(), nullptr, nullptr));
+    return text;
+}
+
+struct Question
+{
+    volatile LONG refs = 1;
+    HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HMODULE dll = nullptr;
+    std::vector<std::string> names;
+
+    static volatile LONG& Asking()
+    {
+        static volatile LONG asking = 0;
+        return asking;
+    }
+
+    ~Question()
+    {
+        if(done) CloseHandle(done);
+    }
+
+    void Release()
+    {
+        if(!InterlockedDecrement(&refs)) delete this;
+    }
+
+    static DWORD WINAPI Entry(void* arg)
+    {
+        Question* q = static_cast<Question*>(arg);
+        HMODULE dll = q->dll;
+        try
+        {
+            Compute c;
+            c.start("VSFilterMod");
+            const size_t bytes = (std::max)((size_t)particles::MaskBytes, (size_t)MaxPixels*4);
+            for(auto& gpu : c.suitable(true, bytes, 5)) q->names.push_back(gpu.label);
+        }
+        catch(...) {}
+        SetEvent(q->done);
+        q->Release();
+        InterlockedExchange(&Asking(), 0);
+        FreeLibraryAndExitThread(dll, 0);
+    }
+};
+
+std::vector<std::wstring> DeviceNames()
+{
+    std::vector<std::wstring> names;
+    if(InterlockedCompareExchange(&Question::Asking(), 1, 0)) return names; // it still waits for the driver
+    Question* q = new(std::nothrow) Question;
+    HANDLE thread = nullptr;
+    if(q && q->done && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&Question::Entry), &q->dll))
+    {
+        InterlockedIncrement(&q->refs);
+        thread = CreateThread(nullptr, 0, &Question::Entry, q, 0, nullptr);
+        if(!thread)
+        {
+            InterlockedDecrement(&q->refs);
+            FreeLibrary(q->dll);
+        }
+    }
+    if(!thread) InterlockedExchange(&Question::Asking(), 0);
+    else
+    {
+        CloseHandle(thread);
+        if(WaitForSingleObject(q->done, 3000) == WAIT_OBJECT_0)
+            for(const std::string& name : q->names)
+            {
+                std::wstring wide(name.size(), 0);
+                wide.resize(MultiByteToWideChar(CP_UTF8, 0, name.data(), (int)name.size(), &wide[0], (int)wide.size()));
+                if(!wide.empty()) names.push_back(wide);
+            }
+    }
+    if(q) q->Release();
+    return names;
+}
+
 // Reopening a script must not keep spawning threads into an unresponsive
 // driver. Once the late call and its teardown return, new scenes may retry.
 struct Pending
@@ -171,6 +257,20 @@ struct Session::State
         }
     }
 
+    // Which GPU it is, for the trace
+    void Tell(const char* name) const
+    {
+        const bool noise = effect == Effect::Noise;
+        wchar_t flag[4];
+        if(GetEnvironmentVariableW(noise ? L"VSFILTERMOD_NOISE_TRACE" : L"VSFILTERMOD_PARTICLE_TRACE", flag, _countof(flag)) != 1 ||
+           flag[0] != L'1') return;
+        const std::string msg = std::string("VSFM ")+(noise ? "noise" : "particles")+" device "+name+"\n";
+        OutputDebugStringA(msg.c_str());
+        const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+        DWORD written;
+        if(err && err != INVALID_HANDLE_VALUE) WriteFile(err, msg.data(), (DWORD)msg.size(), &written, nullptr);
+    }
+
     static bool NeedsWindow(const particles::Packet&) { return false; }
     static bool NeedsWindow(const Header& packet) { return (packet.available & OpenGL) != 0; }
 
@@ -218,21 +318,24 @@ struct Session::State
             auto& packet = *static_cast<particles::Packet*>(memory);
             particles::Drawings renderer;
             packet.available = 0;
+            renderer.vk.wanted = Wanted();
             renderer.init(&packet, mapped);
             packet.available |= renderer.direct ? 3 : 1;
+            Tell(renderer.vk.name.c_str());
             Serve(packet, [&] { return renderer.run(packet); });
             Retire(renderer.vk, mapped);
         }
         else
         {
             auto& packet = *static_cast<Header*>(memory);
-            Noise noise(mapped);
+            Noise noise(mapped, Wanted());
             for(unsigned k=0; k<2; k++)
             {
                 if(WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
                 if((requested & (1u<<k)) && noise.prepare(k, &packet))
                 {
                     packet.available |= 1u<<k;
+                    Tell(noise.gpu[k]->name());
                     break;
                 }
             }
@@ -244,6 +347,7 @@ struct Session::State
                     if(packet.prepare != OpenGL || requested != Both ||
                        (packet.available & OpenGL) || !noise.prepare(1, &packet)) return false;
                     packet.available |= OpenGL;
+                    Tell(noise.gpu[1]->name());
                     return true;
                 });
             if(Compute* idle = noise.idleDevice()) Retire(*idle, mapped);
@@ -270,8 +374,10 @@ void* Session::StartThread(Effect effect, unsigned requested)
     // Allow overlapping cleanup, but bound repeated abandoned starts.
     Pending& pending = Counts(effect);
     busy = false;
-    if(state || InterlockedCompareExchange(&pending.stalled, 0, 0) ||
-       InterlockedCompareExchange(&pending.closing, 0, 0) >= 2) return nullptr;
+    if(state || InterlockedCompareExchange(&pending.stalled, 0, 0)) return nullptr;
+    // The setting changed back and forth, or a script opened again and again: the next frames ask once more.
+    busy = InterlockedCompareExchange(&pending.closing, 0, 0) >= 2;
+    if(busy) return nullptr;
     busy = InterlockedCompareExchange(&pending.open, 1, 0) != 0;
     InterlockedExchange(&pending.wanted, busy);
     if(busy) return nullptr;

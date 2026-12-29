@@ -121,6 +121,13 @@ public:
 class CDVSMiscPPage : public CDVSBasePPage
 {
     bool m_fFlipPicture, m_fFlipSubtitles, m_fHideSubtitles, m_fOSD, m_fDoPreBuffering, m_fReloaderDisabled, m_fSaveFullPath;
+#ifdef _VSMOD
+    bool m_fGpu;
+    CButton m_gpu;
+    CStringW m_gpuName;
+    CComboBox m_gpuDevice;
+    void FillGpuDevices();
+#endif
 
     CButton m_flippic, m_flipsub, m_hidesub, m_showosd, m_prebuff, m_autoreload, m_savefullpath, m_instupd;
 

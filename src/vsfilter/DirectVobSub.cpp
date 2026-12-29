@@ -23,6 +23,10 @@
 #include "DirectVobSub.h"
 #include "VSFilter.h"
 #include "..\subtitles\RTS.h"
+#include "..\subtitles\NativeBackend.h"
+#if VSFM_NATIVE_GPU
+#include "..\subtitles\ComputeSession.h"
+#endif
 
 CDirectVobSub::CDirectVobSub()
 {
@@ -45,8 +49,8 @@ CDirectVobSub::CDirectVobSub()
     m_nRenderAhead = min(m_nRenderAhead, 32);
     // Text\Libass: 1, scripts opened from now on are drawn by libass
     CRenderedTextSubtitle::s_useLibass = !!theApp.GetProfileInt(ResStr(IDS_R_TEXT), _T("Libass"), 0);
-    // General\GPU: 1, the graphics card may draw what it does faster, in scripts opened from now on (and in Aegisub: csriapi.cpp)
-    CRenderedTextSubtitle::s_useGpu = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), _T("GPU"), 0);
+    // General\GPU: 1, the GPU may draw what it does faster, in scripts opened from now on (and in Aegisub: csriapi.cpp)
+    CRenderedTextSubtitle::s_useGpu = m_fGpu = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), _T("GPU"), 0);
     m_fOverridePlacement = !!theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_OVERRIDEPLACEMENT), 0);
     m_PlacementXperc = theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_XPERC), 50);
     m_PlacementYperc = theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_YPERC), 90);
@@ -459,6 +463,66 @@ STDMETHODIMP CDirectVobSub::UpdateRegistry()
     theApp.WriteProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_MEDIAFPSENABLED), m_fMediaFPSEnabled);
     theApp.WriteProfileBinary(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_MEDIAFPS), (BYTE*)&m_MediaFPS, sizeof(m_MediaFPS));
     theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_AUTOPARCOMPENSATION), m_ePARCompensationType);
+
+    return S_OK;
+}
+
+STDMETHODIMP CDirectVobSub::get_Gpu(bool* fUse)
+{
+    CAutoLock cAutoLock(&m_propsLock);
+
+    if(!fUse) return E_POINTER;
+
+    *fUse = m_fGpu;
+
+    return S_OK;
+}
+
+STDMETHODIMP CDirectVobSub::put_Gpu(bool fUse)
+{
+    AFX_MANAGE_STATE(AfxGetStaticModuleState());
+
+    CAutoLock cAutoLock(&m_propsLock);
+
+    if(m_fGpu == fUse) return S_FALSE;
+
+    CRenderedTextSubtitle::s_useGpu = m_fGpu = fUse; // (scripts opened from now on)
+    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), _T("GPU"), fUse);
+
+    return S_OK;
+}
+
+STDMETHODIMP CDirectVobSub::get_GpuDevice(BSTR* name)
+{
+    if(!name) return E_POINTER;
+
+    *name = CStringW(theApp.GetProfileString(_T("General"), _T("GPUDevice"))).AllocSysString(); // (read where a GPU is started, too: VSFilter.cpp)
+
+    return S_OK;
+}
+
+STDMETHODIMP CDirectVobSub::put_GpuDevice(LPCWSTR name)
+{
+    AFX_MANAGE_STATE(AfxGetStaticModuleState());
+
+    CAutoLock cAutoLock(&m_propsLock);
+
+    if(theApp.GetProfileString(_T("General"), _T("GPUDevice")) == CString(name)) return S_FALSE;
+
+    theApp.WriteProfileString(_T("General"), _T("GPUDevice"), CString(name));
+
+    return S_OK;
+}
+
+STDMETHODIMP CDirectVobSub::get_GpuDevices(BSTR* names)
+{
+    if(!names) return E_POINTER;
+
+    CStringW lines;
+#if VSFM_NATIVE_GPU
+    for(const std::wstring& name : vsfm::gpu::DeviceNames()) lines += CStringW(name.c_str()) + L"\n";
+#endif
+    *names = lines.AllocSysString();
 
     return S_OK;
 }

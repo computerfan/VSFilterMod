@@ -1,6 +1,8 @@
 #pragma once
 #include <windows.h>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace vsfm {
 struct Compute;
@@ -19,6 +21,14 @@ inline DWORD Preference(const wchar_t* variable, bool allowed, wchar_t (&s)[16])
     }
     return n;
 }
+
+// The setting for which GPU to use, by its name in the list below: the plugin says where it is kept. Asked at every
+// start of a session, so a choice made in another program counts here too.
+extern std::wstring (*ChosenDevice)();
+
+// The names of the GPUs that can do this work, the best one first. Asks the driver, on a thread of its own: one that
+// does not answer costs 3 seconds, and the list is empty then.
+std::vector<std::wstring> DeviceNames();
 
 inline int64_t Now()
 {
@@ -47,7 +57,7 @@ protected:
     static constexpr DWORD IdleTime = 20000, WaitedTime = 3000; // ms
     int64_t launch = 0;
     bool rejected = false;
-    bool busy = false; // the last start was refused because another script has the session
+    bool busy = false; // the last start was refused for now: another script has the session, or two are still closing
     void* StartThread(Effect effect, unsigned requested);
     bool Submit();
     void Touch();         // work is being prepared: the time without work counts from here

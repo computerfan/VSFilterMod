@@ -1,46 +1,50 @@
-# Drawing on the graphics card
+# Drawing on the GPU
 
 [中文](graphics-card.zh-CN.md)
 
 > New in r5.3.1-vmod.1. By qwe7989199 ([#11](https://github.com/computerfan/VSFilterMod/pull/11)).
 
-The filter draws subtitles on the processor. For two kinds of heavy work the 64-bit filter can use the graphics card instead: particles made of thousands of lines, and large noise patterns. The picture is the same, bit for bit. Only the time differs.
+The filter draws subtitles on the CPU. For two kinds of heavy work the 64-bit filter can use the GPU (the graphics card) instead: particles made of thousands of lines, and large noise patterns. The picture is the same, bit for bit. Only the time differs.
 
-It is **off** until you switch it on. All else is always drawn by the processor: text, borders, `\bloom`, `\rays`, glass, light, `\3d` cards and the blur of a lens.
+It is **off** until you switch it on. All else is always drawn by the CPU: text, borders, `\bloom`, `\rays`, glass, light, `\3d` cards and the blur of a lens.
 
 ## Is it for me?
 
-| Your script has | Does the card help? |
+| Your script has | Does the GPU help? |
 |---|---|
-| ordinary lines, karaoke, signs | no. The card is never touched |
+| ordinary lines, karaoke, signs | no. The GPU is never touched |
 | a run of 16,384 or more small moving drawings with [`\motionblur`](tags.md#flat-line-motion-blur) on the screen at once. With shadows, half as many are enough | yes |
 | [`\$noise`](tags.md#moving-pattern-noise) over a large area, from about a quarter of a Full HD picture | often |
-| the same particles without `\motionblur` | no. The processor is quicker than the way to the card and back |
+| the same particles without `\motionblur` | no. The CPU is quicker than the way to the GPU and back |
 
-It pays most where one frame is drawn after the other: in Aegisub, and when you burn a script into a video with AviSynth or VapourSynth. A player with [madVR](install.md#mpc-be-and-other-directshow-players) draws that way too. In other players several frames are drawn at once, each on a thread of its own, and only one of these threads has the card. There the gain is small.
+It pays most where one frame is drawn after the other: in Aegisub, and when you burn a script into a video with AviSynth or VapourSynth. A player with [madVR](install.md#mpc-be-and-other-directshow-players) draws that way too. In other players several frames are drawn at once, each on a thread of its own, and only one of these threads has the GPU. There the gain is small.
 
 A frame at 1920 × 1080, drawn one after the other on a PC with 24 threads and a GeForce RTX 5070:
 
-| | Processor | With the card |
+| | CPU | With the GPU |
 |---|---|---|
 | 24,000 particles with `\motionblur` and shadow | 17 ms | 12 ms |
 | 50,000 of them | 24 ms | 15 ms |
 | noise over the whole picture, 4 octaves | 15 ms | 15 ms |
 | the same with 6 octaves | 22 ms | 16 ms |
 
-The slower the processor beside the card, the more there is to gain.
+The slower the CPU beside the GPU, the more there is to gain.
 
-The card also takes work off the processor. On the same PC, in MPC-BE with madVR, the noise with 6 octaves kept 17 processor cores busy, and 1 with the card. The 24,000 particles took 6 cores, and 2 with the card.
+The GPU also takes work off the CPU. On the same PC, in MPC-BE with madVR, the noise with 6 octaves kept 17 CPU cores busy, and 1 with the GPU. The 24,000 particles took 6 cores, and 2 with the GPU.
 
 ## Switching it on
 
-**Players and Aegisub:** set the DWORD `GPU` to 1 under `HKEY_CURRENT_USER\Software\Gabest\VSFilterMod\General`. In a command prompt:
+**Players:** tick *Use the GPU where it is faster*. It is on the page *Misc* of the filter's settings, and in the menu of the filter's icon beside the clock (right click). It counts at once, while the video plays, and for every video after it.
+
+![The lower half of the page Misc. The last box, Use the GPU where it is faster, is ticked. Beside it is the list of GPUs.](img/gpu-setting.png)
+
+**Aegisub** has no such menu for the filter, but follows the same setting. Tick it in a player, or in a command prompt set the DWORD `GPU` to 1 under `HKEY_CURRENT_USER\Software\Gabest\VSFilterMod\General`:
 
 ```cmd
 reg add HKCU\Software\Gabest\VSFilterMod\General /v GPU /t REG_DWORD /d 1 /f
 ```
 
-Then open the video or the script again. With `/d 0` it is off again.
+Then open the script again, or in a player the video. With `/d 0` it is off again.
 
 **AviSynth, VapourSynth:** the parameter `gpu`.
 
@@ -52,29 +56,50 @@ TextSubMod("song.ass", gpu=true)
 clip = core.vsfm.TextSubMod(clip, file="song.ass", gpu=1)
 ```
 
-A script cannot switch it on, and cannot bring programs for the card (shaders) of its own. What comes nearest are [tags a script brings itself](made-tags.md): their formulas work on each pixel as a shader does, on the processor.
+### More than one GPU
+
+A PC can have two: many laptops have one built into the CPU and a dedicated one. By itself the filter takes the first dedicated GPU that can do this work, and one built into the CPU only when there is no other. You can name another, for example to leave the dedicated one to madVR or a game.
+
+**Players:** choose it in the list beside *Use the GPU where it is faster*. With two or more to choose from, the menu of the filter's icon has the same list under *GPU*. *Automatic* leaves it to the filter. The choice counts at once.
+
+**Aegisub, AviSynth and VapourSynth** follow this choice too, once the GPU is switched on for them. Without a player, write the name into the string `GPUDevice`, beside `GPU`:
+
+```cmd
+reg add HKCU\Software\Gabest\VSFilterMod\General /v GPUDevice /t REG_SZ /d "NVIDIA GeForce RTX 5070" /f
+```
+
+An empty name is *Automatic*. Open the script again after that.
+
+- The list has the GPUs that can do the work. One that is missing there lacks [what it needs](#what-it-needs).
+- The second of two with the same name has `#2` behind it.
+- If the chosen GPU is taken out of the PC, the list says *not found*, and the filter chooses by itself until it is back.
+- One GPU does all of it. The work is not spread over several.
+- The picture is the same on each. Whichever it is, its first frames are [compared with the CPU's](#what-to-know-before-you-use-it).
+
+A script cannot switch the GPU on or choose one, and cannot bring programs for the GPU (shaders) of its own. What comes nearest are [tags a script brings itself](made-tags.md): their formulas work on each pixel as a shader does, on the CPU.
 
 ## What it needs
 
-- the 64-bit filter. The 32-bit one takes the setting and draws everything on the processor
-- a graphics card whose driver has Vulkan 1.1 with 64-bit numbers in shaders (`shaderFloat64`). For noise, OpenGL 4.3 will do too
-- a processor with AVX2
+- the 64-bit filter. The 32-bit one draws everything on the CPU: the box in its settings is grey, and its menu has no such entry
+- a GPU whose driver has Vulkan 1.1 with 64-bit numbers in shaders (`shaderFloat64`). For noise, OpenGL 4.3 will do too. Windows decides which GPU a program gets for OpenGL, so with a GPU chosen by name it is used only when it is that one
+- a CPU with AVX2
 
-Nothing else has to be installed. Without such a card, or when it fails, the processor draws.
+Nothing else has to be installed. Without such a GPU, or when it fails, the CPU draws.
 
 ## What to know before you use it
 
-- **It starts in the background.** The processor draws until the card is ready, half a second or so.
-- **It is tested first.** The first frames of each kind are drawn by both, and compared. When a single byte differs, the card is not used. It is chosen only when it is more than 10% faster, the way there and back included. Later frames are not compared.
-- **It takes memory,** 130 to 220 MB on the PC above. One script at a time has the card, whatever the number of windows, clips or threads. The others draw on the processor. After 20 seconds without work for it, or 3 when another script is waiting, the card is let go and its memory is free again.
-- **A driver that crashes takes the program with it.** The filter can go back to the processor after an error, but not after that. If a player closes by itself since you switched this on, switch it off.
+- **It starts in the background.** The CPU draws until the GPU is ready, half a second or so.
+- **It is tested first.** The first frames of each kind are drawn by both, and compared. When a single byte differs, the GPU is not used. It is chosen only when it is more than 10% faster, the way there and back included. Later frames are not compared.
+- **It takes memory,** 130 to 220 MB on the PC above. One script at a time has the GPU, whatever the number of windows, clips or threads. The others draw on the CPU. After 20 seconds without work for it, or 3 when another script is waiting, the GPU is let go and its memory is free again.
+- **A driver that crashes takes the program with it.** The filter can go back to the CPU after an error, but not after that. If a player closes by itself since you switched this on, switch it off.
+- **After a failure** the GPU is left alone until you open the script again. Switching the setting off and on tries it once more.
 
-## What the card draws
+## What the GPU draws
 
-**Particles.** One run of drawings that follow one another in the order of drawing. The processor reads the lines, reckons where everything is, and makes the shape of each drawing once. The card smears the shapes along their way (`\motionblur`), softens them (`\blur`), and lays fill, border and shadow over one another in their order.
+**Particles.** One run of drawings that follow one another in the order of drawing. The CPU reads the lines, reckons where everything is, and makes the shape of each drawing once. The GPU smears the shapes along their way (`\motionblur`), softens them (`\blur`), and lays fill, border and shadow over one another in their order.
 
 - The run has at least 4,096 drawings, and up to 131,072 with a shadow counting as one more. Any other line between them ends it. The run with the most smeared drawings is taken, one in each frame.
-- The shape is at most 16 by 16 pixels, and moves less than about 3 pixels from one of its samples to the next. A few that don't fit are made by the processor. When it is more than 1 in 24, the processor draws the whole run.
+- The shape is at most 16 by 16 pixels, and moves less than about 3 pixels from one of its samples to the next. A few that don't fit are made by the CPU. When it is more than 1 in 24, the CPU draws the whole run.
 - The picture is at most 4096 by 2304.
 
 **Noise.** The smooth and the vein pattern (`type` 0 and 1) with `screen` 0 or 1.
@@ -89,35 +114,37 @@ These environment variables are for tests. Set them before the program starts, a
 
 | Variable | Meaning |
 |---|---|
-| `VSFILTERMOD_GPU_BACKEND` | `cpu`: the processor draws. `auto`: the faster one, as with the setting. `vulkan`: the card, even where it is slower |
+| `VSFILTERMOD_GPU_BACKEND` | `cpu`: the CPU draws. `auto`: the faster one, as with the setting. `vulkan`: the GPU, even where it is slower |
 | `VSFILTERMOD_PARTICLE_BACKEND` | the same for particles alone |
 | `VSFILTERMOD_NOISE_BACKEND` | the same for noise alone. `opengl` is there too |
-| `VSFILTERMOD_NOISE_SPLIT` | `1`: with `auto`, card and processor share a large noise area when both are about as fast |
-| `VSFILTERMOD_GPU_STAGING` | `1`: copy the picture through a buffer of the driver, even where the card can write to the filter's memory |
+| `VSFILTERMOD_GPU_DEVICE` | the name of [the GPU to use](#more-than-one-gpu), in place of `GPUDevice` |
+| `VSFILTERMOD_NOISE_SPLIT` | `1`: with `auto`, GPU and CPU share a large noise area when both are about as fast |
+| `VSFILTERMOD_GPU_STAGING` | `1`: copy the picture through a buffer of the driver, even where the GPU can write to the filter's memory |
 | `VSFILTERMOD_PARTICLE_TRACE`, `VSFILTERMOD_NOISE_TRACE` | `1`: tell what happens, on standard error and in the debugger |
 
 What the trace says:
 
 | Word | Meaning |
 |---|---|
-| `launch`, `ready`, `ready-direct`, `ready-staged` | the card is being started; it is ready, writing to the filter's memory or through a buffer |
-| `busy` | another script has the card |
+| `launch`, `ready`, `ready-direct`, `ready-staged` | the GPU is being started; it is ready, writing to the filter's memory or through a buffer |
+| `device` | the name of the GPU |
+| `busy` | another script has the GPU |
 | `reuse` | the device of a script that was just closed is taken over, as in an editor that opens the script again after each change |
 | `compile`, `compiled` | a shader for another kind of motion is being made ready, or is ready |
 | `probe-gl`, `gl-ready`, `gl-unavailable` | OpenGL is tried after Vulkan |
 | `verified`, `isolate` | both have drawn, and the pictures are the same; the time is measured again, one after the other |
-| `selected`, `cpu` | who draws from now on. For noise, 0 is the processor, 1 Vulkan, 2 OpenGL |
-| `render`, `render-probe`, `render-split` | a frame from the card; one drawn by both; one shared by both |
-| `unsupported` | this run does not fit; the processor draws it |
+| `selected`, `cpu` | who draws from now on. For noise, 0 is the CPU, 1 Vulkan, 2 OpenGL |
+| `render`, `render-probe`, `render-split` | a frame from the GPU; one drawn by both; one shared by both |
+| `unsupported` | this run does not fit; the CPU draws it |
 | `slow`, `recheck`, `solo` | the choice was not the faster one any more |
 | `released` | nothing to do for a while: the device is gone |
-| `unavailable`, `fallback`, `allocation`, `mismatch`, `error` | the card failed or drew something else; the processor draws |
+| `unavailable`, `fallback`, `allocation`, `mismatch`, `error` | the GPU failed or drew something else; the CPU draws |
 
 How it chooses, in detail:
 
-- For particles, the kinds are told apart by their number, whether they are smeared, and the size of the picture. The first three frames of a kind are drawn by both, and so is the first with another shader. When the processor wins, it draws the next 120 runs of this kind, then both are tried again; every time it wins again, it draws four times as many before the next try.
-- For noise, the kinds are told apart by the area, the octaves and the `warp`. The first two frames are drawn by both. Vulkan comes first. OpenGL is tried when Vulkan does not start, or needs more than half of the processor's time.
-- Starting may take 10 seconds, a frame half a second. After that the card counts as failed, and the script is drawn by the processor to its end.
+- For particles, the kinds are told apart by their number, whether they are smeared, and the size of the picture. The first three frames of a kind are drawn by both, and so is the first with another shader. When the CPU wins, it draws the next 120 runs of this kind, then both are tried again; every time it wins again, it draws four times as many before the next try.
+- For noise, the kinds are told apart by the area, the octaves and the `warp`. The first two frames are drawn by both. Vulkan comes first. OpenGL is tried when Vulkan does not start, or needs more than half of the CPU's time.
+- Starting may take 10 seconds, a frame half a second. After that the GPU counts as failed, and the script is drawn by the CPU to its end.
 - While a driver does not answer, no other script tries it.
 - All calls to the driver come from a thread of the filter's own. It holds the DLL until it is through, up to a second after the script was closed.
 

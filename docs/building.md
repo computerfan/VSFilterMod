@@ -37,7 +37,7 @@ The default x64 build needs no Vulkan SDK. To build a CPU-only x64 DLL, rebuild 
 msbuild VSFilterMod.sln /m /t:Rebuild "/p:Configuration=Release (MOD)" /p:Platform=x64 /p:VSFMEnableGPU=false
 ```
 
-This leaves out what draws [on the graphics card](graphics-card.md), with its shaders. The 32-bit filter never has it.
+This leaves out what draws [on the GPU](graphics-card.md), with its shaders. The 32-bit filter never has it.
 
 The results:
 
@@ -89,7 +89,7 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | `src/libass` | libass and the libraries it needs |
 | `src/wamr` | WebAssembly Micro Runtime, which runs the programs of [points](made-tags.md#points-tags-with-a-program) |
 | `src/zlib`, `src/zstd`, `src/xz` | the three decoders that open [packed lines](packed-lines.md); zlib reads PNG pictures as well |
-| `src/subtitles/gpu`, `tools/compute`, `tools/noise`, `tools/particles` | drawing [on the graphics card](graphics-card.md): the calls to the driver, and the shaders |
+| `src/subtitles/gpu`, `tools/compute`, `tools/noise`, `tools/particles` | drawing [on the GPU](graphics-card.md): the calls to the driver, and the shaders |
 | `vapoursynth/sdk` | the headers of VapourSynth's API 3 and API 4 |
 | `docs` | these pages |
 

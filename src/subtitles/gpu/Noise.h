@@ -48,6 +48,7 @@ static_assert(sizeof(NoiseInput)==9504,"noise shader layout");
 struct Device {
     virtual void init(size_t size) = 0;
     virtual void run(const NoiseInput& params, void* out) = 0;
+    virtual const char* name() const = 0;
     virtual ~Device() {}
 };
 static void check(bool ok, const char* op) {
@@ -55,6 +56,9 @@ static void check(bool ok, const char* op) {
 }
 
 struct Gl : Device {
+    std::string wanted, renderer;
+    explicit Gl(const std::string& gpu) : wanted(gpu) {}
+    const char* name() const override { return renderer.c_str(); }
     SystemLibrary gl{L"opengl32.dll"};
 #define WGL(fn) decltype(&::fn) p##fn = gl.get<decltype(&::fn)>(#fn)
     WGL(wglCreateContext);
@@ -105,8 +109,11 @@ struct Gl : Device {
         check(id && SetPixelFormat(dc,id,&fmt), "pixel format");
         ctx=pwglCreateContext(dc);
         check(ctx && pwglMakeCurrent(dc,ctx), "WGL");
-        const auto renderer=pglGetString(GL_RENDERER), version=pglGetString(GL_VERSION);
-        check(renderer && version, "GL version");
+        const auto device=pglGetString(GL_RENDERER), version=pglGetString(GL_VERSION);
+        check(device && version, "GL version");
+        renderer=(const char*)device;
+        // Windows decides which GPU this is. When one was chosen, it has to be that one.
+        check(renderer.find(wanted.substr(0,wanted.rfind(" #")))==0, "another GPU");
 
 #define GET(N) N=(decltype(N))pwglGetProcAddress("gl" #N); check((uintptr_t)N>3 && (intptr_t)N!=-1, #N)
         GET(CreateShader); GET(ShaderSource); GET(CompileShader); GET(GetShaderiv); GET(GetShaderInfoLog); GET(DeleteShader);
@@ -157,7 +164,8 @@ struct Vk : Device {
     Header* packet;
     bool mapped;
     static constexpr auto output = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    Vk(Header* h, bool wantImport) : packet(h), mapped(wantImport) {}
+    Vk(Header* h, bool wantImport, const std::string& gpu) : packet(h), mapped(wantImport) { v.wanted = gpu; }
+    const char* name() const override { return v.name.c_str(); }
     void init(size_t bytes) override {
         if(Reuse(Effect::Noise,v,mapped)) packet->available |= Reused;
         else v.open("VSFilterMod Noise",true,bytes,2,mapped);
@@ -190,7 +198,8 @@ struct Noise
     std::unique_ptr<Device> gpu[2];
     bool triedGL = false;
     const bool mapped;
-    explicit Noise(bool wantImport) : mapped(wantImport) {}
+    const std::string wanted;
+    Noise(bool wantImport, const std::string& gpu) : mapped(wantImport), wanted(gpu) {}
 
     Compute* idleDevice() const
     {
@@ -208,12 +217,12 @@ struct Noise
             const size_t bytes = MaxPixels * 4;
             if(k == 0)
             {
-                d.reset(new Vk(packet, mapped));
+                d.reset(new Vk(packet, mapped, wanted));
             }
             else
             {
                 triedGL = true;
-                d.reset(new Gl);
+                d.reset(new Gl(wanted));
             }
             d->init(bytes);
             gpu[k] = std::move(d);

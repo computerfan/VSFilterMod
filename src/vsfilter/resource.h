@@ -149,6 +149,8 @@
 #define IDC_FPS                         300
 #define IDC_SAVEFULLPATH                303
 #define IDC_INSTANTUPDATE               305
+#define IDC_GPU                         316
+#define IDC_GPUDEVICE                   317
 #define IDC_PATHLIST                    307
 #define IDC_ADD                         308
 #define IDC_REMOVE                      309
@@ -188,7 +190,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        231
 #define _APS_NEXT_COMMAND_VALUE         32770
-#define _APS_NEXT_CONTROL_VALUE         316
+#define _APS_NEXT_CONTROL_VALUE         318
 #define _APS_NEXT_SYMED_VALUE           103
 #endif
 #endif

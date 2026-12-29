@@ -123,6 +123,9 @@ public:
     STDMETHODIMP put_VobSubSettings(bool fBuffer, bool fOnlyShowForcedSubs, bool fPolygonize);
     STDMETHODIMP put_TextSettings(void* lf, int lflen, COLORREF color, bool fShadow, bool fOutline, bool fAdvancedRenderer);
     STDMETHODIMP put_SubtitleTiming(int delay, int speedmul, int speeddiv);
+    STDMETHODIMP put_Gpu(bool fUse);
+    STDMETHODIMP put_GpuDevice(LPCWSTR name);
+    void ApplyGpu(bool fUse, bool fAnew);
     STDMETHODIMP get_MediaFPS(bool* fEnabled, double* fps);
     STDMETHODIMP put_MediaFPS(bool fEnabled, double fps);
     STDMETHODIMP get_ZoomRect(NORMALIZEDRECT* rect);

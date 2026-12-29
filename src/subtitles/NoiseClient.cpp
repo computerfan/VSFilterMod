@@ -455,6 +455,16 @@ struct Client : Channel<Header>
 
 Host::~Host() { delete client; }
 
+void Host::Allow(bool on)
+{
+    AcquireSRWLockExclusive(&lock);
+    delete client;
+    client = nullptr;
+    disabled = false;
+    allowed = on;
+    ReleaseSRWLockExclusive(&lock);
+}
+
 void Host::Tidy()
 {
     if(!client || !TryAcquireSRWLockExclusive(&lock)) return;

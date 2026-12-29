@@ -297,6 +297,35 @@ interface IDirectVobSub2 :
                                           ) PURE;
     };
 
+    // An interface of its own: a page of settings may meet the filter of an older DLL, which does not have it
+    [uuid("7C1D0F7E-5A0B-4B53-9C86-2E1B7F0D4A61")]
+interface IDirectVobSubGpu :
+    public IUnknown
+    {
+        STDMETHOD(get_Gpu)(THIS_
+        bool* fUse              // the GPU may draw what it does faster
+                          ) PURE;
+
+        // Counts at once, for the subtitles that are open too, and is written to the registry.
+        STDMETHOD(put_Gpu)(THIS_
+        bool fUse
+                          ) PURE;
+
+        // Which GPU, by its name in the list. Empty: the filter chooses.
+        STDMETHOD(get_GpuDevice)(THIS_
+        BSTR* name
+                                ) PURE;
+
+        STDMETHOD(put_GpuDevice)(THIS_
+        LPCWSTR name
+                                ) PURE;
+
+        // The names of those that can do the work, a line each. Asks the driver.
+        STDMETHOD(get_GpuDevices)(THIS_
+        BSTR* names
+                                 ) PURE;
+    };
+
 
 #ifdef __cplusplus
 }

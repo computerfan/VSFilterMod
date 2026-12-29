@@ -32,6 +32,7 @@ struct Compute
     struct B { VkBuffer buf{}; VkDeviceMemory mem{}; void* map{}; VkDeviceSize size{}; };
     B buffers[10];
     std::string name;
+    std::string wanted; // the GPU to use, by its name in a list (Gpu::label); empty: the best one
     uint32_t family = ~0u;
     PFN_vkGetMemoryHostPointerPropertiesEXT hostProperties = nullptr;
     Compute() = default;
@@ -160,12 +161,22 @@ struct Compute
         const char* const* extensions;
         unsigned count;
     };
-    void open(const char* title, bool fp64, size_t bytes, unsigned numBindings, bool mapped = false,
-              const DeviceMatch* match = nullptr) {
+    struct Gpu {
+        VkPhysicalDevice device;
+        unsigned queues; // the family that computes
+        std::string label;
+    };
+
+    void start(const char* title) {
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName=title; app.apiVersion=VK_API_VERSION_1_1;
         VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ic.pApplicationInfo=&app;
         VK_OUT(instance,vkCreateInstance(&ic,nullptr,&instance));
+    }
+
+    // The GPUs that can do the work, the best one first.
+    std::vector<Gpu> suitable(bool fp64, size_t bytes, unsigned numBindings, const DeviceMatch* match = nullptr) {
+        std::vector<Gpu> found;
         unsigned count=0; VK(vkEnumeratePhysicalDevices(instance,&count,nullptr)); check(count>0,"Vulkan devices");
         std::vector<VkPhysicalDevice> devices(count); VK(vkEnumeratePhysicalDevices(instance,&count,devices.data()));
         // A hybrid laptop may enumerate its integrated GPU first. Prefer a
@@ -178,6 +189,16 @@ struct Compute
             VkPhysicalDeviceProperties pr;
             vkGetPhysicalDeviceProperties(d,&pr);
             if((pr.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) != (pass==0)) continue;
+            // The second of one name is "name #2", in the order of the loader
+            std::string label = pr.deviceName;
+            unsigned same=1;
+            for(uint32_t j=0; j<i; ++j)
+            {
+                VkPhysicalDeviceProperties other;
+                vkGetPhysicalDeviceProperties(devices[j],&other);
+                same += !strcmp(other.deviceName,pr.deviceName);
+            }
+            if(same>1) label += " #"+std::to_string(same);
             if(pr.apiVersion < VK_API_VERSION_1_1 || pr.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU ||
                bytes>pr.limits.maxStorageBufferRange || numBindings>pr.limits.maxPerStageDescriptorStorageBuffers ||
                numBindings>pr.limits.maxDescriptorSetStorageBuffers) continue;
@@ -197,13 +218,28 @@ struct Compute
             vkGetPhysicalDeviceQueueFamilyProperties(d,&nc,fam.data());
             for(unsigned k=0;k<nc;k++) if(fam[k].queueCount && (fam[k].queueFlags&VK_QUEUE_COMPUTE_BIT))
             {
-                if(createDevice(d,k,fp64,mapped,match))
-                {
-                    name = pr.deviceName;
-                    return;
-                }
+                found.push_back(Gpu{d,k,label});
                 break;
             }
+        }
+        return found;
+    }
+
+    void open(const char* title, bool fp64, size_t bytes, unsigned numBindings, bool mapped = false,
+              const DeviceMatch* match = nullptr) {
+        start(title);
+        std::vector<Gpu> gpus = suitable(fp64,bytes,numBindings,match);
+        // The one that was chosen, and no other in its place. It may be gone from the PC: then the best one.
+        if(!match && !wanted.empty())
+            for(const Gpu& g : gpus) if(!_stricmp(g.label.c_str(),wanted.c_str()))
+            {
+                gpus = std::vector<Gpu>(1,Gpu(g));
+                break;
+            }
+        for(const Gpu& g : gpus) if(createDevice(g.device,g.queues,fp64,mapped,match))
+        {
+            name = g.label;
+            return;
         }
         throw std::runtime_error("Vulkan compute unavailable");
     }
@@ -363,7 +399,7 @@ struct Compute
     // Both owners hold a loader reference. All command buffers, descriptors,
     // pipelines and memory belong to the old scene and have been destroyed.
     bool takeDevice(Compute& old) noexcept {
-        if(instance || !old.released || !old.dev || library.module != old.library.module) return false;
+        if(instance || !old.released || !old.dev || library.module != old.library.module || wanted != old.wanted) return false;
         instance = old.instance; old.instance = {};
         dev = old.dev; old.dev = {};
         pd = old.pd; queue = old.queue; family = old.family;

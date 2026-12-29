@@ -205,6 +205,8 @@ BEGIN
     LTEXT           " (reloading is disabled while showing the property pages)",IDC_STATIC,26,123,182,8
     CONTROL         "&Save full path into .grf",IDC_SAVEFULLPATH,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,136,91,10
     CONTROL         "Appl&y changes immediately",IDC_INSTANTUPDATE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,153,104,10
+    CONTROL         "Use the &GPU where it is faster",IDC_GPU,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,170,114,10
+    COMBOBOX        IDC_GPUDEVICE,132,168,107,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 END
 
 IDD_DVSPATHSPAGE DIALOGEX 0, 0, 247, 188

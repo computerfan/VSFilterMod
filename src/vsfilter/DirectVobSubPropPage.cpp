@@ -28,6 +28,7 @@
 #include "StyleEditorDialog.h"
 
 #include "..\DSUtil\DSUtil.h"
+#include "..\subtitles\NativeBackend.h"
 #include "..\DSUtil\MediaTypes.h"
 
 #ifdef _VSMOD
@@ -623,6 +624,11 @@ CDVSMiscPPage::CDVSMiscPPage(LPUNKNOWN pUnk, HRESULT* phr) :
     BindControl(IDC_AUTORELOAD, m_autoreload);
     BindControl(IDC_SAVEFULLPATH, m_savefullpath);
     BindControl(IDC_INSTANTUPDATE, m_instupd);
+#ifdef _VSMOD
+    m_fGpu = false;
+    BindControl(IDC_GPU, m_gpu);
+    BindControl(IDC_GPUDEVICE, m_gpuDevice);
+#endif
 }
 
 bool CDVSMiscPPage::OnMessage(UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -641,6 +647,13 @@ bool CDVSMiscPPage::OnMessage(UINT uMsg, WPARAM wParam, LPARAM lParam)
                 theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_INSTANTUPDATE), !!m_instupd.GetCheck());
                 return(true);
             }
+#ifdef _VSMOD
+            if(LOWORD(wParam) == IDC_GPU && !!m_gpu.GetCheck() != !!m_gpuDevice.IsWindowEnabled())
+            {
+                AFX_MANAGE_STATE(AfxGetStaticModuleState());
+                FillGpuDevices(); // (when changes are not applied at once)
+            }
+#endif
         }
         break;
         }
@@ -650,6 +663,47 @@ bool CDVSMiscPPage::OnMessage(UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     return(false);
 }
+
+#ifdef _VSMOD
+// "Automatic", then the GPUs that can do the work. The driver is asked only where the GPU is used.
+void CDVSMiscPPage::FillGpuDevices()
+{
+    const bool use = !!m_gpu.GetCheck();
+    CComBSTR names;
+    CComQIPtr<IDirectVobSubGpu> pGpu = m_pDirectVobSub;
+    if(use && pGpu) pGpu->get_GpuDevices(&names);
+
+    m_gpuDevice.ResetContent();
+    m_gpuDevice.AddString(_T("Automatic"));
+    int chosen = m_gpuName.IsEmpty() ? 0 : -1, at = 0;
+    const CStringW lines(names);
+    for(CStringW name = lines.Tokenize(L"\n", at); at >= 0; name = lines.Tokenize(L"\n", at))
+    {
+        const int i = m_gpuDevice.AddString(CString(name));
+        if(!name.CompareNoCase(m_gpuName)) chosen = i;
+    }
+    if(chosen < 0) // it stays the choice, and counts again when it is back
+    {
+        chosen = m_gpuDevice.AddString(CString(m_gpuName) + (use ? _T(" (not found)") : _T("")));
+        m_gpuDevice.SetItemData(chosen, 1);
+    }
+    m_gpuDevice.SetCurSel(chosen);
+    m_gpuDevice.EnableWindow(use);
+
+    // The list may be wider than the box
+    int width = 0;
+    CClientDC dc(&m_gpuDevice);
+    CFont* font = dc.SelectObject(m_gpuDevice.GetFont());
+    for(int i = 0; i < m_gpuDevice.GetCount(); i++)
+    {
+        CString text;
+        m_gpuDevice.GetLBText(i, text);
+        width = max(width, (int)dc.GetTextExtent(text).cx);
+    }
+    dc.SelectObject(font);
+    m_gpuDevice.SetDroppedWidth(width + GetSystemMetrics(SM_CXVSCROLL) + 8);
+}
+#endif
 
 void CDVSMiscPPage::UpdateObjectData(bool fSave)
 {
@@ -661,6 +715,13 @@ void CDVSMiscPPage::UpdateObjectData(bool fSave)
         m_pDirectVobSub->put_PreBuffering(m_fDoPreBuffering);
         m_pDirectVobSub->put_SubtitleReloader(m_fReloaderDisabled);
         m_pDirectVobSub->put_SaveFullPath(m_fSaveFullPath);
+#ifdef _VSMOD
+        if(CComQIPtr<IDirectVobSubGpu> pGpu = m_pDirectVobSub)
+        {
+            pGpu->put_GpuDevice(m_gpuName); // (first: what is switched on now starts with it)
+            pGpu->put_Gpu(m_fGpu);
+        }
+#endif
     }
     else
     {
@@ -670,6 +731,14 @@ void CDVSMiscPPage::UpdateObjectData(bool fSave)
         m_pDirectVobSub->get_PreBuffering(&m_fDoPreBuffering);
         m_pDirectVobSub->get_SubtitleReloader(&m_fReloaderDisabled);
         m_pDirectVobSub->get_SaveFullPath(&m_fSaveFullPath);
+#ifdef _VSMOD
+        if(CComQIPtr<IDirectVobSubGpu> pGpu = m_pDirectVobSub)
+        {
+            CComBSTR name;
+            pGpu->get_Gpu(&m_fGpu);
+            if(SUCCEEDED(pGpu->get_GpuDevice(&name))) m_gpuName = name;
+        }
+#endif
     }
 }
 
@@ -684,6 +753,17 @@ void CDVSMiscPPage::UpdateControlData(bool fSave)
         m_fDoPreBuffering = !!m_prebuff.GetCheck();
         m_fOSD = !!m_showosd.GetCheck();
         m_fReloaderDisabled = !m_autoreload.GetCheck();
+#ifdef _VSMOD
+        m_fGpu = !!m_gpu.GetCheck();
+        const int i = m_gpuDevice.GetCurSel();
+        if(i == 0) m_gpuName.Empty();
+        else if(i > 0 && !m_gpuDevice.GetItemData(i)) // (1: the choice is not here now, and stays)
+        {
+            CString name;
+            m_gpuDevice.GetLBText(i, name);
+            m_gpuName = name;
+        }
+#endif
     }
     else
     {
@@ -694,6 +774,11 @@ void CDVSMiscPPage::UpdateControlData(bool fSave)
         m_prebuff.SetCheck(m_fDoPreBuffering);
         m_showosd.SetCheck(m_fOSD);
         m_autoreload.SetCheck(!m_fReloaderDisabled);
+#ifdef _VSMOD
+        m_gpu.SetCheck(m_fGpu);
+        m_gpu.EnableWindow(VSFM_NATIVE_GPU && CComQIPtr<IDirectVobSubGpu>(m_pDirectVobSub));
+        FillGpuDevices();
+#endif
         m_instupd.SetCheck(!!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_INSTANTUPDATE), 1));
     }
 }

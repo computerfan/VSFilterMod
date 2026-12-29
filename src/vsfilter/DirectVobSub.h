@@ -24,7 +24,7 @@
 #include "IDirectVobSub.h"
 #include <IFilterVersion.h>
 
-class CDirectVobSub : public IDirectVobSub2, public IFilterVersion
+class CDirectVobSub : public IDirectVobSub2, public IDirectVobSubGpu, public IFilterVersion
 {
 protected:
     CDirectVobSub();
@@ -53,6 +53,7 @@ protected:
     bool m_fMediaFPSEnabled;
     double m_MediaFPS;
     bool m_fSaveFullPath;
+    bool m_fGpu;
     NORMALIZEDRECT m_ZoomRect;
 
     CComPtr<ISubClock> m_pSubClock;
@@ -127,6 +128,14 @@ public:
     STDMETHODIMP put_TextSettings(STSStyle* pDefStyle);
     STDMETHODIMP get_AspectRatioSettings(CSimpleTextSubtitle::EPARCompensationType* ePARCompensationType);
     STDMETHODIMP put_AspectRatioSettings(CSimpleTextSubtitle::EPARCompensationType* ePARCompensationType);
+
+    // IDirectVobSubGpu
+
+    STDMETHODIMP get_Gpu(bool* fUse);
+    STDMETHODIMP put_Gpu(bool fUse);
+    STDMETHODIMP get_GpuDevice(BSTR* name);
+    STDMETHODIMP put_GpuDevice(LPCWSTR name);
+    STDMETHODIMP get_GpuDevices(BSTR* names);
 
     // IFilterVersion
 

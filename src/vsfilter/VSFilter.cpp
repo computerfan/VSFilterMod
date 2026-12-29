@@ -25,6 +25,10 @@
 #include "MadVRSub.h"
 #include "VSFilter.h"
 #include "..\DSUtil\MediaTypes.h"
+#include "..\subtitles\NativeBackend.h"
+#if VSFM_NATIVE_GPU
+#include "..\subtitles\ComputeSession.h"
+#endif
 
 #include <initguid.h>
 #include <moreuuids.h>
@@ -47,6 +51,11 @@ BOOL CVSFilterApp::InitInstance()
         return FALSE;
 
     SetRegistryKey(_T("Gabest"));
+
+#if VSFM_NATIVE_GPU
+    // General\GPUDevice: the GPU to use, by its name
+    vsfm::gpu::ChosenDevice = []() -> std::wstring { return CStringW(theApp.GetProfileString(_T("General"), _T("GPUDevice"))).GetString(); };
+#endif
 
     DllEntryPoint(AfxGetInstanceHandle(), DLL_PROCESS_ATTACH, 0); // "DllMain" of the dshow baseclasses
 

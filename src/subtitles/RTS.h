@@ -594,9 +594,10 @@ public:
     void UseLibass(bool use);
     static bool s_useLibass;
 
-    // whether the graphics card may draw what it does faster than the processor (docs/graphics-card.md): called before
+    // whether the GPU may draw what it does faster than the processor (docs/graphics-card.md): called before
     // the first frame. New scripts begin with s_useGpu, the DirectShow filter's setting. The picture is the same
-    void UseGpu(bool use);
+    // anew: another GPU was chosen, start with that one
+    void UseGpu(bool use, bool anew = false); // (not while a frame is being drawn: under the lock of the script)
     static bool s_useGpu;
     bool m_gpu;
 

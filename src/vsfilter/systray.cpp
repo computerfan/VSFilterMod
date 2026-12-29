@@ -23,6 +23,8 @@
 #include "resource.h"
 #include "DirectVobSubFilter.h"
 #include "..\DSUtil\DSUtil.h"
+#include "..\subtitles\NativeBackend.h"
+#include <vector>
 
 // hWnd == INVALID_HANDLE_VALUE - get name, hWnd != INVALID_HANDLE_VALUE - show ppage
 static TCHAR* CallPPage(IFilterGraph* pGraph, int idx, HWND hWnd);
@@ -384,6 +386,40 @@ LRESULT CSystrayWindow::OnNotifyIcon(WPARAM wParam, LPARAM lParam)
             delete [] str;
         }
 
+        CComQIPtr<IDirectVobSubGpu> pGpu;
+        bool fGpu = false;
+        std::vector<CStringW> gpus(1); // the first: none by name
+#if VSFM_NATIVE_GPU
+        pGpu = m_tbid->dvs;
+        if(pGpu && SUCCEEDED(pGpu->get_Gpu(&fGpu)))
+        {
+            popup.AppendMenu(MF_SEPARATOR);
+            popup.AppendMenu(MF_ENABLED | MF_STRING | (fGpu ? MF_CHECKED : MF_UNCHECKED), 1 << 13, _T("Use the GPU where it is faster"));
+
+            // With more than one, which
+            CComBSTR lines, name;
+            if(fGpu && SUCCEEDED(pGpu->get_GpuDevices(&lines)) && SUCCEEDED(pGpu->get_GpuDevice(&name)))
+            {
+                const CStringW all(lines), now(name);
+                int at = 0;
+                for(CStringW gpu = all.Tokenize(L"\n", at); at >= 0 && gpus.size() < 64; gpu = all.Tokenize(L"\n", at)) gpus.push_back(gpu);
+                if(gpus.size() > 2)
+                {
+                    CMenu devices;
+                    devices.CreatePopupMenu();
+                    for(size_t k = 0; k < gpus.size(); k++)
+                    {
+                        CString text(k ? gpus[k] : CStringW(L"Automatic"));
+                        text.Replace(_T("&"), _T("&&"));
+                        devices.AppendMenu(MF_ENABLED | MF_STRING, (1 << 12) | k, text);
+                        if(!gpus[k].CompareNoCase(now)) devices.CheckMenuRadioItem(k, k, k, MF_BYPOSITION);
+                    }
+                    popup.AppendMenu(MF_POPUP, (UINT_PTR)devices.Detach(), _T("GPU")); // (goes with the menu)
+                }
+            }
+        }
+#endif
+
         SetForegroundWindow();
         UINT id = popup.TrackPopupMenu(TPM_LEFTBUTTON | TPM_RETURNCMD, p.x, p.y, CWnd::FromHandle(hWnd), 0);
         PostMessage(WM_NULL);
@@ -403,6 +439,14 @@ LRESULT CSystrayWindow::OnNotifyIcon(WPARAM wParam, LPARAM lParam)
             }
 
             CallPPage(m_tbid->graph, id & 0xff, hWnd);
+        }
+        else if((id & (1 << 13)) && pGpu)
+        {
+            pGpu->put_Gpu(!fGpu);
+        }
+        else if((id & (1 << 12)) && pGpu)
+        {
+            pGpu->put_GpuDevice(gpus[id & 0xff]);
         }
     }
     break;

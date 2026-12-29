@@ -144,6 +144,7 @@ STDMETHODIMP CDirectVobSubFilter::NonDelegatingQueryInterface(REFIID riid, void*
     return
         QI(IDirectVobSub)
         QI(IDirectVobSub2)
+        QI(IDirectVobSubGpu)
         QI(IFilterVersion)
         QI(ISpecifyPropertyPages)
         QI(IAMStreamSelect)
@@ -1345,6 +1346,41 @@ STDMETHODIMP CDirectVobSubFilter::put_VobSubSettings(bool fBuffer, bool fOnlySho
     }
 
     return hr;
+}
+
+STDMETHODIMP CDirectVobSubFilter::put_Gpu(bool fUse)
+{
+    HRESULT hr = CDirectVobSub::put_Gpu(fUse);
+
+    if(hr == NOERROR) ApplyGpu(fUse, false);
+
+    return hr;
+}
+
+STDMETHODIMP CDirectVobSubFilter::put_GpuDevice(LPCWSTR name)
+{
+    HRESULT hr = CDirectVobSub::put_GpuDevice(name);
+
+    if(hr == NOERROR && m_fGpu) ApplyGpu(true, true);
+
+    return hr;
+}
+
+// For the scripts that are open. fAnew: they leave the GPU they have, and start with the one that is chosen now
+void CDirectVobSubFilter::ApplyGpu(bool fUse, bool fAnew)
+{
+    {
+        CAutoLock cAutolock(&m_csQueueLock);
+        CAutoLock cAutolock2(&m_csSubLock);
+        for(POSITION pos = m_pSubStreams.GetHeadPosition(); pos;)
+        {
+            ISubStream* pSubStream = m_pSubStreams.GetNext(pos);
+            CLSID clsid;
+            if(SUCCEEDED(pSubStream->GetClassID(&clsid)) && clsid == __uuidof(CRenderedTextSubtitle))
+                static_cast<CRenderedTextSubtitle*>(pSubStream)->UseGpu(fUse, fAnew);
+        }
+    }
+    UpdateSubtitle(false); // the threads that draw ahead make their copies anew
 }
 
 STDMETHODIMP CDirectVobSubFilter::put_TextSettings(void* lf, int lflen, COLORREF color, bool fShadow, bool fOutline, bool fAdvancedRenderer)
