@@ -142,6 +142,24 @@
     <ClInclude Include="Blur.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="DrawingHint.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="DrawingPose.inl">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ScanMemo.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SpanCoverage.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="StampMix.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="WidenReach.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="SSF.h">
       <Filter>Header Files</Filter>
     </ClInclude>

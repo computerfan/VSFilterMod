@@ -1,3 +1,5 @@
+#include "DrawingHint.h"
+
 // Animated line drawings. Work on the same sorted slots as ordinary text.
 // Only paths that are identical AFTER the normal projection may share a
 // scan conversion. Movement, fade, colour and compositing stay per event.
@@ -128,16 +130,26 @@ struct CRenderedTextSubtitle::DynamicDrawings
     {
         float mo[2][6], half;
 
-        bool Set(const Effect& e, const STSStyle& st, const VectorOverrides& v, const double* rate,
-                 CPoint first, CPoint org, int time, int delay, double frame)
-        {
 #if VSFM_LINE_MOTION
-            const double exposure = v.shutter/720.;
-            half = (float)exposure;
-            double dx[2] = {}, dy[2] = {};
+        static void Travel(const Effect& e, int shutter, int time, int delay, double frame,
+                           double (&dx)[2], double (&dy)[2])
+        {
+            const double exposure = shutter/720.;
             int a = min(e.t[0],e.t[1]), z = max(e.t[0],e.t[1]);
             if(a <= 0 && z <= 0) a = 0, z = delay;
             if(z > a) LinearDisplacement(&e,a,z,time,frame,-exposure,exposure,dx,dy);
+        }
+
+        static float Limit(double v) { return (float)max(-4000.,min(4000.,v)); }
+#endif
+
+        bool Set(const Effect& e, const STSStyle& st, const VectorPlacement& v, const double* rate,
+                 CPoint first, CPoint org, int time, int delay, double frame)
+        {
+#if VSFM_LINE_MOTION
+            half = (float)(v.shutter/720.);
+            double dx[2] = {}, dy[2] = {};
+            Travel(e,v.shutter,time,delay,frame,dx,dy);
             memset(mo,0,sizeof(mo));
             const bool turning = rate[0] || rate[1] || rate[2];
             double speed = 0;
@@ -146,8 +158,8 @@ struct CRenderedTextSubtitle::DynamicDrawings
                 double x = dx[i], y = dy[i];
                 if(turning || (v.anchored && st.fontAngleZ))
                     ApplyMotionRates(st,rate,v.anchored,frame,i,x,y,mo[i]);
-                mo[i][0] = (float)max(-4000.,min(4000.,x));
-                mo[i][3] = (float)max(-4000.,min(4000.,y));
+                mo[i][0] = Limit(x);
+                mo[i][3] = Limit(y);
                 speed = max(speed,max(fabs(mo[i][0]),fabs(mo[i][3])));
             }
             if(mo[1][1] || mo[1][2] || mo[1][4] || mo[1][5])
@@ -167,6 +179,42 @@ struct CRenderedTextSubtitle::DynamicDrawings
         Projection* projected;
         int source, index, body, shadow, entry;
         bool ready, hasShadow;
+    };
+
+    // All fields read or changed by a literal override without a subtitle.
+    // Always start from this frame's source values, even on backwards seeks.
+    struct DrawingStyle
+    {
+        double fontScaleX, fontScaleY, outlineWidthX, outlineWidthY, shadowDepthX, shadowDepthY;
+        double fGaussianBlurX, fGaussianBlurY, fontAngleZ;
+        COLORREF colors[4];
+        BYTE alpha[4];
+
+        template<class To, class From>
+        static void Copy(To& to, const From& from)
+        {
+            to.fontScaleX = from.fontScaleX; to.fontScaleY = from.fontScaleY;
+            to.outlineWidthX = from.outlineWidthX; to.outlineWidthY = from.outlineWidthY;
+            to.shadowDepthX = from.shadowDepthX; to.shadowDepthY = from.shadowDepthY;
+            to.fGaussianBlurX = from.fGaussianBlurX; to.fGaussianBlurY = from.fGaussianBlurY;
+            to.fontAngleZ = from.fontAngleZ;
+            memcpy(to.alpha,from.alpha,sizeof(to.alpha));
+            memcpy(to.colors,from.colors,sizeof(to.colors));
+        }
+    };
+
+    struct DrawingProgram
+    {
+        int source, slot, start, delay;
+        unsigned literal;
+        DrawingStyle paint;
+        double rate[3];
+        bool uniform = true;
+    };
+    struct Placement : VectorPlacement
+    {
+        int program;
+        COLORREF colors[4];
     };
 
     // One scratch polygon per path per worker block. It owns the parsed path
@@ -206,21 +254,28 @@ struct CRenderedTextSubtitle::DynamicDrawings
                      ParticleImage& shade, ParticleImage& body, Work& item, Motion& motion, double frame)
         {
             if(!valid) return false;
-            Projection& path = *next;
             const int time = t-e.start, delay = e.end-e.start;
-            STSStyle& st = m_style;
-            // Restore all fields read by a literal override before evaluating
-            // from its original values (also on backwards seeks).
-            st.fontScaleX = s.base.fontScaleX; st.fontScaleY = s.base.fontScaleY;
-            st.outlineWidthX = s.base.outlineWidthX; st.outlineWidthY = s.base.outlineWidthY;
-            st.shadowDepthX = s.base.shadowDepthX; st.shadowDepthY = s.base.shadowDepthY;
-            st.fGaussianBlurX = s.base.fGaussianBlurX; st.fGaussianBlurY = s.base.fGaussianBlurY;
-            memcpy(st.alpha,s.base.alpha,sizeof(st.alpha));
-            memcpy(st.colors,s.base.colors,sizeof(st.colors));
-            st.fontAngleZ = s.base.fontAngleZ;
+            DrawingStyle::Copy(m_style,s.base);
             double rate[3] = {};
-            v.Apply(st,time,delay,nullptr,v.shutter > 0 ? rate : nullptr);
+            v.Apply(m_style,time,delay,nullptr,v.shutter > 0 ? rate : nullptr);
+            return Place(s,v,time,delay,rate,next,shade,body,item,motion,frame);
+        }
 
+        bool Project(const DrawingProgram& program, const Source& s, const Placement& v, int t, Projection*& next,
+                     ParticleImage& shade, ParticleImage& body, Work& item, Motion& motion, double frame)
+        {
+            if(!valid) return false;
+            DrawingStyle::Copy(m_style,program.paint);
+            for(int i=0; i<4; ++i)
+                if(program.literal & (1u<<i)) m_style.colors[i] = v.colors[i];
+            return Place(s,v,t-program.start,program.delay,program.rate,next,shade,body,item,motion,frame);
+        }
+
+        bool Place(const Source& s, const VectorPlacement& v, int time, int delay, const double* rate,
+                   Projection*& next, ParticleImage& shade, ParticleImage& body, Work& item, Motion& motion, double frame)
+        {
+            Projection& path = *next;
+            STSStyle& st = m_style;
             const double bx = st.outlineWidthX * (8*s.basX), by = st.outlineWidthY * (8*s.basY);
             const double dx = st.shadowDepthX * (8*s.basX), dy = st.shadowDepthY * (8*s.basY);
             path.blurX = st.fGaussianBlurX*s.blurX;
@@ -246,9 +301,8 @@ struct CRenderedTextSubtitle::DynamicDrawings
             const int a = v.align ? v.align : st.scrAlignment, align = a%3;
             if(!v.anchored && !v.geometry && (h&1) && a >= 4 && a <= 6)
             {
-                // GetSubtitle rebuilds animated geometry at a top-edge
-                // crossing. A fixed drawing of odd height can keep the pivot of its
-                // first frame, so leave that case to the ordinary painter.
+                // Only a fixed shape can retain its first pivot across
+                // y=0, where CenterPoint truncates odd heights towards zero.
                 const int y0 = effect.param[2]+s.video.y, y1 = effect.param[4]+s.video.y;
                 if(min(y0,y1) <= 1 && max(y0,y1) >= -1) return false;
             }
@@ -280,15 +334,15 @@ struct CRenderedTextSubtitle::DynamicDrawings
             if(shadow) first.Offset((int)(dx+0.5),(int)(dy+0.5));
             path.sharp = v.shutter > 0 && motion.Set(effect,st,v,rate,first,org,time,delay,frame);
             const CPoint pivot((org.x-first.x)*8,(org.y-first.y)*8);
-            // Fractional animation steps often share the same integer
-            // scale. Fold in the mantissa before selecting a cache line.
+            // Fractional scales tend to share the same integer part. Mix
+            // in their low bits, still comparing every input on a hit.
             unsigned sx, sy;
             memcpy(&sx,&st.fontScaleX,sizeof sx);
             memcpy(&sy,&st.fontScaleY,sizeof sy);
             const unsigned hash = (unsigned)(st.fontScaleX*13 + st.fontScaleY*7)
                                 + (unsigned)(int)st.fontAngleZ*17 + pivot.x*31u + pivot.y
                                 + (sx>>16) + (sy>>12);
-            Pose& pose = recent[hash & 127];
+            Pose& pose = recent[hash & (_countof(recent)-1)];
             const Projection* prev = pose.result;
             if(!prev || pose.scaleX != st.fontScaleX || pose.scaleY != st.fontScaleY ||
                pose.angle != st.fontAngleZ || pose.pivot != pivot ||
@@ -324,6 +378,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
         }
     };
 
+#include "DrawingPose.inl"
     struct Group
     {
         Path path;
@@ -412,41 +467,15 @@ struct CRenderedTextSubtitle::DynamicDrawings
         }
     };
 
-    // Hold an ATL reference to each memoized string. Copy-on-write makes
-    // the address a safe fast equality test, even if an entry is replaced.
-    // Only lines already checked for scene tags can enter this table.
-    struct Hint
-    {
-        CStringW text;
-        int offset = 0; // -1 for an unsupported literal, 0 for a miss
-        int writer = -1;
-        std::unique_ptr<VectorOverrides> script;
-
-        const VectorOverrides* Get(const STSEntry& e, int j, int start, VectorOverrides& local)
-        {
-            // Modulo collisions have a single writer. Other slots simply
-            // evaluate their own current text without touching that cache.
-            if(writer != j) return local.Read(e.str,true) ? &local : nullptr;
-            if((LPCWSTR)text != (LPCWSTR)e.str)
-            {
-                text = e.str;
-                offset = start;
-                if(!script) script.reset(new VectorOverrides);
-                if(!script->Read(text,true))
-                {
-                    script.reset();
-                    offset = -1;
-                }
-            }
-            return script.get();
-        }
-    };
+    using Hint = DrawingHint<VectorOverrides>;
     std::vector<Hint> hints;
-    int Drawing(int idx, const CStringW& text) const
+    int Drawing(int idx, const CStringW& text, int& writer) const
     {
         if(hints.empty()) return 0;
         const Hint& h = hints[idx & (hints.size()-1)];
-        return (LPCWSTR)h.text == (LPCWSTR)text ? h.offset : 0;
+        if(!h.Matches(text)) return 0;
+        if(h.offset > 0 && h.script) writer = h.writer;
+        return h.offset;
     }
 
     // Keep the serial selection and blit indices dense. Projected points
@@ -569,31 +598,134 @@ struct CRenderedTextSubtitle::DynamicDrawings
         img.trim = s.trim;
     }
 
-#include "ParticleCompute.inl"
-
-    // Preserve the partition of a complete run only while every sorted
-    // slot still names the same Unicode entry and immutable drawing text.
-    // Re-read style definitions, timing, pose and motion on every frame.
+    // Reuse the partition of a complete run, as long as all writers match.
+    // TakeLines already checked the immutable text and identified the
+    // previous writer. Avoid another full string comparison for each line.
     std::vector<std::unique_ptr<Source>> sources;
     bool complete = false;
+    // The caller rechecks every entry in sorted order, including the
+    // lifetime of its text and the start and end used by a program.
+    bool attempted = false;
+    // On a repeated run, evaluate identical style changes just once
+    // per frame. A colour with no animated writes can be supplied by each
+    // event separately. Animated colours keep all their initial values.
+    std::vector<DrawingProgram> programs;
+    std::vector<Placement> placements;
+
+    static bool SameProgram(const VectorOverrides& a, const VectorOverrides& b, unsigned literal)
+    {
+        if(a.count != b.count) return false;
+        for(int i=0; i<a.count; ++i)
+        {
+            const auto& x = a.ops[i];
+            const auto& y = b.ops[i];
+            if(x.kind != y.kind || x.index != y.index) return false;
+            if(x.kind == VectorOverrides::Colour && (literal & (1u<<x.index))) continue;
+            if(memcmp(&x.value,&y.value,sizeof(x.value))) return false;
+        }
+        return true;
+    }
+
+    void Compile(CRenderedTextSubtitle& owner)
+    {
+        // Bound the space and construction cost. Fall back to the ordinary
+        // per-event interpreter when the run has too many distinct programs.
+        if(sizeof(void*) < 8 || work.size() < 1024) return;
+        std::vector<Placement> events(work.size());
+        std::vector<DrawingProgram> shared;
+        int index[512] = {};
+        for(size_t j=0; j<work.size(); ++j)
+        {
+            const Work& item = work[j];
+            const int slot = item.entry & (int)(hints.size()-1);
+            const auto* v = hints[slot].script.get();
+            if(!v || hints[slot].writer != (int)j) return;
+            Placement& event = events[j];
+            static_cast<VectorPlacement&>(event) = *v;
+            const auto& e = owner.GetAt(item.entry);
+            const int delay = e.end-e.start;
+            unsigned hash = item.source*31u + e.start*131u + delay;
+            unsigned colors = 0, animated = 0;
+            bool inside = false;
+            for(int i=0; i<v->count; ++i)
+            {
+                const auto& op = v->ops[i];
+                hash = hash*16777619u ^ (op.kind*33u+op.index);
+                if(op.kind == VectorOverrides::Begin) inside = true;
+                if(op.kind == VectorOverrides::End) inside = false;
+                if(op.kind == VectorOverrides::Colour)
+                {
+                    if(inside) animated |= 1u<<op.index;
+                    else
+                    {
+                        colors |= 1u<<op.index;
+                        event.colors[op.index] = (COLORREF)op.value;
+                        continue;
+                    }
+                }
+                uint32_t bits[2];
+                memcpy(bits,&op.value,sizeof(bits));
+                hash = (hash ^ bits[0] ^ bits[1])*16777619u;
+            }
+            const unsigned literal = colors & ~animated;
+            unsigned bin = (hash ^ (hash>>16)) & (_countof(index)-1);
+            for(int attempt=0; ; ++attempt, bin=(bin+1)&(_countof(index)-1))
+            {
+                if(attempt >= 12) return;
+                if(!index[bin])
+                {
+                    if(shared.size() >= 128) return;
+                    shared.push_back({item.source,slot,e.start,delay,literal});
+                    index[bin] = (int)shared.size();
+                    break;
+                }
+                const DrawingProgram& p = shared[index[bin]-1];
+                if(p.source == item.source && p.start == e.start && p.delay == delay &&
+                   p.literal == literal && SameProgram(*v,*hints[p.slot].script,literal)) break;
+            }
+            event.program = index[bin]-1;
+            auto& p = shared[event.program];
+            const auto& base = *hints[p.slot].script;
+            if(v->anchored || v->align!=base.align || v->shutter!=base.shutter ||
+               v->fading!=base.fading || v->fade[0]!=base.fade[0] || v->fade[1]!=base.fade[1])
+                p.uniform = false;
+        }
+        placements.swap(events);
+        programs.swap(shared);
+    }
+
+    void Evaluate(int t, double frame)
+    {
+        STSStyle style;
+        poses.resize(programs.size());
+        for(auto& p : programs)
+        {
+            DrawingStyle::Copy(style,sources[p.source]->base);
+            memset(p.rate,0,sizeof(p.rate));
+            hints[p.slot].script->Apply(style,t-p.start,p.delay,nullptr,p.rate);
+            DrawingStyle::Copy(p.paint,style);
+            auto& pose = poses[&p-programs.data()];
+            pose.ready = p.uniform && pose.Prepare(p,*sources[p.source],placements[hints[p.slot].writer],t,frame);
+        }
+    }
 
     bool SameRun(CRenderedTextSubtitle& owner, const LSub* order, int n, int t) const
     {
-        if(!complete || (size_t)n != work.size()) return false;
+        if(!complete || work.size() != (size_t)n || images.size() != 2*size_t(n)) return false;
         volatile LONG changed = 0;
-        vsfm::ParallelRows(n,1,[&](int first,int last) {
-            for(int i=first; i<last; ++i)
+        vsfm::ParallelRows(n,1,[&](int first,int last)
+        {
+            for(int i = first; i < last; ++i)
             {
-                const int idx = order[i].idx;
                 const Work& item = work[i];
-                const Hint& hint = hints[idx & (hints.size()-1)];
-                const STSEntry& e = owner.GetAt(idx);
-                if(item.entry != idx || hint.writer != i || !hint.script ||
-                   (LPCWSTR)hint.text != (LPCWSTR)e.str || hint.offset != order[i].drawing ||
-                   !e.fUnicode || e.start<0 || t<e.start || t>=e.end ||
-                   (!e.effect.IsEmpty() && e.effect!=_T("fx")) || e.style!=sources[item.source]->style)
+                const STSEntry& e = owner.GetAt(order[i].idx);
+                const DrawingProgram* p = placements.empty() ? nullptr : &programs[placements[i].program];
+                if(order[i].drawingWriter != i || item.entry != order[i].idx ||
+                   !e.fUnicode || e.start < 0 || t < e.start || t >= e.end ||
+                   (p && (p->start != e.start || p->delay != e.end - e.start)) ||
+                   (!e.effect.IsEmpty() && e.effect != _T("fx")) || e.style != sources[item.source]->style)
                 {
-                    InterlockedExchange(&changed,1);
+                    InterlockedOr(&changed,1);
                     break;
                 }
             }
@@ -606,8 +738,17 @@ struct CRenderedTextSubtitle::DynamicDrawings
 
     void Collect(CRenderedTextSubtitle& owner, const LSub* order, int n, int t, const ParticleBatch* mixed)
     {
+        attempted = false;
+        placements.clear();
+        programs.clear();
         complete = false;
         sources.clear();
+        // Keep a power-of-two table. Only its winner updates a slot, so
+        // larger scenes do not evict every compiled program on every frame.
+        size_t slots = 2048;
+        while(slots < n && slots < maxHints) slots *= 2;
+        // Rehashing would also have to rebase cursors into short strings.
+        if(hints.size() < slots) std::vector<Hint>(slots).swap(hints);
         int used = 0;
         if(work.capacity() < n) work.reserve(min(131072, n + n/2));
         // Find repeated path/style pairs in independent blocks. Only the
@@ -671,8 +812,10 @@ struct CRenderedTextSubtitle::DynamicDrawings
             work[used++].source = k;
         }
         work.resize(used);
-        complete = !mixed && used==n && n<=maxHints;
+        complete = !mixed && used == n && n <= maxHints;
     }
+
+#include "ParticleCompute.inl"
 
     void Tidy()
     {
@@ -681,27 +824,30 @@ struct CRenderedTextSubtitle::DynamicDrawings
 #endif
     }
 
-    bool Prepare(const SubPicDesc& spd, CRenderedTextSubtitle& owner, const LSub* order, int n, int t, double fps, const ParticleBatch* mixed)
+    bool Prepare(const SubPicDesc& spd, CRenderedTextSubtitle& owner, const LSub* order,
+                 int n, int t, double fps, const ParticleBatch* mixed)
     {
         // Bound storage across seeks. No stamp can be evicted while a frame
         // still holds pointers to it. A full cache can always fall back.
         if(groups.size() > maxShapes/2 || stamps.size() > maxStamps/2 || cache.bytes > maxBytes/2) Clear();
-        // Keep a power-of-two table. Only its winner updates a slot, so
-        // larger scenes do not evict every compiled program on every frame.
-        size_t slots = 2048;
-        while(slots < n && slots < maxHints) slots *= 2;
-        if(hints.size() < slots) hints.resize(slots);
+        const double frame = fps >= 1 && fps <= 1000 ? 1000./fps : 40.;
         const bool same = !mixed && SameRun(owner,order,n,t);
         if(!same) Collect(owner,order,n,t,mixed);
+        else if(!attempted)
+        {
+            attempted = true;
+            Compile(owner);
+        }
+        const bool shared = !placements.empty();
+        if(shared) Evaluate(t,frame);
         const int used = (int)work.size();
-        if(work.size() < 128) return false;
+        if(used < 128) return false;
         if(paths.size() < work.size()) paths.resize(work.size());
         if(motionCapacity < work.size())
         {
             motions.reset(new Motion[work.size()]);
             motionCapacity = work.size();
         }
-        const double frame = fps >= 1 && fps <= 1000 ? 1000./fps : 40.;
         if(!same) images.assign(2*n,ParticleImage{});
         vsfm::ParallelRows((int)work.size(),1,[&](int begin, int end)
         {
@@ -711,12 +857,29 @@ struct CRenderedTextSubtitle::DynamicDrawings
             {
                 Work& item = work[j];
                 const int k = item.source, i = item.index;
+                if(shared)
+                {
+                    const Placement& p = placements[j];
+                    auto& pose = poses[p.program];
+                    if(pose.ready)
+                    {
+                        item.ready = pose.Place(programs[p.program],*sources[k],p,t,
+                                                images[2*i],images[2*i+1],item,motions[j],frame);
+                        continue;
+                    }
+                    images[2*i] = images[2*i+1] = {};
+                    if(!scratch[k]) scratch[k].reset(new Projector(*sources[k]));
+                    item.ready = scratch[k]->Project(programs[p.program],*sources[k],p,t,next,
+                                                      images[2*i],images[2*i+1],item,motions[j],frame);
+                    continue;
+                }
                 if(same) images[2*i] = images[2*i+1] = {};
                 const int idx = order[i].idx;
                 const STSEntry& e = owner.GetAt(idx);
                 VectorOverrides local;
-                const auto* v = hints[idx & (hints.size()-1)].Get(e,j,order[i].drawing,local);
-                if(!v || v->p != (LPCWSTR)e.str + order[i].drawing)
+                Hint& hint = hints[idx & (hints.size()-1)];
+                const auto* v = same ? hint.script.get() : hint.Get(e.str,j,order[i].drawing,local);
+                if(!v)
                 {
                     item.ready = false;
                     continue;
@@ -753,17 +916,19 @@ struct CRenderedTextSubtitle::DynamicDrawings
         device.allowed = owner.m_gpu;
         try { Stage(spd,hits); }
         catch(const std::bad_alloc&) { device.Fail("allocation"); }
+#else
+        (void)spd;
+#endif
         framePixels.bytes = 0;
+#if VSFM_NATIVE_SURFACE && VSFM_LINE_MOTION
         if(deviceEnd)
         {
-            // Any CPU images needed after the GPU run must remain allocated
-            // across the verification or fallback draw of that run.
+            // Keep the CPU images on either side alive during verification
+            // or recovery of the one uninterrupted GPU run.
             Link(moving,0,deviceOffset);
             Link(moving,deviceOffset+deviceEnd-deviceFirst,used);
             return true;
         }
-#else
-        framePixels.bytes = 0;
 #endif
         Link(moving,0,used);
         return true;
@@ -771,7 +936,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
 
     void Link(int moving, int first, int last)
     {
-        if(last<=first) return;
+        if(last <= first) return;
         auto link = [&](int begin, int end)
         {
             Mask mask;

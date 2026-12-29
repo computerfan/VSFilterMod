@@ -314,7 +314,7 @@ protected:
     int MotionSamples() const;
     struct MotionSteps;
     void SpreadStamp(const MotionSteps& s, const RECT& ink, int plane);
-    bool MotionPlan(int w, int h, int x0, int y0, MotionSteps& s) const;
+    bool MotionPlan(int w, int h, int x0, int y0, MotionSteps& s, bool bands = true) const;
     template<class T, class Put>
     void SpreadPlane(const MotionSteps& s, const T* src, const std::vector<int>& first, const std::vector<int>& last, int w, int h,
                      int left, int top, const Put& put) const;

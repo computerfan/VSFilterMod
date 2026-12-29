@@ -49,20 +49,44 @@ struct VectorCursor
     }
 };
 
+// Placement stays local to each event even when several drawings
+// share the same sequence of style changes.
+struct VectorPlacement
+{
+    int align = 0;
+    double move[4] = {}, origin[2] = {};
+    int times[2] = {-1,-1}, fade[2] = {};
+    int shutter = -1;
+    bool anchored = false, fading = false, geometry = false;
+
+    void SetMove(Effect& e, double sx, double sy) const
+    {
+        e.param[0] = 0;
+        for(int i = 0; i < 4; ++i)
+            e.param[i+1] = (int)((i%2 ? sy : sx)*move[i]*8);
+        e.t[0] = times[0]; e.t[1] = times[1];
+    }
+
+    void SetFade(Effect& e) const
+    {
+        e.param[0] = e.param[2] = 255;
+        e.param[1] = 0;
+        e.t[0] = e.t[3] = -1;
+        e.t[1] = fade[0]; e.t[2] = fade[1];
+    }
+};
+
 // A single moving drawing with changing geometry cannot use the fixed
 // particle atlas. Read literal overrides without polluting the shared block
 // cache with thousands of unique sets of coordinates. Validate the whole
 // prefix before changing any subtitle, parser or style state.
-struct VectorOverrides : VectorCursor
+struct VectorOverrides : VectorCursor, VectorPlacement
 {
     enum Kind { ScaleX, ScaleY, Scale, Blur, Border, Shadow, Colour, Alpha, Rotation, Begin, End };
     struct Op { Kind kind; int index; double value; };
     Op ops[32];
-    int count = 0, align = 0;
-    double move[4], origin[2];
-    int times[2] = {-1,-1}, fade[2];
-    int shutter = -1;
-    bool moving = false, anchored = false, fading = false, drawing = false, geometry = false;
+    int count = 0;
+    bool moving = false, drawing = false;
 
     bool Real(double& v, bool integerPart = false)
     {
@@ -195,22 +219,6 @@ struct VectorOverrides : VectorCursor
             }
         }
         return false;
-    }
-
-    void SetMove(Effect& e, double sx, double sy) const
-    {
-        e.param[0] = 0;
-        for(int i = 0; i < 4; ++i)
-            e.param[i+1] = (int)((i%2 ? sy : sx)*move[i]*8);
-        e.t[0] = times[0]; e.t[1] = times[1];
-    }
-
-    void SetFade(Effect& e) const
-    {
-        e.param[0] = e.param[2] = 255;
-        e.param[1] = 0;
-        e.t[0] = e.t[3] = -1;
-        e.t[1] = fade[0]; e.t[2] = fade[1];
     }
 
     void Effects(CSubtitle* sub) const
