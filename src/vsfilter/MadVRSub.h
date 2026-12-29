@@ -63,15 +63,27 @@ struct __declspec(uuid("6F8A566C-4E19-439E-8F07-20E46ED06DEE")) __declspec(novta
 
 class CMadVROsd;
 
+// A madVR filter that is in the graph before madVR is, asleep (CMadVRSubFilter::m_sleeps)
+struct __declspec(uuid("BA6E5900-9062-44C3-8ECF-A54C23E0001E")) __declspec(novtable) IMadVRSubSleeper : public IUnknown
+{
+    STDMETHOD_(BOOL, Sleeps)() PURE;
+    STDMETHOD(Wake)(BOOL building) PURE; // building: the graph is being built, and connections can be changed
+};
+
 // The filter: DirectVobSub without its video pins. Its text pins, scripts, settings and menus are DirectVobSub's.
 [uuid("8FD9B1A4-921A-4376-A5A3-7864B39CDBE8")]
-class CMadVRSubFilter : public CDirectVobSubFilter, public IAMFilterMiscFlags
+class CMadVRSubFilter : public CDirectVobSubFilter, public IAMFilterMiscFlags, public IMadVRSubSleeper
 {
     friend class CMadVROsd;
 
     CCritSec m_csOsd; // over m_osd and m_mvr
     CMadVROsd* m_osd;
     CComPtr<IMadVROsdServices> m_mvr;
+
+    // Put in the graph before there was a renderer, it sleeps: it has no pins and no script, lets the other filters be, and
+    // is no DirectVobSub to anybody who asks (one that finds another in the graph stays out). It wakes once madVR is
+    // there, and sleeps on beside any other renderer.
+    bool m_sleeps;
 
     bool m_fStarted; // the first pause has taken up the streams, as DirectVobSub's StartStreaming does
 
@@ -102,6 +114,7 @@ class CMadVRSubFilter : public CDirectVobSubFilter, public IAMFilterMiscFlags
     void Attach(); // finds madVR in the graph and gives it the callback
     void Detach();
     void GetRidOfVSFilter();
+    void TakeFile(); // the script beside the film
 
     // what the callback draws for a frame of madVR's: the script, the time in it and the frame rate
     bool FrameSubs(REFERENCE_TIME frameStart, CComPtr<ISubPicProvider>& provider, REFERENCE_TIME& rt, double& fps,
@@ -118,6 +131,11 @@ public:
     // the graph once a file is open, all but those that say they are sources (and XySubFilter, which it knows)
     STDMETHODIMP_(ULONG) GetMiscFlags() { return AM_FILTER_MISC_FLAGS_IS_SOURCE; }
 
+    // IMadVRSubSleeper
+    STDMETHODIMP_(BOOL) Sleeps() { return m_sleeps; }
+    STDMETHODIMP Wake(BOOL building);
+    void StartAsleep() { m_sleeps = true; } // before it joins a graph
+
     static bool Enabled(); // General\MadVR, 1 if not set
     static thread_local bool s_quietJoin; // set while DirectVobSub adds it as it steps aside: it is not taken out now
     static IMadVROsdServices* FindMadVR(IFilterGraph* pGraph); // AddRef'd
@@ -133,7 +151,9 @@ public:
 };
 
 // Offered every pin while a graph is built (it has the highest merit) and connects to none: once madVR is in the
-// graph and there are subtitles to show, it adds CMadVRSubFilter. As XySubFilter's auto-loader does.
+// graph and there are subtitles to show, it adds CMadVRSubFilter. As XySubFilter's auto-loader does. The picture is
+// offered before madVR is there, and in a film without sound no other pin follows: so the filter is added then already,
+// asleep.
 [uuid("9127D6CB-664B-4945-8B68-5D926A45E5D8")]
 class CMadVRSubAutoLoader : public CBaseFilter
 {
@@ -147,6 +167,7 @@ class CMadVRSubAutoLoader : public CBaseFilter
 
     CCritSec m_lock;
     CPin* m_pin;
+    bool m_looked; // for subtitles, when the picture was offered
 
     HRESULT Check(const CMediaType* pmt);
     bool HasSubtitles(IFilterGraph* pGraph);

@@ -1261,6 +1261,7 @@ thread_local bool CMadVRSubFilter::s_quietJoin = false;
 CMadVRSubFilter::CMadVRSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUID& clsid)
     : CDirectVobSubFilter(punk, phr, clsid)
     , m_osd(NULL)
+    , m_sleeps(false)
     , m_fStarted(false)
     , m_segPin(NULL)
     , m_segKnown(false)
@@ -1290,6 +1291,13 @@ CMadVRSubFilter::~CMadVRSubFilter()
 STDMETHODIMP CMadVRSubFilter::NonDelegatingQueryInterface(REFIID riid, void** ppv)
 {
     if(riid == IID_IAMFilterMiscFlags) return GetInterface(static_cast<IAMFilterMiscFlags*>(this), ppv);
+    if(riid == __uuidof(IMadVRSubSleeper)) return GetInterface(static_cast<IMadVRSubSleeper*>(this), ppv);
+    if(m_sleeps && riid != IID_IUnknown && riid != IID_IPersist && riid != IID_IMediaFilter && riid != IID_IBaseFilter)
+    {
+        CheckPointer(ppv, E_POINTER);
+        *ppv = NULL;
+        return E_NOINTERFACE;
+    }
     return __super::NonDelegatingQueryInterface(riid, ppv);
 }
 
@@ -1314,12 +1322,12 @@ IMadVROsdServices* CMadVRSubFilter::FindMadVR(IFilterGraph* pGraph)
 
 CBasePin* CMadVRSubFilter::GetPin(int n)
 {
-    return n >= 0 && n < (int)m_pTextInput.GetCount() ? m_pTextInput[n] : NULL;
+    return n >= 0 && n < GetPinCount() ? m_pTextInput[n] : NULL;
 }
 
 int CMadVRSubFilter::GetPinCount()
 {
-    return (int)m_pTextInput.GetCount();
+    return m_sleeps ? 0 : (int)m_pTextInput.GetCount();
 }
 
 HRESULT CMadVRSubFilter::CheckInputType(const CMediaType* mtIn)
@@ -1355,16 +1363,31 @@ STDMETHODIMP CMadVRSubFilter::JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pNam
     EndEnumFilters
 
     HRESULT hr = __super::JoinFilterGraph(pGraph, pName);
-    if(FAILED(hr)) return hr;
+    if(FAILED(hr) || m_sleeps) return hr;
 
     // DirectVobSub in the video chain would draw the same subtitles and turn the video into RGB32 before madVR (unless
     // it is the one adding this filter: it steps aside by itself)
     if(!s_quietJoin)
         GetRidOfVSFilter();
+    TakeFile();
+    return hr;
+}
 
-    // the subtitles beside the video, found as DirectVobSub finds them
+STDMETHODIMP CMadVRSubFilter::Wake(BOOL building)
+{
+    if(!m_sleeps || !m_pGraph) return S_FALSE;
+    m_sleeps = false;
+    IncrementPinVersion();
+    if(building) GetRidOfVSFilter();
+    TakeFile();
+    return S_OK;
+}
+
+// the subtitles beside the video, found as DirectVobSub finds them
+void CMadVRSubFilter::TakeFile()
+{
     CStringW fn;
-    BeginEnumFilters(pGraph, pEF, pBF)
+    BeginEnumFilters(m_pGraph, pEF, pBF)
     {
         if(CComQIPtr<IFileSourceFilter> pFSF = pBF)
         {
@@ -1379,8 +1402,6 @@ STDMETHODIMP CMadVRSubFilter::JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pNam
     EndEnumFilters
     if(!fn.IsEmpty())
         put_FileName((LPWSTR)(LPCWSTR)fn);
-
-    return hr;
 }
 
 // As XySubFilter does: each DirectVobSub's video input and output are joined straight to each other, its subtitle
@@ -1615,6 +1636,7 @@ void CMadVRSubFilter::TakeSegment()
 
 STDMETHODIMP CMadVRSubFilter::Run(REFERENCE_TIME tStart)
 {
+    if(m_sleeps) return CBaseFilter::Run(tStart);
     if(m_State == State_Paused)
     {
         // A run after a seek or a stop begins another segment; a run after a pause goes on with the one there was, and
@@ -1655,6 +1677,17 @@ STDMETHODIMP CMadVRSubFilter::Run(REFERENCE_TIME tStart)
 
 STDMETHODIMP CMadVRSubFilter::Pause()
 {
+    if(m_sleeps)
+    {
+        // The graph is built. A DirectVobSub that is still in the video draws the subtitles there: it cannot be taken out
+        // any more.
+        CComPtr<IMadVROsdServices> mvr;
+        mvr.Attach(FindMadVR(m_pGraph));
+        if(!mvr || FindFilter(__uuidof(CDirectVobSubFilter2), m_pGraph) || FindFilter(__uuidof(CDirectVobSubFilter), m_pGraph))
+            return CBaseFilter::Pause();
+        Wake(FALSE);
+    }
+
     const bool ran = m_State == State_Running;
     if(m_State == State_Stopped)
         TakeSegment();
@@ -1721,6 +1754,7 @@ HRESULT CMadVRSubAutoLoader::CPin::CheckMediaType(const CMediaType* pmt)
 
 CMadVRSubAutoLoader::CMadVRSubAutoLoader(LPUNKNOWN punk, HRESULT* phr)
     : CBaseFilter(NAME("CMadVRSubAutoLoader"), punk, &m_lock, __uuidof(CMadVRSubAutoLoader))
+    , m_looked(false)
 {
     m_pin = new CPin(this, &m_lock, phr);
 }
@@ -1756,8 +1790,13 @@ STDMETHODIMP CMadVRSubAutoLoader::JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR 
             if(theApp.m_AppName.Find(blacklisted[i]) >= 0)
                 return E_FAIL;
 
-        if(!CMadVRSubFilter::Enabled() || FindFilter(__uuidof(CMadVRSubFilter), pGraph))
-            return E_FAIL;
+        if(!CMadVRSubFilter::Enabled()) return E_FAIL;
+        if(CComPtr<IBaseFilter> pBF = FindFilter(__uuidof(CMadVRSubFilter), pGraph))
+        {
+            CComQIPtr<IMadVRSubSleeper> sleeper = pBF;
+            if(!sleeper || !sleeper->Sleeps()) return E_FAIL;
+        }
+        m_looked = false;
     }
     return __super::JoinFilterGraph(pGraph, pName);
 }
@@ -1827,22 +1866,63 @@ bool CMadVRSubAutoLoader::HasSubtitles(IFilterGraph* pGraph)
     return ret.GetCount() > 0;
 }
 
+// whether a renderer has the video already
+static bool VideoShown(IFilterGraph* pGraph)
+{
+    BeginEnumFilters(pGraph, pEF, pBF)
+    {
+        bool video = false, further = false;
+        BeginEnumPins(pBF, pEP, pPin)
+        {
+            PIN_DIRECTION dir;
+            CMediaType mt;
+            if(FAILED(pPin->QueryDirection(&dir))) continue;
+            if(dir == PINDIR_OUTPUT) further = true;
+            else if(SUCCEEDED(pPin->ConnectionMediaType(&mt)) && mt.majortype == MEDIATYPE_Video) video = true;
+        }
+        EndEnumPins
+        if(video && !further) return true;
+    }
+    EndEnumFilters
+    return false;
+}
+
 // Never connects. Once madVR is in the graph (and no filter of ours yet), and there are subtitles, the filter is
 // added; for a subtitle pin it also goes into the cache, so the pin being rendered finds it (as XySubFilter's
 // loader does).
 HRESULT CMadVRSubAutoLoader::Check(const CMediaType* pmt)
 {
-    if(!m_pGraph || FindFilter(__uuidof(CMadVRSubFilter), m_pGraph))
-        return E_FAIL;
+    if(!m_pGraph) return E_FAIL;
+    CComPtr<IBaseFilter> pBF = FindFilter(__uuidof(CMadVRSubFilter), m_pGraph);
+    CComQIPtr<IMadVRSubSleeper> sleeper = pBF;
+    if(pBF && (!sleeper || !sleeper->Sleeps())) return E_FAIL;
+
     CComPtr<IMadVROsdServices> mvr;
     mvr.Attach(CMadVRSubFilter::FindMadVR(m_pGraph));
-    if(!mvr || !HasSubtitles(m_pGraph))
-        return E_FAIL;
+    const bool picture = pmt->majortype == MEDIATYPE_Video;
+    if(!mvr)
+    {
+        // no renderer yet, or another one, beside which there is nothing to wait for
+        if(pBF)
+        {
+            if(!picture && VideoShown(m_pGraph)) m_pGraph->RemoveFilter(pBF);
+            return E_FAIL;
+        }
+        if(!picture || m_looked) return E_FAIL;
+        m_looked = true; // (asked again for each format of the pin)
+    }
 
-    HRESULT hr = S_OK;
-    CComPtr<IBaseFilter> pBF = new CMadVRSubFilter(NULL, &hr);
-    if(FAILED(hr) || FAILED(m_pGraph->AddFilter(pBF, L"VSFilterMod (madVR)")))
-        return E_FAIL;
+    if(!pBF)
+    {
+        if(!HasSubtitles(m_pGraph)) return E_FAIL;
+        HRESULT hr = S_OK;
+        CMadVRSubFilter* const sub = new CMadVRSubFilter(NULL, &hr);
+        pBF = sub;
+        if(!mvr) sub->StartAsleep();
+        if(FAILED(hr) || FAILED(m_pGraph->AddFilter(pBF, L"VSFilterMod (madVR)")) || !mvr)
+            return E_FAIL;
+    }
+    else sleeper->Wake(TRUE);
     if(pmt->majortype == MEDIATYPE_Subtitle || pmt->majortype == MEDIATYPE_Text)
         if(CComQIPtr<IGraphConfig> pGC = m_pGraph)
             pGC->AddFilterToCache(pBF);

@@ -658,6 +658,8 @@ bool CDirectVobSubFilter::StepAsideForMadVR(IPin* pPin)
         CMadVRSubFilter::s_quietJoin = false;
         if(FAILED(hr)) return false;
     }
+    else if(CComQIPtr<IMadVRSubSleeper> sleeper = pSub)
+        sleeper->Wake(FALSE);
     m_fSteppedAside = true;
 
     // the subtitle streams connected here go over to it, each to a free input of its

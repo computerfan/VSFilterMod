@@ -18,6 +18,8 @@ What is marked *(r5.3.1-vmod)* is not in r5.2.7b.
 
 **madVR** *(r5.3.1-vmod)*: nothing to set. When madVR draws the video, the filter leaves the video as it is and draws the subtitles beside madVR, in HDR too.
 
+A film without a sound track gets its subtitles as well *(since r5.3.1-vmod.1)*. Up to r5.3.1-vmod such a film showed none in players that leave the choice of filters to Windows' DirectShow, as PotPlayer does. There the filter came in when the player went on from the picture to the next track of the file, usually the sound, and without one it never did. Now it is there from the picture on and waits for madVR. Until madVR has come, a player's list of filters calls it *VSFilterMod (madVR, not found yet)*. It reads no script before that, and where another renderer draws the video, it leaves the subtitles to the filter in the video.
+
 A script can be too heavy to be drawn for every frame. The video then goes on at its full rate, and only the subtitles move in fewer steps *(since r5.3.1-vmod.1; before, the video waited for them)*:
 
 - madVR keeps some frames ready ahead of the display. While it has enough of them, it waits for a slow drawing, so a short heavy moment costs nothing.
