@@ -82,6 +82,7 @@ def child(name, ahead, log):
         for k in range(9): state += [turn(k % 2 == 1) == 0]; same &= frame(p, TIMES[k % 2]) in right[k % 2]
         state += [turn(True) == 0]; same &= again()
         names = ask(7).split('\n')[:-1]; print('GPUs: %s' % names, file=sys.stderr, flush=True); state += [ask(5) == '', saved('GPUDevice') is None]
+        state += [all(ask(7).split('\n')[:-1] == names for _ in range(12))]   # asked for again at once
         if names:
             for k, one in enumerate((names[-1], 'No such GPU', names[0].upper(), '')):
                 say('gpu %d' % k); state += [choose(one) == 0, choose(one) == 1, ask(5) == one, saved('GPUDevice') == one]; same &= again()
