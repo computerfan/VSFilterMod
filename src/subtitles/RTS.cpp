@@ -8025,7 +8025,9 @@ bool FrameDraw::TakeLines()
 
     rts.m_sla.AdvanceToSegment(segment, now->subs);
 
-    if(rts.m_mode == TIME && !rts.m_hdrPass && !rts.m_share && !rts.m_doOverrideStyle &&
+    // (m_share is no hindrance here or below: these runs are blended in the ordinary way alone, which leaves in a
+    // pixel's alpha how much of the picture still shows)
+    if(rts.m_mode == TIME && !rts.m_hdrPass && !rts.m_doOverrideStyle &&
        !rts.m_layoutRes.cx && spd.bpp == 32 && now->subs.GetCount() >= 512 &&
        now->subs.GetCount() <= 131072 && vsfm::CpuCount() > 1 && vsfm::HasAVX2())
     {
@@ -8392,7 +8394,7 @@ void FrameDraw::Draw()
     size_t firstWord = 0;
     std::vector<WordPaint> notes;
     GlowsWait glowsWait;
-    if(subs.size() >= 128 && vsfm::CpuCount() > 1 && !tags && !rts.m_hdrPass && !rts.m_share &&
+    if(subs.size() >= 128 && vsfm::CpuCount() > 1 && !tags && !rts.m_hdrPass &&
        !rts.m_layoutRes.cx && spd.bpp == 32 && vsfm::HasAVX2())
     {
         if(drawings >= 128 && (!mixed || mixed->ordinary >= 128) && rts.m_mode == TIME &&

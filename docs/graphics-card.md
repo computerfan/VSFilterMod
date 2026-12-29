@@ -17,7 +17,7 @@ It is **off** until you switch it on. All else is always drawn by the processor:
 | [`\$noise`](tags.md#moving-pattern-noise) over a large area, from about a quarter of a Full HD picture | often |
 | the same particles without `\motionblur` | no. The processor is quicker than the way to the card and back |
 
-It pays most where one frame is drawn after the other: in Aegisub, and when you burn a script into a video with AviSynth or VapourSynth. A player draws several frames at once, each on a thread of its own, and only one of these threads has the card. There the gain is small.
+It pays most where one frame is drawn after the other: in Aegisub, and when you burn a script into a video with AviSynth or VapourSynth. A player with [madVR](install.md#mpc-be-and-other-directshow-players) draws that way too. In other players several frames are drawn at once, each on a thread of its own, and only one of these threads has the card. There the gain is small.
 
 A frame at 1920 × 1080, drawn one after the other on a PC with 24 threads and a GeForce RTX 5070:
 
@@ -29,6 +29,8 @@ A frame at 1920 × 1080, drawn one after the other on a PC with 24 threads and a
 | the same with 6 octaves | 22 ms | 16 ms |
 
 The slower the processor beside the card, the more there is to gain.
+
+The card also takes work off the processor. On the same PC, in MPC-BE with madVR, the noise with 6 octaves kept 17 processor cores busy, and 1 with the card. The 24,000 particles took 6 cores, and 2 with the card.
 
 ## Switching it on
 
