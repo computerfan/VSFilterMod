@@ -72,6 +72,32 @@ def measure(dlls, src, bg, warm, frames, idx, rep):
     return [mean(times[warm:])/1e6 for times in elapsed], visible, different
 
 
+def activation(dlls, src, control, bg):
+    """At each probe compare both tagged frames and both controls."""
+    h, w = bg.shape[:2]
+    with ExitStack() as stack:
+        calls = []
+        for data in (src, control):
+            for dll in dlls:
+                track = dll.open(data, 'vsfiltermod_textsub', w, h)
+                stack.callback(track.close)
+                dst = np.empty_like(bg)
+                frame = Frame(0x102)
+                frame.planes[0] = dst.ctypes.data
+                frame.strides[0] = w*4
+                calls.append((track, frame, dst))
+        changed = False
+        for ms in (2200, 2700, 3300):
+            for track, frame, dst in calls:
+                np.copyto(dst, bg)
+                track.d.csri_render(track.p, C.byref(frame), ms/1000)
+            tagged, candidate, plain, other = (entry[2] for entry in calls)
+            if not np.array_equal(tagged, candidate) or not np.array_equal(plain, other):
+                raise AssertionError(('control replay differs between builds', ms))
+            changed |= not np.array_equal(tagged, plain)
+        return changed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('baseline', type=Path)
@@ -79,12 +105,16 @@ def main():
     parser.add_argument('--mode', choices=['cpu', 'auto'], required=True)
     parser.add_argument('--combinations', action='store_true')
     parser.add_argument('--names', nargs='+')
+    parser.add_argument('--check-effect', action='store_true',
+                        help='replay the single tags with and without each override in SDR')
     parser.add_argument('--rounds', type=int)
     parser.add_argument('--warmup', type=int)
     parser.add_argument('--frames', type=int)
     parser.add_argument('--high-qos', action='store_true',
                         help='opt out of process speed throttling on Windows')
     args = parser.parse_args()
+    if args.check_effect and args.combinations:
+        parser.error('Other overrides can mask a tag. Check individual tags with --check-effect.')
     for name, default in zip(('rounds', 'warmup', 'frames'),
                              (3, 4, 10) if args.combinations else (7, 6, 36)):
         if getattr(args, name) is None:
@@ -107,7 +137,7 @@ def main():
         parser.error('Both paths resolved to the same library')
     bg = gradient(1920, 1080)
     cases = combinations(tag_inputs()) if args.combinations else tag_inputs()
-    selected = {name: (idx, src) for idx, (name, src, _, _) in enumerate(cases)
+    selected = {name: (idx, src, control) for idx, (name, src, control, _) in enumerate(cases)
                 if not args.names or name in args.names}
     if not selected or (args.names and set(args.names) != set(selected)):
         parser.error('Empty selection or unknown scene name')
@@ -121,7 +151,7 @@ def main():
             names = list(selected)
             random.Random(436 + rep).shuffle(names)
             for name in names:
-                idx, src = selected[name]
+                idx, src, _ = selected[name]
                 src = src.replace(b'tile.png', tile.as_posix().encode())
                 pair, active, diff = measure(dlls, src, bg, args.warmup, args.frames, idx, rep)
                 times[name].append(pair)
@@ -131,6 +161,18 @@ def main():
                     changes[name] += len(diff)
                     print(name, 'round', rep+1, 'different at ms', diff, file=sys.stderr)
             print('completed round', rep+1, 'of', args.rounds, file=sys.stderr)
+        if args.check_effect:
+            checked = 0
+            for name, (_, src, control) in selected.items():
+                data = [s.replace(b'tile.png', tile.as_posix().encode()) for s in (src, control)]
+                try:
+                    active = activation(dlls, *data, bg)
+                except AssertionError as error:
+                    raise AssertionError(name, error.args) from error
+                if active != (name != 'hdr'):
+                    raise AssertionError((name, 'unexpected SDR activation', active))
+                checked += int(active)
+            print('active in SDR', checked, 'of', len(selected), file=sys.stderr)
     writer = csv.writer(sys.stdout, lineterminator='\n')
     writer.writerow(('scene', 'baseline_ms', 'candidate_ms', 'ratio', 'different_frames'))
     ratios = []

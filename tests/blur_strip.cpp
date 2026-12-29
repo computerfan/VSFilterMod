@@ -11,11 +11,11 @@ int main()
     if(!vsfm::HasAVX2()) return 77;
     std::mt19937 gen(758136);
     const double sigmas[] = {.5, 1.5, 2, 3, 3.5};
-    int compared = 0;
+    int compared = 0, shortRows = 0;
     for(double sigma : sigmas)
     {
         GaussianKernel kernel(sigma);
-        for(int w=16; w<=56; ++w)
+        for(int w=kernel.width; w<=56; ++w)
             for(int i=0; i<512; ++i)
             {
                 const int plane = i & 1;
@@ -38,7 +38,13 @@ int main()
                     }
                 }
                 auto b = a;
-                if(!vsfm::BlurNarrowStamp(a.data()+32,plane,w,h,kernel,left,right,top,bottom)) continue;
+                // For a single vector the renderer passes the whole stamp.
+                // Leave the other plane and the bytes past the final row dirty.
+                const bool full = w <= 16;
+                if(!vsfm::BlurNarrowStamp(a.data()+32,plane,w,h,kernel,
+                                           full ? 0 : left,full ? w : right,
+                                           full ? 0 : top,full ? h : bottom)) continue;
+                if(w < 16) ++shortRows;
                 if(!vsfm::BlurStamp(b.data()+32,plane,w,h,kernel,from,to) || a!=b)
                 {
                     std::fprintf(stderr,"Mismatch at %dx%d plane %d sigma %g bounds %d %d %d %d\n",
@@ -48,6 +54,6 @@ int main()
                 ++compared;
             }
     }
-    std::printf("%d matching masks and guard bytes\n",compared);
-    return compared < 50000;
+    std::printf("%d matching masks and guard bytes, %d with short rows\n",compared,shortRows);
+    return compared < 50000 || shortRows == 0;
 }

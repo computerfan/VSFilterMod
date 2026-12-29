@@ -18,7 +18,7 @@ WIDTH, HEIGHT = 1920, 1080
 SHAPE = (len(PASSES), 2, len(FRAMES), 3, HEIGHT, WIDTH)
 
 
-def render(path, directory, mode):
+def render(path, directory, mode, renderer):
     for key in list(os.environ):
         if key.startswith('VSFILTERMOD_'):
             del os.environ[key]
@@ -32,9 +32,11 @@ def render(path, directory, mode):
     core.std.LoadPlugin(str(path.resolve()))
     source = core.std.BlankClip(width=WIDTH, height=HEIGHT, length=126, fpsnum=30, fpsden=1,
                                 format=vs.RGB24, color=[52, 35, 23])
+    options = {'renderer': renderer} if renderer else {}
     for hdr in PASSES:
         for name in ('tag.ass', 'control.ass'):
-            clip = core.vsfm.TextSubMod(source, file=str(directory / name), hdr=hdr, gpu=int(mode == 'auto'))
+            clip = core.vsfm.TextSubMod(source, file=str(directory / name), hdr=hdr,
+                                        gpu=int(mode == 'auto'), **options)
             for n in FRAMES:
                 frame = clip.get_frame(n)
                 for plane in range(3):
@@ -47,20 +49,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('baseline', type=Path)
     parser.add_argument('candidate', type=Path)
+    parser.add_argument('--candidate-renderer', help='override the TextSubMod renderer on the candidate')
     parser.add_argument('--child', choices=['cpu', 'auto'], help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
-        render(args.baseline, args.candidate, args.child)
+        render(args.baseline, args.candidate, args.child, args.candidate_renderer)
         return
     with TemporaryDirectory() as directory:
         _, tagged, control, _ = next(item for item in tag_inputs() if item[0] == 'hdr')
         (Path(directory) / 'tag.ass').write_bytes(tagged)
         (Path(directory) / 'control.ass').write_bytes(control)
         for mode in ('cpu', 'auto'):
-            def read(dll):
+            def read(dll, renderer=None):
                 cmd = [sys.executable, '-B', '-X', 'utf8', __file__, str(dll), directory, '--child', mode]
+                if renderer:
+                    cmd.extend(['--candidate-renderer', renderer])
                 return np.frombuffer(subprocess.check_output(cmd), np.uint8).reshape(SHAPE)
-            before, after = read(args.baseline), read(args.candidate)
+            before, after = read(args.baseline), read(args.candidate, args.candidate_renderer)
             for i, hdr in enumerate(PASSES):
                 for frame, n in enumerate(FRAMES):
                     if not np.array_equal(before[i, :, frame], after[i, :, frame]):
