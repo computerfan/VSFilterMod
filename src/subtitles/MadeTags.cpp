@@ -1597,11 +1597,11 @@ void Tag::Declare(const std::string& s)
             samples = atoi(t[1].c_str());
             sampled = true;
         }
-        else if((t[0] == "pass" || t[0] == "sim" || t[0] == "points") && t.size() > 1 && t[1] != "=")
+        else if((t[0] == "pass" || t[0] == "sim" || t[0] == "particles" || t[0] == "points") && t.size() > 1 && t[1] != "=")
         {
             Pass p;
             p.sim = t[0] == "sim";
-            p.points = t[0] == "points";
+            p.points = t[0] == "particles" || t[0] == "points"; // (r5.3.1-vmod called them points)
             if(t.size() < 3 || !IsName(t[1])) throw unread;
             p.name = t[1];
             double part = 1;
@@ -1620,7 +1620,7 @@ void Tag::Declare(const std::string& s)
             for(size_t k = 0; k < passes.size(); k++)
             {
                 if(p.sim && passes[k].sim && passes[k].every != p.every) throw Bad("all sims of a tag go by the same time");
-                if(p.points && passes[k].points) throw Bad("a tag has points once");
+                if(p.points && passes[k].points) throw Bad("a tag has particles once");
             }
             if((int)passes.size() == kMostPasses) throw Bad("12 passes and sims at most");
             passes.push_back(p);
@@ -1701,8 +1701,8 @@ void Tag::Read()
         moved = true;
         if(lines.count(passes[i].name)) throw Bad("\"" + passes[i].name + "\" comes from the tag's code, not from formulas");
     }
-    if(moved && module.empty()) throw Bad("its points have no code");
-    if(!moved && !module.empty()) throw Bad("its code needs \"points\" and a name");
+    if(moved && module.empty()) throw Bad("its particles have no code");
+    if(!moved && !module.empty()) throw Bad("its code needs \"particles\" and a name");
     for(std::map<std::string, std::vector<std::string> >::const_iterator i = lines.begin(); i != lines.end(); ++i)
         if(!known.count(i->first)) throw Bad("\"" + i->first + "\" is not one of its passes");
 

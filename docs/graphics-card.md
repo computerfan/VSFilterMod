@@ -100,7 +100,7 @@ Nothing else has to be installed. Without such a GPU, or when it fails, the CPU 
 
 ## What the GPU draws
 
-**Particles.** One run of drawings that follow one another in the order of drawing. The CPU reads the lines, reckons where everything is, and makes the shape of each drawing once. The GPU smears the shapes along their way (`\motionblur`), softens them (`\blur`), and lays fill, border and shadow over one another in their order.
+**Particles.** One run of drawings that follow one another in the order of drawing. The CPU reads the lines, reckons where everything is, and makes the shape of each drawing once. The GPU smears the shapes along their way (`\motionblur`), softens them (`\blur`), and lays fill, border and shadow over one another in their order. (The [`particles`](made-tags.md#particles-tags-with-a-program) of a script's own tag are something else. Their program always runs on the CPU.)
 
 - The run has at least 4,096 drawings, and up to 131,072 with a shadow counting as one more. Any other line between them ends it. The run with the most smeared drawings is taken, one in each frame.
 - The shape is at most 16 by 16 pixels, and moves less than about 3 pixels from one of its samples to the next. A few that don't fit are made by the CPU. When it is more than 1 in 24, the CPU draws the whole run.

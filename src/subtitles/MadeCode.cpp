@@ -526,7 +526,8 @@ public:
                     if(k >= functions.size()) throw Wrong("the code cannot be read");
                     if(name == "vmoe_cells") exports[0] = Known(k, "ii");
                     if(name == "vmoe_step") exports[1] = Known(k, "i");
-                    if(name == "vmoe_points") exports[2] = Known(k, "");
+                    // (r5.3.1-vmod called it vmoe_points)
+                    if(name == "vmoe_particles" || (name == "vmoe_points" && exports[2] < 0)) exports[2] = Known(k, "");
                 }
                 break;
             }
@@ -587,7 +588,7 @@ public:
             if(!q.End()) throw Wrong("the code cannot be read");
         }
         if(!have[5] || !pages) throw Wrong("the code has no memory");
-        if(exports[0] < 0 || exports[1] < 0 || exports[2] < 0) throw Wrong("the code lacks vmoe_cells, vmoe_step or vmoe_points");
+        if(exports[0] < 0 || exports[1] < 0 || exports[2] < 0) throw Wrong("the code lacks vmoe_cells, vmoe_step or vmoe_particles");
         if(!have[10]) throw Wrong("the code cannot be read");
         // the two globals more, and the three functions
         Bytes g;
@@ -821,7 +822,7 @@ bool Mover::Call(int which, unsigned* v, int n, long long most)
     {
         left = most;
         if(vmod_points_call(this, which, v, &left)) return true;
-        error = left < 0 ? "it does more than 500 million instructions in a step" : "the point module trapped";
+        error = left < 0 ? "it does more than 500 million instructions in a step" : "the particle program trapped";
         return false;
     }
 #endif
@@ -900,7 +901,7 @@ bool Mover::Step(int n)
     at = v[0];
     if(at % 4 || at + (unsigned long long)count * kPoint * 4 > size)
     {
-        error = "vmoe_points gives a place outside its memory";
+        error = "vmoe_particles gives a place outside its memory";
         return false;
     }
     return true;

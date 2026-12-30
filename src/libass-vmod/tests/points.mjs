@@ -26,8 +26,9 @@ const step = [
   ...store(20, [...get(0), 0xb2, ...get(1), 0xb4, 0x92, ...f32(0.002), 0x94]),
   0x41, 1,
 ];
-function script({ run = step, pages = [8], extra = [], ptr = [0x41,0] } = {}) {
-  const names = ['vmoe_cells', 'vmoe_step', 'vmoe_points'];
+// old: with the names of r5.3.1-vmod
+function script({ run = step, pages = [8], extra = [], ptr = [0x41,0], old = false } = {}) {
+  const names = ['vmoe_cells', 'vmoe_step', old ? 'vmoe_points' : 'vmoe_particles'];
   const module = Buffer.from([
     0,97,115,109,1,0,0,0,
     ...section(1, [3, 0x60,2,127,127,1,127, 0x60,1,127,1,127, 0x60,0,1,127]),
@@ -40,7 +41,7 @@ function script({ run = step, pages = [8], extra = [], ptr = [0x41,0] } = {}) {
     ...section(11,[1,0,0x41,0,11,...block(new Uint8Array(new Float32Array([80]).buffer))]),
   ]);
   return '[Script Info]\nScriptType: v4.00+\nVmoeASS: 1.1\nPlayResX: 320\nPlayResY: 180\n' +
-    'vmoe tag test~points: on layer over; reach = 140; points dust 1 every 33\n' +
+    'vmoe tag test~points: on layer over; reach = 140; ' + (old ? 'points' : 'particles') + ' dust 1 every 33\n' +
     'vmoe formula test~points: v = dust(x,y); out = rgba(1, v.g, 0, v.r)\n' +
     'vmoe code test~points: ' + module.toString('base64') + '\n' +
     '[V4+ Styles]\nStyle: Default,Arial,30,&H00FFFFFF,&H0,&H0,&H0,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n' +
@@ -57,7 +58,7 @@ const load = async (source, interpreted = false) => {
 };
 const frame = (r, t) => r.render(t, 320, 180, { copy: true });
 
-const main = await load(script()), fallback = await load(script(), true);
+const main = await load(script()), fallback = await load(script(), true), older = await load(script({ old: true }));
 try {
   const first = frame(main, 1000);
   assert.ok(first.activity.compiledSteps > 0 && !first.activity.interpretedSteps, main.info.warning);
@@ -66,6 +67,7 @@ try {
   assert.equal(reference.activity.interpretedSteps, first.activity.compiledSteps);
   assert.equal(reference.activity.compiledSteps, 0);
   assert.deepEqual(first.data, reference.data);
+  assert.deepEqual(first.data, frame(older, 1000).data);
   assert.equal(frame(main, 1000).activity.compiledSteps, 0);
   for (const t of [1033, 5363, 1234.5, 333, 5999, 24, 1000]) {
     const image = frame(main, t);
@@ -75,6 +77,7 @@ try {
 } finally {
   main.destroy();
   fallback.destroy();
+  older.destroy();
 }
 assert.equal(main.m.vmodPointRuns.size, 0);
 assert.equal(main.m.vmodPointCode.size, 0);

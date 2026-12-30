@@ -12,7 +12,7 @@ struct All {
     told: Told,
     n: usize,
     grain: [Grain; MOST],
-    point: [Point; MOST],
+    particle: [Particle; MOST],
     flow: [[[f32; 2]; FX]; FY], // the wind's swirls on a coarse grid
 }
 static mut ALL: All = unsafe { core::mem::zeroed() };
@@ -22,7 +22,7 @@ pub extern "C" fn vmoe_cells(cols: u32, rows: u32) -> *mut Told {
     unsafe { if cols as usize * rows as usize > CELLS { core::ptr::null_mut() } else { &mut ALL.told } }
 }
 #[no_mangle]
-pub extern "C" fn vmoe_points() -> *const Point { unsafe { ALL.point.as_ptr() } }
+pub extern "C" fn vmoe_particles() -> *const Particle { unsafe { ALL.particle.as_ptr() } }
 
 #[no_mangle]
 pub extern "C" fn vmoe_step(n: u32) -> u32 {
@@ -65,7 +65,7 @@ pub extern "C" fn vmoe_step(n: u32) -> u32 {
     for i in 0..a.n {
         let g = &mut a.grain[i];
         let age = t.t - g.start;
-        a.point[i] = NONE;
+        a.particle[i] = NONE;
         if age < 0.0 || age > life * 2.0 { continue; }
         if g.vx == 0.0 && g.vy == 0.0 { g.x += t.gone_x; g.y += t.gone_y; } // it leaves the word where that is now
         let (fx, fy) = ((g.x * ix).max(0.0).min((FX - 2) as f32), (g.y * iy).max(0.0).min((FY - 2) as f32));
@@ -86,7 +86,7 @@ pub extern "C" fn vmoe_step(n: u32) -> u32 {
         g.y += g.vy * t.dt;
         let left = 1.0 - age / (life * (0.5 + 1.5 * chance(i, 9)));
         if left <= 0.0 { continue; }
-        a.point[i] = Point { x: g.x, y: g.y, radius: g.size * (left * 2.0).min(1.0), zero: 0.0, value: [1.6, 1.6 * chance(i, 13), 0.0, 0.0] };
+        a.particle[i] = Particle { x: g.x, y: g.y, radius: g.size * (left * 2.0).min(1.0), zero: 0.0, value: [1.6, 1.6 * chance(i, 13), 0.0, 0.0] };
     }
     a.n as u32
 }

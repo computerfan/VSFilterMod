@@ -100,7 +100,7 @@ reg add HKCU\Software\Gabest\VSFilterMod\General /v GPUDevice /t REG_SZ /d "NVID
 
 ## GPU 画哪些内容
 
-**粒子。** 按绘制顺序连续排列的一组绘图。CPU 读取字幕行、计算位置，每种形状只画一次。GPU 沿运动方向曝光（`\motionblur`）、做柔化（`\blur`），再按顺序叠加填充、边框和阴影。
+**粒子。** 按绘制顺序连续排列的一组绘图。CPU 读取字幕行、计算位置，每种形状只画一次。GPU 沿运动方向曝光（`\motionblur`）、做柔化（`\blur`），再按顺序叠加填充、边框和阴影。（脚本自定义标签里的 [`particles`](made-tags.md#particles-tags-with-a-program) 是另一回事，其程序始终在 CPU 上运行。）
 
 - 一组至少 4,096 个绘图，最多 131,072 个，阴影另算一个。中间夹着别的行就会断开。每帧只取带运动模糊最多的一组。
 - 形状最大 16 × 16 像素，相邻采样之间移动不到约 3 像素。少数不符合的由 CPU 补画，超过 1/24 时整组由 CPU 绘制。

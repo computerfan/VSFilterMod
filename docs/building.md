@@ -90,7 +90,7 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | `src/basevideofilter` | the DirectShow filter's video side |
 | `src/libass` | libass and the libraries it needs |
 | `src/libass-vmod` | the renderer [libass-vmod](libass-vmod.md): what shapes its letters, its C and CSRI library, and the player for web pages |
-| `src/wamr` | WebAssembly Micro Runtime, which runs the programs of [points](made-tags.md#points-tags-with-a-program) |
+| `src/wamr` | WebAssembly Micro Runtime, which runs the programs of [particles](made-tags.md#particles-tags-with-a-program) |
 | `src/zlib`, `src/zstd`, `src/xz` | the three decoders that open [packed lines](packed-lines.md); zlib reads PNG pictures as well |
 | `src/subtitles/gpu`, `tools/compute`, `tools/noise`, `tools/particles`, `tools/glass`, `tools/canvas` | drawing [on the GPU](graphics-card.md): the calls to the driver, and the shaders |
 | `vapoursynth/sdk` | the headers of VapourSynth's API 3 and API 4 |

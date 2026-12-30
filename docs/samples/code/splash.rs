@@ -13,7 +13,7 @@ struct All {
     ax: [f32; MOST], ay: [f32; MOST], near: [f32; MOST], dense: [f32; MOST], start: [f32; MOST], free: [bool; MOST],
     gx: f32, gy: f32, nx: usize, ny: usize,
     first: [u32; GRID + 1], fill: [u32; GRID + 1], who: [u32; MOST], cell: [u32; MOST],
-    point: [Point; MOST],
+    particle: [Particle; MOST],
 }
 static mut ALL: All = unsafe { core::mem::zeroed() };
 
@@ -22,7 +22,7 @@ pub extern "C" fn vmoe_cells(cols: u32, rows: u32) -> *mut Told {
     unsafe { if cols as usize * rows as usize > CELLS { core::ptr::null_mut() } else { &mut ALL.told } }
 }
 #[no_mangle]
-pub extern "C" fn vmoe_points() -> *const Point { unsafe { ALL.point.as_ptr() } }
+pub extern "C" fn vmoe_particles() -> *const Particle { unsafe { ALL.particle.as_ptr() } }
 
 impl All {
     // particles on a lattice of triangles within the letters, so wide that all find room
@@ -174,7 +174,7 @@ pub extern "C" fn vmoe_step(n: u32) -> u32 {
     }
     // (the letters are drawn by the formula until they let go)
     for i in 0..a.n {
-        a.point[i] = if a.free[i] { Point { x: a.x[i], y: a.y[i], radius: a.s * 1.6, zero: 0.0, value: [0.6, 0.0, 0.0, 0.0] } } else { NONE };
+        a.particle[i] = if a.free[i] { Particle { x: a.x[i], y: a.y[i], radius: a.s * 1.6, zero: 0.0, value: [0.6, 0.0, 0.0, 0.0] } } else { NONE };
     }
     a.n as u32
 }

@@ -151,7 +151,7 @@ Auto mode considers the size of the affected area, the number of operations and 
 
 Use `info.gpu`, `gpuFeatures`, `passes`, `fallbacks` and `gpuError` to see what ran. The `'particles'` feature supports dense moving vector drawings. A frame can include several filter and simulation passes. Selecting a mode resets the counters. Work intentionally kept on the CPU does not count as a failure. A failed dispatch is recomputed on the CPU. Call `setGPU` to try a new device.
 
-The `points` stage in effects such as `sand.ass` and `splash.ass` runs on the CPU. After validation, the host WebAssembly engine can compile the metered point program directly. It has no imports, a private fixed-size memory of at most 16 MiB, and the same step and line budgets as the interpreter. WAMR handles programs the host cannot compile or instantiate. A trap stops the step. Seeking restores the saved memory and mutable globals before replaying steps.
+The `particles` stage in effects such as `sand.ass` and `splash.ass` runs on the CPU. After validation, the host WebAssembly engine can compile the metered point program directly. It has no imports, a private fixed-size memory of at most 16 MiB, and the same step and line budgets as the interpreter. WAMR handles programs the host cannot compile or instantiate. A trap stops the step. Seeking restores the saved memory and mutable globals before replaying steps.
 
 Both render methods return `frame.activity` with the GPU pass count (`gpuPasses`) and completed point steps (`compiledSteps` and `interpretedSteps`) for this request. A seek can include many steps. Cached images can require none.
 

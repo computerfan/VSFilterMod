@@ -2,7 +2,7 @@
 
 > New in r5.3.1-vmod.
 
-A script can bring tags of its own, such as a new kind of glow, smoke or ink. Their code is in the script's header and goes wherever the script goes. It is made of formulas, which can only calculate a picture, and, for things that move freely, of a small [program that moves points](#points-tags-with-a-program). Neither can open files or reach a network.
+A script can bring tags of its own, such as a new kind of glow, smoke or ink. Their code is in the script's header and goes wherever the script goes. It is made of formulas, which can only calculate a picture, and, for things that move freely, of a small [program that moves particles](#particles-tags-with-a-program). Neither can open files or reach a network.
 
 This is an addition of this filter and [not part of the ASS specification](tags.md#not-part-of-the-ass-specification). A renderer that does not know it passes over the code and the tags, and draws the line without the effect.
 
@@ -73,7 +73,7 @@ The items are parted by `;`.
 | `pass NAME 1/2` | a picture made first, at `1` or `1/2` to `1/16` of the size |
 | `samples 8` | asks the last formulas at 8 places in each pixel, and takes the mean: [smooth edges](#smooth-edges-and-colours). 1, 4, 8 or 16; 1 if it is not there (r5.3.1-vmod.1) |
 | `sim NAME 1/4 every 33` | a picture that goes on from its last state, every 33 milliseconds |
-| `points NAME 1 every 33` | a picture of [points](#points-tags-with-a-program) that the tag's own program moves, every 33 milliseconds |
+| `particles NAME 1 every 33` | a picture of [particles](#particles-tags-with-a-program) that the tag's own program moves, every 33 milliseconds |
 | `amount = 1 in 0..4` | a value: its name, default and range. A colour is written `&HFFFFFF&`. `fixed` at the end: `\t` does not change it |
 
 ## `vmoe formula`
@@ -99,7 +99,7 @@ The items are parted by `;`.
 | `width` `height` `px` | the script's size, and the height of a pixel |
 | `body(x,y)` `edge(x,y)` | how much the letters cover that place; `edge` with their border |
 | `video(x,y)` | the video there. It needs a program where [the tags see the video](tags.md#where-the-new-tags-work) |
-| `NAME(x,y)` | a pass, a sim or the points there |
+| `NAME(x,y)` | a pass, a sim or the particles there |
 | `p` `span` | in a [curve](#curves): how much of the `\t`'s time is over, from 0 to 1, and the length of the `\t`, milliseconds |
 | `part` | in a curve behind a fade: 1 on its way in, 2 on its way out |
 | `x1` `y1` `x2` `y2` `z` | in a curve behind a move: the move's first and last place, and a card's depth |
@@ -153,7 +153,7 @@ vmoe formula my~bands: out = fract((lx + ly) / (2 * band)) < 0.5 ? rgba(tint.r, 
 
 - The place counts from the top left corner of the word as it was. On a word that is neither scaled nor turned, `lx` is `bx` and `lw` is `w`.
 - They are script pixels on letters of 100 percent: at `\fscx200` one step of `lx` is two pixels wide.
-- They can be used in passes and layers too, where they go on beyond the word. In a layer they count for the whole line, as its first word is scaled and turned. Not in a `sim` or in `points`, which know the line as it stood at its start: there they are `bx`, `by`, `w` and `h`. In a [curve](#curves) they mean nothing.
+- They can be used in passes and layers too, where they go on beyond the word. In a layer they count for the whole line, as its first word is scaled and turned. Not in a `sim` or in `particles`, which know the line as it stood at its start: there they are `bx`, `by`, `w` and `h`. In a [curve](#curves) they mean nothing.
 - A tag that has a value or a name of its own called `lx`, `ly`, `lw` or `lh` keeps it. So a tag written for r5.3.1-vmod is drawn as before.
 
 ### Smooth edges and colours
@@ -167,7 +167,7 @@ A formula is asked once for each pixel, at the pixel's middle. The bands above s
 ![A piece of a turned letter with slanted bands, three times: with one sample the edges of the bands are stairs, with four they are smoother, with eight they are as smooth as the outline of the letter](img/samples.png)
 
 - **Use it where a formula decides**: with `<` and `>`, `? :`, `step`, `floor`, `fract` or `round`. A formula that only goes softly from one colour to the other, as `my~glimmer` does, gains nothing.
-- **It takes time**: up to 8 times that of the last formulas. Passes, sims and points are made once, whatever `samples` says. 8 is right for nearly all patterns: 16 is hardly smoother, and 4 is enough on letters that move fast. All the samples count for the [limit on the work for a pixel](#limits-and-mistakes): a long formula that is drawn without them can be too much with 16, and then the tag is off.
+- **It takes time**: up to 8 times that of the last formulas. Passes, sims and particles are made once, whatever `samples` says. 8 is right for nearly all patterns: 16 is hardly smoother, and 4 is enough on letters that move fast. All the samples count for the [limit on the work for a pixel](#limits-and-mistakes): a long formula that is drawn without them can be too much with 16, and then the tag is off.
 - **Not with grain.** `rand(x, y)` gives each pixel a number of its own. The mean of 8 of them is nearly always about a half, and the grain is gone.
 - In graphics this is called *supersampling*, and the places are those that graphics cards use for their 4, 8 and 16 samples.
 - Tags `on shape` and `on curve` don't take it. The outline a shape gives is drawn as smoothly as that of any letter.
@@ -233,15 +233,17 @@ More about sims:
 
 - The steps are counted from the line's start and all have the length that `every` gives, so the video's frame rate does not change how the cloud looks.
 - `repeat 16` after `every` makes it 16 times in each step, as the pressure of a fluid needs.
-- All sims of a tag have the same `every`, at least 16. They cannot read the video, a pass or points.
-- A frame looks the same whether you play up to it or jump to it. For that, letters that turn, grow or change in another way make the filter start from the beginning in every frame. That is slow, so use sims on letters that only stand or `\move`. What another tag on `shape` does to the letters does not matter: sims and points start from the letters as the font has them.
+- All sims of a tag have the same `every`, at least 16. They cannot read the video, a pass or particles.
+- A frame looks the same whether you play up to it or jump to it. For that, letters that turn, grow or change in another way make the filter start from the beginning in every frame. That is slow, so use sims on letters that only stand or `\move`. What another tag on `shape` does to the letters does not matter: sims and particles start from the letters as the font has them.
 
-## Points: tags with a program
+## Particles: tags with a program
+
+> *Changed in r5.3.1-vmod.1:* `particles` and `vmoe_particles` were called `points` and `vmoe_points` in r5.3.1-vmod. The old names are still read. A script that has to work in r5.3.1-vmod too needs the old ones.
 
 Formulas say what is at a place. Grains, drops or sparks are easier the other way round: a program says where each of them is. The program is a WebAssembly module, written in Rust or any other language that can make one, and stands in the script as base64:
 
 ```ass
-vmoe tag my~sand: on layer over; reach = 700; wind = 260 in -2000..2000; points grain 1 every 33
+vmoe tag my~sand: on layer over; reach = 700; wind = 260 in -2000..2000; particles grain 1 every 33
 vmoe code my~sand: AGFzbQEAAAABGAVgA39/fwF/YAJ/fwF/YAF/AX...
 vmoe code my~sand: IGFuZCBzbyBvbg...
 vmoe formula my~sand: g = grain(x, y); out = rgba(1, 0.9, 0.6, min(g.r, 1))
@@ -252,12 +254,12 @@ The code can be spread over any number of lines. The program has three functions
 | Function | What it does |
 |---|---|
 | `vmoe_cells(cols, rows)` | gives the place where the filter writes what it tells the program, and the letters. 0: too many cells; the filter tries again with larger ones |
-| `vmoe_step(n)` | makes step `n`, and gives how many points there are. Step 0 is the line's start |
-| `vmoe_points()` | gives the place where the points are |
+| `vmoe_step(n)` | makes step `n`, and gives how many particles there are. Step 0 is the line's start |
+| `vmoe_particles()` | gives the place where the particles are |
 
 Before each step the filter writes 96 numbers: the word's place and size, the time, how far `\move` has gone, and the values of the tag. [vmoe.rs](samples/code/vmoe.rs) names them all, and [sand.rs](samples/code/sand.rs) and [splash.rs](samples/code/splash.rs) are the programs of the samples. After the numbers come the letters, once before step 0: how much of each cell they cover, then the same with their border.
 
-A point has eight numbers: its place, its radius, a 0, and four values. The filter draws it as a soft dot, and dots add up; `NAME(x,y)` gives the four sums. Between two steps, each point moves from where it was to where it will be, so 30 steps a second are enough for smooth motion.
+A particle has eight numbers: its place, its radius, a 0, and four values. The filter draws it as a soft dot, and dots add up; `NAME(x,y)` gives the four sums. Between two steps, each particle moves from where it was to where it will be, so 30 steps a second are enough for smooth motion.
 
 To build a program with Rust:
 
@@ -271,7 +273,7 @@ rustc --edition 2021 --target wasm32-unknown-unknown --crate-type cdylib -C opt-
 - The 64-bit filter turns the program into machine code when the script is opened, which takes some 10 milliseconds. The 32-bit filter reads it instruction by instruction, which is ten times slower or more.
 - If the program fails, its tag is off from that step on. [DebugView](https://learn.microsoft.com/sysinternals/downloads/debugview) shows the reason.
 
-How many points there may be, and how much work and memory, is in the [limits](#limits-and-mistakes).
+How many particles there may be, and how much work and memory, is in the [limits](#limits-and-mistakes).
 
 ## Curves
 
@@ -289,7 +291,7 @@ vmoe formula my~spring: out = 1 - exp(-damp * p) * cos(p * 360 * swings)
 - `p` is how much of the `\t`'s time is over, from 0 to 1. `out` says how far the values are on their way: 0 is the old ones, 1 the new ones, and more than 1 is beyond them.
 - `cos(p * 360 * swings)` swings between 1 and −1, three times here. `exp(-damp * p)` is 1 at first and nearly 0 at the end, so the swings die away. One minus the two starts at 0 and comes to rest at 1.
 - The tag stands in the `\t` it works on, as its [last tag](tags.md#the-way-a-t-goes-vmoecurve), and works on all tags of that `\t`. Right behind a `\move` or a `\fad` it works on [that tag](tags.md#a-curve-for-a-move-or-a-fade): `\move(120,135,840,135)\~my~spring(3)`. Its own values are those the line gives; a `\t` does not change them.
-- A curve is worked out once for the whole line, not for each pixel. It has no passes, sims or points. Of the names above, `t`, `now` and `dur` are there, with `p`, `span` and `part`, and `x` and `y` are the line's place.
+- A curve is worked out once for the whole line, not for each pixel. It has no passes, sims or particles. Of the names above, `t`, `now` and `dur` are there, with `p`, `span` and `part`, and `x` and `y` are the line's place.
 
 **A way with a name.** Behind a move, a curve may [give the place](tags.md#a-curve-that-gives-the-place) instead of `out`: it sets `x` and `y`, and `z` on a card. They start where the move has the line at `p`, going evenly, and `x1` `y1` `x2` `y2` are the move's first and last place:
 
@@ -317,14 +319,14 @@ vmoe formula my~pull: k = 2 * p * (1 - p); x = x + k * (cx - (x1 + x2) / 2); y =
 | tags in a script | 64 |
 | tags of its own on a word | 8 |
 | values of a tag | 16 |
-| passes, sims and points of a tag | 12, and points once |
-| steps of a sim or of points | 1800; then it stays as it is |
+| passes, sims and particles of a tag | 12, and particles once |
+| steps of a sim or of particles | 1800; then it stays as it is |
 | formulas in a script | 256 KB, each line counting 2 more |
 | a formula written in a line, [`\~vmoe~curve(...)`](tags.md#the-way-a-t-goes-vmoecurve) | 2000 characters |
 | programs in a script | 1 MB as base64 |
 | memory of a program | 16 MB, of a fixed size |
 | work of a program | 500 million instructions in a step, 50 billion in a line |
-| points | 65,536 |
+| particles | 65,536 |
 
 There are limits on the work for a pixel and on the size of the pictures too. Passes and sims that are too large become coarser.
 

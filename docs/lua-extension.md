@@ -37,7 +37,7 @@ A Lua effect was a file beside the script. It did not go where the script went, 
 | `style.frz`, `fscx`, `fscy`, `fax`, `fay` from code | [`on shape`](#style-values-from-code) too, or the ordinary tags in `\t` |
 | `style.c1` to `c4`, `a1` to `a4` from code | `on fill`, `on fill 3`, `on fill 4` |
 | `line.pos.x`, `line.pos.y` in fractions of a pixel | `x`, `y` in script pixels; `bx`, `by` from the word's corner |
-| `line.user`, the table that keeps data from call to call | the tag's values. A formula keeps nothing: each frame is calculated from the time and the values alone. What has to go on from its last state is a [sim](made-tags.md#simulations) or [points](made-tags.md#points-tags-with-a-program) |
+| `line.user`, the table that keeps data from call to call | the tag's values. A formula keeps nothing: each frame is calculated from the time and the values alone. What has to go on from its last state is a [sim](made-tags.md#simulations) or [particles](made-tags.md#particles-tags-with-a-program) |
 | `math.sin`, `math.cos` in radians | `sin`, `cos` in degrees |
 | `math.random` | `rand(a,b,c)` and `noise(x,y,z,octaves)`. The same numbers always give the same result, so a frame looks the same each time it is drawn |
 
@@ -137,7 +137,7 @@ The three lines, drawn from the formulas. In r5.2.7b the Lua functions give the 
 
 ### What is new
 
-A tag can do things the Lua extension could not: draw beyond the letters with `on layer`, blur and glow with [passes](made-tags.md#passes), let smoke or ink flow with [sims](made-tags.md#simulations), and move thousands of grains with [points](made-tags.md#points-tags-with-a-program). The [samples](samples/README.md) show each of them.
+A tag can do things the Lua extension could not: draw beyond the letters with `on layer`, blur and glow with [passes](made-tags.md#passes), let smoke or ink flow with [sims](made-tags.md#simulations), and move thousands of grains as [particles](made-tags.md#particles-tags-with-a-program). The [samples](samples/README.md) show each of them.
 
 **How fast:** each of the three lines alone at 1280×720, in Arial 120: a frame of the stripes took about 11 milliseconds with Lua and 4 with the formula, the wave 8 and 7, the sway 7 and 9.
 
