@@ -192,7 +192,7 @@ def prepare(T):
             if m[1] in F or m[1] in FIXED or m[1] in ('out','sum','rgba','body','edge','video'): raise Bad(f'"{m[1]}" is taken')
             T.par.append((m[1], value(m[2]), float(m[3]) if m[3] else -1e30, float(m[4]) if m[4] else 1e30, bool(m[5])))
     if not T.on: raise Bad('it does not say what it is on')
-    names = {p[0] for p in T.par} | FIXED; pics = {'body','edge','video'} | {p['name'] for p in T.passes}
+    names = {p[0] for p in T.par} | FIXED; pics = {'body','edge','video'} | {p['name'] for p in T.passes} | ({'outline'} - names)   # (what the line says and sdf are not here: t_line.py, t_sdf.py)
     if hasattr(T, 'reach_src'): T.reach = Parser(tokens(T.reach_src), {p[0] for p in T.par}, set()).expr()
     T.prog = {}; T.cost = {}
     for n in [p['name'] for p in T.passes] + ['']:
@@ -241,7 +241,7 @@ def draw(T, vals, W, frame, tm):
     H0, W0 = frame.shape[1:]; x0, y0, x1, y1 = W.box; base = dict(W=W0); rc = 0 if T.on != 'layer' else int(np.ceil(np.clip(run(T.reach, dict(vals, pics={})), 0, 1000)))
     bw, bh = x1 - x0, y1 - y0; X0, Y0, X1, Y1 = [int(np.floor(v)) for v in (max(x0-rc, 0), max(y0-rc, 0))] + [int(np.ceil(v)) for v in (min(x1+rc, W0), min(y1+rc, H0))]
     if X1 <= X0 or Y1 <= Y0: return frame
-    pics = {'body': reader(W.cov[None], .5, .5, 1, False), 'edge': reader(W.edge[None], .5, .5, 1, False), 'video': reader(np.concatenate([frame, np.ones((1, H0, W0))]), .5, .5, 1, True)}
+    pics = {'body': reader(W.cov[None], .5, .5, 1, False), 'edge': reader(W.edge[None], .5, .5, 1, False), 'outline': reader(W.edge[None], .5, .5, 1, False), 'video': reader(np.concatenate([frame, np.ones((1, H0, W0))]), .5, .5, 1, True)}
     grid = {}; store = {}
     for p in T.passes:
         st = 1 / p['scale']; gx = np.arange(X0 + st/2, X1, st); gy = np.arange(Y0 + st/2, Y1, st); grid[p['name']] = (*np.meshgrid(gx, gy), st); store[p['name']] = np.zeros((4, len(gy), len(gx))); pics[p['name']] = reader(store[p['name']], X0 + st/2, Y0 + st/2, st, False)

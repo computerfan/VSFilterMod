@@ -672,6 +672,7 @@ public:
     // \light: set by a \3d word (see CWord::Transform3D); Draw lights its colours when it is on
     Lit3D mLit;
     double mMatteFrom[2]; // MOD_GRADIENT::matteFrom
+    std::shared_ptr<const vsfm::made::Look> mLook; // for the script's own tags that ask for it
     // \cast: the painted coverage (0..1) at a point of the frame, for the body drawn at (ax, ay) in 1/8 pixels
     float CoverageAt(double u, double v, int ax, int ay, bool border) const;
     // the coverage painted (kCovered: full; two bytes a pixel, the second with the border), its size, and where Draw

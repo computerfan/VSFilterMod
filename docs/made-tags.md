@@ -96,8 +96,11 @@ The items are parted by `;`.
 | `bx` `by` `w` `h` | its place in the word, and the word's size, as they are seen: the box stays upright when the word turns |
 | `lx` `ly` `lw` `lh` | its place on the letters, and the word's size, as they were before the letters were scaled and turned. [What it is for](#a-place-on-the-letters) (r5.3.1-vmod.1) |
 | `t` `now` `dur` | the line's time, the script's time, the line's length, milliseconds |
+| `k` `kt` `kdur` `kx` | the karaoke: [how much of the syllable is sung](#the-line-and-its-karaoke), and since when (r5.3.1-vmod.1) |
+| `c1` `c2` `c3` `c4` `fade` `posx` `posy` `fs` `bord` `shad` `line` `word` | [the line's own tags](#the-line-and-its-karaoke), as they are at this moment (r5.3.1-vmod.1) |
 | `width` `height` `px` | the script's size, and the height of a pixel |
-| `body(x,y)` `edge(x,y)` | how much the letters cover that place; `edge` with their border |
+| `body(x,y)` `outline(x,y)` | how much the letters cover that place, from 0 to 1; `outline` with their border. (r5.3.1-vmod had `edge` for `outline`; it is still read) |
+| `sdf(x,y)` | how far that place is from the letters' edge, script pixels: below 0 inside, above 0 outside. [What it is for](#the-distance-to-the-letters-sdf) (r5.3.1-vmod.1) |
 | `video(x,y)` | the video there. It needs a program where [the tags see the video](tags.md#where-the-new-tags-work) |
 | `NAME(x,y)` | a pass, a sim or the particles there |
 | `p` `span` | in a [curve](#curves): how much of the `\t`'s time is over, from 0 to 1, and the length of the `\t`, milliseconds |
@@ -156,6 +159,93 @@ vmoe formula my~bands: out = fract((lx + ly) / (2 * band)) < 0.5 ? rgba(tint.r, 
 - They can be used in passes and layers too, where they go on beyond the word. In a layer they count for the whole line, as its first word is scaled and turned. Not in a `sim` or in `particles`, which know the line as it stood at its start: there they are `bx`, `by`, `w` and `h`. In a [curve](#curves) they mean nothing.
 - A tag that has a value or a name of its own called `lx`, `ly`, `lw` or `lh` keeps it. So a tag written for r5.3.1-vmod is drawn as before.
 
+### The line and its karaoke
+
+> Since r5.3.1-vmod.1.
+
+A tag can go by what the line says already. It doesn't have to take the same numbers a second time as values of its own.
+
+| Name | Meaning |
+|---|---|
+| `k` | how much of the syllable is sung, from 0 to 1 |
+| `kt` | milliseconds since the syllable began; below 0 before that |
+| `kdur` | the length of the syllable, milliseconds |
+| `kx` | the place where the sung part of the line ends, script pixels, as `x` counts. With `\kf` it moves through the syllable, with `\k` and `\ko` it goes on by a syllable at a time |
+| `c1` `c2` `c3` `c4` | the colours: the letters, the letters before they are sung, the border, the shadow. With what `\t` has made of them, and `.a` is their opacity |
+| `fade` | how much a `\fad` or `\fade` leaves of the line, from 0 to 1. The filter fades the tag's picture as well, so a formula needs it only to do something of its own |
+| `posx` `posy` | where `\pos` or `\move` has the line, script pixels |
+| `fs` `bord` `shad` | the size of the font, the border and the shadow, as the tags say them |
+| `line` `word` | the number of the line in the script, and of the word or syllable in the line, from 0. `rand(line, word)` gives every one its own number |
+
+**A light that follows the song.** Each syllable flares up as it begins, and cools down in the next half second:
+
+```ass
+vmoe tag my~flare: on fill; heat = 500 in 1..5000
+vmoe formula my~flare: f = kt < 0 ? 0 : exp(-kt * 3 / heat)
+vmoe formula my~flare: out = rgba(mix(out.r, 1, f), mix(out.g, 0.95, f), mix(out.b, 0.7, f), out.a)
+```
+
+`{\1c&HF0A050&\2c&H806850&\~my~flare()\k40}a {\k40}light {\k60}that {\k80}follows`
+
+![Four words in grey blue. Each flares up in a warm white as it is sung, and cools down to a clear blue](img/karaoke-flare.webp)
+
+- `kt < 0 ? 0 : …` leaves the letters alone until their time comes.
+- `exp(-kt * 3 / heat)` is 1 at the start, and has all but gone after `heat` milliseconds.
+- `mix(out.r, 1, f)` goes from the colour the letters have already towards the hot one.
+
+**Which syllable.** On a fill or a shape, it is the one whose letters are drawn. A layer is drawn once for the whole line: there it is the syllable that is being sung, so `kt` begins again with each of them, and `kx` is where the voice is. Without a `\k` in the line, all of it counts as sung from the start.
+
+**A part of the line** begins at a tag, as a syllable does. Words with no tag between them count as one.
+
+**In a layer**, the colours, `fs`, `bord` and `shad` are those of the line's first word.
+
+**In a `sim`** there are `k`, `kt`, `kdur`, `kx`, `line` and `word`, at the time of each step. The others are not there, as a sim goes by the line as it stood at its start. None of them is there in a [curve](#curves), nor for the program of `particles`.
+
+**On a line that is turned**, `kx` is where the edge would be if the line lay flat. Go by `k` and `lx / lw` instead.
+
+A tag that has a value or a name of its own called the same keeps it, so nothing changes for tags that were written before.
+
+### The distance to the letters: `sdf`
+
+> Since r5.3.1-vmod.1.
+
+`body(x,y)` says whether a place lies on a letter, but not how far away the letter is. `sdf(x,y)` does: 0 on the edge, −5 five pixels inside, 5 five pixels outside. With that number, outlines, glows and rounded edges are a line of formula each:
+
+| You want | The formula |
+|---|---|
+| a line along the edge, 3 wide | `abs(sdf(x, y)) < 1.5` |
+| a line 6 pixels away from the letters | `abs(sdf(x, y) - 6) < 1` |
+| a glow that fades within about 20 pixels | `exp(-max(sdf(x, y), 0) / 7)` |
+| rings that run outwards | `fract((sdf(x, y) - t / 20) / 12) < 0.3` |
+| letters 2 pixels fatter, in a tag `on shape` | `0.5 - (sdf(x, y) - 2) / px` |
+
+A neon sign: a bright tube along the outline, and its glow round it.
+
+```ass
+vmoe tag my~neon: on layer over; blend add; reach = 60; tube = 1.5 in 0.5..10; glow = 9 in 1..20
+vmoe formula my~neon: d = abs(sdf(x, y)); core = clamp((tube - d) / px + 0.5, 0, 1); halo = exp(-d / glow) * 0.8; lit = clamp((kx - x) / 40 + 0.5, 0, 1)
+vmoe formula my~neon: out = rgba(mix(c3.r, 1, core), mix(c3.g, 1, core), mix(c3.b, 1, core), max(core * mix(0.35, 1, lit), halo * lit))
+```
+
+`{\bord0\1a&HFF&\2a&HFF&\3c&HFF60C0&\~my~neon()\kf150}neon`
+
+![The outline of a word, dim at first. From left to right it lights up like a tube of neon, with a violet glow](img/neon.webp)
+
+- `d` is the distance to the edge on either side. `(tube - d) / px + 0.5` is 1 on the tube, and changes to 0 within one pixel: [an edge that is soft by itself](#smooth-edges-and-colours).
+- `exp(-d / glow)` falls to about a third at `glow` pixels, to a tenth at 2.3 times that.
+- `lit` is 1 where the line has been sung and 0 where it has not, and goes from one to the other within 40 pixels. [`kx`](#the-line-and-its-karaoke) is the place the voice has come to.
+- `c3` is the line's `\3c`, so the colour is set as for any other line.
+
+A bevel comes from the slope: `sdf(x + 1, y) - sdf(x - 1, y)` is 2 where the way out goes to the right, −2 where it goes to the left, and 0 where it goes straight up or down.
+
+- **The letters without their border.** For the border's outer edge, take `bord` off: `sdf(x, y) - bord`. That is right for a border with round corners, as the filter draws it.
+- **It goes as far as the tag draws**: over the letters for a fill, up to `reach` for a layer. Beyond that it stays at its last value.
+- **Corners** lose a little: the edge is taken from how much of each pixel is covered, so a right corner is cut off by about half a pixel, a sharper one by up to one.
+- **It takes time**, more the larger the area, as each frame needs it anew where the letters move. Read it into a name once, as `d` above. The filter works it out once for a picture, however often it is read.
+- Not in a `sim` or in `particles`.
+
+*How it is worked out.* The edge is where the letters cover half of a pixel. The filter marks each place where the lines between the pixels' middles cross it, to a fraction of a pixel. Then every pixel finds the nearest mark, first along its row and then along its column. This is an exact Euclidean distance transform, after [Felzenszwalb and Huttenlocher](https://theoryofcomputing.org/articles/v008a019/). It is not a blur, so the distance is true at any width, and it does not tremble when the letters move by a part of a pixel.
+
 ### Smooth edges and colours
 
 > `samples` is new in r5.3.1-vmod.1.
@@ -194,7 +284,7 @@ A pass is made before the picture, and the formulas after it can read it. Its fo
 
 ```ass
 vmoe tag my~halo: on layer behind; reach = size * 3; size = 12 in 1..100; tint = &HFF8040&; pass across 1/2; pass down 1/2
-vmoe formula my~halo across: out = sum(i, -12, 12, edge(x + i * size / 4, y) * exp(-i * i / 32)) / 10
+vmoe formula my~halo across: out = sum(i, -12, 12, outline(x + i * size / 4, y) * exp(-i * i / 32)) / 10
 vmoe formula my~halo down: out = sum(i, -12, 12, across(x, y + i * size / 4).r * exp(-i * i / 32)) / 10
 vmoe formula my~halo: out = rgba(tint.r, tint.g, tint.b, clamp(down(x, y).r * 1.6, 0, 1))
 ```
@@ -204,7 +294,7 @@ vmoe formula my~halo: out = rgba(tint.r, tint.g, tint.b, clamp(down(x, y).r * 1.
 ![White letters with a wide blue glow behind them](img/pass.png)
 
 - `sum(i, -12, 12, …)` adds up 25 places to the left and right of the pixel, and `exp(-i * i / 32)` counts the near ones for more than the far ones: that is a blur. The 25 weights add up to about 10, hence the `/ 10`.
-- `edge(x, y)` is the letters with their border. So `across` is the letters blurred sideways, and `down` blurs that again up and down. Two passes of 25 places do what a single one would need 625 for.
+- `outline(x, y)` is the letters with their border. So `across` is the letters blurred sideways, and `down` blurs that again up and down. Two passes of 25 places do what a single one would need 625 for.
 - `1/2` makes a pass at half the size. A blurred picture has no fine detail to lose, and a quarter of the pixels is a quarter of the work.
 - A pass holds four numbers for a pixel, as a colour does. A single number counts for all four, and `.r` reads the first.
 

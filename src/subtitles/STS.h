@@ -210,6 +210,7 @@ class MOD_GRADIENT
 {
 public:
     std::shared_ptr<const MOD_MADE> made; // NULL: none
+    float sizes[3]; // for these tags: \fs, \bord and \shad as the script says them
     std::shared_ptr<const MOD_BORDERS> borders;
     BYTE borderAlpha; // \alpha independently of \3a, for the extra rings
     COLORREF	colors[4]; // c

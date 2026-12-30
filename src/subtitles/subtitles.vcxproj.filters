@@ -121,6 +121,9 @@
     <ClInclude Include="CompositionObject.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="DistanceField.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="DVBSub.h">
       <Filter>Header Files</Filter>
     </ClInclude>

@@ -8,6 +8,7 @@ WrapStyle: 2
 ScaledBorderAndShadow: yes
 YCbCr Matrix: TV.709
 ; Ink given off by the letters into the water about them, as \ink(amount,speed,life,size,sink,spread) of VSFilterMod's first test builds drew it. \~my~ink(amount,speed,life,size,sink,spread,colour,opacity)
+; (edge(x,y) is outline(x,y) since r5.3.1-vmod.1. With the old name the sample works in r5.3.1-vmod as well)
 vmoe tag my~ink: on layer behind; reach = (speed * 1.5 + abs(sink) * 2.5) * life / 1000 + 30
 vmoe tag my~ink: amount = 100 in 0..1000; speed = 60 in 0..1000; life = 2000 in 50..20000; size = 60 in 8..1000; sink = 30; spread = 20 in 0..100; tint = &HFFFFFF&; solid = 1 in 0..1
 vmoe tag my~ink: sim psi 1/6 every 42; sim wide 1/8 every 42; sim tall 1/8 every 42; sim flow 1/6 every 42; sim ahead 1/2 every 42; sim ink 1/2 every 42; pass thin 1/2; pass rim 1/2

@@ -23,6 +23,7 @@
 #include <unordered_map>
 #undef min
 #undef max
+#include "DistanceField.h" // (after these two: it has std::min in it)
 
 namespace vsfm
 {
@@ -236,6 +237,24 @@ static int FindGiven(const std::string& s)
 }
 // the place on the letters. A tag that has these names for something of its own keeps them (they came with r5.3.1-vmod.1)
 static bool IsLetters(const std::string& s) { return s == "lx" || s == "ly" || s == "lw" || s == "lh"; }
+// pictures that came later than r5.3.1-vmod: a value may have the same name, as nothing else is written NAME(x,y)
+static bool IsLatePicture(const std::string& s) { return s == "outline" || s == "sdf"; }
+// what the line says itself. A tag's own names go before these too
+struct LineName { const char* name; int at; bool sims; double lo, hi; }; // sims: known at every step of a sim
+static const LineName s_line[] =
+{
+    { "k", gK, true, 0, 1 }, { "kt", gKt, true, -1e8, 1e8 }, { "kdur", gKdur, true, 0, 1e8 }, { "kx", gKx, true, -1e8, 1e8 },
+    { "line", gLine, true, 0, 1e8 }, { "word", gWord, true, 0, 1e8 }, { "fade", gFade, false, 0, 1 },
+    { "posx", gPosX, false, -1e8, 1e8 }, { "posy", gPosY, false, -1e8, 1e8 }, { "fs", gFs, false, -1e8, 1e8 },
+    { "bord", gBord, false, -1e8, 1e8 }, { "shad", gShad, false, -1e8, 1e8 },
+    { "c1", gColour, false, 0, 1 }, { "c2", gColour + 4, false, 0, 1 }, { "c3", gColour + 8, false, 0, 1 }, { "c4", gColour + 12, false, 0, 1 },
+};
+static const LineName* FindLine(const std::string& s)
+{
+    for(int i = 0; i < _countof(s_line); i++)
+        if(s == s_line[i].name) return &s_line[i];
+    return NULL;
+}
 
 enum { aNum, aColour, aName, aChannel, aPick, aNeg, aNot, aSum, aCall, aPicture, aTwo };
 struct Ast
@@ -260,8 +279,9 @@ public:
     double steps;
 
     bool place; // of a curve: x and y, the line's place there, may be given a value
-    bool letters; // lx, ly, lw and lh are there
-    Parser(const std::map<std::string, int>& pics) : steps(0), place(false), letters(false), m_pics(pics), m_i(0), m_mul(1), m_depth(0) {}
+    bool letters; // lx, ly, lw and lh are there, and what the line says
+    bool sim;     // of a sim: not all of that is
+    Parser(const std::map<std::string, int>& pics) : steps(0), place(false), letters(false), sim(false), m_pics(pics), m_i(0), m_mul(1), m_depth(0) {}
     void Known(const std::string& s) { m_names[s]++; }
 
     // the statements of a line
@@ -349,7 +369,7 @@ private:
     void One()
     {
         const Token n = Take();
-        if(n.kind != 'w' || FindFunction(n.text) || m_pics.count(n.text)
+        if(n.kind != 'w' || FindFunction(n.text) || (m_pics.count(n.text) && !IsLatePicture(n.text))
            || (FindGiven(n.text) >= 0 && !(place && (n.text == "x" || n.text == "y"))))
             throw Bad("\"" + n.text + "\" cannot be given a value");
         Need("=");
@@ -436,7 +456,9 @@ private:
             const std::map<std::string, int>::const_iterator f = m_names.find(t.text);
             if(FindGiven(t.text) < 0 && (f == m_names.end() || f->second <= 0))
             {
-                if(!letters || !IsLetters(t.text)) throw Bad("\"" + t.text + "\" is not known");
+                const LineName* const l = FindLine(t.text);
+                if(!letters || !(l || IsLetters(t.text))) throw Bad("\"" + t.text + "\" is not known");
+                if(l && sim && !l->sims) throw Bad("\"" + t.text + "\" is not there in a sim");
                 Pay(t.text == "lx" || t.text == "ly" ? 9 : 0);
             }
             Ast a = Make(aName);
@@ -471,7 +493,7 @@ private:
         if(f == "sum")
         {
             const Token n = Take();
-            if(n.kind != 'w' || FindFunction(n.text) || m_pics.count(n.text) || FindGiven(n.text) >= 0)
+            if(n.kind != 'w' || FindFunction(n.text) || (m_pics.count(n.text) && !IsLatePicture(n.text)) || FindGiven(n.text) >= 0)
                 throw Bad("\"" + n.text + "\" cannot be given a value");
             Ast a = Make(aSum);
             a.name = n.text;
@@ -837,7 +859,7 @@ private:
         {
             if(!live[i]) continue;
             const Node& n = m_n[i];
-            if(n.op == oIn || (n.op == oRead && (n.level < 2 || n.aux / 4 == pVideo))) return;
+            if(n.op == oIn || (n.op == oRead && (n.level < 2 || n.aux / 4 == pVideo || n.aux / 4 == pSdf))) return;
             if(++count > 512) return;
             id[i] = count - 1;
             if(n.level < 2)
@@ -1149,6 +1171,13 @@ private:
             const int up = row(s == "ly" ? gFace + 3 : gFace);
             return Plain(Of(oDiv, up, row(gFace + 6)));
         }
+        if(const LineName* const l = FindLine(s))
+        {
+            Value v;
+            v.colour = l->at >= gColour;
+            for(int k = 0; k < 4; k++) v.v[k] = v.colour || !k ? Leaf(oGiven, l->at + k, 1, l->lo, l->hi) : v.v[0];
+            return v;
+        }
         throw Bad("\"" + s + "\" is not known"); // the parser has seen to it
     }
 
@@ -1227,7 +1256,7 @@ private:
         case aPicture:
         {
             const int x = Number(Build(a.kid[0])), y = Number(Build(a.kid[1]));
-            const bool one = a.op == pBody || a.op == pEdge;
+            const bool one = a.op == pBody || a.op == pEdge || a.op == pSdf;
             Value v;
             v.colour = !one;
             for(int k = 0; k < 4; k++)
@@ -1429,6 +1458,14 @@ bool Program::OnLetters() const
     return false;
 }
 
+int Program::Asks() const
+{
+    int asks = 0;
+    for(size_t i = 0; i < given.size(); i++)
+        if(given[i].second >= gK && given[i].second < gCount) asks |= Tag::kLine | (given[i].second == gKx ? Tag::kEdge : 0);
+    return asks;
+}
+
 // the place on the letters for a word: from bx and by, script pixels both, to lx and ly
 static void GiveLetters(float* given, const Scene& s, const Word& word)
 {
@@ -1452,6 +1489,44 @@ static void GiveLetters(float* given, const Scene& s, const Word& word)
         if(w > 0) for(int k = 0; k < 9; k++) m[k] /= w;
     }
     for(int k = 0; k < 9; k++) given[gFace + k] = (float)m[k];
+}
+
+// what the line says, `time` ms after its start. boxX: where the word's box begins then, script pixels
+static void GiveLine(float* given, const Scene& s, const Word& word, double time, float boxX)
+{
+    given[gK] = given[gFade] = 1;
+    given[gKt] = (float)time;
+    for(int k = 0; k < 16; k++) given[gColour + k] = 1;
+    if(word.look)
+    {
+        memcpy(&given[gColour], word.look->colour, sizeof(word.look->colour));
+        given[gFs] = word.look->fs;
+        given[gBord] = word.look->bord;
+        given[gShad] = word.look->shad;
+    }
+    if(!s.facts) return;
+    const Facts& f = *s.facts;
+    given[gLine] = (float)f.line;
+    given[gFade] = f.fade;
+    given[gPosX] = (float)f.posX;
+    given[gPosY] = (float)f.posY;
+    if(f.parts.empty()) return;
+    int now = -1; // the last word that has begun
+    for(size_t i = 0; i < f.parts.size(); i++)
+        if(f.parts[i].start <= time) now = (int)i;
+    const auto sung = [&](const Facts::Part& p)
+    {
+        return time < p.start ? 0 : time >= p.end ? 1 : (time - p.start) / ((double)p.end - p.start);
+    };
+    const Facts::Part& e = f.parts[std::max(now, 0)];
+    const double edge = now < 0 ? e.left : e.type == 1 ? e.left + (e.right - e.left) * sung(e) : e.right;
+    given[gKx] = (float)(boxX + (edge - word.left) / s.sx);
+    const int own = word.whole || !word.look ? std::max(now, 0) : std::min(std::max(word.look->part, 0), (int)f.parts.size() - 1);
+    const Facts::Part& p = f.parts[own];
+    given[gWord] = (float)own;
+    given[gK] = (float)sung(p);
+    given[gKt] = (float)(time - p.start);
+    given[gKdur] = (float)std::max(p.end - p.start, 0);
 }
 
 void Program::Run(float* m, const Picture* pics, float x, float dx, float y, float boxX, float boxY, int n,
@@ -1796,8 +1871,9 @@ void Tag::Read()
         const bool end = i == passes.size(), sim = !end && passes[i].sim;
         std::map<std::string, int> pics;
         pics["body"] = pBody;
-        pics["edge"] = pEdge;
+        pics["edge"] = pics["outline"] = pEdge; // (r5.3.1-vmod had edge alone)
         if(!sim) pics["video"] = pVideo;
+        if(!sim) pics["sdf"] = pSdf;
         for(size_t k = 0; k < passes.size(); k++)
             if(!sim || passes[k].sim) pics[passes[k].name] = pPasses + (int)k; // passes are made after the sims and points
         // (points have no formulas; an empty program stands in their place)
@@ -1805,6 +1881,7 @@ void Tag::Read()
         const std::vector<std::string>& text = !end && passes[i].points ? nothing : lines[end ? "" : passes[i].name];
         Parser p(pics);
         p.letters = true;
+        p.sim = sim;
         for(size_t k = 0; k < params.size(); k++) p.Known(params[k].name);
         const bool paint = end && on == Fill;
         if(paint) p.Known("out");
@@ -1844,6 +1921,7 @@ void Tag::Read()
         c.Emit(v, *r);
         code.push_back(r);
         letters = letters || r->OnLetters();
+        asks |= r->Asks();
         pinned = pinned || r->OnWord();
     }
     if(!moved) return;
@@ -2678,6 +2756,7 @@ void SimRun::Inputs(const Use& u, const Scene& s, const Word& word, int number, 
     GiveLetters(given, s, start);
     boxX = (float)((word.left - nx + x) / s.sx);
     boxY = (float)((word.top - ny + y) / s.sy);
+    GiveLine(given, s, word, time, boxX);
 }
 
 void SimRun::CoverPics(const Program& p, const One& o, const Scene& s, double x, double y, Picture* pics) const
@@ -3318,6 +3397,19 @@ static vsfm::Key128 RunOf(const Use& u, const Scene& s, const Word& word, Piece&
         if(!c.curveValue.empty()) h.Add(&c.curveValue[0], c.curveValue.size() * sizeof(float));
         for(size_t k = 0; k < c.to.size(); k++) h.Add(&c.to[k], sizeof(c.to[k]));
     }
+    if(u.tag->Asks() && s.facts)
+    {
+        const bool edge = (u.tag->Asks() & Tag::kEdge) != 0;
+        const int own = word.whole || !word.look ? -1 : word.look->part;
+        const int q[] = { s.facts->line, own, (int)s.facts->parts.size() };
+        h.Add(q, sizeof(q));
+        for(const Facts::Part& p : s.facts->parts)
+        {
+            const double a[] = { (double)p.start, (double)p.end, (double)p.type, edge ? floor((p.left - word.left) * 64 + 0.5) : 0,
+                                 edge ? floor((p.right - word.left) * 64 + 0.5) : 0 };
+            h.Add(a, sizeof(a));
+        }
+    }
     h.Add(&np, sizeof(np));
     for(int k = 0; k < np; k++)
     {
@@ -3397,15 +3489,16 @@ private:
 #endif
     float given[gCount];
     std::vector<Picture> pics;
-    std::unique_ptr<float[]> glyphs[2], stores[kMostPasses];
+    std::unique_ptr<float[]> glyphs[2], far_, stores[kMostPasses];
     std::unique_ptr<Memory> still;
     void Glyphs(int q, const Scene& s, const Word& word);
+    void Distances(const Scene& s, const Word& word, const int area[4]);
     void Make(int i, const Use& u, const Scene& s, const int area[4], int marginX, int marginY, int wanted);
     bool Dots(int i, const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, int wanted);
 };
 
 Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, bool layer)
-    : last(NULL), pics(pPasses + kMostPasses)
+    : last(NULL), pics(kPictures)
 {
     const Program* const end = u.tag ? u.tag->Code(u.tag->passes.size()) : NULL;
     if(!end || !(s.sx > 0) || !(s.sy > 0)) return;
@@ -3424,18 +3517,21 @@ Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], in
     given[gWidth] = (float)s.width;
     given[gHeight] = (float)s.height;
     GiveLetters(given, s, word);
+    GiveLine(given, s, word, s.t, boxX);
 
     // what is read by the last formulas and by the passes that lead to them; a pass that comes later is still empty
-    int wanted[pPasses + kMostPasses];
-    for(int q = 0; q < pPasses + kMostPasses; q++) wanted[q] = q < pPasses + n ? end->Channels(q) : 0;
+    int wanted[kPictures];
+    for(int q = 0; q < kPictures; q++) wanted[q] = q < pPasses + n || q == pSdf ? end->Channels(q) : 0;
     for(int i = n - 1; i >= 0; i--)
     {
         if(!wanted[pPasses + i] || u.tag->passes[i].sim || u.tag->passes[i].points) continue;
         const Program* const p = u.tag->Code(i);
         for(int q = 0; q < pPasses + i; q++) wanted[q] |= p->Channels(q);
+        wanted[pSdf] |= p->Channels(pSdf);
     }
     for(int q = 0; q < 2; q++)
         if(wanted[q] && word.cover && (double)(word.w + 2) * (word.h + 2) <= kMostGlyphs) Glyphs(q, s, word);
+    if(wanted[pSdf]) Distances(s, word, area);
     if(wanted[pVideo] && s.video && s.videoW > 0 && s.videoH > 0)
     {
         Picture& p = pics[pVideo];
@@ -3478,6 +3574,28 @@ Scene Scene::Over(const unsigned int& colour) const
     s.videoPitch = 0;
     s.videoW = s.videoH = 1;
     return s;
+}
+
+// how far every place is from the letters, script pixels: as far as the tag draws, and on from there with the last value
+void Made::Distances(const Scene& s, const Word& word, const int area[4])
+{
+    Picture& p = pics[pSdf];
+    static const float nothing = 10000; // without a letter anywhere
+    p.plane[0] = &nothing;
+    // (a pixel around the word at least, so that its edge is in it)
+    const int x0 = std::min(area[0], word.x) - 1, y0 = std::min(area[1], word.y) - 1;
+    const int w = std::max(area[2], word.x + word.w) + 1 - x0, h = std::max(area[3], word.y + word.h) + 1 - y0;
+    if(!word.cover || w <= 0 || h <= 0 || (double)w * h > kMostPixels) return;
+    far_.reset(new float[(size_t)w * h]);
+    if(!DistanceField::Make(word.cover, word.pitch, 2, word.w, word.h, word.x - x0, word.y - y0, w, h, ix, iy, far_.get())) return;
+    p.plane[0] = far_.get();
+    p.pitch = w;
+    p.hiX = w - 1;
+    p.hiY = h - 1;
+    p.x0 = (float)((x0 + 0.5) / s.sx);
+    p.y0 = (float)((y0 + 0.5) / s.sy);
+    p.sx = (float)s.sx;
+    p.sy = (float)s.sy;
 }
 
 // the glyphs, with a pixel of nothing around them

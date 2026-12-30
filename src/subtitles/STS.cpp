@@ -4685,6 +4685,7 @@ bool MOD_GRADIENT::madeHoles() const
 void MOD_GRADIENT::clear()
 {
     made.reset();
+    memset(sizes, 0, sizeof(sizes));
     borders.reset();
     borderAlpha = 0;
     memset(&color, 0, sizeof(color));

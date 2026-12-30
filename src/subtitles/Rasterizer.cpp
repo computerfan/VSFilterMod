@@ -4866,6 +4866,7 @@ void PieceDraw::PaintMade(int fade)
     vsfm::made::Word w = { word.mpOverlayBuffer, (ptrdiff_t)2 * word.mOverlayWidth, corner.x, corner.y, word.mOverlayWidth, word.mOverlayHeight,
                            place.x / 8.0 + box[0], place.y / 8.0 + box[1], box[2] - box[0], box[3] - box[1] };
     w.letters = word.FrameFace(place.x, place.y, w.face, w.faceSize);
+    w.look = word.mLook.get();
     if(sharp)
     {
         w.cover = word.mpSharp;

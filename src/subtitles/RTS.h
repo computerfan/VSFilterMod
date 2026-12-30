@@ -527,6 +527,7 @@ public:
     bool m_fOccl;
     float m_occl[5];
     std::shared_ptr<const MOD_MADE> m_layers; // the script's own tags that draw a layer under or over the line; NULL: none
+    std::shared_ptr<const vsfm::made::Facts> m_facts; // what they ask of the line in this frame; NULL: nothing
     BYTE m_layerAlpha = 0; // first span's \alpha, distinct from \1a
     bool m_fMade;        // tags of the script's own on some of its words
     bool m_fMadeShape;   // ... that give words another outline

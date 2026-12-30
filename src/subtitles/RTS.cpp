@@ -7958,7 +7958,7 @@ public:
 vsfm::made::Scene CRenderedTextSubtitle::SceneOf(const CSubtitle* s, const SubPicDesc& spd) const
 {
     const vsfm::made::Scene scene = { s->m_scalex, s->m_scaley, m_dstScreenSize.cx, m_dstScreenSize.cy, spd.w, spd.h, (float)m_time, (float)m_absTime,
-                                      (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time) };
+                                      (float)m_delay, NULL, 0, 0, 0, MoveOf(s, m_delay, (double)m_absTime - m_time), false, s->m_facts };
     return scene;
 }
 
@@ -8044,6 +8044,7 @@ void CRenderedTextSubtitle::ShapeMade(CSubtitle* s, SubPicDesc& spd, CPoint p2, 
                 word.across = q[2] - q[0];
                 word.down = q[3] - q[1];
                 word.letters = w->FrameFace(at.x, at.y, word.face, word.faceSize);
+                word.look = w->mLook.get();
 
                 int box[4];
                 LayerArea(u, scene, word, box);
@@ -8176,6 +8177,8 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
                   box[2] - box[0], box[3] - box[1] };
     word.lines = lines.data();
     word.nlines = lines.size();
+    word.look = places[0].w->mLook.get();
+    word.whole = true;
     if(turned)
     {
         plane.seen = places[0].w->PlaneOf(places[0].at, org2, plane.box, plane.to, plane.from);
@@ -8882,6 +8885,11 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         STSStyle tmp;
 
         tmp = stss;
+#ifdef _VSMOD
+        tmp.mod_grad.sizes[0] = (float)tmp.fontSize;
+        tmp.mod_grad.sizes[1] = (float)tmp.outlineWidthX;
+        tmp.mod_grad.sizes[2] = (float)tmp.shadowDepthX;
+#endif
 
         tmp.fontSize = sub->m_scaley * tmp.fontSize * 64;
         tmp.fontSpacing = sub->m_scalex * tmp.fontSpacing * 64;
@@ -9696,6 +9704,7 @@ private:
     void AimLine(LineDraw& d, int group);
     double Seen(const CSubtitle* s);
     void PaintWords(LineDraw& d);
+    void TellMade(const LineDraw& d, size_t i);
 };
 
 FrameDraw::FrameDraw(CRenderedTextSubtitle& script, SubPicDesc& to, REFERENCE_TIME time, double rate)
@@ -10660,6 +10669,7 @@ void FrameDraw::DrawLine(size_t i, std::vector<WordPaint>* notes)
             batch->Finish();
 #endif
     if(s->m_fOccl) d.alpha = 255 - (int)((255 - d.alpha) * Seen(s) + 0.5);
+    if(s->m_layers || s->m_fMade) TellMade(d, i);
     // the words' outlines as the script's own tags have them in this frame
     if(s->m_fMadeShape) rts.ShapeMade(s, d.to, d.top, d.org, d.turn);
     DrawList* const list = DrawList::Current();
@@ -10896,6 +10906,77 @@ void FrameDraw::AimLine(LineDraw& d, int group)
         d.got = &g->rc;
     }
     SetGlowBox(d.got);
+}
+
+// What the script's own tags ask of the line: its karaoke, its place and fade, and the style of each word. Nothing, where none asks
+void FrameDraw::TellMade(const LineDraw& d, size_t i)
+{
+    using namespace vsfm::made;
+    CSubtitle* const s = d.s;
+    int asks = 0;
+    const auto ask = [&](const std::shared_ptr<const MOD_MADE>& made)
+    {
+        for(size_t k = 0; made && k < made->uses.size(); k++) asks |= made->uses[k].tag->Asks();
+    };
+    ask(s->m_layers);
+    for(POSITION lp = s->m_fMade ? s->GetHeadPosition() : NULL; lp; )
+    {
+        CLine* const l = s->GetNext(lp);
+        for(POSITION wp = l->GetHeadPosition(); wp; ) ask(l->GetNext(wp)->m_style.mod_grad.made);
+    }
+    s->m_facts.reset();
+    if(!asks) return;
+
+    const std::shared_ptr<Facts> f = std::make_shared<Facts>();
+    f->line = rts.GetAt(subs[i].idx).readorder;
+    f->fade = (float)(1 - min(max(Fade(s), 0), 255) / 255.0);
+    const CPoint at = s->m_effects[EF_MOVE] ? rts.PlaceOf(s, EF_MOVE) : d.org;
+    f->posX = at.x / 8.0 / s->m_scalex;
+    f->posY = at.y / 8.0 / s->m_scaley;
+    int y = d.top.y;
+    for(POSITION lp = s->GetHeadPosition(); lp; )
+    {
+        CLine* const l = s->GetNext(lp);
+        int x = s->LeftOf(l, d.org);
+        for(POSITION wp = l->GetHeadPosition(); wp; )
+        {
+            CWord* const w = l->GetNext(wp);
+            if(w->m_fLineBreak) break;
+            const CPoint p = l->PlaceOf(w, CPoint(x, y));
+            x += w->m_width;
+            if(w->m_fWhiteSpaceChar) continue;
+            Facts::Part part = { w->m_kstart, w->m_kend, w->m_ktype, p.x / 8.0, (p.x + w->m_width) / 8.0 };
+            if(asks & Tag::kEdge)
+            {
+                // by the letters, as the edge of a \kf goes; and by the font's, not a tag's
+                if(w->PathChanged())
+                {
+                    w->m_fShaped = false;
+                    w->Repath();
+                }
+                w->Paint(p, d.turn);
+                double box[4];
+                w->OutlineBox(p.x, p.y, box);
+                part.left = box[0];
+                part.right = box[2];
+            }
+            const std::shared_ptr<Look> look = std::make_shared<Look>();
+            for(int k = 0; k < 4; k++)
+            {
+                const COLORREF c = w->m_style.colors[k];
+                for(int q = 0; q < 3; q++) look->colour[k][q] = (c >> (8 * q) & 0xff) / 255.0f;
+                look->colour[k][3] = 1 - w->m_style.alpha[k] / 255.0f;
+            }
+            look->fs = w->m_style.mod_grad.sizes[0];
+            look->bord = w->m_style.mod_grad.sizes[1];
+            look->shad = w->m_style.mod_grad.sizes[2];
+            look->part = (int)f->parts.size();
+            w->mLook = look;
+            f->parts.push_back(part);
+        }
+        y += l->m_ascent + l->m_descent;
+    }
+    s->m_facts = f;
 }
 
 // \occl: how much of the line the cards between the camera and its point leave seen, 0 to 1

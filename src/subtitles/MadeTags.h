@@ -72,9 +72,11 @@ namespace made
     // the values that are given to every formula, in this order, and then the tag's parameters, four floats each
     // (gFace: the nine numbers of the way from bx and by to the place on the letters, a row for lx, ly and what both are
     // divided by; then lw and lh)
-    enum Given { gX, gY, gBx, gBy, gW, gH, gPx, gT, gNow, gDur, gDt, gWidth, gHeight, gFace, gLw = gFace + 9, gLh, gCount };
+    // From gK on: what the line says itself (Facts, Look). gColour: c1 to c4, four numbers each
+    enum Given { gX, gY, gBx, gBy, gW, gH, gPx, gT, gNow, gDur, gDt, gWidth, gHeight, gFace, gLw = gFace + 9, gLh,
+                 gK, gKt, gKdur, gKx, gLine, gWord, gFade, gPosX, gPosY, gFs, gBord, gShad, gColour, gCount = gColour + 16 };
     // the pictures: these, then the tag's passes
-    enum Pictures { pBody, pEdge, pVideo, pPasses };
+    enum Pictures { pBody, pEdge, pVideo, pPasses, pSdf = pPasses + kMostPasses, kPictures };
 
     // the blend modes a layer may name
     extern const char* const kBlends[];
@@ -110,7 +112,9 @@ namespace made
         bool OnLetters() const;
         bool OnWord() const { return cellOf[gBx] >= 0 || cellOf[gBy] >= 0; }
         // which channels of a picture are read, a bit each
-        int Channels(int picture) const { return picture < pPasses + kMostPasses ? reads[picture] : 0; }
+        int Channels(int picture) const { return picture < kPictures ? reads[picture] : 0; }
+        // what it asks of the line: kLine, its Facts and Look; kEdge, where its words are too (kx)
+        int Asks() const;
         int steps;           // as counted for the limit
         bool opaque;         // an opaque paint stays opaque
         // A recognised four-neighbour pressure update, if any. The dependencies
@@ -133,7 +137,7 @@ namespace made
         int inCell[4], outCell[4];
         bool outRun[4];      // whether the result has a value for each pixel
         size_t cells;
-        unsigned char reads[pPasses + kMostPasses];
+        unsigned char reads[kPictures];
     };
 
     struct Param
@@ -193,6 +197,9 @@ namespace made
         bool Sims() const;
         // whether its formulas ask for the place on the letters (lx, ly, lw, lh)
         bool OnLetters() const { return !native && Error().empty() && letters; }
+        // what they ask of the line (Program::Asks)
+        enum { kLine = 1, kEdge = 2 };
+        int Asks() const { return !native && Error().empty() ? asks : 0; }
         // whether they ask for the place in the word (bx, by, and so lx and ly too): what they paint goes along with it
         bool OnWord() const { return native || (Error().empty() && pinned); }
         const std::shared_ptr<const Module>& Points() const { return points; }
@@ -213,7 +220,7 @@ namespace made
     private:
         friend class Library;
         friend class NativeLayer;
-        Tag() : on(None), fill(0), blend("normal"), samples(1), logic(false), declared(false), own(false), lock(NULL), done(false), letters(false), pinned(false), places(false), shown(0), id() {}
+        Tag() : on(None), fill(0), blend("normal"), samples(1), logic(false), declared(false), own(false), lock(NULL), done(false), asks(0), letters(false), pinned(false), places(false), shown(0), id() {}
         void Read();
         void Declare(const std::string& s);
 
@@ -223,6 +230,7 @@ namespace made
         std::map<std::string, std::vector<std::string> > lines; // by the pass's name; "" for the last
         mutable void* lock;  // an SRWLOCK (<mutex> does not go with the project's stdint.h)
         mutable bool done;
+        mutable int asks;
         mutable bool letters, pinned;
         mutable bool places; // of a curve: its formulas set x, y or z
         mutable volatile int shown;
@@ -310,6 +318,24 @@ namespace made
         void Along(double f, double& x, double& y) const; // the place when f of the way is done, not cut to whole numbers
     };
     // where and when a word is drawn
+    // What a line says by its own tags, for the names from k to word in a formula. Its words in their order, those of
+    // spaces alone left out
+    struct Facts
+    {
+        struct Part { int start, end, type; double left, right; }; // \k: ms from the line's start, and its kind (1: \kf);
+                                                                    // the word's place on the frame, pixels
+        std::vector<Part> parts;
+        int line;                     // its number in the script
+        float fade;                   // what \fad leaves of it, 0 to 1
+        double posX, posY;            // where it stands, script pixels
+    };
+    // ... and a word's style
+    struct Look
+    {
+        float colour[4][4];           // red, green, blue and opacity of the four colours, 0 to 1
+        float fs, bord, shad;
+        int part;                     // which one of the line's words
+    };
     struct Scene
     {
         double sx, sy;                // the frame's pixels in a script pixel
@@ -323,6 +349,7 @@ namespace made
         // The drawing is for another frame than the one the video is known of: a tag that reads the video is asked over
         // a black and over a white one, which tells how much it leaves of a pixel under it and what it adds there
         bool late;
+        std::shared_ptr<const Facts> facts; // NULL: no tag asks for them
         // the same scene over a video of one colour (it keeps no copy of it)
         Scene Over(const unsigned int& colour) const;
     };
@@ -354,6 +381,8 @@ namespace made
         // are given there. NULL: it is not turned. seen: false where the plane is seen from its edge
         struct Plane { bool seen; double to[9], from[9], box[4]; };
         const Plane* plane;
+        const Look* look; // NULL: no tag asks for it. Of a layer: that of the line's first word
+        bool whole;       // it is the whole line: k and the like are those of the syllable that is being sung
     };
 
     // on fill: changes w * h colours (0xAARRGGBB, not multiplied) from (x, y) of the frame on, by one tag. Those that the

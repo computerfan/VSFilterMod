@@ -11,6 +11,7 @@ YCbCr Matrix: TV.709
 ; \~my~smoke(amount,rise,life,swirl,wind,glow,colour,opacity)
 ; For PlayResY 1080: "1/3" makes the cells 3 script pixels, 360 of them down the frame; at 720 take 1/2. "every 33" in
 ; place of 17 is nearly twice as fast and a little fuller.
+; (edge(x,y) is outline(x,y) since r5.3.1-vmod.1. With the old name the sample works in r5.3.1-vmod as well)
 vmoe tag my~smoke: on layer behind; reach = abs(rise) * life / 220 + abs(wind) * life / 400 + swirl * 0.3 + 30
 vmoe tag my~smoke: amount = 100 in 0..1000; rise = 80; life = 900 in 50..10000; swirl = 50 in 0..300; wind = 0; glow = 0 in 0..100; tint = &HFFFFFF&; solid = 1 in 0..1
 vmoe tag my~smoke: sim stir 1/12 every 17; sim curl 1/3 every 17; sim push 1/3 every 17; sim gap 1/3 every 17; sim press 1/3 every 17 repeat 20; sim raw 1/3 every 17; sim flow 1/3 every 17; sim ahead 1/3 every 17; sim cloud 1/3 every 17; pass lit 1/3

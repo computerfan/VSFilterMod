@@ -260,6 +260,7 @@
     <ClInclude Include="BigBlocks.h" />
     <ClInclude Include="CCDecoder.h" />
     <ClInclude Include="CompositionObject.h" />
+    <ClInclude Include="DistanceField.h" />
     <ClInclude Include="DVBSub.h" />
     <ClInclude Include="GFN.h" />
     <ClInclude Include="HdmvSub.h" />
