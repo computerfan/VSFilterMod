@@ -1,3 +1,4 @@
+#include "../platform/Compat.h"
 #include "../../subtitles/WidenBits.h"
 #include "../../subtitles/WidenReach.h"
 #include "../../subtitles/ScanMemo.h"
