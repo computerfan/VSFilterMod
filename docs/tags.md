@@ -30,7 +30,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\clipblur` | [Feathers a clip or inverse clip](lettering.md#soft-clips) | r5.3.1-vmod.1 |  |
 | `\plate` `\tail` | [Rounded backgrounds and speech bubbles](lettering.md#plates-and-pointers) | r5.3.1-vmod.1 |  |
 | `\sticker` `\extrude` | [Cutouts and solid sides](lettering.md#stickers-and-extrusion) | r5.3.1-vmod.1 |  |
-| `\shine` | [A highlight that travels across the text](lettering.md#shine) | r5.3.1-vmod.1 |  |
+| `\sweep` | [A highlight that travels across the text](lettering.md#light-sweep) | r5.3.1-vmod.1 |  |
 | `\marker` | [A highlighter stroke behind the text](lettering.md#marker) | r5.3.1-vmod.1 |  |
 
 **[Movement](#movement)**
@@ -1345,7 +1345,7 @@ A blur needs room around the letter, and images and gradients are laid over the 
 
 The image starts that far to the left of the letter, and below it. A gradient has its corner colours at the rim of the room: with a gradient from black to white at `\blur4`, a box 200 pixels wide has 21 and 229 at 12 pixels inside its left and right edges, and no longer 27 and 223.
 
-Two other things go by the same room. A layer of [the script's own tags](made-tags.md) goes round it, so at `\blur8` it ends 13 pixels sooner on each side, with a `reach` or without. And the band of a [`\shine`](lettering.md) crosses a blurred letter a few pixels beside where it did.
+Two other things go by the same room. A layer of [the script's own tags](made-tags.md) goes round it, so at `\blur8` it ends 13 pixels sooner on each side, with a `reach` or without. And the band of a [`\sweep`](lettering.md) crosses a blurred letter a few pixels beside where it did.
 
 An image placed by eye on a blurred letter now lies a little farther right and higher. To bring it back, add the difference to both offsets: at `\blur4`, `\1img(file,7,7)` in place of `\1img(file)`.
 

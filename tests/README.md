@@ -32,7 +32,7 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_clipblur.py` | [soft clips](../docs/lettering.md#soft-clips) on rectangles and paths, inverse clips and animation |
 | `t_plate.py` | [plates and pointers](../docs/lettering.md#plates-and-pointers), including multiple lines and moving tips |
 | `t_sticker.py`, `t_extrude.py` | [stickers and extrusion](../docs/lettering.md#stickers-and-extrusion) from the body and from the outline |
-| `t_shine.py`, `t_marker.py` | [moving highlights](../docs/lettering.md#shine) and [marker strokes](../docs/lettering.md#marker) across words and lines |
+| `t_light_sweep.py`, `t_marker.py` | [moving highlights](../docs/lettering.md#light-sweep) and [marker strokes](../docs/lettering.md#marker) across words and lines |
 | `t_stagger.py` | [letter motion](../docs/lettering.md#staggered-letters) at different times and in both directions |
 | `t_samples.py` | [`samples`](../docs/made-tags.md#smooth-edges-and-colours) of a made tag: every pixel is the mean of the formulas at the 4, 8 or 16 places in it; opacity, layers and clamping; stripes in turned letters; mistakes in the item turn the tag off |
 | `t_particles.py` | tags whose own program moves [particles](../docs/made-tags.md#particles-tags-with-a-program): the samples sand and splash with the names of r5.3.1-vmod, `points` and `vmoe_points`, give the same picture |

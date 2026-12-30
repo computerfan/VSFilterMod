@@ -19,8 +19,8 @@ Style: Label,Arial,36,&H00F2DEBA,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,10
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.00,0:00:20.00,Back,,0,0,0,,{\pos(0,0)\p1}m 0 0 l 1280 0 1280 720 0 720
 Dialogue: 1,0:00:00.00,0:00:04.00,Label,,0,0,0,,{\pos(640,116)}Extra outlines and a double highlight
-Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\pos(640,344)\fs159\frz5\1c&H6EDBFF&\bord7\~vmoe~mbord(9,&HFFFFFF&,13,&H9255FE&,9,&HBA3989&)\~vmoe~mbsoft(0,2,4)\~vmoe~shine(120,1600,169,-18,&H45FFFFFF&,outline,.68,2,280,twin)}ON AIR
-Dialogue: 1,0:00:00.00,0:00:04.00,Label,,0,0,0,,{\pos(640,605)}mbord   /   mbsoft   /   shine
+Dialogue: 2,0:00:00.00,0:00:04.00,Default,,0,0,0,,{\pos(640,344)\fs159\frz5\1c&H6EDBFF&\bord7\~vmoe~mbord(9,&HFFFFFF&,13,&H9255FE&,9,&HBA3989&)\~vmoe~mbsoft(0,2,4)\~vmoe~sweep(120,1600,169,-18,&H45FFFFFF&,outline,.68,2,280,twin)}ON AIR
+Dialogue: 1,0:00:00.00,0:00:04.00,Label,,0,0,0,,{\pos(640,605)}mbord   /   mbsoft   /   sweep
 Dialogue: 1,0:00:04.00,0:00:08.00,Label,,0,0,0,,{\pos(640,116)}A speech bubble and a plate for each line
 Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\pos(320,316)\fs86\1c&H34251D&\~vmoe~plate(40,24,60,&H7DDAFF&,5,&HC0F4FF&,0,0,block)\~vmoe~tail(134,488,64)\t(200,1760,\~vmoe~tail(505,488,64))\t(2300,3800,\~vmoe~tail(134,488,64))}Ready?
 Dialogue: 2,0:00:04.00,0:00:08.00,Default,,0,0,0,,{\pos(927,359)\fs85\~vmoe~plate(30,11,24,&HCC693C&,4,&HFFE7A8&,0,0,lines)}Let's\Nfind out!

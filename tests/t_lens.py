@@ -38,7 +38,7 @@ CASES = [('a pattern', [r'{%s' + NOISE + '}Blur']), ('a gradient', [r'{%s\1vc(&H
  ('stripes that let the video through', [r'{%s\~my~holes()}Blur']), ('a pattern on the border', [r'{%s\bord12\1a&HFF&' + NOISE.replace('1noise', '3noise') + '}Blur']),
  ('a pattern and \\blur', [r'{%s\blur6' + NOISE + '}Blur']), ('a matte of numbers', [r'{%s\mask(0,1,1,30,0,1,3)}Blur']), ('a half sung word', [r'{%s\2c&H0000FF&\kf400}Blur']), ('a layer over', [r'{%s\1c&H000000&\~my~edge()}Blur']),
  ('a layer behind, with passes', [r'{%s\1a&HFF&\~my~halo()}Blur']), ('two words of a line', [r'{%s\~my~bars()}Bl{\fscx220} {\fscx100\1c&H40A0FF&}r']), ('stripes on the word', [r'{%s\~my~word()}Blur']), ('a layer on the letters', [r'{%s\1c&H000000&\~my~letters()}Blur']), ('the light of a spot', LIGHT + [r'{%s}Blur'])]
-# Isolate each border or layer by hiding the letter fill. A moving shine
+# Isolate each border or layer by hiding the letter fill. A moving highlight
 # crosses the centre at both the iris and shutter test times.
 LETTERING = [
     ('extra borders', [r'{%s\1a&HFF&\bord6\3c&HFF5544&\mbord(8,FFFFFF,12,35B7FF)}Blur']),
@@ -47,7 +47,7 @@ LETTERING = [
     ('a sticker', [r'{%s\1a&HFF&\sticker(9,15,&HBBFFFF&,3,&HEF6B56&)}Blur']),
     ('an extrusion', [r'{%s\1a&HFF&\extrude(12,18,&HFF9900&,.34)}Blur']),
     ('a marker', [r'{%s\1a&HFF&\marker(41,.7,23,&HFFFFFF&,5,10,0,0,0,right,block,0,0)}Blur']),
-    ('a highlight', [r'{%s\1a&HFF&\shine(400,1200,120,12,&HFFFFFF&,body,.7,2,200)}Blur']),
+    ('a highlight', [r'{%s\1a&HFF&\sweep(400,1200,120,12,&HFFFFFF&,body,.7,2,200)}Blur']),
 ]
 fill = lambda ls, x, size: [l % (P % (x, size)) if '%s' in l else l for l in ls]
 # \dof: the iris of the filter is the one that fits the plain word

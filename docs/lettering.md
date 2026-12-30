@@ -1,6 +1,6 @@
 # Lettering
 
-[Open the sample script](samples/lettering.ass) in a player or editor using this build of VSFilterMod. It runs for 20 seconds. The first four seconds show borders and shine, followed by captions, a sticker and an extrusion, a pair of moving clips, and a staggered reveal.
+[Open the sample script](samples/lettering.ass) in a player or editor using this build of VSFilterMod. It runs for 20 seconds. The first four seconds show borders and a light sweep, followed by captions, a sticker and an extrusion, a pair of moving clips, and a staggered reveal.
 
 ![Five examples of animated lettering from the sample script](img/lettering.webp)
 
@@ -49,13 +49,13 @@ The plate lies in the plane of the letters. Turn the caption with `\frz`, `\frx`
 - `\extrude(dx,dy,tint,shade,source)` draws a solid side from the text to the offset. The default offset is (9,14), with a dark purple tint. `shade` sets how much the colour changes with depth, from 0 to 2, default 0.6.
 - Both start at the outside of the text and its border (`outline`). Choose `body` for only the letter shapes.
 
-## Shine
+## Light sweep
 
 ```ass
-{\shine(120,1600,169,-18,&H45FFFFFF&,outline,.68,2,280,twin)}LIVE
+{\sweep(120,1600,169,-18,&H45FFFFFF&,outline,.68,2,280,twin)}LIVE
 ```
 
-`\shine(begin,duration,width,angle,tint,source,soft,passes,gap,profile)` sweeps a highlight across the text. It starts at 0 and takes 720 ms by default, with a width of 70, an angle of 16 degrees and translucent white light. Choose the `body` (default), `rim` or full `outline`. Softness ranges from 0 to 1, default 0.85. One pass is the default, with up to 64 passes and a default gap of 280 ms. `single` gives one band of light and `twin` adds a narrower one.
+`\sweep(begin,duration,width,angle,tint,source,soft,passes,gap,profile)` sweeps a highlight across the text. It starts at 0 and takes 720 ms by default, with a width of 70, an angle of 16 degrees and translucent white light. Choose the `body` (default), `rim` or full `outline`. Softness ranges from 0 to 1, default 0.85. One pass is the default, with up to 64 passes and a default gap of 280 ms. `single` gives one band of light and `twin` adds a narrower one.
 
 ## Marker
 
@@ -71,7 +71,7 @@ The stroke lies in the plane of the letters and turns with them, as a [plate](#p
 
 ## Combining layers
 
-The plate, sticker, extrusion, shine and marker share the eight layer slots with [layers defined by the script](made-tags.md). Calling a preset again replaces its settings. Empty parentheses remove it. Give it a starting value before using `\t` to change its dimensions or colours. In a transform, leave timing, pass counts and named choices unchanged. Use a fade on the event to fade its layers together. For more than 128 lines, the plate and marker use the whole block.
+The plate, sticker, extrusion, sweep and marker share the eight layer slots with [layers defined by the script](made-tags.md). Calling a preset again replaces its settings. Empty parentheses remove it. Give it a starting value before using `\t` to change its dimensions or colours. In a transform, leave timing, pass counts and named choices unchanged. Use a fade on the event to fade its layers together. For more than 128 lines, the plate and marker use the whole block.
 
 ## Staggered letters
 

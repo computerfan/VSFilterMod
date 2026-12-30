@@ -5,7 +5,7 @@ namespace made {
 // A time-local specular band. Its coordinates belong to the entire word,
 // including parts outside the frame or clip. Only intersected runs are sent
 // to the ordinary screen mixer. It does not need a copy of the video.
-class ShinePreset final : public Preset
+class SweepPreset final : public Preset
 {
     enum { Start=0, Duration=4, Width=8, Angle=12, Tint=16, Source=20,
            Softness=24, Passes=28, Gap=32, Profile=36 };
@@ -20,7 +20,7 @@ class ShinePreset final : public Preset
     }
 
 public:
-    ShinePreset() : Preset("shine",Tag::Over)
+    SweepPreset() : Preset("sweep",Tag::Over)
     {
         static const wchar_t* const sources[] = {L"body",L"outline",L"rim"};
         static const wchar_t* const profiles[] = {L"single",L"twin"};

@@ -235,7 +235,7 @@
     <ClInclude Include="ShapeMemo.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="ShinePreset.h">
+    <ClInclude Include="SweepPreset.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Stagger.h">

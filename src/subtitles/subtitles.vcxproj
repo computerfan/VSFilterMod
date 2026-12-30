@@ -274,7 +274,7 @@
     <ClInclude Include="MarkerPreset.h" />
     <ClInclude Include="PlatePreset.h" />
     <ClInclude Include="ShapeMemo.h" />
-    <ClInclude Include="ShinePreset.h" />
+    <ClInclude Include="SweepPreset.h" />
     <ClInclude Include="Stagger.h" />
     <ClInclude Include="StickerPreset.h" />
     <ClInclude Include="TagTable.h" />

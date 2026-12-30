@@ -44,7 +44,7 @@ SHOWN = dict(
     lit=('0', LIGHT.split('|')[0].replace('@', '') + '|' + CARD), cast=('1', SHADOW), accept=('0', SHADOW.replace('@', r'\cast1').replace('909090&', '909090&@')),
     occl=('320,135,2000,8', r'{\3d\an5\pos(320,135,-90)\cast1\1c&H303030&}Words|{@\an5\pos(320,135)\bord0\blur30\blend(add)}O'),
     plate=('20,12,14,&H806020&', FORE), tail=('320,250,40', FORE.replace('@', r'\plate(20,12,14,&H806020&)@')), sticker=('12,10,&H00FF00&', FORE),
-    extrude=('12,18,&H806020&', FORE), shine=('0,3000', FORE.replace('@', r'\1c&H806040&@')), marker=('40', FORE))
+    extrude=('12,18,&H806020&', FORE), sweep=('0,3000', FORE.replace('@', r'\1c&H806040&@')), marker=('40', FORE))
 for n in '1234':
     line = {'1': FORE, '2': SUNG, '3': FORE.replace('@', r'\bord9@'), '4': FORE.replace('@', r'\shad12@')}[n]
     SHOWN[n + 'c'] = ('&H0040FF&', line)

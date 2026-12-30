@@ -369,7 +369,7 @@ if (directory) {
       }
       const { data, readsVideo } = renderer.render(time, width, height, { background });
       assert.equal(renderer.info.warning, '', name);
-      if (video || name === 'layer-shine') assert.ok(readsVideo, name);
+      if (video || name === 'layer-sweep') assert.ok(readsVideo, name);
       const reference = read(name + '.rgba');
       assert.equal(reference.byteLength, data.byteLength);
       let count = 0, max = 0;

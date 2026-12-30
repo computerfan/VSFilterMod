@@ -75,7 +75,7 @@ CASES = {
     "layer-shadow": [r"{\shad3.5\sticker(4,16,&H384F23&,5,&H6B9D42&,outline,2)\fry-29" + SHAPE],
     "layer-marker": [r"{\marker(23,0.5,12,&H43E258&,1,8,2,0,0,center,block)\3d\fry44" + SHAPE],
     "layer-extrude": [r"{\extrude(7,-14,&H323256&,.3,body)\3d\fry21" + SHAPE],
-    "layer-shine": [r"{\shine(200,1100,130,10,&H45FFFFFF&,rim,.5,2,280,single)" + SHAPE],
+    "layer-sweep": [r"{\sweep(200,1100,130,10,&H45FFFFFF&,rim,.5,2,280,single)" + SHAPE],
     "noise": [r"{\1noise(44,0,1,3,0,1,0)" + SHAPE],
     "depth": [r"{\camera\dof(222,32,5,22,1,.6)}", r"{\3d\pos(160,90)" + SHAPE],
     "rays": [r"{\rays(26,1)\bord3\blur2}IAI"],
@@ -345,7 +345,7 @@ def native(lib, path, bundle, gpu=False):
             assert any(pixels.raw[3::4]), name
             if case["video"]:
                 assert dll.vmod_reads_video(ctx), name
-            if name == "layer-shine":
+            if name == "layer-sweep":
                 assert dll.vmod_reads_video(ctx), name
             if name == "video-turn":
                 center = (WIDTH * (HEIGHT // 2) + WIDTH // 2) * 4

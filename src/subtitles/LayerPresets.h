@@ -166,7 +166,7 @@ public:
 #include "ExtrudePreset.h"
 #include "MarkerPreset.h"
 #include "PlatePreset.h"
-#include "ShinePreset.h"
+#include "SweepPreset.h"
 #include "StickerPreset.h"
 
 // The tag owns immutable metadata. Its use on a particular line holds the values.
@@ -182,7 +182,7 @@ inline const Preset* FindPreset(tags::TagId id)
     case tags::Tag_tail: { static const PlatePreset plate; return &plate; }
     case tags::Tag_extrude: { static const ExtrudePreset extrude; return &extrude; }
     case tags::Tag_sticker: { static const StickerPreset sticker; return &sticker; }
-    case tags::Tag_shine: { static const ShinePreset shine; return &shine; }
+    case tags::Tag_sweep: { static const SweepPreset sweep; return &sweep; }
     default: return nullptr;
     }
 }

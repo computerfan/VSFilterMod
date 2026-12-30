@@ -7487,7 +7487,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
 #endif
         case Tag_curve: // read behind a move and in a \t (CurveOf)
-        case Tag_plate: case Tag_tail: case Tag_sticker: case Tag_extrude: case Tag_shine: case Tag_marker: // presets, above
+        case Tag_plate: case Tag_tail: case Tag_sticker: case Tag_extrude: case Tag_sweep: case Tag_marker: // presets, above
         case Tag_smoke: case Tag_liquid: case Tag_ink: // left out by the split
         case Tag_none:
             break;

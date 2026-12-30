@@ -18,7 +18,7 @@ SCRIPTS = {
     'groups, glass, a matte': ('', [r'{\group(m,hide)\an5\pos(640,360)\fs260\blur4}MATTE', r'{\an5\pos(640,360)\fs200\bord5\blur5\mask(m)}Hidden half', r'{\group(g,add)\an5\pos(640,600)\fs110\blur9\1c&H4080FF&}added', r'{\an5\pos(640,120)\fs120\bord8\glass}glass']),
     'cards, noise, a lamp, a lens': ('', [r'{\camera\dof(700,60)}', r'{\light\lpos(500,200,-300)\lint150}', r'{\3d\an5\pos(640,240)\fs200\bord5\fry30\mat(60,10,260,60,40,24)\1noise(40,1,3,4,0.5,1.5,0,&H2030FF&,&H20E0FF&)}Card', r'{\3d\an5\pos(640,520)\fs160\bord5\fry-30\1vc(&H0000FF&,&H00FF00&,&HFF0000&,&HFFFFFF&)}lens']),
     'lettering': ('', [
-        r'{\an5\pos(640,220)\fs155\bord7\mbord(6,&HFFFFFF&,9,&HBA599B&)\mbsoft(0,3)\stagger(pop,65,340,30)\shine(0,1200,140)}On air',
+        r'{\an5\pos(640,220)\fs155\bord7\mbord(6,&HFFFFFF&,9,&HBA599B&)\mbsoft(0,3)\stagger(pop,65,340,30)\sweep(0,1200,140)}On air',
         r'{\an5\pos(640,488)\fs157\bord5\sticker(14,20)\clip(160,340,820,630)\clipblur(24)}Next up']),
     'tags of its own': (MADE, [r'{\an5\pos(640,220)\fs180\bord3\~my~halo()}Halo', r'{\an5\pos(640,500)\fs170\~my~drift()}Drift']),
 }

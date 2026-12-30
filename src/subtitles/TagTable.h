@@ -182,7 +182,7 @@ enum TagFlags
     T(tail,     Whole,    0) \
     T(sticker,  Whole,    0) \
     T(extrude,  Whole,    0) \
-    T(shine,    Whole,    0) \
+    T(sweep,    Whole,    0) \
     T(marker,   Whole,    0) \
     /* tags of builds before r5.3.1-vmod, samples now (docs/samples) */ \
     T(smoke,    Gone,     0) \

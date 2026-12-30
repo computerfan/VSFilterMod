@@ -130,7 +130,7 @@ class Maker:
             lambda: r'\sticker(%s,%s,%s,%s,%s,%s,%s)' % (n(1, 12), n(0, 20), self.colour(), n(0, 5), self.colour(), what('outline', 'body'),
                                                         n(0, 4)),
             lambda: r'\extrude(%s,%s,%s,%s,%s)' % (n(-20, 20), n(-20, 20), self.colour(), n(0, 2), what('outline', 'body')),
-            lambda: r'\shine(%d,%d,%s,%s,&H45FFFFFF&,%s,%s,2,280,%s)' % (
+            lambda: r'\sweep(%d,%d,%s,%s,&H45FFFFFF&,%s,%s,2,280,%s)' % (
                 r.randrange(2000), r.randrange(300, 3000), n(20, 160), n(-30, 30), what('body', 'rim', 'outline'), n(0, 1), what('single', 'twin')),
             lambda: r'\marker(%s,%s,%s,%s,%s,%s,%s,0,%d,%s,%s)' % (n(8, 40), n(.2, .9, 2), n(0, 20), self.colour(), n(0, 9), n(0, 15), n(0, 4),
                                                                    r.choice([0, 1500]), what('right', 'left', 'center'), what('line', 'block')),
