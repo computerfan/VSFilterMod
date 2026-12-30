@@ -1,0 +1,515 @@
+#version 450
+// What the programs of all formulas have in common. For each formula the filter replaces the body of formula() below by
+// the operations that MadeTags.cpp has checked and counted (src/subtitles/gpu/FormulaCode.h), one instruction for each.
+//
+// All of it gives the bits that src/subtitles/MadeKernels.h gives. Vulkan rounds sums, differences and products
+// correctly where they are precise. It allows a division and a root to be off by some units in the last place, so these
+// two are made with whole numbers. The other functions are the kernels' own polynomials.
+
+layout(local_size_x = 16, local_size_y = 8) in;
+
+layout(std430, binding = 0) buffer Planes { uint plane[]; };
+layout(std430, binding = 1) readonly buffer Params { uint p[]; };
+layout(std430, binding = 2) readonly buffer Table { uint perm[]; };
+layout(push_constant) uniform Push { uint at, down; }; // where this call's numbers begin in p; the first row of this part of it
+
+// src/subtitles/FormulaProtocol.h: CallWord, PictureWord, Way and Mix
+const uint Width = 0, Height = 1, Mode = 2, Runs = 3, Samples = 4, Out = 5, StepX = 9, BoxX = 10, BoxY = 11,
+           Own = 12, Pitch = 13, Opacity = 14, Origins = 15, Dither = 16, Blend = 32, Light = 33, Clip = 34, Zero = 38;
+const uint PicPitch = 4, PicLow = 5, PicHigh = 6, PicPlace = 8, PicScale = 10, PicOrigin = 12;
+const uint ToPlanes = 0, ToPicture = 1, ToColours = 2, ToFine = 3;
+const uint LaidOver = 0, Added = 1, Screened = 2;
+
+uint lane; // of the 128 pixels that the processor does at once
+
+float value(const in uint i) { return uintBitsToFloat(p[at + i]); }
+float texel(const in uint i) { return uintBitsToFloat(plane[i]); }
+// The processor takes a number too small for all its digits as 0. That shows only where a formula asks for 0, a sign or a whole number
+float normal(const in float v) { return abs(v) < 1.17549435e-38 ? 0.0 : v; }
+float limit(const in float v) { return v > -1e30 ? (v < 1e30 ? v : 1e30) : -1e30; }
+float blend(const in float a, const in float b, const in float t) { precise float r = a + t * (b - a); return r; }
+
+// A product that goes into another product. (a * m) * n has to be worked out in this order, and "precise" says so. But for
+// two channels that share m and n, a driver was seen to make m * n first. It does not see through this
+float held(const in float v) { return uintBitsToFloat(floatBitsToUint(v) ^ p[at + Zero]); }
+vec4 heldAll(const in vec4 v) { return uintBitsToFloat(floatBitsToUint(v) ^ p[at + Zero]); }
+
+uint mantissa(const in uint x) { return (x & 0x7fffffu) | 0x800000u; }
+
+// a / b, 0 where b is 0
+float divide(const in float a, const in float b)
+{
+    const uint u = floatBitsToUint(a), v = floatBitsToUint(b);
+    const int ea = int(u >> 23 & 255u), eb = int(v >> 23 & 255u);
+    if(ea == 0 || eb == 0) return 0;
+    const uint d = mantissa(v), extra = mantissa(u) < d ? 1u : 0u, n = mantissa(u) << extra;
+    const int e = ea - eb + 127 - int(extra);
+    if(e <= 0) return 0;
+    const uint minus = (u ^ v) & 0x80000000u;
+    if(e >= 255) return uintBitsToFloat(minus | 0x7f7fffffu);
+    // the quotient of the digits, 2^23 to 2^24, and what is left of n then, exactly
+    precise float guess = float(n) * 8388608.0 / float(d);
+    uint q = uint(guess);
+    int rest = int((n << 23) - q * d);
+    precise float off = floor(float(rest) / float(d) + 0.5);
+    q += int(off);
+    rest -= int(off) * int(d);
+    if(2 * rest > int(d)) q++;
+    else if(2 * rest < -int(d)) q--;
+    return uintBitsToFloat(minus | ((uint(e - 1) << 23) + q));
+}
+
+// 0 where v < 0
+float root(const in float v)
+{
+    if(!(v > 0)) return 0;
+    const uint bits = floatBitsToUint(v);
+    if(bits >> 23 == 0u) return 0;
+    const int e = int(bits >> 23) - 127;
+    const uint n = mantissa(bits) << (uint(e) & 1u);
+    precise float guess = sqrt(float(n) * 8388608.0);
+    uint q = uint(guess + 0.5);
+    for(int i = 0; i < 4; i++)
+    {
+        const int rest = int((n << 23) - q * q);
+        if(rest > int(q)) q++;
+        else if(rest <= -int(q)) q--;
+        else break;
+    }
+    return uintBitsToFloat((uint((e >> 1) + 126) << 23) + q);
+}
+
+float exponential(const in float v)
+{
+    if(v < -87.0) return 0;
+    precise float x = min(v, 69.0);
+    precise float e = floor(x * 1.44269504088896341 + 0.5);
+    x = x - e * 0.693359375;
+    x = x - e * -2.12194440e-4;
+    precise float y = 1.9875691500e-4;
+    y = y * x + 1.3981999507e-3;
+    y = y * x + 8.3334519073e-3;
+    y = y * x + 4.1665795894e-2;
+    y = y * x + 1.6666665459e-1;
+    y = y * x + 5.0000001201e-1;
+    y = y * (x * x) + x + 1.0;
+    y = y * uintBitsToFloat(uint(int(e) + 127) << 23);
+    return y;
+}
+
+// 0 where v <= 0
+float logarithm(const in float v)
+{
+    if(!(v > 0)) return 0;
+    const uint b = floatBitsToUint(v);
+    precise float e = float(int(b >> 23) - 126);
+    precise float x = uintBitsToFloat((b & 0x007fffffu) | 0x3f000000u);
+    const bool low = x < 0.707106781186547524;
+    e = e - (low ? 1.0 : 0.0);
+    x = x + (low ? x : 0.0) - 1.0;
+    precise float z = x * x;
+    precise float y = 7.0376836292e-2;
+    y = y * x + -1.1514610310e-1;
+    y = y * x + 1.1676998740e-1;
+    y = y * x + -1.2420140846e-1;
+    y = y * x + 1.4249322787e-1;
+    y = y * x + -1.6668057665e-1;
+    y = y * x + 2.0000714765e-1;
+    y = y * x + -2.4999993993e-1;
+    y = y * x + 3.3333331174e-1;
+    y = y * x * z;
+    y = y + e * -2.12194440e-4;
+    y = y - z * 0.5;
+    x = x + y + e * 0.693359375;
+    return x;
+}
+
+// degrees; turn 0: the sine, 1: the cosine
+float sine(const in float v, const in uint turn)
+{
+    precise float r = divide(v, 360.0);
+    r = (r - floor(r)) * 4.0;
+    precise float j = floor(r + 0.5);
+    precise float x = (r - j) * 1.57079632679489662;
+    precise float z = x * x;
+    const uint q = uint(int(j)) + turn;
+    precise float y;
+    if((q & 1u) == 0u)
+    {
+        y = -1.9515295891e-4;
+        y = y * z + 8.3321608736e-3;
+        y = y * z + -1.6666654611e-1;
+        y = y * z * x + x;
+    }
+    else
+    {
+        y = 2.443315711809948e-5;
+        y = y * z + -1.388731625493765e-3;
+        y = y * z + 4.166664568298827e-2;
+        y = y * z * z - z * 0.5 + 1.0;
+    }
+    return uintBitsToFloat(floatBitsToUint(y) ^ ((q & 2u) << 30));
+}
+
+// degrees; 0 where both are 0
+float arc(const in float y, const in float x)
+{
+    const float ay = abs(y), ax = abs(x);
+    precise float a = divide(min(ax, ay), max(ax, ay));
+    const bool big = a > 0.4142135623730950;
+    if(big) a = divide(a - 1.0, a + 1.0);
+    precise float z = a * a;
+    precise float q = 8.05374449538e-2;
+    q = q * z + -1.38776856032e-1;
+    q = q * z + 1.99777106478e-1;
+    q = q * z + -3.33329491539e-1;
+    q = q * z * a + a;
+    q = q + (big ? 0.785398163397448309 : 0.0);
+    if(ax < ay) q = 1.57079632679489662 - q;
+    if(x < 0) q = 3.14159265358979324 - q;
+    q = q * 57.2957795130823209;
+    return y < 0 ? -q : q;
+}
+
+float power(const in float a, const in float b)
+{
+    if(b == 0) return 1;
+    if(a == 0) return 0;
+    precise float to = b * logarithm(abs(a));
+    const float m = exponential(to);
+    if(a > 0) return m;
+    if(floor(b) != b) return 0;
+    precise float hb = b * 0.5;
+    return floor(hb) != hb ? -m : m;
+}
+
+// ---- noise, as in MadeKernels.h
+float slope(const in uint hash, const in vec3 v)
+{
+    const uint h = hash & 15u;
+    const float a = h < 8u ? v.x : v.y, b = h < 4u ? v.y : (h & 13u) == 12u ? v.x : v.z;
+    precise float r = uintBitsToFloat(floatBitsToUint(a) ^ (h << 31)) + uintBitsToFloat(floatBitsToUint(b) ^ ((h & 2u) << 30));
+    return r;
+}
+vec3 fade(const in vec3 t)
+{
+    precise vec3 q = t * (t * 6.0 - 15.0) + 10.0;
+    precise vec3 r = t * t * t * q;
+    return r;
+}
+float perlin(const in vec3 v)
+{
+    const vec3 f = floor(v);
+    precise vec3 r = f - floor(f * (1.0 / 256)) * 256.0;
+    const uvec3 c = uvec3(ivec3(r)) & 255u;
+    precise vec3 a = v - f;
+    precise vec3 b = a - 1.0;
+    const vec3 w = fade(a);
+    const uint A = perm[c.x] + c.y, B = perm[c.x + 1u] + c.y;
+    const uint AA = perm[A] + c.z, AB = perm[A + 1u] + c.z, BA = perm[B] + c.z, BB = perm[B + 1u] + c.z;
+    const float l0 = blend(blend(slope(perm[AA], a), slope(perm[BA], vec3(b.x, a.yz)), w.x),
+                           blend(slope(perm[AB], vec3(a.x, b.y, a.z)), slope(perm[BB], vec3(b.xy, a.z)), w.x), w.y);
+    const float l1 = blend(blend(slope(perm[AA + 1u], vec3(a.xy, b.z)), slope(perm[BA + 1u], vec3(b.x, a.y, b.z)), w.x),
+                           blend(slope(perm[AB + 1u], vec3(a.x, b.yz)), slope(perm[BB + 1u], b), w.x), w.y);
+    return blend(l0, l1, w.z);
+}
+float octaves(const in float x, const in float y, const in float z, const in uint count)
+{
+    precise vec3 v = vec3(x, y, z);
+    precise float sum = 0, amp = 1, norm = 0;
+    for(uint i = 0; i < count; i++)
+    {
+        if(i != 0u)
+        {
+            v = v * vec3(2.03, 2.03, 1.6) + vec3(17.1, 3.7, 5.3);
+            v = max(min(v, vec3(1e30)), vec3(-1e30));
+        }
+        sum = sum + amp * perlin(v);
+        norm = norm + amp;
+        amp = amp * 0.5;
+    }
+    return divide(sum, norm);
+}
+
+// rounded down, as a whole number of 32 bits
+uint whole(const in float v)
+{
+    const float f = floor(v);
+    if(abs(f) < 2147483648.0) return uint(int(f));
+    precise float r = f - floor(f * (1.0 / 4294967296.0)) * 4294967296.0;
+    precise float hi = floor(r * (1.0 / 65536));
+    precise float lo = r - hi * 65536.0;
+    return (uint(int(hi)) << 16) + uint(int(lo));
+}
+float chance(const in float a, const in float b, const in float c)
+{
+    uint h = whole(a) * 0x9E3779B1u + whole(b) * 0x85EBCA77u + whole(c) * 0xC2B2AE3Du;
+    h = (h ^ h >> 15) * 0x2C1B3C6Du;
+    h = (h ^ h >> 12) * 0x297A2D39u;
+    h ^= h >> 15;
+    precise float r = float(h >> 8) * (1.0 / 16777216);
+    return r;
+}
+
+// ---- pictures. A place between four of a picture's pixels: where they are from its first one on, and the two weights
+struct Place { uint a, b, c, d; float across, down; };
+
+// as KernelRead has it. k: the picture's numbers
+Place around(const in uint k, const in float x, const in float y)
+{
+    const ivec2 origin = ivec2(p[at + k + PicOrigin], p[at + k + PicOrigin + 1u]);
+    const int low = int(p[at + k + PicLow]), pitch = int(p[at + k + PicPitch]);
+    const vec2 lo = vec2(low + origin), hi = vec2(ivec2(p[at + k + PicHigh], p[at + k + PicHigh + 1u]) + origin);
+    precise vec2 uv = (vec2(x, y) - vec2(value(k + PicPlace), value(k + PicPlace + 1u))) * vec2(value(k + PicScale), value(k + PicScale + 1u));
+    const vec2 f = floor(uv);
+    precise vec2 g = f + 1.0;
+    precise vec2 part = uv - f;
+    const ivec2 a = ivec2(min(max(f, lo), hi)) - origin, b = ivec2(min(max(g, lo), hi)) - origin;
+    Place q;
+    q.a = uint(a.y * pitch + a.x);
+    q.b = uint(a.y * pitch + b.x);
+    q.c = uint(b.y * pitch + a.x);
+    q.d = uint(b.y * pitch + b.x);
+    q.across = min(max(part.x, 0.0), 1.0);
+    q.down = min(max(part.y, 0.0), 1.0);
+    return q;
+}
+
+// as ReadAlong has it: along a row of the picture from pixel to pixel. ends: x at the first and at the eighth of the run
+Place along(const in uint k, const in float x, const in float y, const in vec2 ends)
+{
+    const vec2 place = vec2(value(k + PicPlace), value(k + PicPlace + 1u)), scale = vec2(value(k + PicScale), value(k + PicScale + 1u));
+    precise float seven = (ends.y - ends.x) * scale.x;
+    precise float each = held(seven) * (1.0 / 7);
+    precise vec2 uv = (vec2(ends.x, y) - place) * scale;
+    if(!(each > 0.998 && each < 1.002 && abs(uv.x) < 1e6 && abs(uv.y) < 1e6)) return around(k, x, y);
+    const float near = 1.0 / 1024;
+    precise vec2 up = uv + near;
+    up = up + 1048576.0;
+    ivec2 c = ivec2(up) - 1048576;
+    precise vec2 part = uv - vec2(c);
+    c -= ivec2(p[at + k + PicOrigin], p[at + k + PicOrigin + 1u]);
+    c.x += int(lane);
+    const int low = int(p[at + k + PicLow]), pitch = int(p[at + k + PicPitch]);
+    const ivec2 high = ivec2(p[at + k + PicHigh], p[at + k + PicHigh + 1u]);
+    const ivec2 a = min(max(c, low), high), b = min(max(c + 1, low), high);
+    Place q;
+    q.a = uint(a.y * pitch + a.x);
+    q.b = uint(a.y * pitch + b.x);
+    q.c = uint(b.y * pitch + a.x);
+    q.d = uint(b.y * pitch + b.x);
+    q.across = part.x < near ? 0.0 : part.x;
+    q.down = part.y < near ? 0.0 : part.y;
+    return q;
+}
+
+// The same for a picture with a rim of nothing around it, column and row apart from each other: a blur reads many columns
+// of one row, or the other way round. The rows are times the picture's pitch.
+// grid: as along() has it, or else as around() has it. A row knows both, for this is decided by the column. (Where along()
+// itself would turn to around() because of the row, the row lies so far outside that all is nothing there)
+struct Column { uint a, b; float part; bool grid; };
+struct Row { uint a, b; float part; uint gridA, gridB; float gridPart; };
+
+Column loose(const in uint k, const in float x)
+{
+    const int origin = int(p[at + k + PicOrigin]);
+    const float lo = float(int(p[at + k + PicLow]) + origin), hi = float(int(p[at + k + PicHigh]) + origin);
+    precise float u = (x - value(k + PicPlace)) * value(k + PicScale);
+    const float f = floor(u);
+    precise float g = f + 1.0;
+    precise float rest = u - f;
+    Column q;
+    q.a = uint(int(min(max(f, lo), hi)) - origin);
+    q.b = uint(int(min(max(g, lo), hi)) - origin);
+    q.part = min(max(rest, 0.0), 1.0);
+    q.grid = false;
+    return q;
+}
+Column column(const in uint k, const in float x, const in vec2 ends)
+{
+    const float scale = value(k + PicScale), near = 1.0 / 1024;
+    precise float seven = (ends.y - ends.x) * scale;
+    precise float each = held(seven) * (1.0 / 7);
+    precise float u = (ends.x - value(k + PicPlace)) * scale;
+    precise float up = u + near;
+    up = up + 1048576.0;
+    int c = int(up) - 1048576;
+    precise float rest = u - float(c);
+    c += int(lane) - int(p[at + k + PicOrigin]);
+    const int low = int(p[at + k + PicLow]), high = int(p[at + k + PicHigh]);
+    Column q = loose(k, x);
+    q.grid = each > 0.998 && each < 1.002 && abs(u) < 1e6;
+    q.a = q.grid ? uint(min(max(c, low), high)) : q.a;
+    q.b = q.grid ? uint(min(max(c + 1, low), high)) : q.b;
+    q.part = q.grid ? (rest < near ? 0.0 : rest) : q.part;
+    return q;
+}
+Row rows(const in uint k, const in float y)
+{
+    const int origin = int(p[at + k + PicOrigin + 1u]), low = int(p[at + k + PicLow]), high = int(p[at + k + PicHigh + 1u]),
+              pitch = int(p[at + k + PicPitch]);
+    const float lo = float(low + origin), hi = float(high + origin), near = 1.0 / 1024;
+    precise float v = (y - value(k + PicPlace + 1u)) * value(k + PicScale + 1u);
+    const float f = floor(v);
+    precise float g = f + 1.0;
+    precise float rest = v - f;
+    Row q;
+    q.a = uint((int(min(max(f, lo), hi)) - origin) * pitch);
+    q.b = uint((int(min(max(g, lo), hi)) - origin) * pitch);
+    q.part = min(max(rest, 0.0), 1.0);
+    precise float up = v + near;
+    up = up + 1048576.0;
+    int c = int(up) - 1048576;
+    rest = v - float(c);
+    c -= origin;
+    const bool fits = abs(v) < 1e6;
+    q.gridA = fits ? uint(min(max(c, low), high) * pitch) : q.a;
+    q.gridB = fits ? uint(min(max(c + 1, low), high) * pitch) : q.b;
+    q.gridPart = fits ? (rest < near ? 0.0 : rest) : q.part;
+    return q;
+}
+Place meet(const in Column x, const in Row y)
+{
+    const uint a = x.grid ? y.gridA : y.a, b = x.grid ? y.gridB : y.b;
+    Place q;
+    q.a = a + x.a;
+    q.b = a + x.b;
+    q.c = b + x.a;
+    q.d = b + x.b;
+    q.across = x.part;
+    q.down = x.grid ? y.gridPart : y.part;
+    return q;
+}
+
+// a channel there. i: the number that says where the channel's pixels begin
+float fetch(const in uint i, const in Place q)
+{
+    const uint base = p[at + i];
+    if(base == 0u) return 0;
+    return blend(blend(texel(base + q.a), texel(base + q.b), q.across), blend(texel(base + q.c), texel(base + q.d), q.across), q.down);
+}
+// of the video, eight bits from shift on
+float film(const in uint i, const in Place q, const in uint shift)
+{
+    const uint base = p[at + i];
+    if(base == 0u) return 0;
+    const vec4 t = vec4(uvec4(plane[base + q.a], plane[base + q.b], plane[base + q.c], plane[base + q.d]) >> shift & 255u);
+    precise float r = blend(blend(t.x, t.y, q.across), blend(t.z, t.w, q.across), q.down) * (1.0 / 255);
+    return r;
+}
+
+// ---- the formula: replaced by the filter. It has to name all it may call, or the compiler leaves that out
+vec4 formula(const in float x, const in float y, const in float bx, const in float by, const in vec2 ends, const in vec2 bends,
+             const in vec4 own)
+{
+    const Row row = rows(17u, y);
+    const Place q = along(17u, x, y, ends), r = meet(column(17u, bx, bends), row), s = meet(loose(17u, by), row);
+    return vec4(divide(x, y) + root(x) + exponential(x) + logarithm(x) + sine(x, 0u) + arc(x, y) + power(x, y),
+                octaves(x, y, bx, 3u) + chance(x, y, by) + limit(x) + normal(y), fetch(17u, q) + film(17u, r, 8u) + fetch(17u, s) + value(3u) + held(bends.x), own.x);
+}
+
+float part(const in float v) { return min(max(v, 0.0), 1.0); }
+
+vec4 ask(const in uint k, const in uvec2 id, const in vec4 own)
+{
+    const uint origins = p[at + Origins], runs = p[at + Runs];
+    const float dx = value(StepX), origin = value(origins + k * runs + (id.x >> 7));
+    const float y = value(origins + p[at + Samples] * runs + k * p[at + Height] + id.y);
+    precise float gone = float(lane) * dx;
+    precise float seven = 7.0 * dx;
+    precise float x = origin + gone;
+    precise float b0 = origin - value(BoxX);
+    precise float bx = b0 + gone;
+    precise float by = y - value(BoxY);
+    precise vec2 ends = vec2(origin, origin + seven);
+    precise vec2 bends = vec2(b0, b0 + seven);
+    const vec4 v = formula(x, y, bx, by, ends, bends, own);
+    return heldAll(vec4(limit(v.x), limit(v.y), limit(v.z), limit(v.w)));
+}
+
+void main()
+{
+    const uvec2 id = gl_GlobalInvocationID.xy + uvec2(0, down);
+    const uint w = p[at + Width], h = p[at + Height], mode = p[at + Mode], samples = p[at + Samples];
+    if(id.x >= w || id.y >= h) return;
+    if(mode == ToPicture && (id.x < p[at + Clip] || id.y < p[at + Clip + 1u] || id.x >= p[at + Clip + 2u] || id.y >= p[at + Clip + 3u])) return;
+    lane = id.x & 127u;
+    const uint here = id.y * p[at + Pitch] + id.x, mine = p[at + Own] + (mode == ToFine ? 2u * here : here);
+    vec4 own = vec4(0);
+    if(mode == ToColours)
+    {
+        precise vec4 v = vec4(uvec4(plane[mine]) >> uvec4(16, 8, 0, 24) & 255u) * (1.0 / 255);
+        own = v;
+    }
+    else if(mode == ToFine)
+    {
+        const uint a = plane[mine], b = plane[mine + 1u];
+        precise vec4 v = vec4(a & 65535u, a >> 16, b & 65535u, b >> 16) * (1.0 / 65535);
+        own = v;
+    }
+
+    vec4 got;
+    if(samples == 1u) got = ask(0u, id, own);
+    else
+    {
+        // the mean of the answers: of the opacities, and of the colours by how much each covers
+        precise vec3 sum = vec3(0);
+        precise float cover = 0;
+        for(uint k = 0; k < samples; k++)
+        {
+            const vec4 v = ask(k, id, own);
+            const float a = part(v.w);
+            cover = cover + a;
+            sum = sum + vec3(part(v.x), part(v.y), part(v.z)) * a;
+        }
+        const float by = cover > 0 ? divide(1.0, cover) : 0.0;
+        precise vec3 mean = sum * by;
+        got = heldAll(vec4(mean, divide(cover, float(samples))));
+    }
+
+    if(mode == ToPlanes)
+    {
+        for(uint c = 0; c < 4; c++)
+        {
+            const uint to = p[at + Out + c];
+            if(to != 0u) plane[to + here] = floatBitsToUint(normal(got[c]));
+        }
+        return;
+    }
+    const vec4 v = vec4(part(got.x), part(got.y), part(got.z), part(got.w));
+    if(mode == ToColours)
+    {
+        precise vec4 q = v * 255.0 + 0.5;
+        const uvec4 u = uvec4(ivec4(q));
+        plane[mine] = u.w << 24 | u.x << 16 | u.y << 8 | u.z;
+        return;
+    }
+    if(mode == ToFine)
+    {
+        precise vec4 q = v * 65535.0 + 0.5;
+        const uvec4 u = uvec4(ivec4(q));
+        plane[mine] = u.x | u.y << 16;
+        plane[mine + 1u] = u.z | u.w << 16;
+        return;
+    }
+    // into the picture, as LayerRows::Part (OverlayMix.cpp) has it: blue, green, red and the transparency, which goes to 0
+    if(!(v.w > 0)) return;
+    const uint was = plane[mine];
+    const vec4 d = vec4(uvec4(was) >> uvec4(0, 8, 16, 24) & 255u);
+    precise float a = v.w * value(Opacity);
+    a = held(a);
+    precise vec4 s = vec4(v.zyx, 0) * 255.0;
+    s = heldAll(s) * value(Light);
+    const uint blend = p[at + Blend];
+    const vec4 full = vec4(255, 255, 255, 0);
+    if(blend == Added) s = min(s + d, full);
+    else if(blend == Screened)
+    {
+        precise vec4 left = (full - s) * (full - d);
+        left = heldAll(left) * vec4(1.0 / 255, 1.0 / 255, 1.0 / 255, 0);
+        s = full - left;
+    }
+    precise vec4 o = d + (s - d) * a + value(Dither + (id.y & 3u) * 4u + (id.x & 3u));
+    const uvec4 u = uvec4(min(max(ivec4(o), 0), 255));
+    plane[mine] = u.x | u.y << 8 | u.z << 16 | u.w << 24;
+}

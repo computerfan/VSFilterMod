@@ -8221,6 +8221,39 @@ public:
     int id;
 
     LayerRows(SubPicDesc& s, const MOD_MOVEVC& m) : spd(s), mod_vc(m), bare(NULL), matte(NULL), held(false), deep(NULL), id(0) {}
+#ifdef MADE_NATIVE_GRID
+    float dither[4][4];
+    // Where the GPU can do all that Part() does (tools/formulas/formula.comp): the layer lies on the picture or adds
+    // light to it, and nothing else has a say in it
+    bool Plain(int x, int y, int w, int h, vsfm::made::Under& under) override
+    {
+        const bool plain = mode == BLEND_NORMAL || (!isolated && (mode == BLEND_ADD || mode == BLEND_SCREEN));
+        if (!plain || mask || mod_vc.feather || matte || held || deep || bare || (share && (film || mode != BLEND_NORMAL)) || nclips != 1
+            || x < 0 || y < 0 || x + w > spd.w || y + h > spd.h || spd.pitch % 4) return false;
+        const CRect clip = CRect(x, y, x + w, y + h) & clips[0];
+        if (clip.IsRectEmpty()) return false;
+        under.bits = (const unsigned int*)((const char*)spd.bits + (ptrdiff_t)spd.pitch * y) + x;
+        under.pitch = spd.pitch / 4;
+        under.opacity = opacity;
+        under.light = light < 0 ? 1.0f : light;
+        under.mix = mode == BLEND_NORMAL ? 0 : mode == BLEND_ADD ? 1 : 2;
+        under.clip[0] = clip.left - x;
+        under.clip[1] = clip.top - y;
+        under.clip[2] = clip.right - x;
+        under.clip[3] = clip.bottom - y;
+        for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) dither[r][c] = s_bayer4[(y + r) & 3][(x + c) & 3];
+        under.dither = dither;
+        return true;
+    }
+    unsigned int* Row(int x, int y) override
+    {
+#ifdef VMOD_CSRI
+        if (backup) backup->SaveRow(y, x, at.right);
+#endif
+        if (staged) return (unsigned int*)staged + (size_t)(y - at.top) * at.Width() + (x - at.left);
+        return (unsigned int*)((char*)spd.bits + (ptrdiff_t)spd.pitch * y) + x;
+    }
+#endif
 #if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
     // Only the plain source-over branch has a complete description in
     // the WebGPU grid shader. Keep clipping, mattes and HDR on this path.

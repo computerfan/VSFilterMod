@@ -7,6 +7,7 @@
 #include "gpu/Noise.h"
 #include "gpu/Glass.h"
 #include "gpu/Canvas.h"
+#include "gpu/Formulas.h"
 #include <new>
 #ifdef VSFM_GPU_FAULT_TEST
 #include "../../tests/ComputeFaults.h"
@@ -296,7 +297,7 @@ struct Session::State
     {
         static const struct { const wchar_t* variable; const char* title; } names[] = {
             {L"VSFILTERMOD_PARTICLE_TRACE", "particles"}, {L"VSFILTERMOD_NOISE_TRACE", "noise"}, {L"VSFILTERMOD_GLASS_TRACE", "glass"},
-            {L"VSFILTERMOD_CANVAS_TRACE", "canvas"}};
+            {L"VSFILTERMOD_CANVAS_TRACE", "canvas"}, {L"VSFILTERMOD_FORMULA_TRACE", "formula"}};
         const auto& mine = names[(int)effect];
         wchar_t flag[4];
         const DWORD n = GetEnvironmentVariableW(mine.variable, flag, _countof(flag));
@@ -311,6 +312,7 @@ struct Session::State
     static bool NeedsWindow(const particles::Packet&) { return false; }
     static bool NeedsWindow(const glass::Header&) { return false; }
     static bool NeedsWindow(const canvas::Header&) { return false; }
+    static bool NeedsWindow(const formulas::Header&) { return false; }
     static bool NeedsWindow(const Header& packet) { return (packet.available & OpenGL) != 0; }
 
     template<class Packet, class Draw>
@@ -403,6 +405,25 @@ struct Session::State
             Serve(packet, [&] { return renderer.run(packet); });
             Retire(renderer.vk, mapped);
         }
+        else if(effect == Effect::Formulas)
+        {
+            auto& packet = *static_cast<formulas::Header*>(memory);
+            Formulas renderer;
+            const Gate::Last last;
+            renderer.vk.wanted = Wanted();
+            renderer.init(&packet, mapped);
+            Gate::Leave();
+            packet.available |= renderer.direct ? 3 : 1;
+            Tell(renderer.vk.name.c_str());
+            Serve(packet, [&] {
+                if(!packet.prepare) return renderer.run(packet);
+                if(!Gate::Enter(stop)) return false;
+                const bool made = renderer.run(packet);
+                Gate::Leave();
+                return made;
+            });
+            Retire(renderer.vk, mapped);
+        }
         else
         {
             auto& packet = *static_cast<Header*>(memory);
@@ -482,7 +503,8 @@ void* Session::StartThread(Effect effect, unsigned requested, uint32_t words, ui
         return nullptr;
     }
     const size_t bytes = effect == Effect::Noise ? MapBytes : effect == Effect::Glass ? glass::MapBytes :
-        effect == Effect::Canvas ? (canvas::Bytes(words, squares) + 4095) & ~(size_t)4095 : particles::MapBytes;
+        effect == Effect::Canvas ? (canvas::Bytes(words, squares) + 4095) & ~(size_t)4095 :
+        effect == Effect::Formulas ? formulas::Bytes(words) : particles::MapBytes;
     std::unique_ptr<State> s(new(std::nothrow) State(effect, requested, bytes));
     if(!s) InterlockedExchange(&pending.open, 0);
     if(!s || !s->stop || !s->work || !s->done || !s->memory) return nullptr;
@@ -496,6 +518,7 @@ void* Session::StartThread(Effect effect, unsigned requested, uint32_t words, ui
         packet->mostWords = words;
         packet->mostSquares = squares;
     }
+    else if(effect == Effect::Formulas) (::new(s->memory) formulas::Header{})->mostData = words;
     else
     {
         auto packet = ::new(s->memory) particles::Packet;
@@ -534,12 +557,12 @@ bool Session::Expired() const
     return state && InterlockedCompareExchange(&state->phase, 0, 0) == State::Over;
 }
 
-DWORD Session::Wait(DWORD milliseconds, int64_t frequency)
+DWORD Session::Wait(DWORD milliseconds, int64_t frequency, int seconds)
 {
     if(!state) return WAIT_FAILED;
     const HANDLE waits[] = {state->done, thread};
     const DWORD status = WaitForMultipleObjects(2, waits, FALSE, milliseconds);
-    if(status == WAIT_TIMEOUT && (milliseconds || Now()-launch > 10*frequency))
+    if(status == WAIT_TIMEOUT && (milliseconds || Now()-launch > seconds*frequency))
     {
         if(!state->timedOut)
         {

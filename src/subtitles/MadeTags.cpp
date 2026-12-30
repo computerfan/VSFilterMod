@@ -5,9 +5,11 @@
 #include "MadeKernels.h"
 #include "Limits.h"
 #include "Parallel.h"
-#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
-#define VMOD_WEB_GRID
+#ifdef VMOD_WEB_GRID
 #include "../libass-vmod/gpu/WebGrid.h"
+#endif
+#ifdef MADE_NATIVE_GRID
+#include "FormulaClient.h"
 #endif
 #ifndef DNew // of the project's headers, which this file goes without
 #define DNew new
@@ -840,27 +842,51 @@ public:
             p.outRun[q] = m_n[out.v[q]].level == 3;
         }
         p.cells = next + wide;
-#ifdef VMOD_WEB_GRID
+#ifdef MADE_GRID
         Grid(out, p, live, cell, along);
 #endif
     }
 
 private:
-#ifdef VMOD_WEB_GRID
+#ifdef MADE_GRID
     // Preserve the checked scalar DAG before the CPU reuses its scratch
     // registers. No source text, identifiers or user code go to the driver.
     void Grid(const Value& out, Program& p, const std::vector<char>& live,
               const std::vector<int>& cell, const std::vector<char>& along) const
     {
         std::vector<int> id(m_n.size(), -1), code(5), constants;
-        bool allAlong = true;
         int count = 0;
+#ifdef VMOD_WEB_GRID
+        bool allAlong = true;
+        const int most = 512;
+#else
+        double work = 0;
+        unsigned still = 0;
+        const int most = kMostSteps + 1024;
+        // of what is the same for all pixels, only the ends that a pixel's own operations take: Start() does the rest
+        std::vector<char> taken(m_n.size(), 0);
+        for(int c = 0; c < 4; ++c) if(out.v[c] >= 0) taken[out.v[c]] = 1;
+        for(size_t i = m_n.size(); i-- > 0; )
+        {
+            const Node& n = m_n[i];
+            if(!taken[i] || n.level < 2) continue;
+            if(n.a >= 0) taken[n.a] = 1;
+            if(n.b >= 0) taken[n.b] = 1;
+            if(n.c >= 0 && n.op != oRead) taken[n.c] = 1;
+        }
+#endif
         for(size_t i = 0; i < m_n.size(); ++i)
         {
             if(!live[i]) continue;
             const Node& n = m_n[i];
+#ifdef VMOD_WEB_GRID
             if(n.op == oIn || (n.op == oRead && (n.level < 2 || n.aux / 4 == pVideo || n.aux / 4 == pSdf))) return;
-            if(++count > 512) return;
+#else
+            if(n.op == oRead && n.level < 2) still |= 1u << (n.aux / 4);
+            if(!taken[i]) continue;
+            if(n.level >= 2) work += n.op == oNoise ? 64.0 * n.aux : 1;
+#endif
+            if(++count > most) return;
             id[i] = count - 1;
             if(n.level < 2)
             {
@@ -871,17 +897,30 @@ private:
             }
             const auto ref = [&](int q) { return q < 0 ? -1 : id[q]; };
             const int c = n.op == oRead ? (along[n.a] && m_n[n.b].level < 3) : ref(n.c);
+#ifdef VMOD_WEB_GRID
             if(n.op == oRead && !c) allAlong = false;
+#endif
             code.insert(code.end(), {n.op, ref(n.a), ref(n.b), c, n.aux});
         }
         for(int c = 0; c < 4; ++c) code[c] = id[out.v[c]];
         code[4] = (int)constants.size();
+#ifndef VMOD_WEB_GRID
+        vsfm::KeyedHash h;
+        h.Add(code.data(), code.size() * sizeof(int));
+        p.gridKey = h.Done();
+        p.gridWork = work;
+        p.gridStill = still;
+#endif
         p.gridCode.swap(code);
         p.gridConstants.swap(constants);
+#ifdef VMOD_WEB_GRID
         // WebRuns assumes the same snapped run origins as ReadAlong.
         p.zeroMask = allAlong ? ZeroOutside(out, live) : 0;
+#endif
     }
+#endif
 
+#ifdef VMOD_WEB_GRID
     // Evaluate only facts that hold wherever all directly sampled
     // pictures are empty. Unknown inputs stay unknown. In particular no
     // inference is made from a sample at a representative time or place.
@@ -1986,6 +2025,37 @@ const std::string& Tag::Error() const
 }
 const Program* Tag::Code(size_t i) const { return Error().empty() && i < code.size() ? code[i].get() : NULL; }
 
+#ifdef MADE_NATIVE_GRID
+unsigned Tag::There(bool steps) const
+{
+    unsigned r = 0;
+    for(size_t i = 0; i < passes.size(); i++) if(!passes[i].points && passes[i].sim == steps) r |= 1u << (pPasses + i);
+    return r;
+}
+
+double Tag::Work(bool steps, std::string* why) const
+{
+    if(native || !Error().empty()) return 0;
+    double all = 0;
+    const unsigned there = There(steps);
+    for(size_t i = 0; i < code.size(); i++)
+    {
+        const bool last = i == passes.size();
+        if(!last && (passes[i].points || passes[i].sim != steps)) continue;
+        if(last && steps) break;
+        const Program* const p = code[i].get();
+        if(!p) continue;
+        if(p->gridCode.empty() || p->gridStill & there)
+        {
+            if(why) *why = (last ? "the last formulas" : passes[i].name) + (p->gridCode.empty() ? ": too long" : ": a pass is read at one place for all pixels");
+            return 0;
+        }
+        all += p->gridWork * (last ? samples : steps ? passes[i].repeat : 1 / (double)(passes[i].part * passes[i].part));
+    }
+    return all;
+}
+#endif
+
 // floats that start where a run of eight may
 class Memory
 {
@@ -2467,10 +2537,20 @@ private:
                 double& x, double& y, float& boxX, float& boxY) const;
     void CoverPics(const Program& p, const One& o, const Scene& s, double x, double y, Picture* pics) const;
 #ifdef VMOD_WEB_GRID
+    typedef WebGrid Grid;
     // Only consecutive GPU steps can reuse the carried state. CPU steps
     // and checkpoint restores both replace the contents of the same arrays.
     uint64_t gridState = 0;
-    bool GridSteps(const Use& u, const Scene& s, const Word& word, int count, int keepFrom);
+#endif
+#ifdef MADE_NATIVE_GRID
+    typedef vsfm::gpu::FormulaBatch Grid;
+    double Cells() const; // of a step, about: so many that Tag::Work times them is what the step takes
+    // what a batch of steps came to: into the state and the last steps that are shown, or compared with these
+    void Take(const Grid& grid, int count, int keepFrom);
+    bool SameSteps(const Grid& grid, int first, int count, int keepFrom) const;
+#endif
+#ifdef MADE_GRID
+    bool GridSteps(const Use& u, const Scene& s, const Word& word, int count, int keepFrom, Grid& grid);
 #endif
     static const int kLast = 8;
     Floats1& Remember(int number);
@@ -2831,10 +2911,71 @@ void SimRun::Step(const Use& u, const Scene& s, const Word& word)
     step++;
 }
 
-#ifdef VMOD_WEB_GRID
+#ifdef MADE_NATIVE_GRID
+double SimRun::Cells() const
+{
+    double most = 0;
+    for(size_t i = 0; i < sims.size(); i++) if(sims[i].kept) most = std::max(most, (double)sims[i].w * sims[i].h);
+    return most;
+}
+
+// The planes of a batch come in the order in which GridSteps() asks for them: those shown of each step that is kept, and
+// at the last one those that are carried on as well
+void SimRun::Take(const Grid& grid, int count, int keepFrom)
+{
+    size_t k = 0;
+    for(int b = 0; b < count; ++b)
+    {
+        const bool last = b + 1 == count, keep = step + b + 1 >= keepFrom;
+        if(!last && !keep) continue;
+        Floats1* const to = last ? nullptr : &Remember(step + b + 1);
+        if(to) to->clear();
+        for(size_t i = 0; i < sims.size(); ++i)
+        {
+            One& o = sims[i];
+            const int mask = (last ? o.carried : 0) | (keep ? o.shown : 0);
+            for(int c = 0; c < 4; ++c)
+            {
+                if(!(mask >> c & 1)) continue;
+                const float* const from = (const float*)grid.Result(k++);
+                if(to) to->insert(to->end(), from, from + o.size);
+                else memcpy(o.now.data() + At(o, o.kept, c), from, o.size * sizeof(float));
+            }
+        }
+    }
+}
+
+bool SimRun::SameSteps(const Grid& grid, int first, int count, int keepFrom) const
+{
+    size_t k = 0;
+    for(int b = 0; b < count; ++b)
+    {
+        const bool last = b + 1 == count, keep = first + b + 1 >= keepFrom;
+        if(!last && !keep) continue;
+        const Floats1* const was = last ? nullptr : Seen(first + b + 1);
+        size_t n = 0;
+        for(size_t i = 0; i < sims.size(); ++i)
+        {
+            const One& o = sims[i];
+            const int mask = (last ? o.carried : 0) | (keep ? o.shown : 0);
+            for(int c = 0; c < 4; ++c)
+            {
+                if(!(mask >> c & 1)) continue;
+                const float* const made = last ? o.now.data() + At(o, o.kept, c) : was ? was->data() + n : nullptr;
+                if(made && !grid.Same(k, made, 0, o.size)) return false;
+                ++k;
+                n += o.size;
+            }
+        }
+    }
+    return true;
+}
+#endif
+
+#ifdef MADE_GRID
 // Advance only to the next checkpoint. The CPU retains the same carried
 // data and history on success, and can retry from the same step on failure.
-bool SimRun::GridSteps(const Use& u, const Scene& s, const Word& word, int count, int keepFrom)
+bool SimRun::GridSteps(const Use& u, const Scene& s, const Word& word, int count, int keepFrom, Grid& grid)
 {
     const Tag& t = *u.tag;
     uint64_t work = 0;
@@ -2846,14 +2987,22 @@ bool SimRun::GridSteps(const Use& u, const Scene& s, const Word& word, int count
         if(!o.kept) continue;
         const Program& p = *t.Code(i);
         if(p.gridCode.empty()) return false;
+#ifdef MADE_NATIVE_GRID
+        if(o.w) grid.Need(p, (unsigned)o.kept);
+        else continue;
+#endif
         work += (uint64_t)o.w * o.h * p.Operations() * t.passes[i].repeat;
         passes += t.passes[i].repeat;
         shown += o.size * Count(o.shown);
     }
+#ifdef MADE_NATIVE_GRID
+    if(!passes || count * passes > (int)vsfm::gpu::formulas::MostCalls || !grid.Go()) return false;
+    (void)work, (void)shown;
+#else
     if(!passes || passes > 512 || !vmod::webGridAvailable(work)) return false;
     count = std::min(count, 512 / passes);
-    WebGrid grid;
-    Picture pics[pPasses + kMostPasses];
+#endif
+    Picture pics[kPictures];
     float* now[kMostPasses], *next[kMostPasses];
     for(size_t i = 0; i < sims.size(); ++i)
     {
@@ -2866,7 +3015,9 @@ bool SimRun::GridSteps(const Use& u, const Scene& s, const Word& word, int count
             if(o.kept >> c & 1)
                 grid.Bind(pics[pPasses + i].plane[c], o.pitch, o.size, step && (o.carried >> c & 1));
     }
+#ifdef VMOD_WEB_GRID
     std::vector<Floats1> previous(count-1);
+#endif
     for(int b = 0; b < count; ++b)
     {
         float v[kMostParams * 4], given[gCount], boxX, boxY;
@@ -2879,6 +3030,7 @@ bool SimRun::GridSteps(const Use& u, const Scene& s, const Word& word, int count
             const Program& p = *t.Code(i);
             given[gPx] = (float)o.part;
             CoverPics(p, o, s, x, y, pics);
+#ifdef VMOD_WEB_GRID
             // The same grid-centre bounds as Jacobi. Reads at the current
             // cell and its immediate neighbours have an exact integer index.
             uint32_t aligned = 0;
@@ -2891,6 +3043,7 @@ bool SimRun::GridSteps(const Use& u, const Scene& s, const Word& word, int count
                        q.part == o.part && q.c0 == o.c0 && q.r0 == o.r0)
                         aligned |= 1u << (pPasses + j);
                 }
+#endif
             Memory whole(p.Cells() * 8);
             p.Start(whole.get(), given, v, pics);
             for(int turn = 0; turn < t.passes[i].repeat; ++turn)
@@ -2900,7 +3053,11 @@ bool SimRun::GridSteps(const Use& u, const Scene& s, const Word& word, int count
                     if(o.kept >> c & 1) out[c] = next[i] + At(o, o.kept, c) + o.pitch + 1;
                 grid.Add(p, whole.get(), pics, o.w, o.h, (float)o.part, boxX, boxY,
                     [&](int k) { return (float)((o.c0 + k + 0.5) * o.part); },
-                    [&](int r) { return (float)((o.r0 + r + 0.5) * o.part); }, out, aligned);
+                    [&](int r) { return (float)((o.r0 + r + 0.5) * o.part); }, out
+#ifdef VMOD_WEB_GRID
+                    , aligned
+#endif
+                    );
                 std::swap(now[i], next[i]);
                 pics[pPasses + i] = Pic(o, now[i], o.kept);
             }
@@ -2908,6 +3065,16 @@ bool SimRun::GridSteps(const Use& u, const Scene& s, const Word& word, int count
         const bool last = b + 1 == count;
         const bool keep = step + b + 1 >= keepFrom;
         if(!last && !keep) continue;
+#ifdef MADE_NATIVE_GRID
+        for(size_t i = 0; i < sims.size(); ++i)
+            for(int c = 0; c < 4; ++c)
+                if(((last ? sims[i].carried : 0) | (keep ? sims[i].shown : 0)) >> c & 1)
+                    grid.Copy(pics[pPasses + i].plane[c], sims[i].pitch, sims[i].size);
+    }
+    if(!grid.Run()) return false;
+    Take(grid, count, keepFrom);
+    grid.Done();
+#else
         if(!last) previous[b].resize(shown);
         size_t n = 0;
         for(size_t i = 0; i < sims.size(); ++i)
@@ -2926,6 +3093,7 @@ bool SimRun::GridSteps(const Use& u, const Scene& s, const Word& word, int count
     if(!grid.Run(count <= 2, &gridState)) return false;
     for(int b = 0; b < count-1; ++b)
         if(step + b + 1 >= keepFrom) Remember(step + b + 1).swap(previous[b]);
+#endif
     step += count;
     return true;
 }
@@ -2988,11 +3156,30 @@ void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* sho
         broken = true; // should memory run out on the way
         while(step < k)
         {
-#ifdef VMOD_WEB_GRID
+#ifdef MADE_GRID
             const int count = std::min(k - step, std::min(16, between - step % between));
-            if(!GridSteps(u, s, word, count, k - kLast + 1))
 #endif
+#ifdef VMOD_WEB_GRID
+            WebGrid grid;
+            if(!GridSteps(u, s, word, count, k - kLast + 1, grid))
+#endif
+#ifdef MADE_NATIVE_GRID
+            Grid grid(*u.tag, Grid::Steps, Cells() * count, (double)s.frameW * s.frameH);
+            if(!grid.Open() || !GridSteps(u, s, word, count, k - kLast + 1, grid))
+            {
+                // (step by step, all of them where both are to do the same)
+                const int first = step;
                 Step(u, s, word);
+                while((grid.Checking() || grid.Timing()) && step < first + count)
+                {
+                    if(step > k - kLast) Save(Remember(step), &One::shown);
+                    Step(u, s, word);
+                }
+                if(grid.Checking()) grid.Checked(SameSteps(grid, first, count, k - kLast + 1));
+            }
+#else
+                Step(u, s, word);
+#endif
             if(step > k - kLast)
                 Save(Remember(step), &One::shown);
             if(step % between) continue;
@@ -3471,7 +3658,11 @@ static bool ShowPoints(const Use& u, const Scene& s, const Word& word, std::vect
 class Made
 {
 public:
-    Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, bool layer = false);
+    Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, bool layer = false
+#ifdef MADE_NATIVE_GRID
+         , vsfm::gpu::FormulaBatch* gpu = nullptr, unsigned mask = 15 // which of the last results are wanted
+#endif
+         );
     // the formulas that make the picture, made ready; NULL: nothing is drawn
     const Program* last;
     float ix, iy;       // a pixel in script pixels
@@ -3491,13 +3682,23 @@ private:
     std::vector<Picture> pics;
     std::unique_ptr<float[]> glyphs[2], far_, stores[kMostPasses];
     std::unique_ptr<Memory> still;
+#ifdef MADE_NATIVE_GRID
+public:
+    long long apart = 0; // ticks of the clock for what the processor does in any case: letters, sims, particles
+private:
+    vsfm::gpu::FormulaBatch* gpu = nullptr;
+#endif
     void Glyphs(int q, const Scene& s, const Word& word);
     void Distances(const Scene& s, const Word& word, const int area[4]);
     void Make(int i, const Use& u, const Scene& s, const int area[4], int marginX, int marginY, int wanted);
     bool Dots(int i, const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, int wanted);
 };
 
-Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, bool layer)
+Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, bool layer
+#ifdef MADE_NATIVE_GRID
+           , vsfm::gpu::FormulaBatch* batch, unsigned mask
+#endif
+           )
     : last(NULL), pics(kPictures)
 {
     const Program* const end = u.tag ? u.tag->Code(u.tag->passes.size()) : NULL;
@@ -3529,6 +3730,18 @@ Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], in
         for(int q = 0; q < pPasses + i; q++) wanted[q] |= p->Channels(q);
         wanted[pSdf] |= p->Channels(pSdf);
     }
+#ifdef MADE_NATIVE_GRID
+    if(batch)
+    {
+        gpu = batch;
+        for(int i = 0; i < n; i++)
+            if(wanted[pPasses + i] && !u.tag->passes[i].sim && !u.tag->passes[i].points) gpu->Need(*u.tag->Code(i), wanted[pPasses + i]);
+        gpu->Need(*end, mask);
+        if(!gpu->Go()) return;
+    }
+    LARGE_INTEGER began, ready;
+    QueryPerformanceCounter(&began);
+#endif
     for(int q = 0; q < 2; q++)
         if(wanted[q] && word.cover && (double)(word.w + 2) * (word.h + 2) <= kMostGlyphs) Glyphs(q, s, word);
     if(wanted[pSdf]) Distances(s, word, area);
@@ -3557,6 +3770,11 @@ Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], in
         defer = n - 1;
 #else
     (void)layer;
+#endif
+#ifdef MADE_NATIVE_GRID
+    QueryPerformanceCounter(&ready);
+    apart = ready.QuadPart - began.QuadPart;
+    if(gpu) gpu->Skip(apart);
 #endif
     for(int i = 0; i < n; i++)
         if(wanted[pPasses + i] && !u.tag->passes[i].sim && !u.tag->passes[i].points)
@@ -3718,6 +3936,17 @@ void Made::Make(int i, const Use& u, const Scene& s, const int area[4], int marg
         p->Start(whole.get(), own, u.value, &pics[0]);
     }
     const float* const from = whole.get();
+#ifdef MADE_NATIVE_GRID
+    if(gpu)
+    {
+        float* out[4] = {};
+        for(int c = 0; c < 4; ++c) if(to[c]) out[c] = to[c] + pitch + 1;
+        gpu->Add(*p, from, pics.data(), w, h, (float)(part / s.sx), boxX, boxY,
+            [&](int k) { return (float)((area[0] + (c0 + k + .5) * part) / s.sx); },
+            [&](int r) { return (float)((area[1] + (r0 + r + .5) * part) / s.sy); }, out);
+    }
+    else
+#endif
 #ifdef VMOD_WEB_GRID
     const auto onGrid = [&]()
     {
@@ -4012,12 +4241,99 @@ static void Ask(const Tag& tag, const Made& made, float* m, const Scene& s, int 
     }
 }
 
+#ifdef MADE_NATIVE_GRID
+// ---- the same on the GPU
+// the last formulas of a layer. under: the picture that they go onto there; NULL: they come back as they are. Its pixels
+// are left with the batch where the processor is to draw them as well
+static bool LayerThere(vsfm::gpu::FormulaBatch& gpu, const Use& u, const Scene& s, const Word& word, const int area[4],
+                       int x, int y, int w, int h, Rows& to, const Under* under)
+{
+    const unsigned mask = u.tag->on == Tag::Shape ? 1 : 15;
+    const Made made(u, s, word, area, word.x - area[0], word.y - area[1], false, &gpu, mask);
+    if(!made.last) return false;
+    const int samples = u.tag->samples;
+    const signed char* const at = samples > 1 ? SamplePlaces(samples) : nullptr;
+    const auto column = [&](int a, int k) { return (float)((x + a + 0.5 + (at ? at[2 * k] / 16.0 : 0)) / s.sx); };
+    const auto row = [&](int r, int k) { return (float)((y + r + 0.5 + (at ? at[2 * k + 1] / 16.0 : 0)) / s.sy); };
+    if(under) gpu.Last(*made.last, *under, made.Still(), made.Pics(), w, h, made.ix, made.boxX, made.boxY, samples, column, row);
+    else gpu.Last(*made.last, mask, made.Still(), made.Pics(), w, h, made.ix, made.boxX, made.boxY, samples, column, row);
+    if(!gpu.Run()) return false;
+    ParallelRows(h, w, [&](int r0, int r1)
+    {
+        for(int r = r0; r < r1; r++)
+        {
+            const size_t row = (size_t)w * r;
+            if(under) memcpy(to.Row(x, y + r), gpu.Result(0) + row, (size_t)w * 4);
+            else for(int a = 0; a < w; a += kRun)
+            {
+                static const float none[kRun] = {};
+                const float* c[4];
+                for(int k = 0; k < 4; k++) c[k] = mask >> k & 1 ? (const float*)gpu.Result(k) + row + a : none;
+                to.Run(x + a, y + r, std::min(kRun, w - a), c);
+            }
+        }
+    }, 16, 65536);
+    gpu.Done();
+    return true;
+}
+
+// the last formulas of a fill, in place of colours of eight or sixteen bits. covered: which pixels the processor works
+// out, a run at a time: the others stay as they are
+template<class Covered>
+static bool FillThere(vsfm::gpu::FormulaBatch& gpu, const Use& u, const Scene& s, const Word& word, const int area[4],
+                      int x, int y, int w, int h, void* colours, ptrdiff_t pitch, int bytes, Covered covered)
+{
+    const Made made(u, s, word, area, -1, -1, false, &gpu);
+    if(!made.last) return false;
+    const int samples = u.tag->samples;
+    const signed char* const at = samples > 1 ? SamplePlaces(samples) : nullptr;
+    gpu.Last(*made.last, colours, pitch, bytes, made.Still(), made.Pics(), w, h, made.ix, made.boxX, made.boxY, samples,
+        [&](int a, int k) { return (float)((x + a + 0.5 + (at ? at[2 * k] / 16.0 : 0)) / s.sx); },
+        [&](int r, int k) { return (float)((y + r + 0.5 + (at ? at[2 * k + 1] / 16.0 : 0)) / s.sy); });
+    if(!gpu.Run()) return false;
+    ParallelRows(h, w, [&](int r0, int r1)
+    {
+        for(int r = r0; r < r1; r++)
+            for(int a = 0; a < w; a += kRun)
+            {
+                const int n = std::min(kRun, w - a);
+                if(covered(a, r, n))
+                    memcpy((char*)colours + pitch * r + (size_t)a * bytes, (const char*)gpu.Result(0) + ((size_t)w * r + a) * bytes, (size_t)n * bytes);
+            }
+    }, 32, 131072);
+    gpu.Done();
+    return true;
+}
+
+// whether the processor has come to the same colours
+template<class Covered>
+static bool SameFill(const vsfm::gpu::FormulaBatch& gpu, int w, int h, const void* colours, ptrdiff_t pitch, int bytes, Covered covered)
+{
+    for(int r = 0; r < h; r++)
+        for(int a = 0; a < w; a += kRun)
+        {
+            const int n = std::min(kRun, w - a);
+            if(covered(a, r, n) && memcmp((const char*)colours + pitch * r + (size_t)a * bytes,
+                                          (const char*)gpu.Result(0) + ((size_t)w * r + a) * bytes, (size_t)n * bytes)) return false;
+        }
+    return true;
+}
+#endif
+
 bool PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, Rows& to)
 {
     if(w <= 0 || h <= 0 || word.w <= 0 || word.h <= 0 || !u.tag || u.tag->on == Tag::None || u.tag->on == Tag::Fill) return false;
     if(u.tag->native) return u.tag->native->Paint(u, s, word, x, y, w, h, to);
     int area[4];
     LayerArea(u, s, word, area);
+#ifdef MADE_NATIVE_GRID
+    Under under;
+    const bool plain = u.tag->on != Tag::Shape && to.Plain(x, y, w, h, under);
+    vsfm::gpu::FormulaBatch gpu(*u.tag, plain ? vsfm::gpu::FormulaBatch::Picture : vsfm::gpu::FormulaBatch::Layer, (double)w * h, (double)s.frameW * s.frameH);
+    if(gpu.Open() && LayerThere(gpu, u, s, word, area, x, y, w, h, to, plain ? &under : nullptr)) return true;
+    const bool both = gpu.Checking() && !plain; // the GPU has them as well: they have to be the same
+    volatile LONG other = 0;
+#endif
     Made made(u, s, word, area, word.x - area[0], word.y - area[1], true);
     if(!made.last) return false;
     const Program* const last = made.last;
@@ -4134,9 +4450,21 @@ bool PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, in
                 }
 #endif
                 Ask(*u.tag, made, m.get(), s, x + a, y + r, n, NULL, po);
+#ifdef MADE_NATIVE_GRID
+                for(int c = 0; both && c < (u.tag->on == Tag::Shape ? 1 : 4); c++)
+                    if(!gpu.Same(c, po[c], (size_t)w * r + a, n)) other = 1;
+#endif
                 to.Run(x + a, y + r, n, po);
             }
     }, 4, 2048);
+#ifdef MADE_NATIVE_GRID
+    gpu.Skip(made.apart);
+    if(gpu.Checking())
+    {
+        for(int r = 0; r < h && plain && !other; r++) other = memcmp(to.Row(x, y + r), gpu.Result(0) + (size_t)w * r, (size_t)w * 4) != 0;
+        gpu.Checked(!other);
+    }
+#endif
     return true;
 }
 
@@ -4245,6 +4573,19 @@ void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int
 {
     if(w <= 0 || h <= 0 || !u.tag || u.tag->on != Tag::Fill) return;
     const int area[4] = { word.x, word.y, word.x + word.w, word.y + word.h };
+    const auto covered = [&](int a, int r, int n)
+    {
+        const int wx = x + a - word.x, wy = y + r - word.y;
+        if(!word.cover || wy < 0 || wy >= word.h || wx < 0 || wx + n > word.w) return true;
+        const unsigned char* const k = word.cover + word.pitch * wy + wx * 2;
+        int any = 0;
+        for(int q = 0; q < n * 2; q++) any |= k[q];
+        return any != 0;
+    };
+#ifdef MADE_NATIVE_GRID
+    vsfm::gpu::FormulaBatch gpu(*u.tag, vsfm::gpu::FormulaBatch::Fill, (double)w * h, (double)s.frameW * s.frameH);
+    if(gpu.Open() && FillThere(gpu, u, s, word, area, x, y, w, h, colours, pitch, 4, covered)) return;
+#endif
     const Made made(u, s, word, area, -1, -1);
     if(!made.last) return;
     const Program* const last = made.last;
@@ -4259,17 +4600,10 @@ void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int
         for(int r = r0; r < r1; r++)
         {
             unsigned int* const c = (unsigned int*)((char*)colours + pitch * r);
-            const int wy = y + r - word.y;
             for(int a = 0; a < w; a += kRun)
             {
-                const int n = std::min(kRun, w - a), wx = x + a - word.x;
-                if(word.cover && wy >= 0 && wy < word.h && wx >= 0 && wx + n <= word.w)
-                {
-                    const unsigned char* const k = word.cover + word.pitch * wy + wx * 2;
-                    int any = 0;
-                    for(int q = 0; q < n * 2; q++) any |= k[q];
-                    if(!any) continue;
-                }
+                const int n = std::min(kRun, w - a);
+                if(!covered(a, r, n)) continue;
                 const __m128i low = _mm_set1_epi32(255);
                 const __m128 full = _mm_set1_ps(255), part = _mm_set1_ps(1.0f / 255);
                 const int whole = n & ~3;
@@ -4308,6 +4642,10 @@ void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int
             }
         }
     }, 8, 4096);
+#ifdef MADE_NATIVE_GRID
+    gpu.Skip(made.apart);
+    if(gpu.Checking()) gpu.Checked(SameFill(gpu, w, h, colours, pitch, 4, covered));
+#endif
 }
 
 void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int w, int h, unsigned short* colours,
@@ -4315,6 +4653,11 @@ void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int
 {
     if(w <= 0 || h <= 0 || !u.tag || u.tag->on != Tag::Fill) return;
     const int area[4] = { word.x, word.y, word.x + word.w, word.y + word.h };
+#ifdef MADE_NATIVE_GRID
+    const auto all = [](int, int, int) { return true; };
+    vsfm::gpu::FormulaBatch gpu(*u.tag, vsfm::gpu::FormulaBatch::Fine, (double)w * h, (double)s.frameW * s.frameH);
+    if(gpu.Open() && FillThere(gpu, u, s, word, area, x, y, w, h, colours, pitch * 2, 8, all)) return;
+#endif
     const Made made(u, s, word, area, -1, -1);
     if(!made.last) return;
     ParallelRows(h, w, [&](int r0, int r1)
@@ -4337,6 +4680,10 @@ void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int
                     for(int k = 0; k < 4; k++) c[4 * q + k] = (unsigned short)(std::min(std::max(out[k][q], 0.0f), 1.0f) * 65535 + 0.5f);
             }
     }, 8, 4096);
+#ifdef MADE_NATIVE_GRID
+    gpu.Skip(made.apart);
+    if(gpu.Checking()) gpu.Checked(SameFill(gpu, w, h, colours, pitch * 2, 8, all));
+#endif
 }
 }
 }

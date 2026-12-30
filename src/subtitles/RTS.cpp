@@ -33,6 +33,7 @@
 #include "LayerClear.h"
 #include "NoiseClient.h"
 #include "GlassClient.h"
+#include "FormulaClient.h"
 #include "CanvasClient.h"
 #include "ParticleClient.h"
 #include "SeparableFilter.h"
@@ -249,6 +250,7 @@ struct RenderScene
 #if VSFM_NATIVE_GPU
     vsfm::gpu::Host nativeGpu;
     vsfm::gpu::GlassHost glass;
+    vsfm::gpu::FormulaHost formulas;
     vsfm::gpu::CanvasHost canvas;
 #endif
 };
@@ -264,6 +266,12 @@ vsfm::gpu::GlassHost* vsfm::gpu::CurrentGlassHost()
 {
     RenderScene* s = (RenderScene*)vsfm::CurrentScene();
     return s ? &s->glass : nullptr;
+}
+
+vsfm::gpu::FormulaHost* vsfm::gpu::CurrentFormulaHost()
+{
+    RenderScene* s = (RenderScene*)vsfm::CurrentScene();
+    return s ? &s->formulas : nullptr;
 }
 
 vsfm::gpu::CanvasHost* vsfm::gpu::CurrentCanvasHost()
@@ -4277,6 +4285,7 @@ void CRenderedTextSubtitle::UseGpu(bool use, bool anew)
     m_dynamic.reset(); // the device for particles is in it
     m_scene->nativeGpu.Allow(use);
     m_scene->glass.Allow(use);
+    m_scene->formulas.Allow(use);
 #endif
 }
 #endif
@@ -11019,6 +11028,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 #if VSFM_NATIVE_GPU
     m_scene->nativeGpu.Tidy();
     m_scene->glass.Tidy();
+    m_scene->formulas.Tidy();
     m_scene->canvas.Tidy();
     if(m_dynamic) m_dynamic->Tidy();
 #endif

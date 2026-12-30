@@ -37,8 +37,8 @@ inline int64_t Now()
     return t.QuadPart;
 }
 
-enum class Effect { Drawings, Noise, Glass, Canvas };
-constexpr unsigned Effects = 4;
+enum class Effect { Drawings, Noise, Glass, Canvas, Formulas };
+constexpr unsigned Effects = 5;
 constexpr unsigned Reused = 1u << 17;
 bool Reuse(Effect effect, Compute& fresh, bool mapped);
 
@@ -59,13 +59,13 @@ protected:
     int64_t launch = 0;
     bool rejected = false;
     bool busy = false; // the last start was refused for now: another script has the session, two are still closing, or memory is short
-    // words, squares: the room that a canvas has (CanvasProtocol.h)
+    // words, squares: the room that a canvas has (CanvasProtocol.h); of formulas the words that go there and back
     void* StartThread(Effect effect, unsigned requested, uint32_t words = 0, uint32_t squares = 0);
     bool Submit();
     void Touch();         // work is being prepared: the time without work counts from here
     bool Expired() const; // it ended for want of work; what was in the buffers of the device is gone
-    DWORD Wait(DWORD milliseconds, int64_t frequency);
-    DWORD PollStartup(int64_t frequency) { return Wait(0, frequency); }
+    DWORD Wait(DWORD milliseconds, int64_t frequency, int seconds = 10);
+    DWORD PollStartup(int64_t frequency, int seconds = 10) { return Wait(0, frequency, seconds); }
     bool Completed() { return Wait(500, 0) == WAIT_OBJECT_0; }
     void Stop(bool recycle);
     Session() = default;

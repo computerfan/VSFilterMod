@@ -417,6 +417,38 @@ vmoe formula my~pull: k = 2 * p * (1 - p); x = x + k * (cx - (x1 + x2) / 2); y =
 
 [curves.ass](samples/curves.ass) has more of them, ready to copy.
 
+## What runs on the GPU
+
+> New in r5.3.1-vmod.1.
+
+Many effects ask the same small question for a million pixels, which is what a GPU is made for. With [the filter's GPU setting](graphics-card.md) switched on, the 64-bit filter translates the formulas of a tag into a program for the GPU when the tag is first drawn. That takes half a second or so, a few seconds for a very long formula, and the CPU draws meanwhile. Nothing in the script asks for it, and nothing has to be written differently. The picture is the same, bit for bit: the first ones are worked out by both and compared, and the GPU goes on only where it is right and faster.
+
+So this section is only for a tag that is too slow.
+
+| Part of a tag | Where it is worked out |
+|---|---|
+| `on layer`, `on fill`, and every `pass` and `sim` | on the GPU, where that is faster |
+| `on shape` | on the GPU, where that is faster. The CPU then draws the outline from it |
+| `on curve` | on the CPU. It is a few numbers for a whole line |
+| the program of [`particles`](#particles-tags-with-a-program), and the dots it moves | on the CPU. The formulas that read the dots can still run on the GPU |
+
+All that a formula can say, the GPU can do: `video`, `body`, noise, random numbers, `sum`, powers, sines, `samples`.
+
+**What costs the most is the way there and back.** All that goes to the GPU for one layer goes in one piece, and a `pass` stays there for the next one. What comes back is the video with the layer on it. In these cases more has to travel, so the GPU gains less:
+
+- **A layer that is not simply laid over the video:** one with a `blend` other than `add` and `scr`, under a `\mask` or a soft clip, on a `\3d` card, or on a line with `\motionblur`, `\shutter` or `\dof`. Its formulas run on the GPU, and the CPU lays the result over the video.
+- **`on shape`**, as the CPU draws the outline.
+- **A `sim`.** Its last picture comes back in each frame and is kept, as the next frame starts from it.
+
+**These are worked out by the CPU alone:**
+
+- **A tag that reads a pass at one place for all pixels**, as `glow(0, 0)` or `mean(w / 2, h / 2)`. The filter needs that number before it can start on the pixels. `glow(x, y)` and `glow(x + 5, y)` are fine, and so is a `sim` read at one place by the last formulas.
+- **Small pictures, and formulas with little to do.** The CPU is through before the GPU has begun. Below 2 million operations (the pixels times what the formulas do for each) the GPU is not asked. For more it is measured while the script plays, for each tag and size.
+- **The longest formulas,** those that come close to [the limit](#limits-and-mistakes) on the work for a pixel.
+- Everything, while [another script has the GPU](graphics-card.md#what-to-know-before-you-use-it), in the 32-bit filter, and with the [libass](install.md#libass) renderer. The [web version](libass-vmod-web.md#the-gpu) has rules of its own.
+
+To see what a script does, set `VSFILTERMOD_FORMULA_TRACE` to 1 ([Looking closer](graphics-card.md#looking-closer)).
+
 ## Limits and mistakes
 
 | | At most |

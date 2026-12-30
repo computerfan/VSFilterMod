@@ -4,7 +4,7 @@
 
 > New in r5.3.1-vmod.1. Particles and noise by qwe7989199 ([#11](https://github.com/computerfan/VSFilterMod/pull/11)).
 
-The filter draws subtitles on the CPU. For three kinds of heavy work the 64-bit filter can use the GPU (the graphics card) instead: particles made of thousands of lines, large noise patterns, and glass. The picture is the same, bit for bit. Only the time differs.
+The filter draws subtitles on the CPU. For four kinds of heavy work the 64-bit filter can use the GPU (the graphics card) instead: particles made of thousands of lines, large noise patterns, glass, and the formulas of [tags a script brings itself](made-tags.md). The picture is the same, bit for bit. Only the time differs.
 
 It is **off** until you switch it on. All else is always drawn by the CPU: text, borders, `\bloom`, `\rays`, `\3d` cards, the light on them and the blur of a lens. The setting holds for the filter's own renderer and for [libass-vmod](libass-vmod.md). Ordinary [libass](install.md#libass) does not use the GPU.
 
@@ -17,6 +17,7 @@ It is **off** until you switch it on. All else is always drawn by the CPU: text,
 | [`\$noise`](tags.md#moving-pattern-noise) over a large area, from about a quarter of a Full HD picture | often |
 | [`\glass`](tags.md#glass-glass) on lines of many letters, or on large ones | yes. [Less for some](#what-the-gpu-draws), such as letters with `\rays` |
 | the same particles without `\motionblur` | no. The CPU is quicker than the way to the GPU and back |
+| [a tag of its own](made-tags.md) whose formulas have much to do for each pixel, such as layers of noise or a wide blur | yes. Little when they are short |
 
 It pays most where one frame is drawn after the other: in Aegisub, and when you burn a script into a video with AviSynth or VapourSynth. A player with [madVR](install.md#mpc-be-and-other-directshow-players) draws that way too. In other players several frames are drawn at once, each on a thread of its own, and only one of these threads has the GPU. There the gain is small.
 
@@ -31,6 +32,9 @@ A frame at 1920 × 1080, drawn one after the other on a PC with 24 threads and a
 | 20 letters of glass, each a line of its own | 3 ms | 0.6 ms |
 | 40 of them on cards with two lights | 10 ms | 2.6 ms |
 | a word of glass in `\fs420` on such a card | 13 ms | 9 ms |
+| clouds behind a word, over the whole picture, by a script's own formulas: three layers of noise, 16 octaves in all | 15 ms | 3 ms |
+| a glow behind a word, over the whole picture, by formulas: a blur 81 pixels wide, across in one pass and down in the next | 34 ms | 10 ms |
+| the sample [`ink.ass`](samples/ink.ass), where the formulas are a part of the work | 4 ms | 3 ms |
 
 The slower the CPU beside the GPU, the more there is to gain.
 
@@ -80,7 +84,7 @@ An empty name is *Automatic*. Open the script again after that.
 - One GPU does all of it. The work is not spread over several.
 - The picture is the same on each. Whichever it is, its first frames are [compared with the CPU's](#what-to-know-before-you-use-it).
 
-A script cannot switch the GPU on or choose one, and cannot bring programs for the GPU (shaders) of its own. What comes nearest are [tags a script brings itself](made-tags.md): their formulas work on each pixel as a shader does, on the CPU.
+A script cannot switch the GPU on or choose one. It cannot bring programs for the GPU (shaders) either, but it can bring [formulas](made-tags.md), which work on each pixel as a shader does. The filter checks them and makes a shader of them itself, so the driver never sees a word of the script.
 
 ## What it needs
 
@@ -94,7 +98,7 @@ Nothing else has to be installed. Without such a GPU, or when it fails, the CPU 
 
 - **It starts in the background.** The CPU draws until the GPU is ready, half a second or so.
 - **It is tested first.** The first frames of each kind are drawn by both, and compared. When a single byte differs, the GPU is not used. It is chosen only when it is more than 10% faster, the way there and back included. Later frames are not compared.
-- **It takes memory,** 130 to 220 MB for each kind of work on the PC above. One script at a time has the GPU, whatever the number of windows, clips or threads. The others draw on the CPU. After 20 seconds without work for it, or 3 when another script is waiting, the GPU is let go and its memory is free again. While the program cannot get another 256 MB, the GPU is not started. The CPU draws, and the filter asks again later.
+- **It takes memory,** 130 to 220 MB for each kind of work on the PC above, and up to 400 MB for formulas that fill a 4K picture. One script at a time has the GPU, whatever the number of windows, clips or threads. The others draw on the CPU. After 20 seconds without work for it, or 3 when another script is waiting, the GPU is let go and its memory is free again. While the program cannot get another 256 MB, the GPU is not started. The CPU draws, and the filter asks again later.
 - **A driver that crashes takes the program with it.** The filter can go back to the CPU after an error, but not after that. If a player closes by itself since you switched this on, switch it off.
 - **After a failure** the GPU is left alone until you open the script again. Switching the setting off and on tries it once more.
 
@@ -121,6 +125,12 @@ Nothing else has to be installed. Without such a GPU, or when it fails, the CPU 
 - Not where a card with `\cast` casts a shadow, not with more than 16 lights on a card, and not where the camera has one of the three fisheye lenses ([`\lens`](tags.md#lenses-lens) 1 to 3).
 - One line of glass has at most 1.5 million pixels.
 
+**Formulas.** The tags a script brings itself: their layers, fills, shapes, passes and simulations. A layer goes there with all its passes in one piece. [What runs on the GPU](made-tags.md#what-runs-on-the-gpu) says which parts of a tag it can do, and what keeps one on the CPU.
+
+- A frame has at least 24 million operations, the pixels times what the formulas do for each: about ten of them on each pixel of a Full HD picture. Once the GPU is at work, a layer or a simulation of 2 million is enough.
+- The shader for a formula is made in the background when the tag is first drawn. The CPU draws until it is there.
+- Several words that are drawn at the same moment, each on a thread of its own, do not wait for one another: one has the GPU, and the CPU draws the others.
+
 ## Looking closer
 
 These environment variables are for tests. Set them before the program starts, and they stand above the setting.
@@ -131,10 +141,11 @@ These environment variables are for tests. Set them before the program starts, a
 | `VSFILTERMOD_PARTICLE_BACKEND` | the same for particles alone |
 | `VSFILTERMOD_NOISE_BACKEND` | the same for noise alone. `opengl` is there too |
 | `VSFILTERMOD_GLASS_BACKEND` | the same for glass alone |
+| `VSFILTERMOD_FORMULA_BACKEND` | the same for the formulas of a script's own tags alone |
 | `VSFILTERMOD_GPU_DEVICE` | the name of [the GPU to use](#more-than-one-gpu), in place of `GPUDevice` |
 | `VSFILTERMOD_NOISE_SPLIT` | `0` disables sharing, `1` also permits it on integrated GPUs. By default, automatic mode can split large fills between the CPU and a discrete GPU |
 | `VSFILTERMOD_GPU_STAGING` | `1`: copy the picture through a buffer of the driver, even where the GPU can write to the filter's memory |
-| `VSFILTERMOD_PARTICLE_TRACE`, `VSFILTERMOD_NOISE_TRACE`, `VSFILTERMOD_GLASS_TRACE` | `1`: tell what happens, on standard error and in the debugger |
+| `VSFILTERMOD_PARTICLE_TRACE`, `VSFILTERMOD_NOISE_TRACE`, `VSFILTERMOD_GLASS_TRACE`, `VSFILTERMOD_FORMULA_TRACE` | `1`: tell what happens, on standard error and in the debugger |
 
 What the trace says:
 
@@ -149,7 +160,10 @@ What the trace says:
 | `verified`, `isolate` | both have drawn, and the pictures are the same; the time is measured again, one after the other |
 | `selected`, `cpu` | who draws from now on. For noise, 0 is the CPU, 1 Vulkan, 2 OpenGL |
 | `render`, `render-probe`, `render-split` | a frame from the GPU; one drawn by both; one shared by both |
-| `unsupported` | this run does not fit; the CPU draws it |
+| `unsupported`, `too large` | this run does not fit; the CPU draws it |
+| `preparing`, `made`, `prepared` | shaders for formulas are being made; one is written, with so many operations; the driver has compiled them |
+| `cpu ~name, …` | this tag stays on the CPU, and why |
+| `differs` | where the GPU's result is not the CPU's, and both numbers |
 | `slow`, `recheck`, `solo` | the choice was not the faster one any more |
 | `released` | nothing to do for a while: the device is gone |
 | `unavailable`, `fallback`, `allocation`, `mismatch`, `error` | the GPU failed or drew something else; the CPU draws |
@@ -160,8 +174,9 @@ How it chooses, in detail:
 - For noise, the kinds are told apart by the area, the octaves and the `warp`. The first two frames are drawn by both. Vulkan comes first. OpenGL is tried if Vulkan fails, is rejected, or takes at least twice as long as the CPU in the initial measurements. Explicit OpenGL selection bypasses this policy.
 - Automatic noise sharing uses disjoint rows of a dense fill of at least 524,288 pixels and 96 rows. Both devices must have comparable timings. The split is adjusted after each draw and disabled for that profile after three consecutive draws at least as slow as the faster device alone.
 - For glass, the kinds are told apart by the number of letters that go together, their pixels, and whether they are lit. The first two of a kind are drawn by both and compared byte for byte. In automatic mode, if the initial GPU time is between 90% and 140% of the CPU time, up to three more ordinary draws are timed on the GPU. Two must finish in less than 90% of the CPU time to keep using it. When the CPU wins, it draws the next 250 of this kind.
+- For formulas, the kinds are told apart by the tag, by what is made (a layer, a fill, the steps of a simulation) and by the number of pixels. The rest is as for glass, with two differences. The GPU also has to save at least 0.4 ms, since the frame around the formula loses about as much by waiting for it. And when the CPU wins again, it draws twice as many before the next try as the time before, or four times as many if the GPU took more than twice as long.
 - Starting may take 10 seconds, a frame half a second. After that the GPU counts as failed, and the script is drawn by the CPU to its end.
 - While a driver does not answer, no other script tries it.
 - All calls to the driver come from threads of the filter's own, one for each kind of work. Only one of them at a time makes its device or ends. Each holds the DLL until it is through, up to a second after the script was closed.
 
-The shaders are in `tools/particles`, `tools/noise` and `tools/glass`. [Building](building.md#compute-resources) says how to change them, and [the tests](../tests/README.md#gpu-comparisons) how to compare two builds.
+The shaders are in `tools/particles`, `tools/noise` and `tools/glass`. What all shaders for formulas have in common is in `tools/formulas`, and `src/subtitles/gpu/FormulaCode.h` puts the formula into it. [Building](building.md#compute-resources) says how to change them, and [the tests](../tests/README.md#gpu-comparisons) how to compare two builds.

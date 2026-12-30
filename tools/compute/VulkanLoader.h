@@ -19,8 +19,10 @@ struct VulkanLoader
     LOAD(vkCmdBindPipeline);
     LOAD(vkCmdCopyBuffer);
     LOAD(vkCmdDispatch);
+    LOAD(vkCmdFillBuffer);
     LOAD(vkCmdPipelineBarrier);
     LOAD(vkCmdPushConstants);
+    LOAD(vkCmdUpdateBuffer);
     LOAD(vkCreateBuffer);
     LOAD(vkCreateCommandPool);
     LOAD(vkCreateComputePipelines);

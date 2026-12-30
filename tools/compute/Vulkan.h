@@ -26,6 +26,7 @@ struct Compute
     VkInstance instance{}; VkPhysicalDevice pd{}; VkDevice dev{}; VkQueue queue{};
     VkDescriptorSetLayout sl{}; VkDescriptorPool dp{}; VkDescriptorSet ds{};
     VkPipelineLayout layout{}; VkPipeline pipes[17]{};
+    std::vector<VkPipeline> more; // programs that are made while it works: slots from 17 on
     VkCommandPool pool{}; VkCommandBuffer cmd{}; VkFence fence{};
     static constexpr auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     static constexpr auto local = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -44,6 +45,13 @@ struct Compute
         VkPhysicalDeviceProperties properties;
         vkGetPhysicalDeviceProperties(pd,&properties);
         return properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    }
+
+    uint32_t mostStorage() const // bytes of a buffer that a shader reads
+    {
+        VkPhysicalDeviceProperties properties;
+        vkGetPhysicalDeviceProperties(pd,&properties);
+        return properties.limits.maxStorageBufferRange;
     }
 
     static bool useStaging()
@@ -342,14 +350,24 @@ struct Compute
         pipelineCode(slot,words,sizeof words,cache);
     }
 #endif
+    // another program; its slot is 17 + the number that comes back
+    uint32_t add(const uint32_t* words, size_t bytes) {
+        more.push_back(VK_NULL_HANDLE);
+        try { compile(more.back(),words,bytes,VK_NULL_HANDLE); }
+        catch(...) { more.pop_back(); throw; }
+        return (uint32_t)more.size()-1;
+    }
     void pipelineCode(unsigned slot, const uint32_t* words, size_t bytes, VkPipelineCache cache) {
+        compile(pipes[slot],words,bytes,cache);
+    }
+    void compile(VkPipeline& pipe, const uint32_t* words, size_t bytes, VkPipelineCache cache) {
         VkShaderModule sh{};
         VkShaderModuleCreateInfo sci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         sci.codeSize=bytes; sci.pCode=words; VK(vkCreateShaderModule(dev,&sci,nullptr,&sh));
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO}; ci.layout=layout;
         ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module=sh; ci.stage.pName="main";
-        VkResult result=vkCreateComputePipelines(dev,cache,1,&ci,nullptr,&pipes[slot]);
+        VkResult result=vkCreateComputePipelines(dev,cache,1,&ci,nullptr,&pipe);
         vkDestroyShaderModule(dev,sh,nullptr);
         VK(result);
     }
@@ -369,7 +387,7 @@ struct Compute
         vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,bytes,data);
     }
     void dispatch(unsigned slot, unsigned x, unsigned y){
-        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipes[slot]);
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,slot<17 ? pipes[slot] : more[slot-17]);
         vkCmdDispatch(cmd,x,y,1);
     }
     void copy(unsigned src, unsigned dst, VkDeviceSize bytes, VkDeviceSize from = 0, VkDeviceSize to = 0,
@@ -377,12 +395,18 @@ struct Compute
         VkBufferCopy cp{from,to,bytes};
         vkCmdCopyBuffer(commands ? commands : cmd,buffers[src].buf,buffers[dst].buf,1,&cp);
     }
+    void fill(unsigned dst, VkDeviceSize at, VkDeviceSize bytes){ vkCmdFillBuffer(cmd,buffers[dst].buf,at,bytes,0); }
+    void update(unsigned dst, const void* data, VkDeviceSize bytes){ vkCmdUpdateBuffer(cmd,buffers[dst].buf,0,bytes,data); } // 64 KB at most
     void read(unsigned src, unsigned dst, size_t bytes, VkDeviceSize offset=0){
         barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
         copy(src,dst,bytes,0,offset);
         barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
                 VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);
+        submit();
+    }
+    // runs what was written down since begin(), and waits for it
+    void submit(){
         VK(vkEndCommandBuffer(cmd));
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount=1; si.pCommandBuffers=&cmd;
         VK(vkResetFences(dev,1,&fence)); VK(vkQueueSubmit(queue,1,&si,fence)); VK(vkWaitForFences(dev,1,&fence,VK_TRUE,3000000000ULL));
@@ -396,6 +420,8 @@ struct Compute
         vkDestroyFence(dev,fence,nullptr); vkDestroyCommandPool(dev,pool,nullptr);
         vkDestroyDescriptorPool(dev,dp,nullptr);
         for(auto p : pipes) vkDestroyPipeline(dev,p,nullptr);
+        for(auto p : more) vkDestroyPipeline(dev,p,nullptr);
+        more.clear();
         vkDestroyPipelineLayout(dev,layout,nullptr);
         vkDestroyDescriptorSetLayout(dev,sl,nullptr);
         for(B& b : buffers) release(b);

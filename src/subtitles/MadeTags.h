@@ -13,6 +13,16 @@
 #include <string>
 #include <vector>
 #include "KeyedHash.h"
+#include "NativeBackend.h"
+
+// The GPU can work the formulas out: in a browser (../libass-vmod/gpu/WebGrid.h) and on a PC (FormulaClient.h)
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+#define VMOD_WEB_GRID
+#define MADE_GRID
+#elif VSFM_NATIVE_GPU
+#define MADE_NATIVE_GRID
+#define MADE_GRID
+#endif
 
 // (the DirectX headers leave another packing set for what comes after them)
 #pragma pack(push, 8)
@@ -121,11 +131,18 @@ namespace made
         // retain the same pass and channel indices as the ordinary reads.
         struct Jacobi { int field, rhs, gate; float threshold; };
         Jacobi jacobi = {-1, -1, -1, 0};
-#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+#ifdef MADE_GRID
         // Scalar operations on a grid. Whole-picture values still come
         // from Start(), including the original parameter and time rules.
         std::vector<int> gridCode, gridConstants;
+#endif
+#ifdef VMOD_WEB_GRID
         unsigned zeroMask = 0; // output channels that vanish outside direct picture reads
+#endif
+#ifdef MADE_NATIVE_GRID
+        vsfm::Key128 gridKey = {}; // of gridCode
+        double gridWork = 0;       // operations of a pixel, about: an octave of noise counts as 64
+        unsigned gridStill = 0;    // the pictures that it reads at one place for all pixels, a bit each: the processor does that
 #endif
 
     private:
@@ -200,6 +217,13 @@ namespace made
         // what they ask of the line (Program::Asks)
         enum { kLine = 1, kEdge = 2 };
         int Asks() const { return !native && Error().empty() ? asks : 0; }
+#ifdef MADE_NATIVE_GRID
+        // about how many operations each pixel of a picture takes, or each cell in a step of its sims. 0: they are not
+        // for the GPU; why: what is in the way
+        double Work(bool steps, std::string* why = NULL) const;
+        // the pictures that the GPU makes itself then, a bit each: the processor has none of these
+        unsigned There(bool steps) const;
+#endif
         // whether they ask for the place in the word (bx, by, and so lx and ly too): what they paint goes along with it
         bool OnWord() const { return native || (Error().empty() && pinned); }
         const std::shared_ptr<const Module>& Points() const { return points; }
@@ -406,6 +430,18 @@ namespace made
         const float (*dither)[4];
     };
 #endif
+#ifdef MADE_NATIVE_GRID
+    // the picture that a layer goes onto, where nothing else has a say in it. w * h pixels
+    struct Under
+    {
+        const unsigned int* bits;
+        ptrdiff_t pitch;              // pixels
+        float opacity, light;
+        int mix;                      // 0: over it, 1: added, 2: screened
+        int clip[4];                  // left, top, right, bottom: only there
+        const float (*dither)[4];     // of the first pixel's row and column on
+    };
+#endif
     // Takes straight red, green, blue and opacity, up to kRun pixels at a time.
     // PaintLayer may deliver different rows in parallel. Runs within a
     // single row must not overlap in time (CSRI saves one span per row).
@@ -413,6 +449,12 @@ namespace made
     {
     public:
         virtual void Run(int x, int y, int n, const float* const colour[4]) = 0;
+#ifdef MADE_NATIVE_GRID
+        // Whether the GPU can put the pixels onto the picture too, and what it takes to know for that
+        virtual bool Plain(int, int, int, int, Under&) { return false; }
+        // Then this is where they lie when they are drawn
+        virtual unsigned int* Row(int, int) { return nullptr; }
+#endif
 #if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
         virtual bool Target(int, int, int, int, WebTarget&) { return false; }
         // Optional direct output for a scalar field with a one-pixel border.

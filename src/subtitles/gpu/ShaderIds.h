@@ -27,3 +27,4 @@
 #define VSFM_LENS_RUN      31027
 #define VSFM_LENS_EVEN     31028
 #define VSFM_LENS_FALL     31029
+#define VSFM_FORMULA       31030
