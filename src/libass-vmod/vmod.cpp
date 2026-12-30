@@ -5,6 +5,14 @@
 #include "../subtitles/MadeTags.h"
 #include "platform/WebTiles.h"
 #include <wasm_simd128.h>
+#include <emscripten.h>
+// Presentation is an internal protocol. An older module or a borrowed
+// region must never receive a packet it cannot interpret.
+EM_JS(int, web_mask_caps, (), {
+    const p=Module['vmodPresenter'];
+    if(!p?.webgpu || p.maskStream!==1 || p.error) return 0;
+    return Module['vmodGpu']?.webgpu && p.strokePipeline ? 3 : 1;
+});
 #endif
 #include "libass-vmod.h"
 #include "platform/FramePixels.h"
@@ -54,6 +62,11 @@ struct Vmod
     // for repeated literal subtitles so callers cannot poison later frames.
     std::vector<uint32_t> literal;
     int from = 0, until = 0, literalFormat = -1;
+#ifdef __EMSCRIPTEN__
+    // A private coverage packet can leave a literal on screen, but
+    // never contains public RGBA pixels. Only the worker may repeat it.
+    static constexpr int DisplayedLiteral = -2;
+#endif
     std::string family, warning;  // empty means the application left fallback selection to the host
     double fps = 0;
     float hdr = 0;
@@ -90,7 +103,7 @@ struct Vmod
                 const auto& g=style->mod_grad;
                 if(g.made || g.maskOn || g.raysK || g.mode[0] || g.mode[1] || g.mode[2] || g.mode[3]) return;
             }
-            literal.assign(pixels,pixels+n);
+            if(pixels) literal.assign(pixels,pixels+n);
             from=active->start;
             until=active->end;
             literalFormat=format;
@@ -805,7 +818,7 @@ static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, in
         if(region && overlay && area>=128*1024) pic.regionPass=&pass;
 #endif
 #ifdef __EMSCRIPTEN__
-        SubPicDesc::Packed packed{ctx->output,ctx->outputCapacity,layers,!(format&2),atlas};
+        SubPicDesc::Packed packed{ctx->output,ctx->outputCapacity,layers,!(format&2),atlas,atlas ? unsigned(web_mask_caps()) : 0u};
         if(region && rgba) pic.packed=&packed;
 #endif
 #ifdef VMOD_CSRI
@@ -995,6 +1008,8 @@ static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, in
                 // a subsequent renderer actually needs the backing pixels.
                 if(layers && *layers==UINT32_MAX-1)
                     ctx->packedBounds=CRect(0,0,width,height);
+                if(layers && (*layers==UINT32_MAX-2 || *layers==UINT32_MAX-3))
+                    ctx->rememberLiteral(time,Vmod::DisplayedLiteral,nullptr);
 #endif
                 if(!layers || !*layers)
                     ctx->rememberLiteral(time,format,reinterpret_cast<uint32_t*>(dst));
@@ -1065,7 +1080,8 @@ VMOD_API int vmod_can_repeat_region(const Vmod* ctx, double time_ms)
 {
     if(!ctx || !std::isfinite(time_ms) || time_ms<INT_MIN || time_ms>INT_MAX) return 0;
     const int time = int(std::llround(time_ms*10000.0)/10000);
-    return ctx->hasLiteral(time,VMOD_RGBA) || ctx->hasLiteral(time,VMOD_RGBA_PREMULTIPLIED);
+    return ctx->hasLiteral(time,VMOD_RGBA) || ctx->hasLiteral(time,VMOD_RGBA_PREMULTIPLIED) ||
+           ctx->hasLiteral(time,Vmod::DisplayedLiteral);
 }
 
 // The JS renderer owns both allocations. Keep its immutable still in the

@@ -124,6 +124,8 @@ The worker uploads premultiplied pixels, packed tiles or mask records to a WebGP
 
 With an opaque first layer covering the canvas, the worker can upload one-byte coverage masks and ordered paint lists. The fragment shader applies the same opacity, colour and karaoke split rules as the software painter. Large masks are divided into 16 × 8 blocks so empty and fully covered blocks need only an index. Partial outlines retain their explicitly sampled strips. Dense, oversized or incompatible batches use the previous pixel or tile path. No script names or font identities enter this choice.
 
+On a transparent canvas the worker can keep a glyph's fill and outline in a single two-channel mask. A colour change or karaoke split can then update just the paint commands. For eligible unfiltered outlines WebGPU can expand the original scan intervals with the renderer's pen on the same 8 × 8 sample grid. The worker uses the software path while the optional pipeline compiles. Public pixel requests still return ordinary RGBA data.
+
 With forced WebGPU effects, eligible serial draws in one paint batch can reuse a completed Gaussian mask when the subpixel origin, spans, extent and blur parameters match. Each draw retains its own colour and clip. The ordinary Gaussian path transfers four samples per word and stores its intermediate results at 16 bits. Fine coverage and incompatible runtimes keep their original formats. This reduces intermediate readback traffic but does not eliminate it. Deploy the JavaScript modules and Wasm binary from the same build together.
 
 ## More than one thread

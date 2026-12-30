@@ -50,9 +50,14 @@ fn layers(p: vec2u) -> vec4f {
       let j = 260u + 12u*i;
       let d = p - vec2u(words[j], words[j+1u]);
       if (any(d >= vec2u(words[j+2u], words[j+3u]))) { continue; }
-      let m = p + vec2u(words[j+4u], words[j+5u]);
-      let idx = m.y * words[1] + m.x;
-      let pair = words[words[3] + (idx >> 1u)] >> (16u*(idx & 1u));
+      var idx: u32;
+      if (frame.packet == -3 || frame.packet == -4) {
+        idx = words[j+4u] + d.y * words[j+5u] + d.x;
+      } else {
+        let m = p + vec2u(words[j+4u], words[j+5u]);
+        idx = 2u * words[3] + m.y * words[1] + m.x;
+      }
+      let pair = words[idx >> 1u] >> (16u*(idx & 1u));
       let r = pair & 255u;
       let g = (pair >> 8u) & 255u;
       let mode = words[j+6u];
@@ -199,7 +204,7 @@ fn atlas(p: vec2u) -> vec4f {
   if(v.rect.z!=0u){return isolated(vec2u(xy.xy),v.rect,v.mask);}
   let p = vec2u(xy.xy) - frame.origin;
   if (frame.packet == -2) { return atlas(p); }
-  if (frame.packet > 0) { return layers(p); }
+  if (frame.packet > 0 || frame.packet == -3 || frame.packet == -4) { return layers(p); }
   var index = p.y*frame.width+p.x;
   if (frame.packet < 0) {
     let code = words[4u + (p.y>>3u) * (frame.width>>5u) + (p.x>>5u)];
@@ -279,6 +284,86 @@ fn fillRow(@builtin(local_invocation_index) lane:u32, @builtin(workgroup_id) gro
 }
 `;
 
+const strokeShader = /* wgsl */ `
+// One workgroup owns eight subrows. No fractional positions or
+// ellipse radii are recomputed by the GPU: these are the exact rings
+// of the CPU pen, with inclusive left and exclusive right endpoints.
+@group(0) @binding(0) var<storage,read_write> plane: array<u32>;
+var<workgroup> border: array<atomic<u32>,3072>;
+var<workgroup> body: array<atomic<u32>,384>;
+
+fn counts(v:u32)->u32 {
+  let a=v-((v>>1u)&0x55555555u);
+  let b=(a&0x33333333u)+((a>>2u)&0x33333333u);
+  return (b+(b>>4u))&0x0f0f0f0fu;
+}
+fn paint(r:u32, a:u32, b:u32){
+  let x=a>>5u;
+  let z=(b-1u)>>5u;
+  let left=0xffffffffu<<(a&31u);
+  let right=0xffffffffu>>((0u-b)&31u);
+  if (x==z){
+    atomicOr(&border[r+x],left&right);
+  } else {
+    atomicOr(&border[r+x],left);
+    for(var i=x+1u;i<z;i++){ atomicOr(&border[r+i],0xffffffffu); }
+    atomicOr(&border[r+z],right);
+  }
+}
+fn color(x:u32)->u32 {
+  return ((x&255u)*255u+32u)>>6u;
+}
+fn pair(a:u32,b:u32)->u32 {
+  return color(a) | (color(b)<<8u) | (color(a>>8u)<<16u) | (color(b>>8u)<<24u);
+}
+@compute @workgroup_size(256)
+fn stroke(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) group:vec3u){
+  let op=plane[1]+4u*group.x;
+  let start=plane[op];
+  let dst=plane[op+1u];
+  let stride=(plane[op+2u]&65535u)>>2u;
+  let h=plane[op+2u]>>16u;
+  let y=(plane[op+3u]&65535u)*8u;
+  let ry=plane[op+3u]>>16u;
+  let at=start+ry+1u;
+  let first=(max(y,ry)-ry)>>4u;
+  let last=min(y+7u+ry,8u*h-1u)>>4u;
+  for (var k=first;k<=last;k++) {
+    let begin=plane[at+k]+start;
+    let end=plane[at+k+1u]+start;
+    for (var i=begin+lane;i<end;i+=256u) {
+      let span=plane[i];
+      let t=16u*k+(span>>28u);
+      let a=span&16383u;
+      let b=(span>>14u)&16383u;
+      if((t-y)<8u){
+        let z=(b-1u)>>5u;
+        for(var x=a>>5u;x<=z;x++) {
+          let l=select(0xffffffffu,0xffffffffu<<(a&31u),x==(a>>5u));
+          let r=select(0xffffffffu,0xffffffffu>>((0u-b)&31u),x==z);
+          // Disjoint spans contribute at most 64 counts per byte.
+          atomicAdd(&body[x],counts(l&r));
+        }
+      }
+      for(var j=max(y+ry,t)-ry;j<min(t+ry+1u,y+8u);j++) {
+        let width=plane[start+max(t,j)-min(t,j)];
+        paint((j-y)*stride,a-width,b+width);
+      }
+    }
+  }
+  workgroupBarrier();
+  for(var x=lane;x<stride;x+=256u){
+    var sum=0u;
+    for(var i=0u;i<8u;i++){
+      sum+=counts(atomicLoad(&border[i*stride+x]));
+    }
+    let value=atomicLoad(&body[x]);
+    plane[dst+2u*x]=pair(value,sum);
+    plane[dst+2u*x+1u]=pair(value>>16u,sum>>16u);
+  }
+}
+`;
+
 export async function gpuCanvas(canvas) {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) throw new Error('WebGPU presentation is unavailable');
@@ -295,7 +380,9 @@ export async function gpuCanvas(canvas) {
     const target = canvas.getContext('webgpu');
     if (!target) throw new Error('A fresh WebGPU canvas is required');
     target.configure({ device, format, alphaMode: 'premultiplied' });
-    return new GPUCanvas(canvas, target, device, pipeline);
+    const presenter = new GPUCanvas(canvas, target, device, pipeline);
+    presenter.strokeReady = presenter.prepareStroke().catch(() => {});
+    return presenter;
   } catch (e) {
     device.destroy();
     throw e;
@@ -304,11 +391,25 @@ export async function gpuCanvas(canvas) {
 
 class GPUCanvas {
   constructor(canvas, target, device, pipeline) {
-    Object.assign(this, { canvas, target, device, pipeline, packet: 0, layers: true, webgpu: true });
+    Object.assign(this, { canvas, target, device, pipeline, packet: 0, layers: true, webgpu: true, maskStream: 1 });
     this.params = new Int32Array(4);
     this.uniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM });
     device.lost.then(info => { this.error = info.message || 'WebGPU device lost'; });
     device.addEventListener('uncapturederror', e => { this.error = e.error.message; });
+  }
+
+  async prepareStroke() {
+    const {device} = this;
+    device.pushErrorScope('out-of-memory');
+    device.pushErrorScope('validation');
+    let candidate;
+    try {
+      const module = device.createShaderModule({code:strokeShader});
+      candidate = device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'stroke'}});
+    } catch {}
+    const bad = device.popErrorScope(), oom = device.popErrorScope();
+    const [pipeline,invalid,noMemory] = await Promise.all([candidate,bad,oom]);
+    if (!invalid && !noMemory) this.strokePipeline = pipeline;
   }
 
   async prepareRows() {
@@ -326,13 +427,16 @@ class GPUCanvas {
   }
 
   fillRows(encoder, count) {
-    this.rowGroup ??= this.device.createBindGroup({
-      layout:this.rowPipeline.getBindGroupLayout(0),
+    const stroke = this.packet === -4;
+    const pipeline = stroke ? this.strokePipeline : this.rowPipeline;
+    const name = stroke ? 'strokeGroup' : 'rowGroup';
+    this[name] ??= this.device.createBindGroup({
+      layout:pipeline.getBindGroupLayout(0),
       entries:[{binding:0,resource:{buffer:this.storage}}]
     });
     const pass = encoder.beginComputePass();
-    pass.setPipeline(this.rowPipeline);
-    pass.setBindGroup(0,this.rowGroup);
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0,this[name]);
     pass.dispatchWorkgroups(count);
     pass.end();
   }
@@ -358,10 +462,23 @@ class GPUCanvas {
 
   upload(data, width, left, top) {
     const { device, packet, params } = this;
-    let size = data.byteLength, jobs = 0, scratch = 0;
+    let size = data.byteLength, jobs = 0, scratch = 0, prefix = 0, lo = 0, hi = 0;
     if (packet) {
       const header = new Uint32Array(data.buffer, data.byteOffset, 4);
-      if (packet === -2) {
+      if (packet === -4) {
+        size = header[0]*4;
+        jobs = -header[2];
+        scratch = header[3]*4;
+        if (!this.strokePipeline || !header[2] || header[2]>4096 ||
+            header[1]<260 || header[1]+4*header[2]>header[0] ||
+            !scratch || scratch>16*1024*1024) throw new RangeError('Invalid stroke header');
+      } else if (packet === -3) {
+        size = header[0]*4;
+        prefix = header[1]*4;
+        lo = header[2];
+        hi = header[3];
+        if (prefix < 260*4 || prefix > size) throw new RangeError('Invalid mask packet');
+      } else if (packet === -2) {
         size = header[0]*4;
         jobs = header[1]>>>16;
         if (size>data.byteLength) throw new RangeError('Invalid atlas header');
@@ -385,7 +502,7 @@ class GPUCanvas {
       this.storage?.destroy();
       // A failed allocation or bind must not leave a destroyed buffer
       // eligible for reuse on the next, potentially smaller, frame.
-      this.storage = this.group = this.rowGroup = null;
+      this.storage = this.group = this.rowGroup = this.strokeGroup = null;
       const storage = device.createBuffer({
         size: Math.min(device.limits.maxStorageBufferBindingSize, Math.ceil(bytes / 65536) * 65536),
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE
@@ -401,10 +518,29 @@ class GPUCanvas {
         throw e;
       }
     }
-    params.set([left, top, width, packet]);
-    device.queue.writeBuffer(this.uniform, 0, params);
+    if (this.newParams !== true || params[0] !== left || params[1] !== top ||
+        params[2] !== width || params[3] !== packet) {
+      params.set([left, top, width, packet]);
+      device.queue.writeBuffer(this.uniform, 0, params);
+      this.newParams = true;
+    }
+    // A mask serial identifies the complete immutable payload within
+    // one Wasm instance. Other packets and reallocations break the link.
+    const same = prefix && (lo || hi) && lo === this.lo && hi === this.hi &&
+      prefix === this.maskPrefix && size === this.maskSize &&
+      this.heap === data.buffer && this.previousStorage === this.storage;
+    this.lo = this.hi = 0;
+    this.heap = this.previousStorage = null;
     if (jobs>0 && this.gaussian.upload) this.gaussian.upload(this.storage,data,size);
-    else device.queue.writeBuffer(this.storage, 0, data.buffer, data.byteOffset, size);
+    else device.queue.writeBuffer(this.storage, 0, data.buffer, data.byteOffset, same ? prefix : size);
+    if (prefix) {
+      this.lo = lo;
+      this.hi = hi;
+      this.maskPrefix = prefix;
+      this.maskSize = size;
+      this.heap = data.buffer;
+      this.previousStorage = this.storage;
+    }
     return jobs;
   }
 

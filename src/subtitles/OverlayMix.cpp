@@ -2,6 +2,7 @@
 #include "stdafx.h"
 #include <array>
 #include "OverlayMix.h"
+#include "WebStroke.h"
 #include "MatteDepth.h"
 #include "StillNoise.h"
 #ifdef _M_X64
@@ -1620,6 +1621,168 @@ bool PlainBatch::Reuse(int packedHeight) const
 
 #endif
 
+#ifdef __EMSCRIPTEN__
+// Gather each borrowed RG8 mask once, even when a later paint reuses
+// it after other shadows or glyphs. A narrow clipped run need not have
+// the pitch of the widest line. Keep the draw records in script order.
+bool PlainBatch::Stream(DWORD* out, int w, int h, bool& stroke) const
+{
+    constexpr int Max=48, Bands=64, Ops=4+Bands*4;
+    if(count>Max || !count || h>Bands*32 || w>4096 || w*h<8192 ||
+       pixels<16384 || colorCount || hasMatte) return false;
+    const int prefix=Ops+12*count;
+    struct Group {
+        uint64_t mask;
+        int pitch,x,y,r,b;
+        unsigned start;
+    };
+    struct History {
+        Group group[Max];
+        int count, paints;
+        uint64_t serial;
+    };
+    static thread_local History last{};
+    Group g[Max];
+    const BYTE* data[Max];
+    int index[Max], n=0;
+    for(int i=0;i<count;++i)
+    {
+        const auto& p=pieces[i];
+        if(!p.coverage || !p.mask || p.rim || p.step<=0 || (p.step&1) ||
+           p.split<0 || p.offset<0 || p.w<=0 || p.h<=0) return false;
+        const int x=(p.offset%p.step)/2, y=p.offset/p.step;
+        if(x+p.w>p.step/2) return false;
+        const BYTE* base=p.coverage-p.offset;
+        int j=0;
+        for(;j<n;++j) if(g[j].mask==p.mask && g[j].pitch==p.step && data[j]==base) break;
+        index[i]=j;
+        if(j==n)
+        {
+            g[n]={p.mask,p.step,x,y,x+p.w,y+p.h,0};
+            data[n++]=base;
+        }
+        else
+        {
+            auto& a=g[j];
+            a.x=min(a.x,x); a.r=max(a.r,x+p.w);
+            a.y=min(a.y,y); a.b=max(a.b,y+p.h);
+        }
+    }
+    size_t size=prefix;
+#ifdef VSFM_WEB_STROKE
+    const vsfm::WebStroke::Slot* jobs[Max]={};
+    unsigned lines=0, extra=0;
+    for(int i=0;i<n;++i)
+        if((jobs[i]=vsfm::WebStroke::Find(data[i])))
+        {
+            const auto& a=g[i];
+            const auto& job=*jobs[i];
+            if(a.pitch!=2*job.w || a.r>job.w || a.b>job.h) return false;
+            lines+=job.h;
+            extra+=job.Pitch()*job.h/2;
+            size+=job.data.size()+4*job.h;
+        }
+    if(lines>4096 || extra>4*1024*1024 || size>size_t(w)*h) return false;
+    stroke=lines!=0;
+#endif
+    bool same=n==last.count && count==last.paints;
+    for(int i=0;i<n;++i)
+    {
+        auto& a=g[i];
+        const auto& b=last.group[i];
+        same=same && a.mask==b.mask && a.pitch==b.pitch &&
+             a.x==b.x && a.y==b.y && a.r==b.r && a.b==b.b;
+#ifdef VSFM_WEB_STROKE
+        if(jobs[i]) continue;
+#endif
+        a.start=unsigned(size*2);
+        size+=(size_t(a.r-a.x)*(a.b-a.y)+1)/2;
+        if(size>size_t(w)*h) return false;
+    }
+#ifdef VSFM_WEB_STROKE
+    if(stroke)
+    {
+        unsigned at=prefix, base=prefix+4*lines, cursor=unsigned(size);
+        // WGSL reads one row descriptor per workgroup. Scratch starts
+        // beyond all immutable words and is disjoint for every row.
+        for(int i=0;i<n;++i) if(jobs[i])
+        {
+            const auto& job=*jobs[i];
+            auto& a=g[i];
+            a.x=a.y=0; a.r=job.Pitch(); a.b=job.h;
+            a.start=2*cursor;
+            std::memcpy(out+base,job.data.data(),4*job.data.size());
+            for(int y=0;y<job.h;++y)
+            {
+                out[at++]=base;
+                out[at++]=cursor;
+                out[at++]=job.Pitch()|(job.h<<16);
+                out[at++]=unsigned(y)|(job.ry<<16);
+                cursor+=job.Pitch()/2;
+            }
+            base+=unsigned(job.data.size());
+        }
+    }
+#endif
+    auto* info=reinterpret_cast<int32_t*>(out);
+    for(int i=0;i<Bands;++i)
+    {
+        auto* band=info+4+i*4;
+        band[0]=count; band[1]=0; band[2]=w; band[3]=0;
+    }
+    for(int i=0;i<count;++i)
+    {
+        const auto& p=pieces[i];
+        const auto& a=g[index[i]];
+        const int x=(p.offset%p.step)/2-a.x, y=p.offset/p.step-a.y;
+        auto* op=info+Ops+12*i;
+        op[0]=p.left; op[1]=p.top; op[2]=p.w; op[3]=p.h;
+        op[4]=int(a.start)+y*(a.r-a.x)+x; op[5]=a.r-a.x;
+        op[6]=p.body ? (p.offset&1) : 2; op[7]=p.split;
+        op[8]=int32_t(p.first); op[9]=int32_t(p.second);
+        op[10]=op[11]=0;
+        for(int b=p.top/32;b<=(p.top+p.h-1)/32;++b)
+        {
+            auto* band=info+4+4*b;
+            band[0]=min(band[0],i); band[1]=i+1;
+            band[2]=min(band[2],p.left); band[3]=max(band[3],p.left+p.w);
+        }
+    }
+    for(int i=0;i<n;++i)
+    {
+        const auto& a=g[i];
+#ifdef VSFM_WEB_STROKE
+        if(jobs[i]) continue;
+#endif
+        const auto* p=data[i]+size_t(a.y)*a.pitch+2*a.x;
+        auto* dst=reinterpret_cast<BYTE*>(out)+2*a.start;
+        const int width=2*(a.r-a.x);
+        if(width==a.pitch) std::memcpy(dst,p,size_t(width)*(a.b-a.y));
+        else for(int j=0;j<a.b-a.y;++j)
+            std::memcpy(dst+j*width,p+size_t(j)*a.pitch,width);
+        if(((a.r-a.x)*(a.b-a.y))&1) std::memset(dst+width*(a.b-a.y),0,2);
+    }
+#ifdef VSFM_WEB_STROKE
+    if(stroke)
+    {
+        out[0]=DWORD(size); out[1]=prefix;
+        out[2]=lines; out[3]=extra;
+        return true;
+    }
+#endif
+    if(!same)
+    {
+        last.serial=vsfm::WebMasks::NewId();
+        last.count=n;
+        last.paints=count;
+        std::copy_n(g,n,last.group);
+    }
+    out[0]=DWORD(size); out[1]=prefix;
+    out[2]=DWORD(last.serial); out[3]=DWORD(last.serial>>32);
+    return true;
+}
+#endif
+
 // An intervening direct draw or a full queue is a barrier. Preserve
 // the ability to batch subsequent pieces after this one is consumed.
 void PlainBatch::Flush()
@@ -2543,6 +2706,10 @@ bool PlainBatch::Pack(const SubPicDesc& spd, CRect box)
            p.dst!=static_cast<DWORD*>(spd.bits)+size_t(p.top)*spd.w+p.left) return false;
     }
 #ifdef VMOD_ACCEL
+#ifdef VSFM_WEB_STROKE
+    if(vsfm::WebStroke::display && (Rasterizer::WebBlurRun::display || count>48 || colorCount ||
+       (w==spd.w && h==spd.h) || !(spd.packed->maskCaps&2))) vsfm::WebStroke::Replay();
+#endif
     if(!GaussianAtlas::Redirect(pieces,count)) return false;
 #endif
     if(w==spd.w && h==spd.h && size_t(w)*h>=128*1024 && SolidBase(w,h))
@@ -2577,7 +2744,10 @@ bool PlainBatch::Pack(const SubPicDesc& spd, CRect box)
 #endif
                            ) && size_t(w)*h>256*1024 && w<=4096 && h<=4096;
 #ifdef VMOD_ACCEL
-    if(!regionAtlas) Rasterizer::WebBlurRun::Replay();
+    if(!regionAtlas && Rasterizer::WebBlurRun::display) Rasterizer::WebBlurRun::Replay();
+#ifdef VSFM_WEB_TEXT_MASK
+    if(!regionAtlas) vsfm::WebTextMask::Replay();
+#endif
 #endif
     auto* target = regionAtlas ? static_cast<DWORD*>(spd.bits) : spd.packed->Reserve(size_t(w)*h);
     if(!target) return false;
@@ -2591,6 +2761,16 @@ bool PlainBatch::Pack(const SubPicDesc& spd, CRect box)
         p.dst=target+size_t(p.top)*w+p.left;
         p.pitch=w;
     }
+    bool stroke=false;
+    if(!regionAtlas && spd.packed->maskCaps && spd.packed->layers && Stream(target,w,h,stroke))
+    {
+        *spd.packed->layers=stroke ? UINT32_MAX-3 : UINT32_MAX-2;
+        spd.packed->result=SubPicDesc::Packed::Separate;
+        return true;
+    }
+#ifdef VSFM_WEB_STROKE
+    vsfm::WebStroke::Replay();
+#endif
     if(regionAtlas || !Reuse(h))
     {
         if(regionAtlas && Atlas(target,w,h,0))

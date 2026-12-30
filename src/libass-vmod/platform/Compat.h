@@ -221,6 +221,7 @@ struct SubPicDesc
         uint32_t* layers;
         bool straight;
         bool atlas=false;
+        unsigned maskCaps=0;
         enum { Pending, InPlace, Separate } result=Pending;
         // A previous full region can remain dirty until a batch first
         // needs the transparent surface. A direct opaque fill replaces it.

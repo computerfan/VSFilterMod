@@ -75,6 +75,7 @@
 #endif
 #include "Blur.h"
 #include "OverlayMix.h"
+#include "WebStroke.h"
 #include "LensSteps.h"
 #include "MatteDepth.h"
 #include "CanvasClient.h"
@@ -3868,6 +3869,13 @@ bool Rasterizer::Rasterize(int xsub, int ysub, double fBlur, double beReach, dou
         const int rx=mWebMask.rx, ry=mWebMask.ry;
         int pen[65];
         PenWidths(pen,rx,ry);
+#ifdef VSFM_WEB_STROKE
+        if(auto* slot=vsfm::WebStroke::target; slot && slot->owner==this &&
+           !masks && !share && !mRim && !mLent && !rows && !mResolvedEnd &&
+           mOverlayKept==2LL*mOverlayWidth*mOverlayHeight &&
+           slot->Pack(mpOverlayBuffer,mOverlayWidth,mOverlayHeight,Outline(),pen,ry,xsub,ysub))
+            return true;
+#endif
         for(int i=0;i<2;++i)
         {
             from[i].assign(mOverlayHeight,mOverlayWidth);
@@ -4403,6 +4411,9 @@ void Rasterizer::WebBlurRun::Discard()
 
 void Rasterizer::WebBlurRun::Replay()
 {
+#ifdef VSFM_WEB_STROKE
+    vsfm::WebStroke::Replay();
+#endif
 #ifdef VSFM_WEB_TEXT_MASK
     vsfm::WebTextMask::Replay();
 #endif
@@ -5264,6 +5275,15 @@ CRect Rasterizer::DrawNow(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, in
 #if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL) && defined(VMOD_PLAIN_BATCH)
     // Extensions can sample coverage before the ordinary mixer sees
     // it. Admit only plain, independent, directly painted channels.
+#ifdef VSFM_WEB_STROKE
+    if(vsfm::WebStroke::display &&
+       (!PlainBatch::Current() || mod_blendMode!=BLEND_NORMAL || pAlphaMask ||
+        mod_grad.maskOn || mod_grad.borders || mod_grad.made ||
+        mod_grad.raysK || mod_grad.dither || mLit.on || mpSharp ||
+        mod_vc.feather || mod_vc.tiles || s_hdrPass!=0 ||
+        (typ==0 ? mod_grad.mode[0] || mod_grad.mode[1] : mod_grad.mode[typ])))
+        vsfm::WebStroke::Replay();
+#endif
     if(WebBlurRun::display &&
        (!PlainBatch::Current() || !fBody ||
         (mod_blendMode!=BLEND_NORMAL && mod_blendMode!=BLEND_SCREEN &&

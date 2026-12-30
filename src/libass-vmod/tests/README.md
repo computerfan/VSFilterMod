@@ -157,7 +157,7 @@ python src/libass-vmod/tests/summarize_win64.py mix-cpu.jsonl mix-auto.jsonl --c
 
 ## Speed in a browser
 
-For the browser comparison, install JASSUB 2.5.40, esbuild and Python Playwright with Chromium Headless Shell. `compare_web.py` alternates requests on the same timeline and verifies visible ink and overlap. The timing covers Worker communication and canvas submission. Use `--profile` separately for internal timing. `--isolated` serves the test page with cross-origin isolation, `--offscreen` transfers the vmod canvas, and `--accelerated` adds the WebGL 2 presentation check. The scenes use common ASS features. Vmod extensions need separate tests.
+For the browser comparison, install JASSUB 2.5.40, esbuild and Python Playwright with Chromium Headless Shell. `compare_web.py` alternates requests on the same timeline and verifies visible ink and overlap. The timing covers Worker communication and canvas submission. Use `--profile` separately for internal timing. `--isolated` serves the test page with cross-origin isolation, `--offscreen` transfers the vmod canvas, and `--accelerated` adds the WebGL 2 presentation check. Use `--presentation 2d|webgl2|webgpu` to transfer the canvas and require a specific backend. The `--gpu` flag controls effects separately. The scenes use common ASS features. Vmod extensions need separate tests.
 
 ```sh
 python src/libass-vmod/tests/compare_web.py build-parallel --jassub node_modules/jassub --font /path/to/arial.ttf --width 1920 --isolated --offscreen --accelerated --rounds 7 --frames 84 --report browser-en.json

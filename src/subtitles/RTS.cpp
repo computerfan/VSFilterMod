@@ -26,6 +26,7 @@
 #include "RTS.h"
 #include "Stagger.h"
 #include "OverlayMix.h"
+#include "WebStroke.h"
 #include "DrawList.h"
 #include "StillNoise.h"
 #include "DrawingJobs.h"
@@ -1179,6 +1180,13 @@ void CWord::PaintApart(CPoint p, CPoint org, bool full, const RECT* rows, bool f
 
     m_motionDirty = false;
 #if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+#ifdef VSFM_WEB_STROKE
+    if(auto* slot=vsfm::WebStroke::target; slot && slot->owner==this && slot->pixels && slot->pixels==mpOverlayBuffer)
+    {
+        slot->dirty=&m_motionDirty;
+        m_motionDirty=true;
+    }
+#endif
 #ifdef VSFM_WEB_TEXT_MASK
     if(auto* slot=vsfm::WebTextMask::target; slot && slot->owner==this && slot->pixels && slot->pixels==mpOverlayBuffer)
         m_motionDirty=true;
@@ -1252,6 +1260,9 @@ void CWord::UseShapedPath(CPoint p)
 static void PaintNoted(std::vector<WordPaint>& notes
 #if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
                        , Rasterizer::WebBlurRun* display
+#ifdef VSFM_WEB_STROKE
+                       , vsfm::WebStroke* strokes
+#endif
 #ifdef VSFM_WEB_TEXT_MASK
                        , vsfm::WebTextMask* textMasks
 #endif
@@ -1307,6 +1318,10 @@ static void PaintNoted(std::vector<WordPaint>& notes
         vsfm::frame_coverage::Bind use(table);
 #endif
         const WordPaint& n = notes[i];
+#ifdef VSFM_WEB_STROKE
+        vsfm::WebStroke::Bind stroke(strokes,i,n.full && !n.Rows() && !n.flatGroup && !n.viewport ?
+            static_cast<Rasterizer*>(n.w) : nullptr);
+#endif
 #ifdef VSFM_WEB_TEXT_MASK
         vsfm::WebTextMask::Bind compact(textMasks,n.full && n.textLayout && !n.Rows() &&
             !n.flatGroup && !n.viewport ? static_cast<Rasterizer*>(n.w) : nullptr);
@@ -10284,6 +10299,9 @@ void FrameDraw::Draw()
     }
 #if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
     Rasterizer::WebBlurRun display(false);
+#ifdef VSFM_WEB_STROKE
+    vsfm::WebStroke strokes;
+#endif
 #ifdef VSFM_WEB_TEXT_MASK
     vsfm::WebTextMask textMasks;
 #endif
@@ -10302,16 +10320,37 @@ void FrameDraw::Draw()
             !tags && !casting && groups.empty() && !rts.m_hdrPass && !mixed && !dynamic &&
             !mattes && !DrawList::Wanted() && (!PictureRead() || OnlyLocalBlendRead());
 #endif
+#ifdef VSFM_WEB_STROKE
+        // Opaque backdrops and mixed drawing runs normally use the
+        // tile atlas. Do not defer a stroke that will have to be read
+        // back into a CPU mask before that atlas can be assembled.
+        const bool stroke=allow && bodies.empty() && moves.empty() && !notes.empty() &&
+            notes.size()<=16 && !PictureRead() && (spd.packed->maskCaps&2) &&
+            !vsfm::WebStroke::display && (notes.size()==1 ||
+            std::all_of(notes.begin(),notes.end(),[](const WordPaint& p) {
+                return !p.flatGroup && !p.viewport && !p.Rows() && dynamic_cast<CText*>(p.w);
+            }));
+#endif
 #ifdef VSFM_WEB_TEXT_MASK
         const bool compact=allow && textBodies && !bodies.empty() && !PictureRead();
         if(compact) textMasks.Plan(bodies);
 #ifdef VSFM_WEB_ROW_ATLAS
         if(compact && web_text_rows_ready()) textMasks.EnableRows();
 #endif
-        PaintNoted(notes,allow ? &display : nullptr,compact ? &textMasks : nullptr);
+#endif
+        PaintNoted(notes,allow ? &display : nullptr
+#ifdef VSFM_WEB_STROKE
+                   ,stroke ? &strokes : nullptr
+#endif
+#ifdef VSFM_WEB_TEXT_MASK
+                   ,compact ? &textMasks : nullptr
+#endif
+        );
+#ifdef VSFM_WEB_STROKE
+        if(stroke) strokes.Publish();
+#endif
+#ifdef VSFM_WEB_TEXT_MASK
         if(compact) textMasks.Publish();
-#else
-        PaintNoted(notes,allow ? &display : nullptr);
 #endif
 #else
         PaintNoted(notes);

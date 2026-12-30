@@ -40,7 +40,7 @@ async function checkLayers(gpuCanvas) {
       r.m.vmodPresenter=presenter;
       const frame = r.renderRegion(t,w,h,{premultiplied:true});
       r.m.vmodPresenter=null;
-      check(presenter.packet>0,'Missing mask packet at '+t);
+      check(presenter.packet>0 || (gpuCanvas && presenter.packet===-3),'Missing mask packet at '+t);
       if (lose && t===1781) lose.loseContext();
       presenter.draw(frame);
       g.globalCompositeOperation='copy';
@@ -54,6 +54,72 @@ async function checkLayers(gpuCanvas) {
   } finally {
     presenter.release();
     r.destroy();
+  }
+}
+
+// A single rotated path has sufficiently many subrow crossings for
+// GPU stroke expansion, without requiring an installed font. Include
+// odd pitches, non-circular pens, a clip, a seek and a legacy presenter.
+export async function checkStrokes(gpuCanvas) {
+  const { WebGPUCoverage } = await import('./webgpu.mjs');
+  const w=1024,h=576;
+  const canvas=new OffscreenCanvas(w,h);
+  const presenter=await gpuCanvas(canvas);
+  const test=await createRenderer(), ref=await createRenderer();
+  const read=new OffscreenCanvas(w,h).getContext('2d',{willReadFrequently:true});
+  const expected=new OffscreenCanvas(w,h).getContext('2d',{willReadFrequently:true});
+  const path=[];
+  for(let i=0;i<23;i++){
+    const x=i*35;
+    path.push('m',x,8,'l',x+24,0,x+18,85,x+3,81);
+  }
+  const script=[
+    '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1024', 'PlayResY: 576',
+    'ScaledBorderAndShadow: yes', '[V4+ Styles]',
+    'Style: Default,Arial,42,&H00112233,&H00FFFF00,&H57142FFE,&H80303030,0,0,0,0,100,100,0,0,1,3,1,5,0,0,0,1',
+    '[Events]',
+    'Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,'+
+      '{\\an5\\pos(512,288)\\p1\\xbord3\\ybord4\\frz-14\\t(\\frz14)}'+path.join(' '),
+    'Dialogue: 0,0:00:05.00,0:00:09.00,Default,,0,0,0,,'+
+      '{\\an5\\pos(350,280)\\p1\\clip(123,20,901,521)\\frz11\\t(\\frz-10)}'+path.join(' '),
+    ''
+  ].join('\n');
+  let jobs=0;
+  try {
+    const gpu=await WebGPUCoverage.create(test.m);
+    test.selectGPU(1,()=>gpu);
+    await presenter.strokeReady;
+    check(presenter.strokePipeline,'Missing stroke pipeline');
+    ref.load(script);
+    test.load(script);
+    for (const t of [800,0,2440,6590,8123,800,1201,1337,4900]) {
+      const full=await ref.render(t,w,h,{copy:true});
+      expected.putImageData(new ImageData(full.data,w,h),0,0);
+      const legacy=t===1201;
+      const request=legacy ? {layers:true,webgpu:true} : presenter;
+      test.m.vmodPresenter=request;
+      const frame=await test.renderRegion(t,w,h,{premultiplied:true});
+      test.m.vmodPresenter=null;
+      presenter.packet=request.packet;
+      if (legacy) check(presenter.packet>=-2,'Sent new masks to an old presenter');
+      const passes=presenter.draw(frame);
+      if(presenter.packet===-4) {
+        check(passes===1,'Wrong stroke pass count');
+        ++jobs;
+      }
+      read.globalCompositeOperation='copy';
+      read.drawImage(canvas,0,0);
+      check(same(read.getImageData(0,0,w,h).data,expected.getImageData(0,0,w,h).data),
+        'Stroke mismatch at '+t+' with packet '+presenter.packet);
+      frame.data.fill(213);
+    }
+    check(jobs>=2 && !presenter.error,'Stroke path not exercised');
+    return jobs;
+  } finally {
+    test.m.vmodPresenter=null;
+    test.destroy();
+    ref.destroy();
+    presenter.release();
   }
 }
 
@@ -939,6 +1005,7 @@ export async function verify({ gpu, workerGPU, webgpu, workerURL }) {
       try { stats.atlas = await verifyAtlas(atlas, gpuCanvas); }
       finally { atlas.destroy(); }
       stats.webgpuLayers = await checkLayers(gpuCanvas);
+      stats.webgpuStrokes = await checkStrokes(gpuCanvas);
       stats.webgpuTiles = await checkTiles(gpuCanvas);
     }
     stats.worker = await checkWorker(options, cases, expected, width, height, r);

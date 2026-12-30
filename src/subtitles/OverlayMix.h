@@ -139,6 +139,7 @@ class PlainBatch
     bool Atlas(DWORD* frame, int w, int h, DWORD base) const;
     bool Tiles(DWORD* frame, int w, int h, DWORD base) const;
     bool Pack(const SubPicDesc& spd, CRect box);
+    bool Stream(DWORD* out, int w, int h, bool& stroke) const;
     bool Masks(DWORD* out, int w, int h) const;
 #else
 #ifdef VMOD_NATIVE_REGION
