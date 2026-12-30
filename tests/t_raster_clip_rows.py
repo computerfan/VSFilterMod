@@ -42,6 +42,7 @@ def check(tags, content, clip, bounds, times=TIMES, inverse=False):
                 y, x, channel = np.argwhere(got != expected)[0]
                 raise AssertionError((tags, clip, t, x, y, channel, got[y, x], expected[y, x]))
             tested += 1
+            print('ok', tested, 'crop at', t)
     finally:
         full.close()
         part.close()

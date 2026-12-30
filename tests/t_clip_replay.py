@@ -88,6 +88,7 @@ for name, tags, body in CASES:
                 elif not changed:
                     changed = not np.array_equal(got, first)
                 tested += 1
+                print('ok', name, w, h, t)
             if name in ('single', 'four steps', 'move and clip', 'live time', 'moving pulse', 'primary pulse', 'stationary grid', 'mixed pulses') and not changed:
                 raise AssertionError((name, 'expected visible animation'))
         finally:
