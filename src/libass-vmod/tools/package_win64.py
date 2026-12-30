@@ -6,7 +6,7 @@ import shutil
 import struct
 import subprocess
 
-from package_common import ROOT, licences, publish, revision, sources
+from package_common import ROOT, licences, page, publish, revision, sources
 
 
 def package(args, dest):
@@ -57,8 +57,10 @@ def package(args, dest):
     examples.mkdir()
     for name in ['smoke.c', 'stream.c']:
         shutil.copy(ROOT / 'src/libass-vmod/tests' / name, examples)
-    shutil.copy(ROOT / 'docs/libass-vmod-win64.zh-CN.md', dest / 'README.zh-CN.md')
-    shutil.copy(ROOT / 'docs/libass-vmod-diagnostics.zh-CN.md', dest)
+    pages = {'libass-vmod-library.md': 'README.md', 'libass-vmod-library.zh-CN.md': 'README.zh-CN.md',
+             'libass-vmod-diagnostics.zh-CN.md': 'libass-vmod-diagnostics.zh-CN.md'}
+    for source, name in pages.items():
+        page(source, dest / name, pages)
     sources(dest, version)
 
 

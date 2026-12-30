@@ -711,28 +711,44 @@ Similar to \blur but only blurs in x or y direction. Animatable by \t.
 
 > New in r5.3.1-vmod.1.
 
-Both tags affect a whole 2D dialogue line. The last one on the line wins. Use [the example](samples/motion/example.ass) at 1920 × 1080 and 25 fps with the VSFilterMod TextSub renderer. For a 3D camera, use [`\shutter`](#motion-blur-shutter).
+`\motionblur(angle[,phase])`, line, animates. `\dblur(angle,length)`, line, animates
 
-**`\motionblur(angle[,phase])`** follows the motion of a line. The angle in degrees specifies the exposure duration as a fraction of a frame. Zero disables it, 180 exposes half a frame and 360 exposes a full frame. The maximum is 720. The optional phase specifies when the shutter opens in the same units, relative to the current frame, from −720 to 720. It defaults to minus half the angle. With a 180° exposure, phase −180 gives a trailing blur and phase 0 gives a leading blur. Set `VideoFPS: 23.976` in Script Info for a 23.976 fps video in Aegisub. CSRI defaults to 25 fps if the script omits it.
+A film camera's shutter stands open for a part of each frame, and what moves in that time is smeared along its way. Text drawn over a film is sharp in every frame. When it moves fast it seems to jump from place to place, and does not sit in the picture. `\motionblur` smears a line by its own motion. `\dblur` smears it in a direction you choose, also when it stands still, which editing programs call a directional blur.
 
+Both work on a whole line, and of several on one line the last counts. They are for flat lines. For cards seen by a moving camera there is [`\shutter`](#motion-blur-shutter).
+
+<!-- shot: anim=0:1.6 ms=40 -->
 ```ass
-{\an5\move(100,270,860,270,0,800)\motionblur(180)}Centered
-{\an5\move(100,270,860,270,0,800)\motionblur(360,-360)}Trailing
-{\an5\pos(480,270)\motionblur(180)\t(0,1000,\frz360)}Turn
+{\an5\fs58\bord0\1c&HE0B080&\move(200,50,760,50,200,600)\t(1000,1000,\alpha&HFF&)}no blur
+{\an5\fs58\bord0\move(200,135,760,135,200,600)\motionblur(180)\t(1000,1000,\alpha&HFF&)}motionblur 180
+{\an5\fs58\bord0\1c&H80D0FF&\move(200,220,760,220,200,600)\motionblur(360)\t(1000,1000,\alpha&HFF&)}motionblur 360
 ```
+![Three lines cross the picture together: the first is sharp and jumps from place to place, the second is smeared along its way, the third twice as far](img/motionblur.webp)
 
-The renderer evaluates motion at the requested timestamp, including when seeking. Straight moves use the velocity in output pixels. Curved paths (`\moves3`, `\moves4`, `\mover` and movement curves) and jitter use offsets at the exposure endpoints. Rotation about Z and changes in X and Y scale use a local affine approximation. Use a common transform for the whole line. Fast turns, changes of direction during an exposure and jumps in jitter can differ from averaging many full renders. Colour and opacity are evaluated at the frame time. Changes to perspective, arbitrary glyph deformation and individual inline transforms are outside this model.
+Three lines cross the picture in 0.4 seconds, from 200 to 600 milliseconds. The first has no blur. The second has `\motionblur(180)`: it is smeared over half of the way that it goes in a frame. The third has 360 and is smeared over all of it, so each frame begins where the one before ended. Where they rest, all three are sharp.
 
-**`\dblur(angle,length)`** smears the line symmetrically along a fixed screen direction even when the line is stationary. Zero degrees is horizontal, 45 goes down to the right, 90 is vertical. Length is the full travel in script pixels (0 to 2000). Both parameters can be animated. Plain horizontal and vertical exposures use a continuous line integral. Other directions and complex fills use up to 64 samples, which can leave gaps in very long trails on thin shapes.
+**The angle** is the time that the shutter stands open: 360 is a whole frame, 180, the usual one, half of it, 0 is off, 720 the most. **The phase** says when it opens, in the same measure, from −720 to 720, counted from the frame's own time. Left out, it is minus half the angle, and the blur lies evenly about the line. With `\motionblur(180,-180)` it trails behind, with `\motionblur(180,0)` it runs ahead. After Effects has the same two settings, *Shutter Angle* and *Shutter Phase*.
 
+Aegisub does not tell the filter the frame rate. Write it in the script's header, `VideoFPS: 23.976`, or the blur is that of 25 frames a second.
+
+**What it follows:** `\move` and the other moves with their curves, `\jitter`, turning by `\frz`, and `\fscx` and `\fscy`. The line is smeared as one piece, so give all of its text the same turn and size. A line that turns very fast, or changes its direction while the shutter is open, is blurred nearly, not exactly, as many pictures laid over one another would be. Colour and opacity are those of the frame's own time. Tilting by `\frx` and `\fry`, and tags that move single words, give no blur.
+
+**`\dblur(angle,length)`** smears to both sides alike. At angle 0 it goes sideways, at 45 down to the right, at 90 up and down. The length is the whole way, from 0 to 2000 script pixels.
+
+<!-- shot: anim=0:2 ms=50 -->
 ```ass
-{\an5\pos(480,270)\dblur(45,32)}Diagonal
-{\an5\pos(480,270)\dblur(0,48)\t(0,400,\dblur(0,0))}Focus
+{\an5\fs72\bord0\pos(250,135)\dblur(45,32)}dblur 45
+{\an5\fs72\bord0\1c&H80D0FF&\pos(690,135)\dblur(0,160)\t(300,900,\dblur(0,0))\t(1500,2000,\dblur(0,160))}dblur 0
 ```
+![The left word stays smeared from the upper left to the lower right. The right word is smeared sideways, comes together until it is sharp, and flies apart again](img/dblur.webp)
+
+The left word stays smeared over 32 pixels, down to the right. The right one starts with 160 pixels sideways, comes together within 0.6 seconds, stands sharp and goes apart again: a way to let words in and out.
+
+Straight blurs, sideways or up and down, of plain colours are exact. Other directions and richer fills are put together from up to 64 pictures of the line, and thin strokes can show gaps in a very long trail.
+
+[The motion example](samples/motion/example.ass), 1920 × 1080 at 25 frames a second, shows angles, phases, directions and curved ways side by side.
 
 Borders, shadows, `\$vc`, `\$noise`, `\$img` and the layers of [the script's own tags](made-tags.md) are smeared with the line. `\clip`, `\iclip` and [`\mask(name)`](#mattes-mask) lie on the finished picture and keep their edges. `\3d` cards are not changed by the two tags.
-
-The full forms are `\~vmoe~motionblur(180)` and `\~vmoe~dblur(45,32)`. Other renderers may ignore these extensions.
 
 ### Soft edges without steps
 
@@ -2226,7 +2242,9 @@ Pixels are those of the video that is drawn on. The same script gives a blur twi
 
 `\shutter(angle[,phase])`, line, on the `\camera` line
 
-Blurs the cards as a film camera does when the camera moves. 180 is the usual angle, 0 is off, up to 720. Only the camera's movement blurs, not a card's own `\move`. The faster the camera, the longer the blur.
+Blurs the cards as a film camera does when the camera moves. The angle says how long the shutter stands open: 360 is the time of a whole frame, 180, the usual one, half of it. 0 is off, 720 the most. Only the camera's movement blurs, not a card's own `\move`. The faster the camera, the longer the blur.
+
+The phase says when the shutter opens, in the same measure, counted from the frame's own time. Left out, it is minus half the angle: the shutter opens as long before that time as it closes after it, and the blur lies evenly about the card. With `\shutter(180,0)` it opens at the frame's time, so the blur runs ahead of the card. With `\shutter(180,-180)` it closes then, and the blur trails behind. After Effects has the same two settings, *Shutter Angle* and *Shutter Phase*.
 
 <!-- shot: anim=0:3 ms=50 -->
 ```ass

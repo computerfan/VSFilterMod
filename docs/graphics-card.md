@@ -6,7 +6,7 @@
 
 The filter draws subtitles on the CPU. For three kinds of heavy work the 64-bit filter can use the GPU (the graphics card) instead: particles made of thousands of lines, large noise patterns, and glass. The picture is the same, bit for bit. Only the time differs.
 
-It is **off** until you switch it on. All else is always drawn by the CPU: text, borders, `\bloom`, `\rays`, `\3d` cards, the light on them and the blur of a lens.
+It is **off** until you switch it on. All else is always drawn by the CPU: text, borders, `\bloom`, `\rays`, `\3d` cards, the light on them and the blur of a lens. The setting holds for the filter's own renderer and for [libass-vmod](libass-vmod.md). Ordinary [libass](install.md#libass) does not use the GPU.
 
 ## Is it for me?
 

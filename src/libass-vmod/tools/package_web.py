@@ -11,7 +11,7 @@ import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from offline import build
-from package_common import ROOT, git, licences, publish, revision, sources
+from package_common import ROOT, git, licences, page, publish, revision, sources
 
 
 def check_build(path, simde, *, parallel):
@@ -65,23 +65,10 @@ def package(args, dest):
         for name in ('ass-vmod.mjs', 'ass-vmod.wasm', 'render-worker.mjs'):
             if not (dest / 'web/parallel' / name).is_file():
                 raise FileNotFoundError('Missing parallel Worker file ' + name)
-    shutil.copy(ROOT / 'docs/libass-vmod.zh-CN.md', dest / 'README.zh-CN.md')
-    shutil.copy(ROOT / 'docs/libass-vmod-diagnostics.zh-CN.md', dest)
-    guide = (ROOT / 'docs/libass-vmod.md').read_text(encoding='utf-8')
-    def in_archive(match):
-        label, path = match.groups()
-        if path == 'libass-vmod.zh-CN.md':
-            return f'[{label}](README.zh-CN.md)'
-        if path == 'libass-vmod-diagnostics.zh-CN.md':
-            return match.group()
-        if path == '../LICENSE':
-            return f'[{label}](LICENSE)'
-        if path.startswith('../src/libass-vmod/web/'):
-            return f'[{label}]({path.removeprefix("../src/libass-vmod/")})'
-        name = path[3:] if path.startswith('../') else 'docs/' + path
-        return f'{label} (source.zip / {name})'
-    guide = re.sub(r'\[([^\]]+)\]\(((?!https?://)[^)]*)\)', in_archive, guide)
-    (dest / 'libass-vmod.md').write_text(guide, encoding='utf-8')
+    pages = {'libass-vmod-web.md': 'README.md', 'libass-vmod-web.zh-CN.md': 'README.zh-CN.md',
+             'libass-vmod-diagnostics.zh-CN.md': 'libass-vmod-diagnostics.zh-CN.md'}
+    for source, name in pages.items():
+        page(source, dest / name, pages)
     notices = licences(dest)
     # Keep the math coefficients' notice in both the source and binary SDK.
     lens = (ROOT / 'src/subtitles/WasmLens.h').read_text(encoding='utf-8')

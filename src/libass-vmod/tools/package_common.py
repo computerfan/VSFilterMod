@@ -1,6 +1,7 @@
 """Shared source, licensing and archive steps for libass-vmod SDKs."""
 import hashlib
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -36,6 +37,24 @@ def revision(folder):
     if git(folder, 'status', '--porcelain'):
         raise SystemExit(f'Commit the sources to package matching binaries and sources in {folder}')
     return git(folder, 'rev-parse', 'HEAD')
+
+
+def page(source, dest, known):
+    """Copy a page of docs/ into a package. `known` maps pages to their names in there; other links become the place in source.zip."""
+    def link(match):
+        label, target = match.groups()
+        path, mark, anchor = target.partition('#')
+        if not path or re.match(r'https?://', path):
+            return match.group()
+        if path in known:
+            return f'[{label}]({known[path]}{mark}{anchor})'
+        if path == '../LICENSE':
+            return f'[{label}](LICENSE)'
+        if path.startswith('../src/libass-vmod/web/') and 'libass-vmod-web.md' in known:
+            return f'[{label}]({path.removeprefix("../src/libass-vmod/")})'
+        return f'{label} (source.zip / {path[3:] if path.startswith("../") else "docs/" + path})'
+    text = (ROOT / 'docs' / source).read_text(encoding='utf-8')
+    dest.write_text(re.sub(r'\[([^\]]+)\]\(([^)\s]+)\)', link, text), encoding='utf-8')
 
 
 def licences(dest):

@@ -352,11 +352,11 @@ What the two draw differently is on the page [Beside other renderers](other-filt
 
 > New in r5.3.1-vmod.1.
 
-[libass-vmod](libass-vmod.md) is a third renderer in the DLL. libass, HarfBuzz and FreeType choose the fonts and shape the letters, in place of Windows, and this filter does the rest, so it draws [all of the tags](tags.md). It is off unless you choose it:
+[libass-vmod](libass-vmod.md) is a third renderer in the DLL. libass, HarfBuzz and FreeType choose the fonts and shape the letters, in place of Windows, and this filter does the rest, so it draws [all of the tags](tags.md). Its page says what it is good for and [what looks different](libass-vmod.md#what-looks-different). It is off unless you choose it:
 
 - **Aegisub:** the subtitles provider `CSRI/libass-vmod_textsub`.
 - **AviSynth, VapourSynth:** `TextSubMod(..., renderer="libass-vmod")`, in AviSynth `MaskSubMod(..., renderer="libass-vmod")` too.
-- **DirectShow players:** the DWORD `Libass` of the section above, set to 2.
+- **DirectShow players:** the DWORD `Libass` of the section above, set to 2, then open the video again.
 
 By qwe7989199 ([#13](https://github.com/computerfan/VSFilterMod/pull/13)).
 

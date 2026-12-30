@@ -9,7 +9,7 @@ A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra overr
 | Page | What is in it |
 |---|---|
 | [Installing and using](docs/install.md) | Aegisub, MPC-BE and other players, madVR, AviSynth and VapourSynth, burning a script into a video, libass |
-| [libass-vmod](docs/libass-vmod.md) | the letters of libass with the effects of this filter: a renderer to choose in Aegisub, players, AviSynth and VapourSynth, and a library for other programs and for web pages |
+| [libass-vmod](docs/libass-vmod.md) | the letters of libass with the effects of this filter: a renderer to choose in Aegisub, players, AviSynth and VapourSynth, also for [web pages](docs/libass-vmod-web.md) and [other programs](docs/libass-vmod-library.md) |
 | [HDR](docs/hdr.md) | what HDR is, where subtitles belong in it and how film and television handle that, light in a script (`&HFFFFFF&@400`, `\hdr400`), and burning a script into HDR video |
 | [All tags](docs/tags.md) | with pictures, since which version each one is there, and what draws differently in old scripts |
 | [Tags a script brings itself](docs/made-tags.md) | how to write one, as formulas or as a small program, with [samples](docs/samples/README.md): smoke, ink, sand, water, melting and dissolving letters |

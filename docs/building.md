@@ -39,7 +39,7 @@ msbuild VSFilterMod.sln /m /t:Rebuild "/p:Configuration=Release (MOD)" /p:Platfo
 
 This leaves out what draws [on the GPU](graphics-card.md), with its shaders. The 32-bit filter never has it.
 
-With the Vulkan SDK installed, `/p:VmodVulkan=true` adds the Vulkan path of [libass-vmod](libass-vmod.md#acceleration) to the 64-bit filter. The releases are built without it. That renderer's library for other programs, and its player for web pages, have [a build of their own](libass-vmod.md#building).
+With the Vulkan SDK installed, `/p:VmodVulkan=true` lets the GPU do the blurs of the renderer [libass-vmod](libass-vmod.md#the-gpu) in the 64-bit filter. The releases are built without it. That renderer's [library for other programs](libass-vmod-library.md#building) and its [player for web pages](libass-vmod-web.md#building) have builds of their own.
 
 The results:
 
@@ -83,7 +83,7 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 
 | Folder | What it holds |
 |---|---|
-| `tests` | tests of the formulas, run with Python |
+| `tests` | [tests](../tests/README.md) that draw frames with a built filter, run with Python |
 | `src/vsfilter` | the ways in: DirectShow, AviSynth, VapourSynth, VirtualDub, CSRI (Aegisub), and the filter beside madVR |
 | `src/subtitles` | reading scripts and drawing them. `TagTable.h` lists the tags, `RTS.cpp` reads and draws them, `STS.cpp` the files |
 | `src/subpic` | pictures and colour conversion |

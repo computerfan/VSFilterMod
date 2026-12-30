@@ -58,7 +58,7 @@ On GitHub, the workflow runs them after every build, as the job `test`.
 | `t_shadow.py` | [the shadow of a border too thin to be seen](../docs/tags.md#the-shadow-of-a-very-thin-border) is that of `\bord0`, beside other tags, and never goes out while a `\t` takes the border away |
 | `t_sweep.py` | [`\kf`](../docs/tags.md#the-edge-of-a-sung-syllable-kf): the edge goes over a box at one speed beside borders, blurs, on cards and upside down; a word cut by a clip or the picture's edge has the colours it has whole, in every way of drawing; and [before its time](../docs/tags.md#before-a-syllable-is-sung) a syllable shows nothing of its first colour |
 | `t_tags.py` | every tag of `src/subtitles/TagTable.h` in a small scene of its own: with its value behind the name and in brackets, in the full form, and with a longer name; and whether the docs name it |
-| `t_libass_vmod.py` | the renderer [libass-vmod](../docs/libass-vmod.md): in each scene of `t_tags.py` the tag is seen on its letters, and a drawing in place of the words is the same picture as the default renderer's; words stand where the default renderer has them |
+| `t_libass_vmod.py` | the renderer [libass-vmod](../docs/libass-vmod.md), which has [more tests of its own](../src/libass-vmod/tests/README.md): in each scene of `t_tags.py` the tag is seen on its letters, and a drawing in place of the words is the same picture as the default renderer's; words stand where the default renderer has them |
 | `t_old_tags.py` | the tags of VSFilterMod r5.3.1 and older by their numbers: [fractions in `\fs`, `\k` and `\clip`](../docs/tags.md#fractions-in-fs-k-and-clip) and syllables without a length; [full turns](../docs/tags.md#full-turns-frx-fry-frz); what a 1 is in [`\rnd`](../docs/tags.md#what-rnd-counts-in), with the random numbers of a seed, and in [`\z`](../docs/tags.md#z-coordinate); a colour at all [256 opacities](../docs/tags.md#a-see-through-colour-to-the-level) over four pictures; gradients of one colour and of four; images [inside a border, under a blur, in a `\t`](../docs/tags.md#see-through-parts-inside-a-border) and where they begin again; [a `\t` that has not begun](../docs/tags.md#before-a-t-begins) changes nothing; 3000 lines that start on the frame that is asked for |
 | `t_two_ways.py` | tags that say the same thing in two ways have to give the same picture: `\fscx` with `\fscy` and `\fsc`; `\moves3` and `\moves4` whose first two points are the same, against their formula and with an even curve behind them; the opacity of an image, set before `\$img`, behind it and in the style |
 | `t_clip_place.py` | [where a vector clip cuts](../docs/tags.md#where-a-vector-clip-cuts): a box drawn as a vector clip against `\clip(x1,y1,x2,y2)`, at the picture's edges, as `\iclip`, under `\movevc` and in every way of drawing |
@@ -137,7 +137,7 @@ python tests\bench.py --compare old\VSFilterMod.dll --cases noise cards bloom --
 python tests\check_glass.py old\VSFilterMod.dll "bin\x64\VSFilter\Release (MOD)\VSFilterMod.dll"
 ```
 
-After a change that must not alter any picture, such as moving code or making it faster, run these four. Together they take about a minute:
+After a change that must not alter any picture, such as moving code or making it faster, run these six. Together they take about a minute:
 
 ```cmd
 python tests\check_random.py old.dll new.dll
@@ -148,7 +148,7 @@ python tests\check_random.py new.dll
 python tests\check_docs.py old.dll new.dll
 ```
 
-The first draws 1,000 scripts of one to five lines. `--lens` looks at most of them through a camera with `\dof` or `\shutter`. `--masks` puts cards into groups and lets the lines read them with every form of `\mask`. `--apertures` blurs them by `\dof` with every width and shape, even and soft. Another `--seed` makes other scripts, and the same one always makes the same. A script that comes out differently is written to `bin\random`, and `--first` with its number and `--cases 1` draws it alone. Where a change is meant to alter pictures, `check_docs.py` names the examples that did.
+`check_random.py` with two filters draws 1,000 scripts of one to five lines. `--lens` looks at most of them through a camera with `\dof` or `\shutter`. `--masks` puts cards into groups and lets the lines read them with every form of `\mask`. `--apertures` blurs them by `\dof` with every width and shape, even and soft. Another `--seed` makes other scripts, and the same one always makes the same. A script that comes out differently is written to `bin\random`, and `--first` with its number and `--cases 1` draws it alone. Where a change is meant to alter pictures, `check_docs.py` names the examples that did.
 
 `check_vapoursynth.py` needs VapourSynth, of the same kind (64-bit) as the builds, and takes the path of its `vspipe.exe` as `--vspipe` where that is not on the PATH. `check_files.py` needs it too, and takes the `python.exe` that VapourSynth belongs to as `--python`.
 
@@ -163,9 +163,9 @@ python tests\bench_avisynth.py bin\avs_frames.exe new.dll --before old.dll --cas
 python tests\bench_pipeline.py old.dll new.dll ffms2.dll --out bin\encode
 ```
 
-## Comparing with computerfan/master
+## Comparing with an earlier commit
 
-Build the exact reference commit and the candidate with the same compiler, architecture and configuration. Keep a record of the two revisions. Use a separate DLL for the reference even when testing CPU mode. Compare raw pixels before encoding. A difference of one level in one channel is a failure.
+The reference is a build of the commit before your change, such as the head of `master`; the candidate is your build. Build both with the same compiler, architecture and configuration. Keep a record of the two revisions. Use a separate DLL for the reference even when testing CPU mode. Compare raw pixels before encoding. A difference of one level in one channel is a failure.
 
 ```powershell
 $ref = 'reference\VSFilterMod.dll'
@@ -204,13 +204,13 @@ For the short motion-blur masks, build `tests/blur_strip.cpp` in an x64 Native T
 
 ## GPU comparisons
 
-`python -X utf8 tests/check_single_dll.py candidate.dll --reference reference.dll` checks the actual shader bytes, copies one DLL at a time into an otherwise empty Unicode directory, drops SDK paths in a test subprocess, verifies there are no child processes, checks that no graphics library is loaded unless the card is asked for, checks startup with the automatic choice, tries unavailable Vulkan and forced staging, and unloads during initialization. Add `--require-device` on supported hardware to require GPU output. The reuse case seeks backwards in a new scene and checks that both Vulkan paths perform fresh pixel comparisons. The Vulkan ICD simulation uses environment variables in a child process and may be ignored in privileged sessions.
+`python -X utf8 tests/check_single_dll.py candidate.dll --reference reference.dll` checks the actual shader bytes, copies one DLL at a time into an otherwise empty Unicode directory, drops SDK paths in a test subprocess, verifies there are no child processes, checks that no graphics library is loaded unless the GPU is asked for, checks startup with the automatic choice, tries unavailable Vulkan and forced staging, and unloads during initialization. Add `--require-device` on supported hardware to require GPU output. The reuse case seeks backwards in a new scene and checks that both Vulkan paths perform fresh pixel comparisons. The Vulkan ICD simulation uses environment variables in a child process and may be ignored in privileged sessions.
 
 For an x64 build made with `/p:VSFMEnableGPU=false`, pass `--cpu-only` to `check_single_dll.py`. It checks that all twelve shader resources are absent, verifies the same pixels and rejects GPU activity even when the test requests Vulkan.
 
 For fault injection, use a **separate test build** of the x64 solution with `/p:VSFMGpuFaultTest=true`. Run `python -X utf8 tests/check_single_dll.py test.dll --reference reference.dll --faults` on a Vulkan and OpenGL capable machine. This exercises missing system libraries and entry points, initialization failure, exceptions, late completions, bad status and mismatched pixels. The `vulkan-runtime` case withholds only Vulkan so the OpenGL fallback can be checked even if driver environment overrides are ignored. The `probe-different` and `probe-timeout` cases delay the first comparison and exercise failures during a separately timed verification. It checks delayed OpenGL setup after slow, wrong or failed Vulkan results, including the case when OpenGL is unavailable. It also reopens a script twice during a stalled dispatch and checks that new scenes can use the GPU again after teardown. It also holds two abandoned initializations open, checks that the next two edits fall back to the CPU, and verifies recovery after both initializations exit. Rebuild normally before packaging. The ordinary test rejects a DLL containing the fault control.
 
-The candidate needs only its x64 DLL. See [Drawing on the graphics card](../docs/graphics-card.md) for the settings and the words of the trace. All GPU benchmarks below take an old and a new DLL. Keep the two sets in separate directories. Use a fresh output directory for each clip or host comparison.
+The candidate needs only its x64 DLL. See [Drawing on the GPU](../docs/graphics-card.md) for the settings and the words of the trace. All GPU benchmarks below take an old and a new DLL. Keep the two sets in separate directories. Use a fresh output directory for each clip or host comparison.
 
 ```powershell
 $old = 'old\VSFilterMod.dll'

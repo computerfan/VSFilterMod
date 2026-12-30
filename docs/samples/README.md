@@ -1,4 +1,14 @@
-# Samples of tags a script brings itself
+# Samples
+
+| Sample | What it shows |
+|---|---|
+| [the scripts below](#tags-a-script-brings-itself) | smoke, ink, liquid, sand and more, as tags that a script brings itself |
+| [banner.ass](#a-whole-scene) | a finished scene: glass, cards, lights and a camera |
+| [lettering.ass](lettering.ass) | *(r5.3.1-vmod.1)* [captions and lettering](../lettering.md): plates, stickers, solid letters, a shine, a marker, letters one after another |
+| [motion/example.ass](motion/example.ass) | *(r5.3.1-vmod.1)* [motion blur of flat lines](../tags.md#flat-line-motion-blur): angles, phases, directions |
+| [hardsub](hardsub) | AviSynth and VapourSynth scripts that burn subtitles into a video, for ordinary video and for [HDR](../hdr.md) |
+
+## Tags a script brings itself
 
 > New in r5.3.1-vmod.
 
