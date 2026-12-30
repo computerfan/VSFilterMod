@@ -109,7 +109,9 @@ reg add HKCU\Software\Gabest\VSFilterMod\General /v GPUDevice /t REG_SZ /d "NVID
 **噪声。** `screen` 为 0 或 1 的平滑图案和脉络图案（`type` 0 和 1）。
 
 - 面积至少 131,072 像素，宽度至少 96，并且大部分被覆盖。
-- 噪声尺寸至少为视频的 40 像素，1 到 6 个八度，2 到 8 种颜色。
+- 噪声尺寸至少为视频的 0.5 像素，1 到 6 个八度，2 到 8 种颜色。条纹图案（type 2）仍由 CPU 绘制。
+- 自动模式先试 Vulkan。若不可用、像素不符或初测耗时达到 CPU 的两倍，再试 OpenGL。
+- 大面积填充时，自动模式可把不同的行交给 CPU 和独立显卡分担。设置环境变量 `VSFILTERMOD_NOISE_SPLIT=0` 可关闭分担，`1` 允许集成显卡也参与。连续三次比单独绘制慢或持平，就停止这类分担。
 - 不含透视，也不含 `\kf` 正在扫过的音节。
 
 **玻璃。** 带 [`\glass`](tags.md#glass-glass) 的行，可以是平面的，也可以在有灯光的 `\3d` 卡片上，在 `\group` 里或 `\mask` 下也行。CPU 生成字形和颜色，GPU 负责把斜边磨圆、折射后面的画面、计算光照。
@@ -120,5 +122,6 @@ reg add HKCU\Software\Gabest\VSFilterMod\General /v GPUDevice /t REG_SZ /d "NVID
 - 带 `\rays` 的字也要单独往返，因为它的光线会落在下一个字上。
 - 以下情况由 CPU 绘制：有 `\cast` 卡片投下阴影，一张卡片上超过 16 盏灯，或摄像机使用三种鱼眼镜头之一（[`\lens`](tags.md#lenses-lens) 1 到 3）。
 - 一行玻璃最多 150 万像素。
+- 自动模式先逐字节核对两次。若 GPU 初测用时在 CPU 的 90% 到 140% 之间，利用正常绘制再试至多三次。至少两次用时低于 CPU 的 90%，才继续使用 GPU。
 
 环境变量、诊断输出和选择规则的细节见[英文页](graphics-card.md#looking-closer)。

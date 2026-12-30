@@ -177,6 +177,8 @@ python -X utf8 tests/check_docs.py $ref $new
 python -X utf8 tests/check_particle_gpu.py $new --reference $ref --mode cpu
 python -X utf8 tests/check_particle_gpu.py $new --reference $ref --require-device
 python -X utf8 tests/check_noise_gpu.py $new --reference $ref --require-device
+python -X utf8 tests/check_noise_gpu.py $new --reference $ref --require-device --fine
+python -X utf8 tests/check_noise_split.py $new
 # Clear the global and per-effect preferences to exercise automatic detection.
 python -X utf8 tests/check_particle_gpu.py $new --reference $ref --mode default --count 25000 --cases plain scale small still --require-device
 python -X utf8 tests/check_noise_gpu.py $new --reference $ref --modes default cpu --require-device
