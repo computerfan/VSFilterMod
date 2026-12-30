@@ -5,7 +5,8 @@
 #include <atlbase.h>
 #include <atlcoll.h>
 //#include <winioctl.h> // platform sdk
-#include <winddk\ntddcdvd.h>
+#include <devioctl.h> // (the SDK's headers of devices want it before them)
+#include <ntddcdvd.h>
 
 class CDVDSession
 {
