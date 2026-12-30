@@ -23,7 +23,7 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 | `\rnd` `\rndx` `\rndy` `\rndz` `\rnds` | [Roughens the outline](#boundaries-deforming) | r1 | r5.3.1-vmod, r5.3.1-vmod.1 |
 | `\motionblur` `\dblur` | [Flat line motion blur](#flat-line-motion-blur) | r5.3.1-vmod.1 |  |
 | `\bord` `\shad` | [The shadow of a very thin border](#the-shadow-of-a-very-thin-border) stays | ASS | r5.3.1-vmod.1 |
-| `\xblur` `\yblur` | [Blurs in one direction](#directional-blur) | r5.2.7b | r5.3.1-vmod |
+| `\xblur` `\yblur` | [Blurs sideways only, or up and down only](#blur-in-x-or-y-alone) | r5.2.7b | r5.3.1-vmod |
 | `\blur` `\be` | [Soft edges without steps](#soft-edges-without-steps) | VSFilter | r5.3.1-vmod.1 |
 | `\dither` | [Fine noise in place of the last steps](#fine-noise-instead-of-steps-dither), for glows, gradients and fades | r5.3.1-vmod.1 |  |
 | `\mbord` `\mbsoft` | [Extra borders and soft transitions](lettering.md#borders) | r5.3.1-vmod.1 |  |
@@ -107,6 +107,8 @@ Every tag this filter adds to ASS: the version it came in, what it does, example
 **About the values.** Values in square brackets may be left out. Lengths are script pixels (`PlayResX`, `PlayResY`), angles are degrees, times are milliseconds. A value animates with `\t` unless its table says *fixed*. A *text* tag works from where it stands to the end of the line or the next `\r`, as `\1c` does. A *line* tag counts for the whole line, as `\pos` does, and `\r` does not undo it.
 
 **About `$`.** In `\$vc`, `\$va`, `\$img` and `\$noise` the `$` stands for a number from 1 to 4. It says which of the line's four colours the tag takes the place of, as in `\1c` to `\4c`: 1 the letters, 2 the karaoke colour, 3 the border, 4 the shadow. So `\1noise(...)` fills the letters and `\3noise(...)` their border.
+
+**About names.** What After Effects, Nuke and other programs call these things, and by which method the filter works each of them out, is in [In other programs, and how it is done](#in-other-programs-and-how-it-is-done).
 
 The parts on tags older than r5.3.1-vmod are the text of the [wiki page](https://github.com/computerfan/VSFilterMod/wiki/New-Tags) as it stands, with a note under each heading that says since which version the tag is there and what has changed. Only `\org` and `\rnds` are not in the wiki.
 
@@ -687,7 +689,7 @@ A line with a border throws the shadow of letter and border together. Without a 
 
 > *Changed in r5.3.1-vmod.1.* Such a thin border was not drawn, but the filter still waited for it to throw the shadow. The shadow was missing with `\bord0.05`, and in the last frames of a `\t(\bord0)` it went out and came back. The fix comes from Masaiki ([1837efae](https://github.com/Masaiki/VSFilterMod/commit/1837efae13e789c9bab901022ba8984508ef4d6b)).
 
-### Directional blur
+### Blur in x or y alone
 
 > Since r5.2.7b. *Changed in r5.3.1-vmod.1:* counts in pixels of the video again, or of [`LayoutRes`](#the-size-a-script-was-made-for-layoutresx-layoutresy) where the script names it, [as `\blur` does](#what-blur-counts-in). In r5.3.1-vmod it counted in script pixels with `ScaledBorderAndShadow: yes`.
 
@@ -696,6 +698,8 @@ A line with a border throws the shadow of letter and border together. Without a 
 `\yblur<arg>`
 
 Similar to \blur but only blurs in x or y direction. Animatable by \t.
+
+The [wiki](https://github.com/computerfan/VSFilterMod/wiki/New-Tags) calls this *directional blur*. In After Effects that name means a blur along any angle, which is [`\dblur`](#flat-line-motion-blur) here.
 
 *Example*
 
@@ -1007,7 +1011,7 @@ Until its time comes, a syllable has the colour of `\2c` and nothing of that of 
 
 `\t(t1,t2,tags\~vmoe~curve(formula))`
 
-A `\t` brings its values from the old ones to the new ones evenly. Its acceleration can only make it begin slowly or end slowly. With a curve, a formula says how far the values have come at each moment. So a `\t` can slow down at both ends, go a little too far and come back, swing like a spring, bounce, or go in steps.
+This is *easing*: how fast a thing starts, goes and stops. A `\t` brings its values from the old ones to the new ones evenly. Its acceleration can only make it begin slowly or end slowly. With a curve, a formula says how far the values have come at each moment. So a `\t` can slow down at both ends, go a little too far and come back, swing like a spring, bounce, or go in steps.
 
 <!-- shot: cells=~vmoe~curve cols=3 anim=0:3 h=110 ms=50 -->
 ```ass
@@ -1739,16 +1743,16 @@ Everything in this part is new in r5.3.1-vmod.
 
 ### Glass: `\glass`
 
-`\glass(strength[,highlight[,bevel[,body[,angle]]]])`, text
+`\glass(strength[,highlight[,bevel[,tint[,angle]]]])`, text
 
-The line becomes glass: it bends the picture behind it and takes its colour from `\1c`. `\glass` alone ends it. The tag takes the place of a blend mode, so a `\blend` after it ends it as well.
+The line becomes glass: it bends the picture behind it, as glass does by *refraction*, and takes its colour from `\1c`. `\glass` alone ends it. The tag takes the place of a blend mode, so a `\blend` after it ends it as well.
 
 | Value | Default | Meaning |
 |---|---|---|
 | strength | 40 | how far the picture is bent |
 | highlight | 0.5 | light on the edges that face the top left |
 | bevel | 0 | width of the rounded edge |
-| body | 0 | percent of the glass's own colour laid over what is seen through it |
+| tint | 0 | percent of the glass's own colour laid over what is seen through it |
 | angle | 50 | how steep the bevel is, for glass that is lit by a [`\light`](#lights-light) |
 
 <!-- shot: anim=0:3 w=470 h=200 bg=photo -->
@@ -1768,9 +1772,9 @@ What each value does:
 {\an5\pos(160,75)\fs84\bord0\1c&HFFF4E8&\glass(40,0.5,10)}Glass
 {\an5\pos(160,75)\fs84\bord0\1c&HFFF4E8&\glass(40,0.5,10,50)}Glass
 ```
-![One word of glass six times: bent a little, bent much, without a highlight, with a strong one, with a bevel, and with a bevel and a body](img/glass-values.png)
+![One word of glass six times: bent a little, bent much, without a highlight, with a strong one, with a bevel, and with a bevel and a tint](img/glass-values.png)
 
-The first row: a `strength` of 10 and of 60, and glass with no `highlight`. The second row: a `highlight` of 2, a `bevel` of 10, which rounds the edges, and the same with a `body` of 50, where half of what is seen is the glass's own colour.
+The first row: a `strength` of 10 and of 60, and glass with no `highlight`. The second row: a `highlight` of 2, a `bevel` of 10, which rounds the edges, and the same with a `tint` of 50, where half of what is seen is the glass's own colour.
 
 On a `\3d` card with a [`\light`](#lights-light) the lights take the highlight's place, and `angle` says how steep the bevel is for them:
 
@@ -2374,7 +2378,7 @@ A `darkness` of 40 and of 95, and the dark shadow with a `size` of 24, which mak
 
 `\occl(x,y,z[,radius[,strength]])`, line
 
-For the glare you draw around a light. The line fades when a card with `\cast` stands between the point `x,y` and the camera. `z` is the light's distance in front of the camera, `radius` the light's size, `strength` a percent. `\occl` alone turns it off.
+For the glare you draw around a light. A light that something hides has no glare: 3D programs call that *occlusion*. The line fades when a card with `\cast` stands between the point `x,y` and the camera. `z` is the light's distance in front of the camera, `radius` the light's size, `strength` a percent. `\occl` alone turns it off.
 
 <!-- shot: anim=0:4 ms=80 -->
 ```ass
@@ -2575,6 +2579,32 @@ The matte may move on the card. This is the [soft wipe](#soft-wipe) on a turned 
 | `card` | a layer mask: it lies in the layer's own coordinates and is turned with the layer |
 
 A depth channel holds one distance for each pixel. Nuke's manual warns that a Z merge can go wrong at see-through and motion-blurred edges for that reason. Its way out is deep images, which keep many distances for every pixel and need a lot of memory. Two for each pixel, as here, are enough for a line between two cards.
+
+## In other programs, and how it is done
+
+Most of these effects have a name in the film and games industry. It helps to find examples and to bring a look over from another program. The methods are published ones, given in the last column, and the code that does them is this filter's own. So a value here does not mean the same as the value of that name elsewhere, and the pictures are not meant to be equal.
+
+| Tag | Elsewhere | How it is done here |
+|---|---|---|
+| `\$vc` | 4-Color Gradient (After Effects) | the four corners' colours, mixed by the distance across and down (bilinear) |
+| `\$noise` | Turbulent Noise (After Effects) | [Perlin's improved noise](https://cs.nyu.edu/~perlin/noise/), in octaves of half the strength each. `warp` moves the place that is read by two more such patterns |
+| `\~vmoe~curve` | easing. Easy Ease and the graph editor (After Effects), `transition-timing-function` (CSS) | powers, Robert Penner's curve for `back`, Bézier curves solved by halving and Newton's method, Catmull-Rom for `spline` |
+| `\dither` | dither | [ordered dither](https://en.wikipedia.org/wiki/Ordered_dithering) with an even 8 × 8 pattern (Bayer, 1973) |
+| `\embolden` | [see there](#thicker-and-thinner-strokes-embolden) | each point of the outline goes outwards, so that both its edges stay parallel |
+| `\bloom` | bloom in games, Glow (After Effects) | a [Gaussian pyramid](https://persci.mit.edu/pub_abstracts/pyramid83_abs.html) (Burt and Adelson, 1983): the light at half the size again and again, each blurred, all added up. It is laid on as 1 − e^(−light), so a strong core runs to white and never clips |
+| `\glass` | refraction, a displacement map | the letters' coverage, blurred by the bevel, is read as heights. The slope at a pixel says from how far aside the picture behind it is taken |
+| `\rays` | light rays, light shafts, god rays. CC Light Rays (After Effects) | a radial blur, as in [GPU Gems 3](https://developer.nvidia.com/gpugems/gpugems3/part-ii-light-and-shadows/chapter-13-volumetric-light-scattering-post-process), but not from single samples: running sums along each ray on a polar grid give the exact sum for any length, without steps |
+| `\motionblur`, `\shutter` | motion blur, shutter angle, shutter phase | the mean of the coverage along the way of each pixel while the shutter is open, with a sample for every pixel of the longest way |
+| `\dblur` | Directional Blur (After Effects) | the same along a straight line |
+| `\3d`, `\camera` | a 3D layer (After Effects), a Card (Nuke) | perspective projection of a plane |
+| `\light`, `\mat` | a 3D layer's Material Options (After Effects): ambient, diffuse, specular, shininess, metal | [Blinn's model](https://doi.org/10.1145/563858.563893) of 1977: diffuse light by the angle to the light, the highlight by the half-way vector |
+| `\lcone`, `\lfall` | Cone Feather, Falloff | the light grows weaker with the distance: along a smooth curve down to nothing, or by its square as real light does |
+| `\cast`, `\accept` | Casts Shadows, Accepts Shadows | from the pixel to each light the line of sight is tested against the other cards. There is no shadow map, so no steps at the edge of a shadow |
+| `\occl` | occlusion of a lens flare | the share of the light's disc that the cards leave free |
+| `\dof` | [see there](#depth-of-field-dof) | a sum over the iris, row by row from running sums |
+| `\mask(name)` | [track matte, holdout](#mattes-in-a-scene-front-behind-z-card) | the depth of the two nearest cards at each pixel |
+| `\sweep` | CC Light Sweep (After Effects) | a band of light by the distance from a line that moves over the word |
+| tags of the script's own | [see there](made-tags.md#what-other-programs-call-this) | |
 
 ## Old scripts
 

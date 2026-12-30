@@ -48,6 +48,21 @@ The filter drew these from `noise(x / 40, y / 40, 0.5, 1)`, `noise(x / 40, y / 4
 - `* amount` makes the patches stronger or weaker, and `clamp(…, 0, 1)` keeps the result between 0 and 1.
 - `mix(out, tint, …)` goes that far from the letters' own colour to the tint.
 
+## What other programs call this
+
+| Here | Elsewhere | How it is done here |
+|---|---|---|
+| a tag of the script's own | a pixel shader in games, the Expression node in Nuke | the text becomes a list of operations. Equal parts are worked out once, and the rest runs over 128 pixels at a time |
+| `pass` | a render pass | a picture of its own size, read between its pixels |
+| `sim` | a feedback buffer, a simulation on a grid | two pictures that take turns: one is read while the other is written, with a fixed step of time, so that a frame looks the same however it is reached |
+| `particles` | particles, sprites: Niagara in Unreal Engine, VFX Graph in Unity | a small WebAssembly program moves them, and the filter draws each as a soft dot |
+| `noise` | Turbulent Noise (After Effects) | [Perlin's improved noise](https://cs.nyu.edu/~perlin/noise/) of 2002, in octaves |
+| `sdf` | a signed distance field | an exact Euclidean distance transform, [see there](#the-distance-to-the-letters-sdf) |
+| `on shape` | an implicit curve, metaballs | marching squares: the outline is drawn where the field passes a half |
+| `on curve` | easing, a speed graph | [see there](tags.md#ready-made-curves) |
+
+The names help you to find more about a thing, and to bring an idea over from another program. The methods are published ones, and the code that does them is this filter's own. So a picture is not meant to be the same as that of the program next to it.
+
 ## Why it looks like this
 
 **The tag's name, `\~my~glimmer(...)`.** No tag of ASS begins with `~`. libass's [guide to the format](https://github.com/libass/libass/wiki/ASS-File-Format-Guide) says that no tag that is drawn ever will, and leaves the form `\~name~tag(values)` to other programs for what they want to keep in a line. So VSFilter, libass and older VSFilterMod pass over the whole tag with its values, and draw the line without the effect. A plain new name could not promise that, since old renderers read tags by their first letters: they take `\bloom` for `\b`. (The guide has notes in mind that draw nothing. This filter uses the form for tags that draw, because nothing else is passed over as surely.)

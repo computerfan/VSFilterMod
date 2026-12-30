@@ -6,7 +6,7 @@ A colour in a script can say how bright it is, [`&HFFFFFF&@400`](tags.md#brighte
 
 - [What HDR is](#what-hdr-is)
 - [Subtitles in HDR video](#subtitles-in-hdr-video)
-- [How the trade does it](#how-the-trade-does-it)
+- [How the industry does it](#how-the-industry-does-it)
 - [Brightness in a script](#brightness-in-a-script)
 - [In a player](#in-a-player)
 - [Burning into a video](#burning-into-a-video)
@@ -81,7 +81,7 @@ The right way is to treat the subtitle as what it is: an SDR picture whose white
 
 This filter then goes one step further than any SDR subtitle can: a colour may have light above white.
 
-## How the trade does it
+## How the industry does it
 
 This is what film, television and streaming do with white, text and subtitles in HDR. The filter follows it.
 
