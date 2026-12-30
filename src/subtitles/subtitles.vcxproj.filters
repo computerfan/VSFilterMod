@@ -56,6 +56,9 @@
     <ClCompile Include="GlassClient.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="CanvasClient.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="NoiseRow.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -274,7 +277,19 @@
     <ClInclude Include="GlassClient.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="CanvasClient.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="GlassProtocol.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="CanvasProtocol.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="CanvasPasses.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LensSteps.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="NoiseProtocol.h">
@@ -296,6 +311,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="gpu\Glass.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="gpu\Canvas.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="gpu\Drawings.h">

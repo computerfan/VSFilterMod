@@ -1,0 +1,196 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The pieces of words that lie on a frame, one over another, as OverlayMix.cpp puts them there. The picture is cut into
+// squares. Each invocation is one pixel of a square, and takes the pieces that reach into the square in their order, so no
+// piece has to wait for another one to be finished. CanvasProtocol.h says what lies where.
+//
+// All of it is in whole numbers, by the same formulas as on the processor, which gives the same bits. Two modes work in
+// doubles, and are written here as they are there. Glows and rays, whose light glow.comp and rays.comp have made by then,
+// are pieces like the others. They are worked out in floats, so a pixel in a few thousand comes out 1 level apart.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "piece.glsl"
+#include "light.glsl"
+layout(std430, binding = 1) buffer Picture { uint picture[]; };
+layout(std430, binding = 2) readonly buffer Tables { uint tables[]; };
+layout(std430, binding = 3) readonly buffer Under { uint under[]; }; // field[] again: the picture as it was under glass
+layout(push_constant) uniform Push { uint squares; } push; // where the list of this round's squares is in data[]
+
+const uint ADD = 2, SUBTRACT = 3, MULTIPLY = 4, SCREEN = 5, DIFFERENCE = 6, REVERSE = 7, INVERSE = 8, SOFT = 9, HARD = 10,
+           COLOUR = 11, LUMINOSITY = 12, DODGE = 13, BURN = 14, OVERLAY = 1, GLOW = 101, RAYS = 102, SOFT_RAYS = 103, LAYER = 104;
+
+// s_bayer4: an ordered dither, thresholds from 0 to 1
+const float bayer[16] = float[](0.5, 8.5, 2.5, 10.5, 12.5, 4.5, 14.5, 6.5, 3.5, 11.5, 1.5, 9.5, 15.5, 7.5, 13.5, 5.5);
+
+uvec3 div255(uvec3 x) { x += 1; return (x + (x >> 8)) >> 8; }  // div_255_fast
+
+double lum(dvec3 c) { precise double l = 0.3lf * c.x + 0.59lf * c.y + 0.11lf * c.z; return l; } // red, green, blue
+
+// blendSetLum
+dvec3 withLum(dvec3 c, double l)
+{
+    precise double d = l - lum(c);
+    precise dvec3 r = c + d;
+    precise double L = lum(r);
+    double n = min(r.x, min(r.y, r.z)), x = max(r.x, max(r.y, r.z));
+    if(n < 0.0lf && L - n > 1e-9lf) r = L + (r - L) * L / (L - n);
+    if(x > 1.0lf && x - L > 1e-9lf) r = L + (r - L) * (1.0lf - L) / (x - L);
+    return r;
+}
+
+// a mode that has a table: what comes of the light below and of the colour
+uint looked(uint table, uint below, uint colour)
+{
+    uint at = table << 16 | below << 8 | colour;
+    return tables[at >> 2] >> (at & 3) * 8 & 255;
+}
+
+// blendMixColor
+uvec3 mixed(uint mode, uvec3 d, uvec3 c)
+{
+    switch(mode)
+    {
+    case OVERLAY: return mix(255 - 2 * div255((255 - c) * (255 - d)), 2 * div255(c * d), lessThan(d, uvec3(128)));
+    case ADD: return min(c + d, uvec3(255));
+    case SUBTRACT: return d - min(c, d);
+    case MULTIPLY: return div255(c * d);
+    case SCREEN: return 255 - div255((255 - c) * (255 - d));
+    case DIFFERENCE: return max(c, d) - min(c, d);
+    case REVERSE: return c - min(c, d);
+    case INVERSE: return c - min(c, 255 - d);
+    case COLOUR:
+    case LUMINOSITY:
+    {
+        // (the compiler of the processor's code multiplies too. A pixel in 10,000 still comes out 1 level apart)
+        precise dvec3 s = dvec3(c.zyx) * (1.0lf / 255.0lf), b = dvec3(d.zyx) * (1.0lf / 255.0lf);
+        precise dvec3 r = clamp(mode == COLOUR ? withLum(s, lum(b)) : withLum(b, lum(s)), 0.0lf, 1.0lf) * 255.0lf + 0.5lf;
+        return uvec3(r).zyx;
+    }
+    case SOFT: case HARD: case DODGE: case BURN:
+    {
+        uint t = mode < COLOUR ? mode - SOFT : mode - DODGE + 2;
+        return uvec3(looked(t, d.x, c.x), looked(t, d.y, c.y), looked(t, d.z, c.z));
+    }
+    }
+    return c;
+}
+
+// shareLeft
+uint shows(uvec3 d, uvec3 b)
+{
+    uvec3 part = mix(b * 255 / max(d, uvec3(1)), mix((255 - b) * 255 / max(255 - d, uvec3(1)), uvec3(255), equal(d, uvec3(255))),
+                     greaterThanEqual(b, d));
+    return (part.x + part.y + part.z) / 3;
+}
+
+// shareAlpha
+uint left(uint was, uvec3 d, uvec3 b, uint a) { return was * (255 * 255 - a * (255 - shows(d, b))) / (255 * 255); }
+
+// groupCover: how much a pixel of a group covers
+uint holding(uvec3 c, uint alpha) { return max(255 - alpha, max(c.x, max(c.y, c.z))); }
+
+void main()
+{
+    uvec2 at = gl_LocalInvocationID.xy + 8 * uvec2(gl_WorkGroupID.y & 3, gl_WorkGroupID.y >> 2);
+    uint square = push.squares + gl_WorkGroupID.x * SQUARE;
+    uint pixel = (data[square + 3] * SIDE + at.y) * SIDE + at.x;
+    uint place = data[square], first = data[square + 1], end = first + data[square + 2];
+    ivec2 q = ivec2(place & 0xffff, place >> 16) * int(SIDE) + ivec2(at);
+
+    uint now = picture[pixel];
+    uvec3 d = channels(now);
+    uvec3 before = d; // under the last letters that send out rays
+    uint alpha = now >> 24;
+    for(uint i = first; i < end; ++i)
+    {
+        uint p = data[i];
+        ivec2 c = q - ivec2(data[p], data[p + 1]);
+        if(outside(c, ivec2(data[p + 2], data[p + 3]))) continue;
+        uint flags = data[p + 6], mode = flags >> 8;
+        if(mode == GLOW)
+        {
+            uint at = data[p + 4] + 3 * (uint(c.y) * data[p + 5] + uint(c.x));
+            vec3 l = light(at);
+            if(l.x + l.y + l.z < 0.0005) continue;
+            vec3 glow = 1.0 - exp(-uintBitsToFloat(data[p + 12]) * l);
+            uvec3 lit = min(d + uvec3(glow * vec3(255 - d) + bayer[(q.y & 3) * 4 + (q.x & 3)] / 16.0), uvec3(255));
+            if((flags & SHARE) != 0 && lit != d) alpha = left(alpha, d, lit, 255);
+            d = lit;
+            continue;
+        }
+        if(mode == RAYS || mode == SOFT_RAYS)
+        {
+            // The letters hide the rays: they were drawn right before. Where they do in part, the rays go by the picture that was
+            // under the letters
+            uint letters = data[p + 9], was = data[p + 10];
+            ivec2 on = q - ivec2(data[letters], data[letters + 1]), size = ivec2(data[letters + 2], data[letters + 3]);
+            bool over = !outside(on, size);
+            if(over && was != 0) before = channels(under[was + uint(on.y * size.x + on.x)]);
+            float dither = bayer[(q.y & 3) * 4 + (q.x & 3)] / 16.0, strength = uintBitsToFloat(data[p + 12]);
+            uvec3 lit;
+            if(mode == SOFT_RAYS)
+            {
+                vec3 l = max(light(data[p + 4] + 3 * (uint(c.y) * data[p + 5] + uint(c.x))), vec3(0));
+                if(l.x + l.y + l.z <= 0) continue;
+                lit = min(d + uvec3(min(l * strength, vec3(1)) * vec3(255 - (over ? before : d)) + dither), uvec3(255));
+            }
+            else
+            {
+                vec3 l = rayAt(data[p + 4], ivec2(data[p + 5], data[p + 8] >> 8), int(data[p + 8] & 255), c);
+                if(l.x + l.y + l.z <= 0) continue;
+                float hide = over ? 1.0 - float(covered(letters, on)) / 255.0 : 1.0;
+                if(hide <= 0) continue;
+                float away = length(vec2(c) + 0.5 - vec2(uintBitsToFloat(data[p + 7]), uintBitsToFloat(data[p + 11])));
+                vec3 glow = 1.0 - exp(-l * (away * strength));
+                lit = min(d + uvec3(hide * glow * vec3(255 - (hide < 1 ? before : d)) + dither), uvec3(255));
+                // (for the rays of the next lamp)
+                before = min(before + uvec3(glow * vec3(255 - before) + dither), uvec3(255));
+            }
+            if((flags & SHARE) != 0 && lit != d) alpha = left(alpha, d, lit, 255);
+            d = lit;
+            continue;
+        }
+        if(mode == LAYER)
+        {
+            // CompositeGroup. The squares of the group are finished: that was a round before this one
+            uint slot = data[data[p + 4] + (place >> 16) * data[p + 5] + (place & 0xffff)], had = picture[(slot * SIDE + at.y) * SIDE + at.x];
+            if(had == 0xff000000) continue;
+            uvec3 s = channels(had);
+            uint how = data[p + 7], rest = had >> 24;
+            if(how == 0) d = min(d * rest / 255 + s, uvec3(255));
+            else
+            {
+                uint a = holding(s, rest);
+                if(a == 0) continue;
+                uvec3 b = mixed(how, d, min(s * 255 / a, uvec3(255)));
+                rest = (flags & SHARE) != 0 ? 255 - a * (255 - shows(d, b)) / 255 : 255 - a;
+                d = (d * (255 - a) + b * a) / 255;
+            }
+            alpha = alpha * rest / 255;
+            continue;
+        }
+        if((flags & KEEP) != 0) before = d;
+        uint a = covered(p, c);
+        if(a == 0) continue;
+        uint colour = colourOf(p, c);
+        a = over255(a * (colour >> 24));
+
+        uvec3 s = channels(colour);
+        if((flags & ATOP) != 0)
+        {
+            // groupAtop: it changes what the group holds, as far as that covers the pixel, and covers nothing itself
+            uint holds = holding(d, alpha);
+            if(holds == 0) continue;
+            s = mixed(mode, min(d * 255 / holds, uvec3(255)), s) * holds / 255;
+            // (towards the old light, whichever way it goes)
+            d = mix(d - (d - min(d, s)) * a / 255, d + (s - min(d, s)) * a / 255, greaterThan(s, d));
+            continue;
+        }
+        if(mode != 0) s = mixed(mode, d, s);
+        // (ColourOver: the picture's own transparency goes with it)
+        uint rest = over255(alpha * (255 - a));
+        if((flags & SHARE) != 0) rest = left(alpha, d, s, a);
+        d = over255(d * (255 - a) + s * a);
+        alpha = rest;
+    }
+    picture[pixel] = d.x | d.y << 8 | d.z << 16 | alpha << 24;
+}

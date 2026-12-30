@@ -1,0 +1,242 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The light of \rays before it goes onto the frame, in steps as DrawRays in OverlayMix.cpp takes them: PASS 0 gathers the
+// light that the rim of a piece sends out in cells of a few pixels, 1 sums it up along each ray from the source, 2 brings the
+// rays back to cells. CanvasPasses.h plans the steps. The finished light is one piece among the others for canvas.comp. PASS 3 is
+// for rays that go through a lens after this (lens.comp): what each pixel gets of them, 0 to 1, lamp after lamp.
+#if PASS == 1
+layout(local_size_x = 64) in;
+#else
+layout(local_size_x = 8, local_size_y = 8) in;
+#endif
+#include "piece.glsl"
+#include "light.glsl"
+
+#if PASS == 0
+// corner: the first cell's first pixel, counted on the piece. cell: pixels to either side of it. rim: its width. from:
+// which pixels of the piece count. lamp: where the numbers of COverlayLit::rayNumbers are in data[], or 0: the light has the
+// colour of the piece
+layout(push_constant) uniform Push { uint piece; int cornerX, cornerY, cell, rim, width, height; uint to; Box from; uint lamp; } push;
+
+float number(uint i) { return uintBitsToFloat(data[push.lamp + i]); }
+vec3 three(uint i) { return vec3(number(i), number(i + 1), number(i + 2)); }
+
+// COverlayLit::rayLight: how much of the lamp's light reaches the card from behind at its pixel c. All is counted from the eye
+float fromLamp(ivec2 c)
+{
+    float a = number(0) + float(c.x) * number(2), b = number(1) + float(c.y) * number(2), away = number(4);
+    vec3 ahead = three(8), across = three(11) * a + three(14) * b, normal = three(17), eye = vec3(0);
+    if(number(3) != 0)
+    {
+        eye = across;
+        away -= dot(eye, normal);
+    }
+    else ahead += across;
+    float slant = dot(ahead, normal);
+    if(abs(slant) < 1e-9) return 0;
+    vec3 on = eye + away / slant * ahead, to = number(3) != 0 ? -ahead : -on;
+    if(dot(normal, to) < 0) normal = -normal;
+    int type = int(number(5)), fall = int(number(6));
+    vec3 way = -three(23);
+    float some = 1;
+    if(type != 2)
+    {
+        way = three(20) - on;
+        float far = length(way), radius = number(29), rest = number(30);
+        if(far < 1e-6) return 0;
+        way /= far;
+        if(fall == 1 && far > radius)
+        {
+            if(rest <= 0 || far >= radius + rest) return 0;
+            float s = (far - radius) / rest;
+            some = 1 - s * s * (3 - 2 * s);
+        }
+        else if(fall == 2)
+        {
+            radius = max(radius, 1);
+            if(far > radius) some = radius * radius / (far * far);
+        }
+        if(type == 1)
+        {
+            float inner = number(7), outer = number(31), cone = -dot(way, three(23));
+            if(cone <= outer) return 0;
+            if(cone < inner)
+            {
+                float s = (cone - outer) / (inner - outer);
+                some *= s * s * (3 - 2 * s);
+            }
+        }
+    }
+    return max(-dot(normal, way), 0) * some;
+}
+
+void main()
+{
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if(g.x >= push.width || g.y >= push.height) return;
+    uint p = push.piece;
+    ivec2 size = ivec2(data[p + 2], data[p + 3]);
+    vec3 sum = vec3(0);
+    for(int j = 0; j < push.cell; ++j) for(int i = 0; i < push.cell; ++i)
+    {
+        ivec2 c = ivec2(push.cornerX, push.cornerY) + g * push.cell + ivec2(i, j);
+        if(!within(push.from, c.x, c.y)) continue;
+        uint a = covered(p, c), least = push.rim > 0 ? a : 0;
+        for(int y = -push.rim; y <= push.rim && least > 0; ++y) for(int x = -push.rim; x <= push.rim && least > 0; ++x)
+        {
+            ivec2 n = c + ivec2(x, y);
+            least = min(least, outside(n, size) ? 0 : covered(p, n));
+        }
+        if(a <= least) continue;
+        float part = float(a - least) / 255.0 / float(push.cell * push.cell);
+        uint colour = push.lamp != 0 ? 0 : colourOf(p, c);
+        sum += push.lamp != 0 ? part * fromLamp(c) * three(26) : part * float(colour >> 24) / (255.0 * 255.0) * vec3(channels(colour));
+    }
+    keep(push.to + 3 * uint(g.y * push.width + g.x), sum);
+}
+
+#elif PASS == 1
+// from: the cells, which lie at (left, top). u, v: the source. near: how far from it the rays begin. count: rays, the first
+// one at the angle first, each by turn on from the one before. steps: where RaysPath::steps are in data[], seven words for each.
+// before: L0. A ray has reach steps in field[], one after another
+layout(push_constant) uniform Push { uint from; int left, top, width, height; float u, v; int near, reach, count; float first, turn;
+                                     uint steps; float before; uint to; } push;
+
+vec3 cell(ivec2 c)
+{
+    c -= ivec2(push.left, push.top);
+    return outside(c, ivec2(push.width, push.height)) ? vec3(0) : light(push.from + 3 * uint(c.y * push.width + c.x));
+}
+
+// the light at the step k, read between the centres of the cells
+vec3 along(vec2 way, int k)
+{
+    if(k >= push.reach) return vec3(0);
+    vec2 q = vec2(push.u, push.v) + float(push.near + k) * way - 0.5, f = floor(q);
+    ivec2 c = ivec2(f);
+    if(c.x < push.left - 1 || c.y < push.top - 1 || c.x >= push.left + push.width || c.y >= push.top + push.height) return vec3(0);
+    f = q - f;
+    return mix(mix(cell(c), cell(c + ivec2(1, 0)), f.x), mix(cell(c + ivec2(0, 1)), cell(c + ivec2(1, 1)), f.x), f.y);
+}
+
+// (that of the language need not be more exact than 1/2048)
+vec2 cosSin(float t)
+{
+    float k = round(t * 0.636619772367581343);
+    float x = ((t - k * 1.5703125) - k * 4.837512969970703125e-4) - k * 7.549789948768648e-8, z = x * x;
+    float s = ((-1.9515295891e-4 * z + 8.3321608736e-3) * z - 1.6666654611e-1) * z * x + x;
+    float c = ((2.443315711809948e-5 * z - 1.388731625493765e-3) * z + 4.166664568298827e-2) * z * z - 0.5 * z + 1.0;
+    int q = int(k) & 3;
+    return q == 0 ? vec2(c, s) : q == 1 ? vec2(-s, c) : q == 2 ? vec2(-c, -s) : vec2(s, -c);
+}
+
+float weight(int k, uint n) { return uintBitsToFloat(data[push.steps + 7 * uint(k) + n]); }
+
+void main()
+{
+    int j = int(gl_GlobalInvocationID.x);
+    if(j >= push.count) return;
+    vec2 way = cosSin(push.first + float(j) * push.turn);
+    uint to = push.to + 3 * uint(j) * uint(push.reach);
+    vec3 a = along(way, 0), sum = push.before * a;
+    keep(to, sum);
+    int i = int(data[push.steps + 6]);
+    vec3 a0 = along(way, i), a1 = along(way, i + 1), a2 = along(way, i + 2);
+    for(int k = 0; k + 1 < push.reach; ++k)
+    {
+        // (never more than one farther)
+        if(int(data[push.steps + 7 * uint(k) + 6]) > i)
+        {
+            ++i;
+            a0 = a1;
+            a1 = a2;
+            a2 = along(way, i + 2);
+        }
+        vec3 next = along(way, k + 1);
+        sum = (weight(k, 0) * sum + weight(k, 1) * a + weight(k, 2) * next) - (weight(k, 3) * a0 + weight(k, 4) * a1 + weight(k, 5) * a2);
+        a = next;
+        keep(to + 3 * uint(k + 1), sum);
+    }
+}
+
+#elif PASS == 2
+// from: the rays, as PASS 1 leaves them. round: 1 where they go all round
+layout(push_constant) uniform Push { uint from, to; int width, height; float u, v; int near, reach, count; float first, turn; int round; } push;
+
+const float PI = 3.14159265358979;
+float angle(vec2 v)
+{
+    vec2 a = abs(v);
+    float most = max(a.x, a.y), least = min(a.x, a.y);
+    if(most == 0) return 0;
+    bool big = least > 0.414213562 * most;
+    float t = big ? (least - most) / (least + most) : least / most, z = t * t;
+    float r = (((8.05374449538e-2 * z - 1.38776856032e-1) * z + 1.99777106478e-1) * z - 3.33329491539e-1) * z * t + t;
+    if(big) r += 0.785398163397448;
+    if(a.y > a.x) r = 1.5707963267948966 - r;
+    if(v.x < 0) r = PI - r;
+    return v.y < 0 ? -r : r;
+}
+
+void main()
+{
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if(q.x >= push.width || q.y >= push.height) return;
+    vec2 e = vec2(q) + 0.5 - vec2(push.u, push.v);
+    float along = length(e) - float(push.near);
+    vec3 sum = vec3(0);
+    if(along >= 0 && along <= float(push.reach - 1))
+    {
+        float d = angle(e) - push.first, ray;
+        int j, next;
+        bool on = true;
+        if(push.round != 0)
+        {
+            if(d < 0) d += 2 * PI;
+            ray = d / push.turn;
+            if(ray >= float(push.count)) ray -= float(push.count);
+            j = min(int(ray), push.count - 1);
+            next = j + 1 < push.count ? j + 1 : 0;
+        }
+        else
+        {
+            for(int i = 0; i < 2; ++i) if(d >= PI) d -= 2 * PI;
+            for(int i = 0; i < 2; ++i) if(d < -PI) d += 2 * PI;
+            ray = d / push.turn;
+            on = ray >= 0 && ray <= float(push.count - 1);
+            j = clamp(int(ray), 0, push.count - 2);
+            next = j + 1;
+        }
+        if(on)
+        {
+            int k = min(int(along), push.reach - 2);
+            uint a = push.from + 3 * uint(j * push.reach + k), b = push.from + 3 * uint(next * push.reach + k);
+            float fk = along - float(k), fj = ray - float(j);
+            sum = max(mix(mix(light(a), light(a + 3), fk), mix(light(b), light(b + 3), fk), fj), vec3(0));
+        }
+    }
+    keep(push.to + 3 * uint(q.y * push.width + q.x), sum);
+}
+
+#else
+// from: the cells. whole: where these rays can be, of the width x height pixels that all lamps take. letters: what hides them, whose
+// pixel under the first of those is (left, top). u, v: the source, in pixels. first: nothing is there yet
+layout(push_constant) uniform Push { uint from; int across, down, cell; Box whole; uint to; int width, height; uint letters; int left, top;
+                                     float u, v, strength; int first; } push;
+
+void main()
+{
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if(q.x >= push.width || q.y >= push.height) return;
+    uint to = push.to + 3 * uint(q.y * push.width + q.x), p = push.letters;
+    vec3 sum = push.first != 0 ? vec3(0) : light(to);
+    if(within(push.whole, q.x, q.y))
+    {
+        vec3 l = rayAt(push.from, ivec2(push.across, push.down), push.cell, q - ivec2(push.whole.x0, push.whole.y0));
+        ivec2 on = q + ivec2(push.left, push.top);
+        float hide = outside(on, ivec2(data[p + 2], data[p + 3])) ? 1.0 : 1.0 - float(covered(p, on)) / 255.0;
+        if(l.x + l.y + l.z > 0 && hide > 0) sum += (hide - sum) * (1.0 - exp(-l * (length(vec2(q) + 0.5 - vec2(push.u, push.v)) * push.strength)));
+    }
+    keep(to, sum);
+}
+#endif

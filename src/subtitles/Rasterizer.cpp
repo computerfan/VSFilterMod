@@ -49,7 +49,9 @@
 #endif
 #include "Blur.h"
 #include "OverlayMix.h"
+#include "LensSteps.h"
 #include "MatteDepth.h"
+#include "CanvasClient.h"
 
 #ifndef _MAX	/* avoid collision with common (nonconforming) macros */
 #define _MAX	(max)
@@ -2606,6 +2608,62 @@ void Rasterizer::SoftReach(int w, int h, int x0, int y0, int& across, int& down)
     down += (int)ceil(min(most[1], 2000.0)) + 2;
 }
 
+bool Rasterizer::SoftSteps(int w, int h, int x0, int y0, LensSteps& steps) const
+{
+    steps.parts.clear();
+    MotionSteps s;
+    if(mKeepSharp == 2 && MotionPlan(w, h, x0, y0, s, false)) return false;
+    if(mLensR < 0.5f) return true;
+    const Iris iris(mLensR, mLensBlades, mLensAngle, mLensSoft, 1);
+    for(int k = 0; k < iris.parts; k++)
+    {
+        const Iris::Part& p = iris.part[k];
+        const Iris::Side side[2] = { { x0, w, p.f, p.peak }, { y0, h, p.f, p.peak } };
+        steps.parts.emplace_back();
+        LensSteps::Part& to = steps.parts.back();
+        to.w = side[0].count;
+        to.h = side[1].count;
+        to.reach = p.rr;
+        to.even = !p.peak;
+        to.scaled = side[0].taps > 0;
+        to.share = p.k;
+        if(p.peak) to.weights = p.weights;
+        else for(const Iris::Span& q : p.spans)
+        {
+            to.first.push_back(q.on ? q.a : 1);
+            to.last.push_back(q.on ? q.b : 0);
+            to.weights.push_back(q.wa);
+            to.weights.push_back(q.wb);
+        }
+        for(int a = 0; a < 2 && to.scaled; a++)
+        {
+            const Iris::Side& q = side[a];
+            const int n = (int)q.cell.size();
+            // a cell takes all of a pixel or a part of it, and the rest of the last pixel of the cell before
+            LensSteps::Scale& down = to.smaller[a];
+            down.taps = (int)ceil(p.f) + 2;
+            down.from.assign(q.count, 0);
+            down.weights.assign((size_t)down.taps * q.count, 0.0f);
+            std::vector<bool> begun(q.count);
+            for(int i = 0; i < n; i++)
+                for(int e = 0; e < 2; e++)
+                {
+                    const int c = q.cell[i] + e;
+                    const float v = e ? q.next[i] : q.here[i];
+                    if(c >= q.count || !(v > 0)) continue;
+                    if(!begun[c]) down.from[c] = i;
+                    begun[c] = true;
+                    down.weights[(size_t)down.taps * c + i - down.from[c]] += v;
+                }
+            LensSteps::Scale& up = to.larger[a];
+            up.taps = q.taps;
+            up.weights = q.w;
+            up.from.resize(n);
+            for(int i = 0; i < n; i++) up.from[i] = (int)floor((a ? y0 + i + 0.5 : x0 + i + 0.5) / p.f - 0.5) - q.first - (p.peak ? 1 : 0);
+        }
+    }
+    return true;
+}
 bool Rasterizer::Soften(float* const* planes, int n, int w, int h, int x0, int y0) const
 {
     if(w <= 0 || h <= 0) return true;
@@ -3163,6 +3221,13 @@ void Rasterizer::FindMatte(MOD_GRADIENT& g, const void* to)
     }
 }
 
+const DWORD* Rasterizer::LayerOf(DWORD name)
+{
+    for (int k = 0; k < s_groupLayerCount; k++)
+        if (s_groupLayers[k].name == name) return s_groupLayers[k].bits;
+    return NULL;
+}
+
 MatteDepth* Rasterizer::DepthOf(const void* bits)
 {
     for (int k = 0; k < s_groupLayerCount; k++)
@@ -3269,6 +3334,8 @@ struct PieceDraw
     bool rays;
     float rayLight;
     std::unique_ptr<RaysLight> smeared; // the light of the rays, where the word goes through a lens or moves
+    bool handed;                        // the GPU makes it, or would not (offCanvas)
+    bool offCanvas;
 
     PieceDraw(Rasterizer& w, SubPicDesc& to, const CRect& where, CPoint at, CPoint first, int kind, bool fBody, bool fBorder,
               const MOD_GRADIENT& grad, MOD_BLEND mode);
@@ -3279,10 +3346,11 @@ struct PieceDraw
     void PaintMade(int fade);
     void Clip();
     void Light();
-    void Rays(const CRect& limit);
+    void Rays(const CRect& limit, vsfm::gpu::CanvasHost* canvas);
     void ThroughLens();
     bool Scale();
     CRect Mix(const CRect& limit);
+    bool Send(vsfm::gpu::CanvasHost& canvas, const CRect& limit, CRect& got);
 
 private:
     PieceDraw(const PieceDraw&);
@@ -3330,7 +3398,7 @@ PieceDraw::PieceDraw(Rasterizer& w, SubPicDesc& to, const CRect& where, CPoint a
                      const MOD_GRADIENT& grad, MOD_BLEND mode)
     : word(w), spd(to), typ(kind), body(fBody), border(fBorder), blend(mode), paint(grad), place(at), corner(first), area(where),
       through(0, 0, 0, 0), rings(w.Rings(grad, kind, fBorder)), hdr(grad, kind, rings), lit(NULL),
-      clipped(false), underBody(false), clipMatte(false), onCard(false), held(false), rayColour(NULL), rays(false), rayLight(1)
+      clipped(false), underBody(false), clipMatte(false), onCard(false), held(false), rayColour(NULL), rays(false), rayLight(1), handed(false), offCanvas(false)
 {
 }
 
@@ -3539,7 +3607,7 @@ void PieceDraw::Light()
 // \rays: drawn after the body, as light of its own (none in the occluder pass), in the line's colour before the HDR pass
 // scales it. Of a word that goes through a lens or moves, the rays are those of the card as it is without them, which hides
 // its share of them, and what is seen of them then goes the same way as the letters
-void PieceDraw::Rays(const CRect& limit)
+void PieceDraw::Rays(const CRect& limit, vsfm::gpu::CanvasHost* canvas)
 {
     rays = typ == 0 && body && paint.raysK > 0 && paint.raysL > 0 && blend != BLEND_BLOOM && Rasterizer::s_hdrPass >= 0
            && !(hdr.on && hdr.top == 0);
@@ -3557,6 +3625,14 @@ void PieceDraw::Rays(const CRect& limit)
         if(paint.maskOn == 2 && !clipMatte && !onCard) seen.reset(new COverlayMasked(std::move(seen), info.mod_grad));
     }
     const SharpCard card = { word.mpSharp + (border ? 1 : 0), CRect(CPoint(word.mSharpX, word.mSharpY), CSize(word.mSharpW, word.mSharpH)), &word };
+#if VSFM_NATIVE_GPU
+    if(canvas)
+    {
+        handed = true;
+        offCanvas = hdr.on || !canvas->Smear(info, seen ? *seen : *colour, clipped ? &clip : NULL, lamps.get(), limit, card);
+        return;
+    }
+#endif
     smeared.reset(new RaysLight);
     RECT none;
     DrawRays(&info, seen ? seen.get() : colour.get(), clipped ? &clip : NULL, body, limit, lamps.get(), NULL, 1, none, &card, smeared.get());
@@ -3606,6 +3682,21 @@ bool PieceDraw::Scale()
         break;
     }
     return true;
+}
+
+// In place of Mix: to the canvas. False: it cannot go there. got: what of the frame will have changed
+bool PieceDraw::Send(vsfm::gpu::CanvasHost& canvas, const CRect& limit, CRect& got)
+{
+#if VSFM_NATIVE_GPU
+    if(offCanvas && !hdr.on) return false; // (it has said why)
+    canvas.refused = rays && hdr.on ? "rays above white" : held ? "between the cards of a matte" : info.dither ? "dither" :
+        info.film || colour->late() ? "colours that need the picture" : info.hdrK >= 0 ? "a mode above white" : Rasterizer::DepthOf(spd.bits) ? "a layer read by its depth" : NULL;
+    if(canvas.refused) return false;
+    COverlayAlpha clip(info, underBody, clipMatte);
+    return canvas.Add(spd, info, word.mpOverlayBuffer, *colour, clipped ? &clip : NULL, lit, body, limit, rays, got);
+#else
+    return false;
+#endif
 }
 
 // Onto the frame, inside limit. What of it has changed
@@ -3720,19 +3811,24 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 }
 
 CRect Rasterizer::DrawNow(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody,
-                          bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode, unsigned ditherAt)
+                          bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode, unsigned ditherAt,
+                          vsfm::gpu::CanvasHost* canvas, bool* sent)
 {
     const CRect nothing(0, 0, 0, 0);
+    if(sent) *sent = true; // (also where nothing is seen of it)
     const CRect inside = CRect(0, 0, spd.w, spd.h) & clipRect;
     const CPoint corner((xsub + mOffsetX + 4) >> 3, (ysub + mOffsetY + 4) >> 3);
     const CRect area = inside & CRect(corner, CSize(mOverlayWidth, mOverlayHeight));
 
     // Those that wait go below this, or are its matte. Glass waits on if this neither lies there nor looks further around:
     // for the matte of a group, for the picture as it was (tiles, rays) or for colours made from it. New glass sees to it itself
-    if(mod_blendMode != BLEND_BLOOM || mod_grad.maskOn == 2) DrawGlowsAlone();
-    if(mod_grad.maskOn == 2 || mod_vc.tiles || (s_madeScene && s_madeScene->video) ||
-       (typ == 0 && mod_grad.raysK > 0 && mod_grad.raysL > 0)) DrawGlass();
-    else if(mod_blendMode != BLEND_BLOOM && mod_blendMode != BLEND_GLASS) DrawGlass(spd.bits, &area);
+    if(!canvas) // (which sees to it before it draws)
+    {
+        if(mod_blendMode != BLEND_BLOOM || mod_grad.maskOn == 2) DrawGlowsAlone();
+        if(mod_grad.maskOn == 2 || mod_vc.tiles || (s_madeScene && s_madeScene->video) ||
+           (typ == 0 && mod_grad.raysK > 0 && mod_grad.raysL > 0)) DrawGlass();
+        else if(mod_blendMode != BLEND_BLOOM && mod_blendMode != BLEND_GLASS) DrawGlass(spd.bits, &area);
+    }
 
     // patch m006. moveable vector clip
     mod_vc.hfull = area.Height();
@@ -3748,10 +3844,11 @@ CRect Rasterizer::DrawNow(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, in
         piece.Paint(switchpts);
         piece.Clip();
         piece.Light();
-        piece.Rays(inside);
+        piece.Rays(inside, canvas);
         piece.ThroughLens();
         if(!piece.Scale()) return nothing;
-        got = piece.Mix(inside);
+        if(!canvas) got = piece.Mix(inside);
+        else *sent = piece.Send(*canvas, inside, got);
     }
 #if !defined(_M_X64) && !defined(VMOD_SIMDE)
     // Remember to EMMS!

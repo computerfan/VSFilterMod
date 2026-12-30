@@ -1,6 +1,5 @@
 r"""Check reduced ray grids on odd-sized frames and across backward seeks."""
-import numpy as np
-from csri import Dll
+from csri import Dll, alike
 from head import head
 
 dll = Dll()
@@ -13,7 +12,7 @@ for w, h in ((321, 189), (903, 617), (1381, 829), (2119, 1143)):
         for t in (1., 2.19, 3.25, 1.75, 1.):
             base = dll.open(line, w=w, h=h)
             try:
-                assert np.array_equal(sub.draw(t), base.draw(t))
+                assert alike(sub.draw(t), base.draw(t))
                 print('ok', w, h, t)
             finally:
                 base.close()

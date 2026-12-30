@@ -55,7 +55,9 @@ def check_resources(dll, cpu_only):
         paths = [root / 'compute/spirv' / (name + '.spv') for name in (
             'expose', 'composite', 'exposeLarge', 'exposeRotated', 'exposeSmallRotated', 'exposeExtended', 'noise')]
         paths.append(root / 'noise/noise.comp')
-        paths += [root / 'compute/spirv' / (name + '.spv') for name in ('glassBlur', 'glassSlope', 'glassDraw', 'glassLay')]
+        paths += [root / 'compute/spirv' / (name + '.spv') for name in ('glassBlur', 'glassSlope', 'glassDraw', 'glassLay', 'canvas', 'glowLight', 'glowHalf',
+                                                                              'glowBlur', 'glowSum', 'raysLight', 'raysAlong', 'raysBack', 'paneBlur', 'paneSlope', 'paneDraw', 'panePut',
+                                                                              'raysKeep', 'lensScale', 'lensRun', 'lensEven', 'lensFall')]
         for index, path in enumerate(paths, 31001):
             res = kernel.FindResourceW(handle, index, 10)  # RT_RCDATA
             if cpu_only:

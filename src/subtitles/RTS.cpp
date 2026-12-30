@@ -31,6 +31,7 @@
 #include "DrawingJobs.h"
 #include "NoiseClient.h"
 #include "GlassClient.h"
+#include "CanvasClient.h"
 #include "ParticleClient.h"
 #include "SeparableFilter.h"
 #include "BigBlocks.h"
@@ -227,6 +228,7 @@ struct RenderScene
 #if VSFM_NATIVE_GPU
     vsfm::gpu::Host nativeGpu;
     vsfm::gpu::GlassHost glass;
+    vsfm::gpu::CanvasHost canvas;
 #endif
 };
 
@@ -241,6 +243,12 @@ vsfm::gpu::GlassHost* vsfm::gpu::CurrentGlassHost()
 {
     RenderScene* s = (RenderScene*)vsfm::CurrentScene();
     return s ? &s->glass : nullptr;
+}
+
+vsfm::gpu::CanvasHost* vsfm::gpu::CurrentCanvasHost()
+{
+    RenderScene* s = (RenderScene*)vsfm::CurrentScene();
+    return s ? &s->canvas : nullptr;
 }
 #endif
 
@@ -8187,7 +8195,7 @@ private:
 
     void TakeCasters();
     void FlushGroups(ptrdiff_t upto);
-    void GroupOnto(size_t g);
+    bool GroupOnto(size_t g, vsfm::gpu::CanvasHost* canvas = NULL);
     void ClearGroups();
 
     void DrawLine(size_t i, std::vector<WordPaint>* notes);
@@ -8566,23 +8574,38 @@ void FrameDraw::FlushGroups(ptrdiff_t upto)
         Group& rg = groups[g];
         if(rg.done || rg.last >= upto) continue;
         rg.done = true;
-        if(DrawList* const list = DrawList::Current()) list->Then([this, g]() { GroupOnto(g); });
+        if(DrawList* const list = DrawList::Current()) list->Then([this, g]() { GroupOnto(g); }, [this, g](vsfm::gpu::CanvasHost& canvas) { return GroupOnto(g, &canvas); });
         else GroupOnto(g);
     }
 }
 
-void FrameDraw::GroupOnto(size_t g)
+// canvas: it goes there with the pieces that wait. False: it cannot
+bool FrameDraw::GroupOnto(size_t g, vsfm::gpu::CanvasHost* canvas)
 {
     const Group& rg = groups[g];
     DrawGlows();
     const CRect rc = rg.rc & CRect(0, 0, spd.w, spd.h);
-    if(rg.hide || rc.IsRectEmpty()) return;
+    if(rg.hide || rc.IsRectEmpty()) return true;
 #ifdef VMOD_CSRI
     spd.Preserve(rc);
 #endif
-    CompositeGroup(spd.bits, spd.pitch, rts.m_groupBufs[g].data(), spd.w * 4, rc, rg.mode, rts.m_hdrPass > 1 || rts.m_hdrPass < 0);
+    const bool hdrPass = rts.m_hdrPass > 1 || rts.m_hdrPass < 0;
+#if VSFM_NATIVE_GPU
+    if(canvas)
+    {
+        SubPicDesc layer = spd;
+        layer.bits = rts.m_groupBufs[g].data();
+        layer.pitch = spd.w * 4;
+        const bool over = rg.mode == BLEND_NORMAL || rg.mode == BLEND_GLASS || rg.mode == BLEND_BLOOM;
+        canvas->refused = "a mode above white";
+        if((hdrPass && !over) || !canvas->AddLayer(spd, layer, rc, rg.mode, over, LayerShares())) return false;
+    }
+    else
+#endif
+    CompositeGroup(spd.bits, spd.pitch, rts.m_groupBufs[g].data(), spd.w * 4, rc, rg.mode, hdrPass);
     if(rg.mode == BLEND_NORMAL) layers[g].under = spd.bits;
     box |= rc;
+    return true;
 }
 
 void FrameDraw::ClearGroups()
@@ -9111,6 +9134,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
 #if VSFM_NATIVE_GPU
     m_scene->nativeGpu.Tidy();
     m_scene->glass.Tidy();
+    m_scene->canvas.Tidy();
     if(m_dynamic) m_dynamic->Tidy();
 #endif
 

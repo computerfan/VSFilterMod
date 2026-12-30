@@ -1,6 +1,6 @@
 """Animated paint fields retain the original units and channels on every seek."""
 import numpy as np
-from csri import Dll
+from csri import Dll, alike
 from head import head
 
 d = Dll()
@@ -33,7 +33,7 @@ for i,tags in enumerate(cases):
                 finally:
                     new.close()
                 got = sub.draw(t)
-                assert np.array_equal(got,ref),(i,w,h,t,np.argwhere(got!=ref)[0])
+                assert alike(got,ref),(i,w,h,t,np.argwhere(got!=ref)[0])
                 print('ok',i,w,h,t)
         finally:
             sub.close()

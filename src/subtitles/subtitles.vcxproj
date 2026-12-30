@@ -235,6 +235,7 @@
     </ClCompile>
     <ClCompile Include="NoiseClient.cpp" Condition="'$(VSFMEnableGPU)'!='false'" />
     <ClCompile Include="GlassClient.cpp" Condition="'$(VSFMEnableGPU)'!='false'" />
+    <ClCompile Include="CanvasClient.cpp" Condition="'$(VSFMEnableGPU)'!='false'" />
     <ClCompile Include="ComputeSession.cpp" Condition="'$(VSFMEnableGPU)'!='false'">
       <PreprocessorDefinitions Condition="'$(VSFMGpuFaultTest)'=='true'">VSFM_GPU_FAULT_TEST;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -311,6 +312,10 @@
     <ClInclude Include="NoiseClient.h" />
     <ClInclude Include="GlassClient.h" />
     <ClInclude Include="GlassProtocol.h" />
+    <ClInclude Include="CanvasClient.h" />
+    <ClInclude Include="CanvasPasses.h" />
+    <ClInclude Include="LensSteps.h" />
+    <ClInclude Include="CanvasProtocol.h" />
     <ClInclude Include="NoiseProtocol.h" />
     <ClInclude Include="ParticleClient.h" />
     <ClInclude Include="ParticleProtocol.h" />
@@ -318,6 +323,7 @@
     <ClInclude Include="gpu\ShaderIds.h" />
     <ClInclude Include="gpu\Noise.h" />
     <ClInclude Include="gpu\Glass.h" />
+    <ClInclude Include="gpu\Canvas.h" />
     <ClInclude Include="gpu\Drawings.h" />
     <ClInclude Include="NoiseShared.h" />
     <ClInclude Include="StillNoise.h" />

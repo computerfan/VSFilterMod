@@ -1,0 +1,88 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The light of a \blend(bloom) before it goes onto the frame, in steps as DrawGlow in OverlayMix.cpp takes them: PASS 0 adds
+// up the light of its pieces, 1 makes a level half as large as the one before, 2 blurs it along the rows or down the
+// columns, 3 adds the coarser levels to it. CanvasPasses.h plans the steps. The finished light is one piece among the others
+// for canvas.comp.
+//
+// What lies outside the box in which a level has light was never written, and counts as none.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "piece.glsl"
+#include "light.glsl"
+
+#if PASS == 0
+// squares: where their list is in data[]. Each has its pieces, two words for each: where it is, and its strength
+layout(push_constant) uniform Push { uint squares, to; int width, left, top; Box lit; } push;
+
+void main()
+{
+    ivec2 at = ivec2(gl_LocalInvocationID.xy + 8 * uvec2(gl_WorkGroupID.y & 3, gl_WorkGroupID.y >> 2));
+    uint square = push.squares + gl_WorkGroupID.x * SQUARE, place = data[square], first = data[square + 1], end = first + 2 * data[square + 2];
+    ivec2 q = ivec2(place & 0xffff, place >> 16) * int(SIDE) + at, f = q - ivec2(push.left, push.top);
+    if(!within(push.lit, f.x, f.y)) return;
+    vec3 sum = vec3(0);
+    for(uint i = first; i < end; i += 2)
+    {
+        uint p = data[i];
+        ivec2 c = q - ivec2(data[p], data[p + 1]);
+        if(outside(c, ivec2(data[p + 2], data[p + 3]))) continue;
+        uint a = covered(p, c);
+        if(a == 0) continue;
+        uint colour = colourOf(p, c);
+        float opacity = float(a) * float(colour >> 24) / (255.0 * 255.0 * 255.0);
+        sum += opacity * vec3(channels(colour)) * uintBitsToFloat(data[i + 1]);
+    }
+    keep(push.to + 3 * uint(f.y * push.width + f.x), sum);
+}
+
+#elif PASS == 1
+// from: the level before, as large as fromSize, with light in the box had. where: what to make
+layout(push_constant) uniform Push { uint from; int fromWidth, fromHeight; Box had; uint to; int width; Box where; } push;
+
+vec3 before(int x, int y) { return within(push.had, x, y) ? light(push.from + 3 * uint(y * push.fromWidth + x)) : vec3(0); }
+
+void main()
+{
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy) + ivec2(push.where.x0, push.where.y0);
+    if(q.x >= push.where.x1 || q.y >= push.where.y1) return;
+    ivec2 a = 2 * q, b = min(a + 1, ivec2(push.fromWidth, push.fromHeight) - 1);
+    keep(push.to + 3 * uint(q.y * push.width + q.x), 0.25 * (before(a.x, a.y) + before(b.x, a.y) + before(a.x, b.y) + before(b.x, b.y)));
+}
+
+#elif PASS == 2
+// radius: how many pixels to either side. weights: where these are in data[]. step: 0 along the rows, 1 down the columns
+layout(push_constant) uniform Push { uint from; int width; Box had; uint to; Box where; int radius; uint weights; int down; } push;
+
+void main()
+{
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy) + ivec2(push.where.x0, push.where.y0);
+    if(q.x >= push.where.x1 || q.y >= push.where.y1) return;
+    int at = push.down != 0 ? q.y : q.x, low = push.down != 0 ? push.had.y0 : push.had.x0, high = push.down != 0 ? push.had.y1 : push.had.x1;
+    int first = max(-push.radius, low - at), last = min(push.radius, high - 1 - at), pitch = push.down != 0 ? push.width : 1;
+    uint read = push.from + 3 * uint(q.y * push.width + q.x + first * pitch), weight = push.weights + uint(first + push.radius);
+    vec3 sum = vec3(0);
+    for(int k = first; k <= last; ++k, read += 3 * uint(pitch), ++weight) sum += light(read) * uintBitsToFloat(data[weight]);
+    keep(push.to + 3 * uint(q.y * push.width + q.x), sum);
+}
+
+#else
+// coarse: the levels that are coarser, added up, with light in the box had. fine: this one, with light in the box own
+layout(push_constant) uniform Push { uint coarse; int coarseWidth, coarseHeight; Box had; uint fine; int width; Box own; Box where;
+                                     float coarseShare, share; } push;
+
+vec3 coarser(int x, int y) { return within(push.had, x, y) ? light(push.coarse + 3 * uint(y * push.coarseWidth + x)) * push.coarseShare : vec3(0); }
+
+void main()
+{
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy) + ivec2(push.where.x0, push.where.y0);
+    if(q.x >= push.where.x1 || q.y >= push.where.y1) return;
+    ivec2 size = ivec2(push.coarseWidth, push.coarseHeight) - 1;
+    vec2 s = clamp((vec2(q) + 0.5) * 0.5 - 0.5, vec2(0), vec2(size));
+    ivec2 a = ivec2(s), b = min(a + 1, size);
+    vec2 f = s - vec2(a);
+    vec3 sum = (coarser(a.x, a.y) * (1 - f.x) + coarser(b.x, a.y) * f.x) * (1 - f.y) + (coarser(a.x, b.y) * (1 - f.x) + coarser(b.x, b.y) * f.x) * f.y;
+    uint to = push.fine + 3 * uint(q.y * push.width + q.x);
+    if(within(push.own, q.x, q.y)) sum += light(to) * push.share;
+    keep(to, sum);
+}
+#endif

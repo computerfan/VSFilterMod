@@ -2,6 +2,7 @@
 #include "DrawList.h"
 #include "OverlayMix.h"
 #include "MadeTags.h"
+#include "CanvasClient.h"
 
 static thread_local DrawList* s_list = NULL;
 static const long long kMostLeft = 256LL << 20; // of bitmaps that words have left to a list, bytes
@@ -16,8 +17,12 @@ static int Mode()
     {
         wchar_t s[8];
         const DWORD n = GetEnvironmentVariableW(L"VSFILTERMOD_LIST", s, _countof(s));
-        if(!n || n >= _countof(s)) return 0;
-        return !wcscmp(s, L"1") ? 1 : !wcscmp(s, L"trace") ? 2 : 0;
+        if(n && n < _countof(s) && !wcscmp(s, L"trace")) return 2;
+        if(n && n < _countof(s) && !wcscmp(s, L"1")) return 1;
+#if VSFM_NATIVE_GPU
+        if(vsfm::gpu::CanvasHost::Wanted()) return 1; // which gets its pieces from the list
+#endif
+        return 0;
     }();
     return mode;
 #endif
@@ -113,12 +118,14 @@ bool DrawList::Put(Rasterizer& word, const SubPicDesc& to, const CRect& clip, BY
     return true;
 }
 
-void DrawList::Then(std::function<void()> what)
+void DrawList::Then(std::function<void()> what, std::function<bool(vsfm::gpu::CanvasHost&)> onCanvas)
 {
     // (it is not of the line that comes next)
     const bool newLine = m_newLine;
     m_newLine = false;
-    Add().then = std::move(what);
+    Entry& e = Add();
+    e.then = std::move(what);
+    e.onCanvas = std::move(onCanvas);
     m_newLine = newLine;
     m_others++;
 }
@@ -130,6 +137,31 @@ void DrawList::NextLine()
     if(m_entries.empty()) m_lineBegins();
     else m_newLine = true;
 }
+
+#if VSFM_NATIVE_GPU
+// What of it the GPU cannot draw, or NULL where it is worth a look if it can
+const char* DrawList::Entry::OffCanvas() const
+{
+    if(!piece) return onCanvas ? NULL : "a step of its own";
+    const Piece& p = *piece;
+    if(p.paint.dither) return "dither";
+    // (it is read from the picture before the line)
+    if(p.paint.maskOn == 2 && p.paint.matteCard) return "a matte on a card";
+    return NULL;
+}
+
+// The canvas of the script, if there is one that is ready, for the picture of the first piece it can take
+vsfm::gpu::CanvasHost* DrawList::OnCanvas(const std::deque<Entry>& work)
+{
+    for(const Entry& e : work)
+    {
+        if(!e.piece || e.OffCanvas()) continue;
+        vsfm::gpu::CanvasHost* const canvas = vsfm::gpu::CurrentCanvasHost();
+        return canvas && canvas->Begin(e.piece->to) ? canvas : NULL;
+    }
+    return NULL;
+}
+#endif
 
 void DrawList::WorkOff(Reason why)
 {
@@ -159,21 +191,66 @@ void DrawList::WorkOff(Reason why)
                 s_list = &list;
             }
         } back(*this);
-        for(Entry& e : back.work)
+        // canvas: where the piece goes in place of the frame. False: it cannot go there
+        auto draw = [this](Entry& e, vsfm::gpu::CanvasHost* canvas) -> bool
         {
             if(e.newLine) m_lineBegins();
             e.around.Set();
             if(!e.piece)
             {
+#if VSFM_NATIVE_GPU
+                if(canvas) return e.onCanvas(*canvas);
+#endif
                 e.then();
-                continue;
+                return true;
             }
             Piece& p = *e.piece;
             Rasterizer::s_madeScene = p.made.get();
             const Rasterizer::Borrow with(*p.word, *p.stamp);
-            *e.around.glow |= p.word->DrawNow(p.to, p.clip, p.mask, p.at.x, p.at.y, p.colours, p.body, p.border, p.typ, p.paint,
-                                              p.maskAt, p.blend, p.dither);
+            bool done = true;
+            const CRect got = p.word->DrawNow(p.to, p.clip, p.mask, p.at.x, p.at.y, p.colours, p.body, p.border, p.typ, p.paint,
+                                              p.maskAt, p.blend, p.dither, canvas, &done);
+            if(done) *e.around.glow |= got;
+            return done;
+        };
+#if VSFM_NATIVE_GPU
+        // The pieces that the GPU can draw wait on the canvas until one comes that it cannot, or that looks at the picture
+        vsfm::gpu::CanvasHost* const canvas = OnCanvas(back.work);
+        size_t first = 0; // of those that wait there
+        auto finish = [&](size_t end)
+        {
+            if(canvas && !canvas->Empty()) canvas->Draw([&]() { for(size_t k = first; k < end; k++) draw(back.work[k], NULL); });
+            first = end;
+        };
+        for(size_t i = 0; i < back.work.size(); i++)
+        {
+            Entry& e = back.work[i];
+            const char* off = canvas ? e.OffCanvas() : NULL;
+            if(canvas && !off)
+            {
+                if(e.piece && e.piece->paint.maskOn == 2)
+                {
+                    // (the matte is read when the piece goes to the canvas)
+                    if(canvas->Holds(Rasterizer::LayerOf(e.piece->paint.matteName))) finish(i);
+                    DrawGlows();
+                }
+                if(canvas->Empty()) first = i;
+                if(draw(e, canvas)) continue;
+                // it may be too much for what waits already
+                if(!canvas->Empty())
+                {
+                    finish(i);
+                    if(draw(e, canvas)) continue;
+                }
+            }
+            finish(i);
+            if(canvas) canvas->Left(off);
+            draw(e, NULL);
         }
+        finish(back.work.size());
+#else
+        for(Entry& e : back.work) draw(e, NULL);
+#endif
     }
     if(m_newLine)
     {

@@ -3,7 +3,23 @@
 // both give the same picture. A float is divided through double, which rounds as the processor does.
 // PASS 0: one box pass of the bevel. 1: the slopes. 2: the glass, beside the picture. 3: from there onto the picture.
 // Each works on a list of tiles, 8 by 8 pixels, of all the pieces that can be done at once.
+// CANVAS: the same for one piece among those of a whole frame (CanvasProtocol.h), whose squares of the picture are there
+// already. Only where things are read and written differs.
 layout(local_size_x=8, local_size_y=8) in;
+#ifdef CANVAS
+#extension GL_GOOGLE_include_directive : require
+#include "../canvas/piece.glsl"
+#include "../canvas/light.glsl"
+struct Piece {
+    int w, h, bw, bh;
+    int ox, oy, flags, box;
+    float bend, light, body, hdr;
+    float rise; int lamps; uint lampAt; int lens;
+    int x, y;                             // the part it reads begins here on the frame
+    uint piece, card, planes, drawn, map; // its canvas::Piece, its numbers, its own pixels in field[], and where each square is
+    int across;                           // squares in a row of the frame
+} p;
+#else
 struct Piece {
     int w, h, bw, bh;            // the piece, and the part of the picture it reads
     int ox, oy, flags, box;      // where it begins in that part; the radius of the bevel's box passes
@@ -15,7 +31,37 @@ struct Piece {
     float rise; int lamps; uint lampAt; int lens;
     double g[32];
 };
+#endif
 const int Bevel=1, Lit=2, Own=4, Group=8, Share=16, Colours=32;
+#ifdef CANVAS
+layout(std430, binding=1) buffer Picture { uint picture[]; };
+layout(std430, binding=3) buffer Drawn { uint drawn[]; };
+layout(push_constant) uniform Step { uint glass, across, from, to; };
+#define plane field
+
+bool pixel(out ivec2 q) {
+    const uint g=glass;
+    p.piece=data[g]; p.x=int(data[g+1]); p.y=int(data[g+2]); p.bw=int(data[g+3]); p.bh=int(data[g+4]);
+    p.flags=int(data[g+5]); p.box=int(data[g+6]); p.lamps=int(data[g+7]); p.lens=int(data[g+8]);
+    p.bend=uintBitsToFloat(data[g+9]); p.light=uintBitsToFloat(data[g+10]); p.body=uintBitsToFloat(data[g+11]);
+    p.hdr=uintBitsToFloat(data[g+12]); p.rise=uintBitsToFloat(data[g+13]);
+    p.planes=data[g+14]; p.drawn=data[g+15]; p.map=data[g+16]; p.across=int(data[g+17]); p.card=data[g+18]; p.lampAt=data[g+19];
+    p.ox=int(data[p.piece])-p.x; p.oy=int(data[p.piece+1])-p.y; p.w=int(data[p.piece+2]); p.h=int(data[p.piece+3]);
+    q=ivec2(gl_GlobalInvocationID.xy);
+    return q.x<p.w && q.y<p.h;
+}
+int cover(int c, int r) { return int(covered(p.piece,ivec2(c,r))); }
+uint colour(int c, int r) { return colourOf(p.piece,ivec2(c,r)); }
+uint at(ivec2 q) { return p.planes+uint(q.y)*uint(p.w)+uint(q.x); }
+uint beside(ivec2 q) { return p.drawn+uint(q.y)*uint(p.w)+uint(q.x); }
+uint onPicture(int x, int y) {
+    x+=p.x; y+=p.y;
+    return (data[p.map+uint(y>>5)*uint(p.across)+uint(x>>5)]*SIDE+uint(y&31))*SIDE+uint(x&31);
+}
+double wide(uint i) { return packDouble2x32(uvec2(data[i],data[i+1u])); }
+double card(int i) { return wide(p.card+2u*uint(i)); }
+double lampOf(uint i) { return wide(p.lampAt+2u*i); }
+#else
 layout(std430, binding=0) readonly buffer Pieces { Piece piece[256]; double lamp[]; };
 layout(std430, binding=1) readonly buffer Input { uint data[]; };
 layout(std430, binding=2) buffer Picture { uint picture[]; };
@@ -35,8 +81,14 @@ int cover(int c, int r) {
     uint i=uint(r)*(uint(p.w+7)&~7u)+uint(c);
     return int((data[p.cover+(i>>2)]>>((i&3u)*8u))&255u);
 }
-uint size() { return uint(p.w)*uint(p.h); }
+uint colour(int c, int r) { return (p.flags&Colours)!=0 ? data[p.colours+uint(r)*uint(p.w)+uint(c)] : c<p.sung ? p.first : p.second; }
 uint at(ivec2 q) { return p.place*3u+uint(q.y)*uint(p.w)+uint(q.x); }
+uint beside(ivec2 q) { return p.place+uint(q.y)*uint(p.w)+uint(q.x); }
+uint onPicture(int x, int y) { return p.picture+uint(y)*p.pitch+uint(x); }
+double card(int i) { return p.g[i]; }
+double lampOf(uint i) { return lamp[p.lampAt+i]; }
+#endif
+uint size() { return uint(p.w)*uint(p.h); }
 uint inside(int c, int r) { return at(ivec2(clamp(c,0,p.w-1),clamp(r,0,p.h-1))); }
 float over255(float x) { precise double r=double(x)/255.0lf; return float(r); } // (precise: or it is multiplied by 1/255)
 
@@ -72,13 +124,13 @@ void main() {
 
 #elif PASS == 2
 vec2 slope(int c, int r) { uint i=inside(c,r); return vec2(plane[i+size()],plane[i+2u*size()]); }
-uint film(int x, int y) { return picture[p.picture+uint(y)*p.pitch+uint(x)]; }
+uint film(int x, int y) { return picture[onPicture(x,y)]; }
 float part(uint v, int k) { return float((v>>k)&255u); }
 
 // The lights: COverlayLit::glassPoint and glassLight
-#define G(i) p.g[i]
-#define G3(i) dvec3(p.g[i],p.g[i+1],p.g[i+2])
-#define L(i,k) lamp[p.lampAt+uint(i)*16u+uint(k)]
+#define G(i) card(i)
+#define G3(i) dvec3(G(i),G(i+1),G(i+2))
+#define L(i,k) lampOf(uint(i)*16u+uint(k))
 #define L3(i,k) dvec3(L(i,k),L(i,k+1),L(i,k+2))
 const int Tilt=0, Left=1, Bottom=2, Shine=3, Cx=4, Cy=5, Zoom=6, Ortho=7, Eye=8, Right=11, Down=14, Ahead=17, At=20, Normal=23,
           Ambient=26, Diffuse=27, Specular=28, Metal=29, Through=30;
@@ -113,7 +165,7 @@ dvec3 way[16];
 double att[16], back[16];
 int number[16], reach=0;
 
-dvec3 card(double u, double v) {
+dvec3 onCard(double u, double v) {
     precise dvec3 o=G3(Eye), dir=G3(Ahead);
     if(p.lens==4) {
         precise double a=(u-G(Cx))/G(Ortho), b=(v-G(Cy))/G(Ortho);
@@ -146,15 +198,15 @@ double falloff(int i, double dist) {
 }
 void glassPoint(int x, int y) {
     precise double u=G(Left)+double(x), v=G(Bottom)-double(y);
-    P=card(u,v);
+    P=onCard(u,v);
     V=p.lens==4 ? -G3(Ahead) : G3(Eye)-P;
     double vl=root(V);
     if(vl<1e-9lf) vl=1;
     V=V/vl;
     N0=G3(Normal);
     if(dot3(N0,V)<0) N0=-N0;
-    A=card(u+1,v)-P;
-    B=card(u,v+1)-P;
+    A=onCard(u+1,v)-P;
+    B=onCard(u,v+1)-P;
     la=root(A);
     lb=root(B);
     amb=dvec3(0);
@@ -255,12 +307,12 @@ void main() {
     ivec2 q;
     if(!pixel(q)) return;
     const int c=q.x, r=q.y;
-    const uint here=p.place+uint(r)*uint(p.w)+uint(c);
+    const uint here=beside(q);
     const uint under=film(p.ox+c,p.oy+r);
     drawn[here]=under;
     const int a=cover(c,r);
     if(a==0) return;
-    const uint col=(p.flags&Colours)!=0 ? data[p.colours+uint(r)*uint(p.w)+uint(c)] : c<p.sung ? p.first : p.second;
+    const uint col=colour(c,r);
     const int op=int(of255(uint(a)*(col>>24)));
     if(op<=0) return;
     const bool lit=(p.flags&Lit)!=0, own=(p.flags&Own)!=0;
@@ -358,6 +410,10 @@ void main() {
 void main() {
     ivec2 q;
     if(!pixel(q)) return;
-    picture[p.picture+uint(p.oy+q.y)*p.pitch+uint(p.ox+q.x)]=drawn[p.place+uint(q.y)*uint(p.w)+uint(q.x)];
+    const uint to=onPicture(p.ox+q.x,p.oy+q.y), was=picture[to];
+    picture[to]=drawn[beside(q)];
+#ifdef CANVAS
+    drawn[beside(q)]=was; // for its rays
+#endif
 }
 #endif

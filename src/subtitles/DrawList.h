@@ -53,6 +53,8 @@ public:
         bool newLine;                  // the first of a line (see NextLine)
         std::unique_ptr<Piece> piece;  // or else
         std::function<void()> then;
+        std::function<bool(vsfm::gpu::CanvasHost&)> onCanvas; // or that on the GPU, if it can. False: not now
+        const char* OffCanvas() const;
     };
 
     // of this thread, NULL: there is none, and all is drawn at once
@@ -76,7 +78,7 @@ public:
     // false: the piece cannot wait; it is to be drawn now, and what was waiting has been
     bool Put(Rasterizer& word, const SubPicDesc& to, const CRect& clip, BYTE* mask, CPoint at, const DWORD* colours, bool body,
              bool border, int typ, const MOD_GRADIENT& paint, const MOD_MOVEVC& maskAt, MOD_BLEND blend, unsigned dither);
-    void Then(std::function<void()> what);
+    void Then(std::function<void()> what, std::function<bool(vsfm::gpu::CanvasHost&)> onCanvas = nullptr);
     void NextLine();
     void WorkOff(Reason why);
     void Drop(); // forgets all, as nothing of it is wanted any more
@@ -96,4 +98,5 @@ private:
     DrawList(const DrawList&);
     DrawList& operator=(const DrawList&);
     Entry& Add();
+    static vsfm::gpu::CanvasHost* OnCanvas(const std::deque<Entry>& work);
 };

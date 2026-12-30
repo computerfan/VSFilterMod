@@ -361,6 +361,9 @@ public:
     bool raySource(size_t i, double& u, double& v, double rgb[3]) const;
     // \rays: how much of light i reaches the card from behind at the getter's column x, row y (0 from the front)
     double rayLight(size_t i, int x, int y) const;
+    // The same as numbers, for a getter of so many rows, which rays.comp takes. False: not under this lens
+    enum { RayNumbers = 32 };
+    bool rayNumbers(size_t i, int rows, float to[RayNumbers]) const;
 };
 
 // \dof and \shutter: the colours of a card as its lens and its moves make them, all at once when they are made (SoftColours)
@@ -543,12 +546,96 @@ struct GlassPiece
     float rise() const;                  // and what makes a slope of the difference of two pixels
 };
 void DrawGlassPiece(const GlassPiece& g, COverlayGetter& Color, int sung, const COverlayLit* Lit);
+// The piece, but for its coverage. False: there is nothing to see through it
+bool GlassOf(const RasterizerNfo& Info, const COverlayLit* Lit, GlassPiece& g);
 // \mask(name,front) of a group that is in the picture: the line goes between what of the matte is in front of it and what is
 // behind; with behind and z, onto the matte's cards. deep: as in NoteDepth, or NULL
 void DrawHeld(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, MatteDepth* deep, int id);
 // a piece that has been drawn into a layer that lines read by how far away it is: its card is the one of deep.planes[id]
 void NoteDepth(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, MatteDepth& deep, int id);
 void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim, RECT& out);
+// For who draws a piece elsewhere (CanvasClient.cpp), as the mixers would: whether it has no more than two colours, and
+// these; else one for each pixel that is covered, from the top left on; and what the clip leaves of each, 0 to 255
+bool PlainColours(const RasterizerNfo& I, COverlayGetter& Color, bool clipped, DWORD two[2]);
+void PieceColours(const RasterizerNfo& I, COverlayGetter& Color, bool clipped, bool Body, DWORD* out);
+void PieceClip(const RasterizerNfo& I, COverlayGetter& Clip, bool Body, BYTE* out);
+bool PieceBox(const RasterizerNfo& I, COverlayGetter* Clip, bool Body, RECT& box); // the pixels that are covered
+bool PieceLights(const RasterizerNfo& I, COverlayGetter& Color, COverlayGetter* Clip, bool Body); // whether \bloom gets any light of it
+void ModeTables(BYTE* out); // see canvas::Tables
+// What the glow of \bloom takes of the picture and how it is spread, for the light of one piece or of several. The processor
+// and the GPU both go by this, so that the same pieces share a glow and its levels lie in the same places.
+struct GlowShape
+{
+    RECT lim;           // nothing outside is lit or seen
+    float R, F;         // the radius, and how much each level has of the one before it
+    int N;              // levels
+    RECT box;           // around the pieces
+
+    GlowShape(const MOD_GRADIENT& paint, const RECT& within, const RECT& piece);
+    int kernel() const; // pixels to either side
+    // what is worked on for a light in b. That of several pieces begins at a whole pixel of the coarsest level, counted
+    // from the picture's corner: so the levels stay in place while the letters move
+    RECT region(const RECT& b, bool several) const;
+    // May the two be one? Not with a radius under 1: so narrow a blur does not hide the pixels of the wider levels, which
+    // a light of its own takes along with it and a shared one leaves in place, so that moving letters would flicker
+    bool like(const GlowShape& g) const;
+    std::vector<float> weights() const; // of the blur, 2 x kernel() + 1 of them
+    float share(int level) const;       // of the sum of all levels
+    static double area(const RECT& r) { return r.right > r.left && r.bottom > r.top ? (double)(r.right - r.left) * (r.bottom - r.top) : 0; }
+    static RECT both(const RECT& a, const RECT& b)
+    {
+        const RECT r = { min(a.left, b.left), min(a.top, b.top), max(a.right, b.right), max(a.bottom, b.bottom) };
+        return r;
+    }
+};
+// The rays of \rays from one source: where they can be, and the cells in which they are worked out. The processor and the GPU
+// both go by this and by the next
+struct RaysPlace
+{
+    int X0, Y0, bw, bh;     // where they can be, on the picture
+    int f, cw, ch;          // f by f pixels to a cell, and how many cells
+    double U, V;            // the source, in cells
+    int cx0, cx1, ry0, ry1; // the pixels of the word that can send light into there
+    int cr0, cr1;           // their rows of cells
+    int ax0, ax1, ay0, ay1; // the cells around which there can be any light
+
+    // lit: the pixels of the word that are covered; fx, fy: where its first one is on the picture. Z: 1 + the rays' length
+    static CRect reach(const RECT& room, const RECT& lit, int fx, int fy, double u, double v, double Z);
+    // whole: what reach gave. False: nothing to be seen
+    bool make(const RECT& whole, const RECT& lit, int fx, int fy, double u, double v);
+};
+// The polar grid about the source
+struct RaysPath
+{
+    bool inside;            // the source is among the light: the rays go all round
+    double R0, th0, dth, K, Z;
+    int nr, nt;             // steps of one cell along a ray from R0 on, and rays
+    float L0;               // of the light at the source itself
+
+    bool make(int cw, int ch, int ax0, int ay0, int ax1, int ay1, double U, double V, double Z);
+    // the steps along a ray, the same for every ray, nr of each: from radius r(k) to r(k+1) = r(k) + 1 the sum is
+    // L(k+1) = E L(k) + T0 a(k) + T1 a(k+1) - (W0 a(i) + W1 a(i+1) + W2 a(i+2)): what it had, now seen from
+    // farther, plus the new step, less what passed below r / Z (i = I3(k))
+    void steps(float* E, float* T0, float* T1, float* W0, float* W1, float* W2, int* I3) const;
+};
+
+const size_t kMostGlowHeld = (size_t)16 << 20; // of light that waits, floats
+
+// Which of the glows that wait the light of g goes to: the one that it adds the least work to, if that is less than a glow
+// of its own. Their number: none
+template<class Glow> size_t GlowFor(const std::vector<Glow>& glows, const Glow& g)
+{
+    size_t to = glows.size();
+    double least = GlowShape::area(g.region(g.box, false));
+    for(size_t i = 0; i < glows.size(); i++)
+    {
+        if(!glows[i].like(g)) continue;
+        const double more = GlowShape::area(g.region(GlowShape::both(glows[i].box, g.box), true)) - GlowShape::area(g.region(glows[i].box, glows[i].pieces.size() > 1));
+        if(more <= least) { least = more; to = i; }
+    }
+    return to;
+}
+
 // While one of these lives, the glows drawn on its thread wait, so that several can be worked out as one. DrawGlows draws
 // those that wait: before anything else is drawn or a picture is read, and at the end of the frame. DropGlows forgets
 // them. What a glow touches is not known until then: SetGlowBox names the box that takes it in, for the glows to come.
@@ -606,6 +693,7 @@ bool BlendIsolated();
 // longer shows, by blend modes, glass, glows and rays too; not set, these count their coverage or nothing. No colour changes
 void SetBlendShare(bool on);
 bool BlendShare();
+bool LayerShares(); // the same for a group that goes onto the frame
 // Whether something drawn on this thread since the last SetPictureRead(false) goes by the colours of the picture it is
 // drawn on (a blend mode, glass, a glow, rays, a tag that reads the video): what was drawn is right on that picture
 // alone. In a group a blend mode reads only what the group holds, which does not count; frame: the frame itself is read

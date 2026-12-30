@@ -220,6 +220,8 @@ struct Lit3D
 
 // \cast: a card that casts shadows in the frame being drawn, and its painted coverage
 class Rasterizer;
+struct LensSteps;
+namespace vsfm { namespace gpu { class CanvasHost; } }
 #pragma pack(push, 8)
 struct Caster3D
 {
@@ -468,6 +470,7 @@ public:
     static thread_local const GroupLayer* s_groupLayers;
     static thread_local int s_groupLayerCount;
     static void FindMatte(MOD_GRADIENT& g, const void* to); // that layer as it is now, for a \mask(name) of a line drawn onto `to`
+    static const DWORD* LayerOf(DWORD name); // the pixels of the layer of that name, or NULL
     static MatteDepth* DepthOf(const void* bits); // beside the layer that these are the pixels of, or NULL
     static float HdrFactor(float g); // the factor on the light of a colour g times as bright as SDR white in the pass being drawn, gamma-encoded
 #ifdef _VSMOD
@@ -489,6 +492,8 @@ public:
     float SoftGain() const { return mLensR >= 0.5f ? mLensGain : 1.0f; }
     bool Soften(float* const* planes, int n, int w, int h, int x0, int y0) const;
     void SoftReach(int w, int h, int x0, int y0, int& across, int& down) const;
+    // What Soften does, for the GPU. False: the word moves too, which is not told
+    bool SoftSteps(int w, int h, int x0, int y0, LensSteps& steps) const;
     // the box around its outline (no border, shadow or blur) there: left, top, right, bottom, pixels of the frame
     void OutlineBox(int ax, int ay, double box[4]) const;
     bool PathChanged() const { return mPathChanged; }
@@ -502,7 +507,9 @@ public:
     CRect Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode);
 private:
     // what Draw does once it is known that there is something to draw. dither: the piece's number (s_ditherAt)
-    CRect DrawNow(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode, unsigned dither);
+    // canvas: where the piece goes in place of the frame, with sent telling whether it could
+    CRect DrawNow(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode, unsigned dither,
+                  vsfm::gpu::CanvasHost* canvas = NULL, bool* sent = NULL);
 public:
     void FillSolidRect(SubPicDesc& spd, int x, int y, int nWidth, int nHeight, DWORD lColor);
 };

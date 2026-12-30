@@ -1,0 +1,92 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The lens blur of \dof on finished light, as LensPlane in Rasterizer.cpp does it. LensSteps.h says what it consists of: one
+// or two irises, a wide one on a picture that is made smaller for it. PASS 0 makes a picture smaller or larger, 1 the running
+// sums of its rows, 2 an even iris by those, 3 one that falls off towards its rim, weight by weight.
+#if PASS == 1
+layout(local_size_x = 64) in;
+#else
+layout(local_size_x = 8, local_size_y = 8) in;
+#endif
+#include "piece.glsl"
+#include "light.glsl"
+
+#if PASS == 0
+// columns, rows: lists in data[], for each new one the first old one it is made of and the weights of so many. more: it is
+// added to what is there
+layout(push_constant) uniform Push { uint from; int width, height; uint to; int across, down, perColumn, perRow; uint columns, rows; int more; } push;
+
+void main()
+{
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if(q.x >= push.across || q.y >= push.down) return;
+    uint c = push.columns + uint(q.x * (push.perColumn + 1)), r = push.rows + uint(q.y * (push.perRow + 1));
+    int x0 = int(data[c]), y0 = int(data[r]);
+    vec3 sum = vec3(0);
+    for(int j = 0; j < push.perRow; ++j)
+    {
+        float v = uintBitsToFloat(data[r + 1 + uint(j)]);
+        if(v == 0) continue;
+        uint row = push.from + 3 * uint(clamp(y0 + j, 0, push.height - 1) * push.width);
+        vec3 s = vec3(0);
+        for(int i = 0; i < push.perColumn; ++i) s += uintBitsToFloat(data[c + 1 + uint(i)]) * light(row + 3 * uint(clamp(x0 + i, 0, push.width - 1)));
+        sum += v * s;
+    }
+    uint to = push.to + 3 * uint(q.y * push.across + q.x);
+    keep(to, push.more != 0 ? light(to) + sum : sum);
+}
+
+#elif PASS == 1
+// what lies left of each pixel of a row, and at its end all of it
+layout(push_constant) uniform Push { uint from; int width, height; uint to; } push;
+
+void main()
+{
+    int y = int(gl_GlobalInvocationID.x);
+    if(y >= push.height) return;
+    uint from = push.from + 3 * uint(y * push.width), to = push.to + 3 * uint(y * (push.width + 1));
+    vec3 sum = vec3(0);
+    keep(to, sum);
+    for(int x = 0; x < push.width; ++x)
+    {
+        sum += light(from + 3 * uint(x));
+        keep(to + 3 * uint(x + 1), sum);
+    }
+}
+
+#else
+// reach: the iris's rows and columns to either side of its middle. table: in data[]. share: times this
+layout(push_constant) uniform Push { uint from; int width, height; uint to; int reach; uint table; float share; uint sums; } push;
+
+vec3 pixel(int x, int y) { return x < 0 || x >= push.width ? vec3(0) : light(push.from + 3 * uint(y * push.width + x)); }
+
+void main()
+{
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if(q.x >= push.width || q.y >= push.height) return;
+    vec3 sum = vec3(0);
+    for(int j = max(-push.reach, -q.y); j <= min(push.reach, push.height - 1 - q.y); ++j)
+    {
+        int y = q.y + j;
+#if PASS == 2
+        // the pixel that the row's span begins in, the one it ends in, and how much of either is covered. Those between are whole
+        uint t = push.table + 4 * uint(j + push.reach);
+        int a = int(data[t]), b = int(data[t + 1]);
+        if(b < a) continue;
+        sum += pixel(q.x + a, y) * uintBitsToFloat(data[t + 2]);
+        if(a == b) continue;
+        uint row = push.sums + 3 * uint(y * (push.width + 1));
+        sum += (light(row + 3 * uint(clamp(q.x + b, 0, push.width))) - light(row + 3 * uint(clamp(q.x + a + 1, 0, push.width)))) +
+               pixel(q.x + b, y) * uintBitsToFloat(data[t + 3]);
+#else
+        uint t = push.table + uint((j + push.reach) * (2 * push.reach + 1) + push.reach);
+        for(int i = max(-push.reach, -q.x); i <= min(push.reach, push.width - 1 - q.x); ++i)
+        {
+            float w = uintBitsToFloat(data[t + uint(i)]);
+            if(w != 0) sum += pixel(q.x + i, y) * w;
+        }
+#endif
+    }
+    keep(push.to + 3 * uint(q.y * push.width + q.x), sum * push.share);
+}
+#endif

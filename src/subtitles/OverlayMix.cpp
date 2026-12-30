@@ -35,6 +35,7 @@ bool BlendIsolated() { return s_isolated; }
 static thread_local bool s_share = false;
 void SetBlendShare(bool on) { s_share = on; }
 bool BlendShare() { return s_share && !s_isolated; }
+bool LayerShares() { return s_share; }
 static thread_local bool s_read = false;
 void SetPictureRead(bool on) { s_read = on; }
 void NotePictureRead(bool frame) { if (frame || !s_isolated) s_read = true; }
@@ -2143,6 +2144,19 @@ bool COverlayMasked::DrawPlainMask(RasterizerNfo* info, bool body)
 }
 #endif
 
+#ifdef _VSMOD
+// Whether a gradient or a noise that fills all of a piece is worked out by the row (gradientRow, noiseRow).
+// Nearby pixels share very few lattice cells at small scales. Leave those
+// fills, perspective coordinates and wrapped colours on the scalar path.
+static bool FillsRows(const MOD_GRADIENT* g, int slot, int gran, int W, int H, bool Body)
+{
+    if(!g || !Body || (!gran && g->mode[slot] != 1) || !vsfm::HasAVX2()) return false;
+    if(g->mode[slot] != 3) return g->packedGradient(slot, W, H);
+    const MOD_NOISE& n = g->noise[slot];
+    return n.screen != 2 && n.scale >= 40 && n.type != 2 && n.octaves >= 1 && n.octaves <= 6;
+}
+#endif
+
 // Draw
 void COverlayMixer::Draw(bool Body)
 {
@@ -2184,16 +2198,13 @@ void COverlayMixer::Draw(bool Body)
         if(vsfm::StillNoise* memo = vsfm::CurrentStillNoise())
             if(memo->Draw(*this,*g,slot,Body)) return;
     if(!Body || (g && !gran && g->mode[slot]!=1)) g = NULL;
-    // Nearby pixels share very few lattice cells at small scales. Leave those
-    // fills, perspective coordinates and wrapped colours on the scalar path.
-    const bool corners = g && g->packedGradient(slot,W,H) && vsfm::HasAVX2();
+    const bool byRow = FillsRows(g,slot,gran,W,H,Body);
+    const bool corners = byRow && g->mode[slot] != 3;
 #if defined(_M_X64)
     const DWORD* const sheet = corners && Info->mod_blendMode==BLEND_NORMAL && !shares(Info)
                                 ? CornerColors(*g,slot,W,H) : nullptr;
 #endif
-    bool span = g && g->mode[slot] == 3 && g->noise[slot].screen != 2 &&
-        g->noise[slot].scale >= 40 && g->noise[slot].type != 2 &&
-        g->noise[slot].octaves >= 1 && g->noise[slot].octaves <= 6 && vsfm::HasAVX2();
+    bool span = byRow && !corners;
 #ifdef VMOD_VULKAN
     vmod::NoisePixels field;
     const uint32_t* colors = nullptr;
@@ -2416,6 +2427,115 @@ static __declspec(noinline) int ClipCoverage16(const MOD_MOVEVC& c, const byte* 
     active = !_mm256_testz_si256(any,any);
     _mm256_zeroupper();
     return j;
+}
+#endif
+
+#if VSFM_NATIVE_GPU
+static __forceinline DWORD CoverAt(const byte* s, bool body)
+{
+    return body ? s[0] : s[1] > s[0] ? s[1] - s[0] : 0;
+}
+
+bool PlainColours(const RasterizerNfo& I, COverlayGetter& Color, bool clipped, DWORD two[2])
+{
+    const int gran = I.Sung();
+    two[0] = two[1] = 0;
+    if(!(clipped ? Color.plain() : PlainFillActive(&Color, gran, I.w))) return false;
+    if(gran) two[0] = Color.getcolor1(0, 0);
+    if(gran < I.w) two[1] = Color.getcolor2(0, 0);
+    return true;
+}
+
+void PieceColours(const RasterizerNfo& I, COverlayGetter& Color, bool clipped, bool Body, DWORD* out)
+{
+    const int H = I.h, W = I.w, gran = I.Sung();
+    const byte* const base = Body ? I.s : I.src;
+    int slot = 0;
+    MOD_GRADIENT* g = !clipped && (gran == W || !gran) && W >= 96 ? Color.gradient(slot) : NULL;
+    if(g && !gran) slot = 1;
+    const bool row = FillsRows(g, slot, gran, W, H, Body), corners = row && g->mode[slot] != 3;
+    auto rows = [&](int r0, int r1)
+    {
+        for(int r = r0; r < r1; r++)
+        {
+            const int h = H - 1 - r;
+            const byte* s = base + (ptrdiff_t)2 * I.overlayp * r;
+            DWORD* const to = out + (size_t)W * r;
+            if(row)
+            {
+                memset(to, 0, 4 * (size_t)W);
+                for(int x = 0; x < W; x += 256)
+                {
+                    if(corners) g->gradientRow(x, h, slot, min(W - x, 256), s + 2 * x, to + x);
+                    else g->noiseRow(x, h, slot, min(W - x, 256), s + 2 * x, to + x);
+                }
+                continue;
+            }
+            for(int x = 0; x < W; x++) to[x] = !CoverAt(s + 2 * x, Body) ? 0 : x < gran ? Color.getcolor1(x, h) : Color.getcolor2(x, h);
+        }
+    };
+    if(Color.costly()) vsfm::ParallelRows(H, W, rows, 4, 2048);
+    else rows(0, H);
+}
+
+void PieceClip(const RasterizerNfo& I, COverlayGetter& Clip, bool Body, BYTE* out)
+{
+    const int H = I.h, W = I.w, gran = I.Sung();
+    const byte* const base = Body ? I.s : I.src;
+    vsfm::ParallelRows(H, W, [&](int r0, int r1)
+    {
+        for(int r = r0; r < r1; r++)
+        {
+            const byte* s = base + (ptrdiff_t)2 * I.overlayp * r;
+            BYTE* const to = out + (size_t)W * r;
+            for(int x = 0; x < W; x++)
+                to[x] = !CoverAt(s + 2 * x, Body) ? 0 : (BYTE)(x < gran ? Clip.getcolor1(x, H - 1 - r) : Clip.getcolor2(x, H - 1 - r));
+        }
+    }, 8, 16384);
+}
+
+bool PieceBox(const RasterizerNfo& I, COverlayGetter* Clip, bool Body, RECT& box)
+{
+    const byte* const base = Body ? I.s : I.src;
+    int x0 = I.w, y0 = I.h, x1 = 0, y1 = 0;
+    for(int r = 0; r < I.h; r++)
+    {
+        const byte* s = base + (ptrdiff_t)2 * I.overlayp * r;
+        for(int x = 0; x < I.w; x++)
+        {
+            const int a = CoverAt(s + 2 * x, Body);
+            if(!a || (Clip && !Of255(a * Clip->getcolor1(x, I.h - 1 - r)))) continue;
+            x0 = min(x0, x); x1 = max(x1, x + 1); y0 = min(y0, r); y1 = r + 1;
+        }
+    }
+    const RECT got = { x0, y0, x1, y1 };
+    box = got;
+    return x1 > x0;
+}
+
+bool PieceLights(const RasterizerNfo& I, COverlayGetter& Color, COverlayGetter* Clip, bool Body)
+{
+    const byte* const base = Body ? I.s : I.src;
+    const int gran = I.Sung();
+    for(int r = 0; r < I.h; r++)
+    {
+        const byte* s = base + (ptrdiff_t)2 * I.overlayp * r;
+        for(int x = 0; x < I.w; x++)
+        {
+            int a = CoverAt(s + 2 * x, Body);
+            if(a && Clip) a = (int)Of255(a * Clip->getcolor1(x, I.h - 1 - r));
+            if(a && (x < gran ? Color.getcolor1(x, I.h - 1 - r) : Color.getcolor2(x, I.h - 1 - r)) >> 24) return true;
+        }
+    }
+    return false;
+}
+
+void ModeTables(BYTE* out)
+{
+    static const MOD_BLEND modes[] = { BLEND_SOFTLIGHT, BLEND_HARDLIGHT, BLEND_DODGE, BLEND_BURN };
+    for(MOD_BLEND mode : modes)
+        for(DWORD below = 0; below < 256; below++)
+            for(DWORD colour = 0; colour < 256; colour++) *out++ = (BYTE)blendMixColor(&below, &colour, mode);
 }
 #endif
 
@@ -2861,30 +2981,37 @@ void DrawGlassPiece(const GlassPiece& g, COverlayGetter& Color, int gran, const 
 static bool GlassWaits(const GlassPiece& g, GlassBuffer& cover, COverlayGetter& Color, int sung, const COverlayLit* Lit);
 #endif
 
-void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit, bool now)
+bool GlassOf(const RasterizerNfo& Info, const COverlayLit* Lit, GlassPiece& g)
 {
-    const int w = Info->w, h = Info->h;
-    if (w <= 0 || h <= 0 || !Info->fbits) return;
-    GlassPiece g;
-    g.bits = Info->fbits;
-    g.pitch = Info->pitch;
-    g.fw = Info->fw;
-    g.fh = Info->fh;
-    g.fx = Info->fx;
-    g.fy = Info->fy;
-    g.w = w;
-    g.h = h;
-    g.bend = Info->mod_grad.glass;
-    g.light = Info->mod_grad.glassHi;
-    g.bevel = Info->mod_grad.glassBevel;
-    g.body = min(1.0f, max(0.0f, Info->mod_grad.glassBody));
-    g.hdr = Info->hdrK < 0 ? 1.0f : Info->hdrK; // the HDR pass: on the glass's own light only
-    g.tilt = tan(min(85.0, max(0.0, (double)Info->mod_grad.glassAngle)) * 3.14159265358979 / 180);
+    if (Info.w <= 0 || Info.h <= 0 || !Info.fbits) return false;
+    g.bits = Info.fbits;
+    g.pitch = Info.pitch;
+    g.fw = Info.fw;
+    g.fh = Info.fh;
+    g.fx = Info.fx;
+    g.fy = Info.fy;
+    g.w = Info.w;
+    g.h = Info.h;
+    g.bend = Info.mod_grad.glass;
+    g.light = Info.mod_grad.glassHi;
+    g.bevel = Info.mod_grad.glassBevel;
+    g.body = min(1.0f, max(0.0f, Info.mod_grad.glassBody));
+    g.hdr = Info.hdrK < 0 ? 1.0f : Info.hdrK; // the HDR pass: on the glass's own light only
+    g.tilt = tan(min(85.0, max(0.0, (double)Info.mod_grad.glassAngle)) * 3.14159265358979 / 180);
     g.own = Lit || g.body > 0;
     g.group = s_isolated;
-    g.share = Info->share;
+    g.share = Info.share;
+    g.cover = nullptr;
     const CRect seen = g.reads();
-    if (seen.Width() <= 0 || seen.Height() <= 0) return;
+    return seen.Width() > 0 && seen.Height() > 0;
+}
+
+void DrawGlass(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const COverlayLit* Lit, bool now)
+{
+    GlassPiece g;
+    if (!GlassOf(*Info, Lit, g)) return;
+    const int w = g.w, h = g.h;
+    const CRect seen = g.reads();
     // every pixel's coverage, 0..255, worked out once: it is read many times
     GlassBuffer coverage = NewGlassBuffer((size_t)w * h);
     byte* const cvp = static_cast<byte*>(coverage.get());
@@ -3532,48 +3659,25 @@ namespace
         BloomBox lit;       // where the light is not 0, in the piece
         float K;
     };
-    struct BloomGlow
+    struct BloomGlow : GlowShape
     {
         DWORD* bits;        // the picture
 #ifdef VMOD_CSRI
         vmod::FrameBackup* backup;
 #endif
         ptrdiff_t pitch;
-        bool share;
+        bool shares;
         CRect* got;         // takes in what the glow touches
-        RECT lim;           // nothing outside is lit or seen
-        float R, F, HK;
-        int N;
-        RECT box;           // around the pieces
+        float HK;
         std::vector<std::unique_ptr<BloomPiece> > pieces;
 
-        int kernel() const { return max(1, (int)ceil(R * 2.5f)); }
-        // what is worked on for a light in b. That of several pieces begins at a whole pixel of the coarsest level, counted
-        // from the picture's corner: so the levels stay in place while the letters move
-        RECT region(const RECT& b, bool several) const
-        {
-            // the glow reaches no more than 1024 pixels past the letters: a radius of 400 already fills that, and a
-            // larger one would only make the kernel longer
-            const int M = min(1024, kernel() * (1 << (N - 1)) + 2), whole = several ? ~((1 << (N - 1)) - 1) : ~0;
-            const RECT r = { max(lim.left, (LONG)((b.left - M) & whole)), max(lim.top, (LONG)((b.top - M) & whole)),
-                             min(lim.right, b.right + M), min(lim.bottom, b.bottom + M) };
-            return r;
-        }
-        static double area(const RECT& r) { return r.right > r.left && r.bottom > r.top ? (double)(r.right - r.left) * (r.bottom - r.top) : 0; }
-        static RECT both(const RECT& a, const RECT& b)
-        {
-            const RECT r = { min(a.left, b.left), min(a.top, b.top), max(a.right, b.right), max(a.bottom, b.bottom) };
-            return r;
-        }
-        // May the two be one? Not with a radius under 1: so narrow a blur does not hide the pixels of the wider levels, which
-        // a light of its own takes along with it and a shared one leaves in place, so that moving letters would flicker
+        explicit BloomGlow(const GlowShape& shape) : GlowShape(shape) {}
         bool like(const BloomGlow& g) const
         {
 #ifdef VMOD_CSRI
             if (backup != g.backup) return false;
 #endif
-            return R >= 1 && bits == g.bits && got == g.got && share == g.share && R == g.R && F == g.F && HK == 1 && g.HK == 1 && N == g.N
-                   && lim.left == g.lim.left && lim.top == g.lim.top && lim.right == g.lim.right && lim.bottom == g.lim.bottom;
+            return bits == g.bits && got == g.got && shares == g.shares && HK == 1 && g.HK == 1 && GlowShape::like(g);
         }
     };
     struct WaitingGlows
@@ -3587,10 +3691,61 @@ namespace
         WaitingGlows() : held(0), got(NULL) {}
     };
     thread_local WaitingGlows* s_waiting = NULL;
-    const size_t kMostHeld = (size_t)16 << 20; // of light that waits, floats
 }
 
 static void DrawGlow(const BloomGlow& g, RECT& out);
+
+GlowShape::GlowShape(const MOD_GRADIENT& paint, const RECT& within, const RECT& piece) : lim(within), box(piece)
+{
+    R = min(400.0f, max(0.5f, paint.bloomR));
+    F = max(0.0f, paint.bloomFall);
+    N = max(1, min(8, paint.bloomLv));
+}
+int GlowShape::kernel() const { return max(1, (int)ceil(R * 2.5f)); }
+RECT GlowShape::region(const RECT& b, bool several) const
+{
+    // the glow reaches no more than 1024 pixels past the letters: a radius of 400 already fills that, and a
+    // larger one would only make the kernel longer
+    const int M = min(1024, kernel() * (1 << (N - 1)) + 2), whole = several ? ~((1 << (N - 1)) - 1) : ~0;
+    const RECT r = { max(lim.left, (LONG)((b.left - M) & whole)), max(lim.top, (LONG)((b.top - M) & whole)),
+                     min(lim.right, b.right + M), min(lim.bottom, b.bottom + M) };
+    return r;
+}
+bool GlowShape::like(const GlowShape& g) const
+{
+    return R >= 1 && R == g.R && F == g.F && N == g.N && lim.left == g.lim.left && lim.top == g.lim.top
+           && lim.right == g.lim.right && lim.bottom == g.lim.bottom;
+}
+std::vector<float> GlowShape::weights() const
+{
+    const int kr = kernel();
+    std::vector<float> kw(2 * kr + 1);
+    float sum = 0;
+#ifdef __EMSCRIPTEN__
+    // The desktop renderer rounds the common coefficient once.
+    // The same rounding matters before normalization and dithering.
+    const float scale = -1.0f / (2 * R * R);
+    for (int k = -kr; k <= kr; k++) sum += kw[k + kr] = expf((k * k) * scale);
+    const float exact = 1.f / sum;
+    // MSVC normalizes blocks of 16 with one Newton step after RCPPS.
+    // Its scalar tail uses a correctly rounded reciprocal.
+    const float r = vsfm::ReciprocalEstimate(sum);
+    const float refined = (r + r) - (r * r) * sum;
+    const int packed = (2 * kr + 1) & ~15;
+    for (int k = 0; k < packed; ++k) kw[k] *= refined;
+    for (int k = packed; k <= 2 * kr; ++k) kw[k] *= exact;
+#else
+    for (int k = -kr; k <= kr; k++) sum += kw[k + kr] = expf(-(float)(k * k) / (2 * R * R));
+    for (int k = 0; k <= 2 * kr; k++) kw[k] /= sum;
+#endif
+    return kw;
+}
+float GlowShape::share(int level) const
+{
+    float tot = 0;
+    for (int k = 0; k < N; k++) tot += powf(F, (float)k);
+    return powf(F, (float)level) / tot;
+}
 
 GlowsWait::GlowsWait() : was(s_waiting) { s_waiting = new WaitingGlows; }
 GlowsWait::~GlowsWait()
@@ -3648,19 +3803,16 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     out.left = out.top = out.right = out.bottom = 0;
     const int w = Info->w, h = Info->h;
     if (w <= 0 || h <= 0 || !Info->fbits) return;
-    BloomGlow g;
+    const RECT box = { Info->fx, Info->fy, Info->fx + w, Info->fy + h };
+    BloomGlow g(GlowShape(Info->mod_grad, lim, box));
     g.bits = (DWORD*)Info->fbits;
 #ifdef VMOD_CSRI
     g.backup = Info->backup;
 #endif
     g.pitch = Info->pitch;
-    g.share = Info->share;
+    g.shares = Info->share;
     g.got = s_waiting ? s_waiting->got : NULL;
-    g.lim = lim;
-    g.R = min(400.0f, max(0.5f, Info->mod_grad.bloomR));
-    g.F = max(0.0f, Info->mod_grad.bloomFall);
     g.HK = Info->hdrK < 0 ? 1.0f : Info->hdrK; // the HDR pass: on the finished glow
-    g.N = max(1, min(8, Info->mod_grad.bloomLv));
     const float K = Info->mod_grad.bloomK;
     if (!(K > 0)) return;
     const int BAND = 8;
@@ -3702,8 +3854,6 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     }, BAND);
     for (size_t i = 0; i < lit.size(); i++) P.lit.add(lit[i]);
     if (P.lit.empty()) return;
-    const RECT box = { P.x, P.y, P.x + w, P.y + h };
-    g.box = box;
 
     if (!s_waiting || !g.got || g.HK != 1)
     {
@@ -3713,17 +3863,10 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     }
     // to the glow it adds the least work to, if that is less than one of its own
     const size_t floats = (size_t)w * h * 3;
-    if (s_waiting->held + floats > kMostHeld) DrawGlows();
+    if (s_waiting->held + floats > kMostGlowHeld) DrawGlows();
     s_waiting->held += floats;
     std::vector<BloomGlow>& glows = s_waiting->glows;
-    size_t to = glows.size();
-    double least = BloomGlow::area(g.region(box, false));
-    for (size_t i = 0; i < glows.size(); i++)
-    {
-        if (!glows[i].like(g)) continue;
-        const double more = BloomGlow::area(g.region(BloomGlow::both(glows[i].box, box), true)) - BloomGlow::area(g.region(glows[i].box, glows[i].pieces.size() > 1));
-        if (more <= least) { least = more; to = i; }
-    }
+    const size_t to = GlowFor(glows, g);
     if (to == glows.size()) glows.push_back(std::move(g));
     else glows[to].box = BloomGlow::both(glows[to].box, box);
     glows[to].pieces.push_back(std::move(piece));
@@ -3788,7 +3931,7 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
 #endif
         DWORD* dst = (DWORD*)((char*)g.bits + (ptrdiff_t)(Y0 + y) * g.pitch) + X0;
         std::vector<DWORD> was;
-        if (g.share && xb > xa) was.assign(dst + xa, dst + xb);
+        if (g.shares && xb > xa) was.assign(dst + xa, dst + xb);
         int x = xa;
         if (avx2)
         {
@@ -3841,27 +3984,7 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
     }
     const bool save = S.field.begin(L0.p,bw,bh,litBox,N,R,F);
 
-    std::vector<float> kw(2 * kr + 1);
-    {
-        float sum = 0;
-#ifdef __EMSCRIPTEN__
-        // The desktop renderer rounds the common coefficient once.
-        // The same rounding matters before normalization and dithering.
-        const float scale = -1.0f / (2 * R * R);
-        for (int k = -kr; k <= kr; k++) sum += kw[k + kr] = expf((k * k) * scale);
-        const float exact = 1.f / sum;
-        // MSVC normalizes blocks of 16 with one Newton step after RCPPS.
-        // Its scalar tail uses a correctly rounded reciprocal.
-        const float r = vsfm::ReciprocalEstimate(sum);
-        const float refined = (r + r) - (r * r) * sum;
-        const int packed = (2 * kr + 1) & ~15;
-        for (int k = 0; k < packed; ++k) kw[k] *= refined;
-        for (int k = packed; k <= 2 * kr; ++k) kw[k] *= exact;
-#else
-        for (int k = -kr; k <= kr; k++) sum += kw[k + kr] = expf(-(float)(k * k) / (2 * R * R));
-        for (int k = 0; k <= 2 * kr; k++) kw[k] /= sum;
-#endif
-    }
+    const std::vector<float> kw = g.weights();
 
     // pyramid: each level halves the one above it (2x2 average), then gets its own blur.
     // box[k] is where level k is not zero.
@@ -3915,14 +4038,12 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
 
     // sum the levels from the coarsest up, each upsampled bilinearly; only where a level or what is
     // upsampled into it can be non-zero
-    float tot = 0;
-    for (int k = 0; k < N; k++) tot += powf(F, (float)k);
     BloomBuf& acc = S.acc;
     RECT ab = box[N - 1];
     {
         const int W = LW[N - 1];
         if (!acc.need((size_t)W * LH[N - 1] * 3)) return;
-        const float wN = powf(F, (float)(N - 1)) / tot;
+        const float wN = g.share(N - 1);
         for (int y = ab.top; y < ab.bottom; y++)
         {
             const float* a = &lv[N - 1][((size_t)y * W + ab.left) * 3];
@@ -3935,7 +4056,7 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
     for (int k = N - 2; k >= 0; k--)
     {
         const int W = LW[k], H = LH[k], cw = LW[k + 1], chh = LH[k + 1];
-        const float wk = powf(F, (float)k) / tot;
+        const float wk = g.share(k);
         RECT ub;
         ub.left = max(0L, min(2 * ab.left - 2, box[k].left));
         ub.top = max(0L, min(2 * ab.top - 2, box[k].top));
@@ -4376,6 +4497,118 @@ namespace
         _mm256_zeroupper();
     }
 
+}
+
+bool RaysPath::make(int cw, int ch, int ax0, int ay0, int ax1, int ay1, double U, double V, double length)
+{
+    const double kPi = 3.14159265358979323846;
+    K = 1 + 4.0 / log(length);
+    Z = length;
+    inside = U >= ax0 && U <= ax1 && V >= ay0 && V <= ay1;
+    double rmin = 0;
+    if (!inside)
+    {
+        const double ddx = U < ax0 ? ax0 - U : (U > ax1 ? U - ax1 : 0);
+        const double ddy = V < ay0 ? ay0 - V : (V > ay1 ? V - ay1 : 0);
+        rmin = sqrt(ddx * ddx + ddy * ddy);
+    }
+    double rmax = 0;
+    for (int k = 0; k < 4; k++)
+    {
+        const double cxk = (k & 1) ? cw : 0, cyk = (k & 2) ? ch : 0;
+        rmax = max(rmax, sqrt((cxk - U) * (cxk - U) + (cyk - V) * (cyk - V)));
+    }
+    if (!(rmax > rmin)) return false;
+    double th1 = kPi;
+    th0 = -kPi;
+    if (!inside)
+    {
+        const double tc = atan2((ay0 + ay1) / 2.0 - V, (ax0 + ax1) / 2.0 - U);
+        double lo = 0, hi = 0;
+        for (int k = 0; k < 4; k++)
+        {
+            const double cxk = (k & 1) ? ax1 : ax0, cyk = (k & 2) ? ay1 : ay0;
+            double d = atan2(cyk - V, cxk - U) - tc;
+            while (d > kPi) d -= 2 * kPi;
+            while (d < -kPi) d += 2 * kPi;
+            lo = min(lo, d);
+            hi = max(hi, d);
+        }
+        th0 = tc + lo;
+        th1 = tc + hi;
+    }
+    R0 = floor(rmin);
+    nr = (int)ceil(rmax - R0) + 2;
+    nt = inside ? max(8, (int)ceil(2 * kPi * rmax)) : max(2, (int)ceil((th1 - th0) * rmax) + 2);
+    dth = inside ? 2 * kPi / nt : (th1 - th0) / (nt - 1);
+    L0 = R0 == 0 ? (float)((1 - pow(Z, -K)) / K) : 0.0f;
+    return true;
+}
+void RaysPath::steps(float* E, float* T0, float* T1, float* W0, float* W1, float* W2, int* I3) const
+{
+    for (int k = 0; k + 1 < nr; k++)
+    {
+        const double rk = R0 + k, rho = rk + 1;
+        E[k] = (float)pow(rk / rho, K);
+        double t0 = 0, t1 = 0;
+        RaysPiece(rk, rho, rk, rho, K, t0, t1);
+        T0[k] = (float)t0;
+        T1[k] = (float)t1;
+        double w3[3] = {0, 0, 0};
+        const double qa = max(rk / Z, R0), qb = rho / Z;
+        int i0 = 0;
+        if (qb > qa)
+        {
+            i0 = (int)floor(qa - R0);
+            for (int s = 0; s < 2; s++)
+            {
+                const double ri = R0 + i0 + s;
+                const double ua = max(qa, ri), ub = min(qb, ri + 1);
+                double wi = 0, wi1 = 0;
+                RaysPiece(ua, ub, ri, rho, K, wi, wi1);
+                w3[s] += wi;
+                w3[s + 1] += wi1;
+            }
+        }
+        I3[k] = i0;
+        W0[k] = (float)w3[0];
+        W1[k] = (float)w3[1];
+        W2[k] = (float)w3[2];
+    }
+}
+CRect RaysPlace::reach(const RECT& room, const RECT& lit, int fx, int fy, double u, double v, double Z)
+{
+    const double ex0 = fx + lit.left, ex1 = fx + lit.right, ey0 = fy + lit.top, ey1 = fy + lit.bottom;
+    double rx0 = ex0, rx1 = ex1, ry0 = ey0, ry1 = ey1;
+    for (int k = 0; k < 4; k++)
+    {
+        const double cx = (k & 1) ? ex1 : ex0, cy = (k & 2) ? ey1 : ey0;
+        const double sx = u + (cx - u) * Z, sy = v + (cy - v) * Z;
+        rx0 = min(rx0, sx); rx1 = max(rx1, sx); ry0 = min(ry0, sy); ry1 = max(ry1, sy);
+    }
+    return CRect(max((int)room.left, vsfm::ToInt(floor(rx0))), max((int)room.top, vsfm::ToInt(floor(ry0))),
+                 min((int)room.right, vsfm::ToInt(ceil(rx1))), min((int)room.bottom, vsfm::ToInt(ceil(ry1))));
+}
+bool RaysPlace::make(const RECT& whole, const RECT& lit, int fx, int fy, double u, double v)
+{
+    X0 = whole.left; Y0 = whole.top;
+    bw = whole.right - X0; bh = whole.bottom - Y0;
+    if (bw <= 0 || bh <= 0) return false;
+    // a wide box is worked on shrunk, f by f pixels to a cell (the rays are soft)
+    f = max(1, min(4, (int)ceil(sqrt((double)bw * bh / 250000.0))));
+    cw = (bw + f - 1) / f; ch = (bh + f - 1) / f;
+    U = (u - X0) / f; V = (v - Y0) / f;
+    ry0 = max((int)lit.top, Y0 - fy); ry1 = min((int)lit.bottom, Y0 - fy + bh);
+    cx0 = max((int)lit.left, X0 - fx); cx1 = min((int)lit.right, X0 - fx + bw);
+    if (ry1 <= ry0 || cx1 <= cx0) return false;
+    cr0 = (fy + ry0 - Y0) / f; cr1 = (fy + ry1 - 1 - Y0) / f + 1;
+    // the light's support (cell edges, a cell wider all round for the reads between centres)
+    ax0 = max(0, (fx + cx0 - X0) / f - 1); ax1 = min(cw, (fx + cx1 - 1 - X0) / f + 2);
+    ay0 = max(0, cr0 - 1); ay1 = min(ch, cr1 + 1);
+    return true;
+}
+namespace
+{
     // The polar scratch is no longer needed after the light has been
     // projected back to B. Use it to remember the exact nonzero support
     // of A. A hit still samples the current glyph coverage and video.
@@ -4396,48 +4629,12 @@ namespace
             if(y==ay1) return true;
         }
         sc.retained = false;
-        const double kPi = 3.14159265358979323846;
-        const double K = 1 + 4.0 / log(Z);
-        const bool inside = U >= ax0 && U <= ax1 && V >= ay0 && V <= ay1;
-        double rmin = 0;
-        if (!inside)
-        {
-            const double ddx = U < ax0 ? ax0 - U : (U > ax1 ? U - ax1 : 0);
-            const double ddy = V < ay0 ? ay0 - V : (V > ay1 ? V - ay1 : 0);
-            rmin = sqrt(ddx * ddx + ddy * ddy);
-        }
-        double rmax = 0;
-        for (int k = 0; k < 4; k++)
-        {
-            const double cxk = (k & 1) ? cw : 0, cyk = (k & 2) ? ch : 0;
-            rmax = max(rmax, sqrt((cxk - U) * (cxk - U) + (cyk - V) * (cyk - V)));
-        }
-        if (!(rmax > rmin)) return false;
-        double th0 = -kPi, th1 = kPi;
-        if (!inside)
-        {
-            const double tc = atan2((ay0 + ay1) / 2.0 - V, (ax0 + ax1) / 2.0 - U);
-            double lo = 0, hi = 0;
-            for (int k = 0; k < 4; k++)
-            {
-                const double cxk = (k & 1) ? ax1 : ax0, cyk = (k & 2) ? ay1 : ay0;
-                double d = atan2(cyk - V, cxk - U) - tc;
-                while (d > kPi) d -= 2 * kPi;
-                while (d < -kPi) d += 2 * kPi;
-                lo = min(lo, d);
-                hi = max(hi, d);
-            }
-            th0 = tc + lo;
-            th1 = tc + hi;
-        }
-        const double R0 = floor(rmin);
-        const int nr = (int)ceil(rmax - R0) + 2;
-        const int nt = inside ? max(8, (int)ceil(2 * kPi * rmax)) : max(2, (int)ceil((th1 - th0) * rmax) + 2);
-        const double dth = inside ? 2 * kPi / nt : (th1 - th0) / (nt - 1);
-
-        // the steps along a ray, the same for every ray: from radius r(k) to r(k+1) = r(k) + 1 the sum is
-        // L(k+1) = E L(k) + T0 a(k) + T1 a(k+1) - (W0 a(i) + W1 a(i+1) + W2 a(i+2)): what it had, now seen from
-        // farther, plus the new step, less what passed below r / Z (i = I3(k))
+        RaysPath path;
+        if (!path.make(cw, ch, ax0, ay0, ax1, ay1, U, V, Z)) return false;
+        const int nr = path.nr, nt = path.nt;
+        const bool inside = path.inside;
+        const double R0 = path.R0, th0 = path.th0, dth = path.dth;
+        const float L0 = path.L0;
         sc.co.resize((size_t)nr * 6);
         sc.ci.resize(nr);
         float* E = &sc.co[0];
@@ -4447,36 +4644,7 @@ namespace
         float* W1 = W0 + nr;
         float* W2 = W1 + nr;
         int* I3 = sc.ci.data();
-        for (int k = 0; k + 1 < nr; k++)
-        {
-            const double rk = R0 + k, rho = rk + 1;
-            E[k] = (float)pow(rk / rho, K);
-            double t0 = 0, t1 = 0;
-            RaysPiece(rk, rho, rk, rho, K, t0, t1);
-            T0[k] = (float)t0;
-            T1[k] = (float)t1;
-            double w3[3] = {0, 0, 0};
-            const double qa = max(rk / Z, R0), qb = rho / Z;
-            int i0 = 0;
-            if (qb > qa)
-            {
-                i0 = (int)floor(qa - R0);
-                for (int s = 0; s < 2; s++)
-                {
-                    const double ri = R0 + i0 + s;
-                    const double ua = max(qa, ri), ub = min(qb, ri + 1);
-                    double wi = 0, wi1 = 0;
-                    RaysPiece(ua, ub, ri, rho, K, wi, wi1);
-                    w3[s] += wi;
-                    w3[s + 1] += wi1;
-                }
-            }
-            I3[k] = i0;
-            W0[k] = (float)w3[0];
-            W1[k] = (float)w3[1];
-            W2[k] = (float)w3[2];
-        }
-        const float L0 = R0 == 0 ? (float)((1 - pow(Z, -K)) / K) : 0.0f;
+        path.steps(E, T0, T1, W0, W1, W2, I3);
 
         G.resize((size_t)nt * nr * 4);
         const RaysRay ray = { (float)U, (float)V, 0, 0, ax0 - 1.0f, ay0 - 1.0f, (float)ax1, (float)ay1, (int)R0, cwp };
@@ -4670,19 +4838,8 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     // where the rays of a source can be, of what is inside lim: the rim's box and that box stretched from the source by
     // 1 + length
     CRect room(lim);
-    const auto reaches = [&](const Src& S)
-    {
-        const double ex0 = Info->fx + bx0, ex1 = Info->fx + bx1, ey0 = Info->fy + by0, ey1 = Info->fy + by1;
-        double rx0 = ex0, rx1 = ex1, ry0 = ey0, ry1 = ey1;
-        for (int k = 0; k < 4; k++)
-        {
-            const double cx = (k & 1) ? ex1 : ex0, cy = (k & 2) ? ey1 : ey0;
-            const double sx = S.u + (cx - S.u) * Z, sy = S.v + (cy - S.v) * Z;
-            rx0 = min(rx0, sx); rx1 = max(rx1, sx); ry0 = min(ry0, sy); ry1 = max(ry1, sy);
-        }
-        return CRect(max((int)room.left, vsfm::ToInt(floor(rx0))), max((int)room.top, vsfm::ToInt(floor(ry0))),
-                     min((int)room.right, vsfm::ToInt(ceil(rx1))), min((int)room.bottom, vsfm::ToInt(ceil(ry1))));
-    };
+    const RECT covered = { bx0, by0, bx1, by1 };
+    const auto reaches = [&](const Src& S) { return RaysPlace::reach(room, covered, Info->fx, Info->fy, S.u, S.v, Z); };
     // the bitmap's first pixel on the frame
     const int atx = Info->fx - Info->xo, aty = Info->fy - Info->yo;
     if (Card)
@@ -4716,23 +4873,14 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
     {
         const Src& S = srcs[si];
         const bool more = si + 1 < srcs.size();
-        const CRect whole = reaches(S);
-        const int X0 = whole.left, X1 = whole.right, Y0 = whole.top, Y1 = whole.bottom;
-        const int bw = X1 - X0, bh = Y1 - Y0;
-        if (bw <= 0 || bh <= 0) continue;
-
-        // a wide box is worked on shrunk, f by f pixels to a cell (the rays are soft)
-        const int f = max(1, min(4, (int)ceil(sqrt((double)bw * bh / 250000.0))));
-        const int cw = (bw + f - 1) / f, ch = (bh + f - 1) / f;
-        const double U = (S.u - X0) / f, V = (S.v - Y0) / f;
+        RaysPlace at;
+        if (!at.make(reaches(S), covered, Info->fx, Info->fy, S.u, S.v)) continue;
+        const int X0 = at.X0, Y0 = at.Y0, bw = at.bw, bh = at.bh, f = at.f, cw = at.cw, ch = at.ch;
         const float cell = 1.0f / (f * f);
 
         // the rim's light for this source (blue, green, red, as the frame's bytes), each cell the mean of its pixels;
         // the rim's rows and columns inside the box, cell rows in parallel
-        const int ry0i = max(by0, Y0 - Info->fy), ry1i = min(by1, Y0 - Info->fy + bh);
-        const int cx0i = max(bx0, X0 - Info->fx), cx1i = min(bx1, X0 - Info->fx + bw);
-        if (ry1i <= ry0i || cx1i <= cx0i) continue;
-        const int cr0 = (Info->fy + ry0i - Y0) / f, cr1 = (Info->fy + ry1i - 1 - Y0) / f + 1;
+        const int ry0i = at.ry0, ry1i = at.ry1, cx0i = at.cx0, cx1i = at.cx1, cr0 = at.cr0, cr1 = at.cr1;
         // A has a cell of zeros all round, for the reads between centres at its edges
         const int cwp = cw + 2;
         A.assign((size_t)cwp * (ch + 2) * 4, 0.0f);
@@ -4777,13 +4925,10 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         for (size_t i = (size_t)(cr0 + 1) * cwp * 4; i < (size_t)(cr1 + 1) * cwp * 4; i++) peak = max(peak, A[i]);
         if (peak < 1e-5f) continue;
 
-        // the polar grid: A's support (cell edges, a cell wider all round for the reads between centres), the
-        // distances from the source that reach the box, and the angles of the support (all round if the source is
-        // in it); a cell apart at the far end both ways
-        const int ax0 = max(0, (Info->fx + cx0i - X0) / f - 1), ax1 = min(cw, (Info->fx + cx1i - 1 - X0) / f + 2);
-        const int ay0 = max(0, cr0 - 1), ay1 = min(ch, cr1 + 1);
+        // the polar grid: the distances from the source that reach the box, and the angles of the light's support (all
+        // round if the source is in it); a cell apart at the far end both ways
         const bool avx2 = vsfm::HasAVX2();
-        if(!ProjectRays(sc,cw,ch,ax0,ay0,ax1,ay1,U,V,Z,avx2)) continue;
+        if(!ProjectRays(sc,cw,ch,at.ax0,at.ay0,at.ax1,at.ay1,at.U,at.V,Z,avx2)) continue;
 
         // Every full-resolution line uses the same pairs of light cells
         // across the picture. Keep their exact float sampling positions.
@@ -4863,7 +5008,7 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
                     continue;
                 }
 #ifdef VMOD_CSRI
-                if (Info->backup) Info->backup->SaveRow(Yfr,X0,X1);
+                if (Info->backup) Info->backup->SaveRow(Yfr,X0,X0+bw);
 #endif
                 std::vector<DWORD> was;
                 if (Info->share) was.assign(dst + X0, dst + X0 + bw);
@@ -5561,6 +5706,35 @@ bool COverlayLit::raySource(size_t i, double& u, double& v, double rgb[3]) const
     return true;
 }
 
+bool COverlayLit::rayNumbers(size_t i, int rows, float to[RayNumbers]) const
+{
+    if (lit.lens != 0 && lit.lens != 4) return false;
+    const Lit3D& L = lit;
+    const Light3D& l = lights[i];
+    const double wide = L.lens == 4 ? L.ortho : L.zoom;
+    const float* const n = L.n;
+    double v[RayNumbers] = { (left - L.cx) / wide, (bottom - (rows - 1) - L.cy) / wide, 1 / wide, L.lens == 4 ? 1.0 : 0.0,
+                             // the card's distance from the eye, along its normal
+                             ((double)L.p0[0] - L.c[0]) * n[0] + ((double)L.p0[1] - L.c[1]) * n[1] + ((double)L.p0[2] - L.c[2]) * n[2],
+                             (double)l.type, (double)l.fall, 0 };
+    for (int k = 0; k < 3; k++)
+    {
+        v[8 + k] = L.f[k];
+        v[11 + k] = L.r[k];
+        v[14 + k] = L.d[k];
+        v[17 + k] = n[k];
+        v[20 + k] = (double)l.pos[k] - L.c[k];
+        v[23 + k] = l.dir[k];
+        v[26 + k] = l.rgb[2 - k]; // blue first
+    }
+    v[29] = l.rayRadius;
+    v[30] = l.rayDistance;
+    // (both in one, which is what a cone of light asks for)
+    v[7] = l.cosIn;
+    v[31] = l.cosOut;
+    for (int k = 0; k < RayNumbers; k++) to[k] = (float)v[k];
+    return true;
+}
 double COverlayLit::rayLight(size_t i, int x, int y) const
 {
     if (i >= lights.size()) return 0;

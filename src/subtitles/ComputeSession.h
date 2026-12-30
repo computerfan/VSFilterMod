@@ -37,7 +37,8 @@ inline int64_t Now()
     return t.QuadPart;
 }
 
-enum class Effect { Drawings, Noise, Glass };
+enum class Effect { Drawings, Noise, Glass, Canvas };
+constexpr unsigned Effects = 4;
 constexpr unsigned Reused = 1u << 17;
 bool Reuse(Effect effect, Compute& fresh, bool mapped);
 
@@ -58,7 +59,8 @@ protected:
     int64_t launch = 0;
     bool rejected = false;
     bool busy = false; // the last start was refused for now: another script has the session, two are still closing, or memory is short
-    void* StartThread(Effect effect, unsigned requested);
+    // words, squares: the room that a canvas has (CanvasProtocol.h)
+    void* StartThread(Effect effect, unsigned requested, uint32_t words = 0, uint32_t squares = 0);
     bool Submit();
     void Touch();         // work is being prepared: the time without work counts from here
     bool Expired() const; // it ended for want of work; what was in the buffers of the device is gone
@@ -76,9 +78,9 @@ template<class Packet>
 struct Channel : Session
 {
     Packet* hdr = nullptr;
-    bool Open(Effect effect, unsigned requested)
+    bool Open(Effect effect, unsigned requested, uint32_t words = 0, uint32_t squares = 0)
     {
-        hdr = static_cast<Packet*>(StartThread(effect, requested));
+        hdr = static_cast<Packet*>(StartThread(effect, requested, words, squares));
         return hdr != nullptr;
     }
     void Close()

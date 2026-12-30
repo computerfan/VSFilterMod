@@ -58,11 +58,12 @@ def main():
     p.add_argument('before', type=Path)
     p.add_argument('after', type=Path)
     p.add_argument('--only', default='', help='pages and samples with this in their name')
+    p.add_argument('--levels', type=int, default=0, help='two frames that differ by no more than this are the same')
     a = p.parse_args()
     if a.before.samefile(a.after):
         p.error('two different builds required')
     dlls = [Dll(str(d)) for d in (a.before, a.after)]
-    count = frames = shown = differ = 0
+    count = frames = shown = differ = near = 0
     for name, script, (w, h), times in examples(a.only):
         count += 1
         subs = [d.open(script.encode('utf-8-sig'), w=w, h=h) for d in dlls]
@@ -73,13 +74,16 @@ def main():
                 shown += bool((old != old[0, 0]).any())
                 if not np.array_equal(old, new):
                     off = np.abs(old.astype(int) - new).max(-1)
-                    differ += 1
+                    near += off.max() <= a.levels
+                    differ += off.max() > a.levels
                     print('%s at %.1f s: %d pixels, by %d levels at most' % (name, when, (off > 0).sum(), off.max()))
         finally:
             for s in subs:
                 s.close()
     if not count:
         p.error('nothing has that in its name')
+    if a.levels:
+        print('%d frames are off by up to %d levels' % (near, a.levels))
     print('examples,frames,frames_that_show_something,frames_that_differ')
     print(count, frames, shown, differ, sep=',')
     return bool(differ)

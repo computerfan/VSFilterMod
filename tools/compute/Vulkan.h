@@ -25,7 +25,7 @@ struct Compute
 {
     VkInstance instance{}; VkPhysicalDevice pd{}; VkDevice dev{}; VkQueue queue{};
     VkDescriptorSetLayout sl{}; VkDescriptorPool dp{}; VkDescriptorSet ds{};
-    VkPipelineLayout layout{}; VkPipeline pipes[6]{};
+    VkPipelineLayout layout{}; VkPipeline pipes[17]{};
     VkCommandPool pool{}; VkCommandBuffer cmd{}; VkFence fence{};
     static constexpr auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     static constexpr auto local = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;

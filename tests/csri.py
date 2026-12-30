@@ -34,6 +34,10 @@ class Dll:
     def stream(s, header, renderer=None, w=1280, h=720):
         """a script of which only the header is given: its lines come with push()"""
         return Script(s, header, renderer, w, h, True)
+def alike(a, b):
+    """the same frame. Where the GPU draws (VSFILTERMOD_CANVAS_BACKEND=vulkan), two scripts that are open at once may be drawn by different sides, the GPU and the processor, whose glows and rays may be one level apart; everywhere else the frames are equal to the last bit"""
+    if os.environ.get('VSFILTERMOD_CANVAS_BACKEND', '').lower() != 'vulkan': return np.array_equal(a, b)
+    return a.shape == b.shape and int(np.abs(a.astype(np.int16) - b).max()) <= 1
 class Script:
     def __init__(s, dll, script, renderer, w, h, stream=False):
         s.d = dll.d; s.w, s.h = w, h

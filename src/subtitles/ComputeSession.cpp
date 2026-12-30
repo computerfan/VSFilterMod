@@ -6,6 +6,7 @@
 #include "gpu/Drawings.h"
 #include "gpu/Noise.h"
 #include "gpu/Glass.h"
+#include "gpu/Canvas.h"
 #include <new>
 #ifdef VSFM_GPU_FAULT_TEST
 #include "../../tests/ComputeFaults.h"
@@ -144,7 +145,7 @@ struct Pending
 
 static Pending& Counts(Effect kind)
 {
-    static Pending pending[3];
+    static Pending pending[Effects];
     return pending[(int)kind];
 }
 
@@ -191,7 +192,7 @@ struct IdleDevice
 static IdleDevice& Slot(Effect effect)
 {
     // Separate device requirements, one idle slot per effect per plugin.
-    static IdleDevice slots[3];
+    static IdleDevice slots[Effects];
     return slots[(int)effect];
 }
 
@@ -294,10 +295,12 @@ struct Session::State
     void Tell(const char* name) const
     {
         static const struct { const wchar_t* variable; const char* title; } names[] = {
-            {L"VSFILTERMOD_PARTICLE_TRACE", "particles"}, {L"VSFILTERMOD_NOISE_TRACE", "noise"}, {L"VSFILTERMOD_GLASS_TRACE", "glass"}};
+            {L"VSFILTERMOD_PARTICLE_TRACE", "particles"}, {L"VSFILTERMOD_NOISE_TRACE", "noise"}, {L"VSFILTERMOD_GLASS_TRACE", "glass"},
+            {L"VSFILTERMOD_CANVAS_TRACE", "canvas"}};
         const auto& mine = names[(int)effect];
         wchar_t flag[4];
-        if(GetEnvironmentVariableW(mine.variable, flag, _countof(flag)) != 1 || flag[0] != L'1') return;
+        const DWORD n = GetEnvironmentVariableW(mine.variable, flag, _countof(flag));
+        if(!n || (n == 1 && flag[0] != L'1')) return;
         const std::string msg = std::string("VSFM ")+mine.title+" device "+name+"\n";
         OutputDebugStringA(msg.c_str());
         const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
@@ -307,6 +310,7 @@ struct Session::State
 
     static bool NeedsWindow(const particles::Packet&) { return false; }
     static bool NeedsWindow(const glass::Header&) { return false; }
+    static bool NeedsWindow(const canvas::Header&) { return false; }
     static bool NeedsWindow(const Header& packet) { return (packet.available & OpenGL) != 0; }
 
     template<class Packet, class Draw>
@@ -386,10 +390,10 @@ struct Session::State
             Serve(packet, [&] { return renderer.run(packet); });
             Retire(renderer.vk, mapped);
         }
-        else if(effect == Effect::Glass)
+        else if(effect == Effect::Canvas)
         {
-            auto& packet = *static_cast<glass::Header*>(memory);
-            Glass renderer;
+            auto& packet = *static_cast<canvas::Header*>(memory);
+            Canvas renderer;
             const Gate::Last last;
             renderer.vk.wanted = Wanted();
             renderer.init(&packet, mapped);
@@ -458,7 +462,7 @@ static bool RoomForDriver()
     return all;
 }
 
-void* Session::StartThread(Effect effect, unsigned requested)
+void* Session::StartThread(Effect effect, unsigned requested, uint32_t words, uint32_t squares)
 {
     // A one-frame edit can close before startup is polled even once.
     // Allow overlapping cleanup, but bound repeated abandoned starts.
@@ -477,7 +481,8 @@ void* Session::StartThread(Effect effect, unsigned requested)
         InterlockedExchange(&pending.open, 0);
         return nullptr;
     }
-    const size_t bytes = effect == Effect::Noise ? MapBytes : effect == Effect::Glass ? glass::MapBytes : particles::MapBytes;
+    const size_t bytes = effect == Effect::Noise ? MapBytes : effect == Effect::Glass ? glass::MapBytes :
+        effect == Effect::Canvas ? (canvas::Bytes(words, squares) + 4095) & ~(size_t)4095 : particles::MapBytes;
     std::unique_ptr<State> s(new(std::nothrow) State(effect, requested, bytes));
     if(!s) InterlockedExchange(&pending.open, 0);
     if(!s || !s->stop || !s->work || !s->done || !s->memory) return nullptr;
@@ -485,6 +490,12 @@ void* Session::StartThread(Effect effect, unsigned requested)
     // of the trivial packet before handing it to either thread.
     if(effect == Effect::Noise) ::new(s->memory) Header{};
     else if(effect == Effect::Glass) ::new(s->memory) glass::Header{};
+    else if(effect == Effect::Canvas)
+    {
+        auto packet = ::new(s->memory) canvas::Header{};
+        packet->mostWords = words;
+        packet->mostSquares = squares;
+    }
     else
     {
         auto packet = ::new(s->memory) particles::Packet;

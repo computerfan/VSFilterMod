@@ -41,12 +41,13 @@ def anew(dll, script, when):
 
 
 def check(dlls, a, case):
-    """how many frames are the same, how many show nothing, and what is wrong with the first that differs"""
+    """how many frames are the same or near enough, how many show nothing, what is wrong with the first that differs, and
+    of how many near ones how many pixels are off"""
     rng = random.Random('%d %d' % (a.seed, case))
     script = Maker(rng, lens=a.lens, placed=len(dlls) == 1, masks=a.masks, apertures=a.apertures).script().encode('utf-8-sig')
     times = [rng.uniform(.1, END - .1) for _ in range(4)]
     times += [times[1], times[1] + .04, times[0]]
-    empty, subs = 0, [d.open(script, w=W, h=H) for d in dlls]
+    empty, near, subs = 0, [], [d.open(script, w=W, h=H) for d in dlls]
     try:
         for i, when in enumerate(times):
             got = [draw(s, when) for s in subs]
@@ -55,6 +56,9 @@ def check(dlls, a, case):
             if np.array_equal(want, new):
                 continue
             off = np.abs(want.astype(int) - new).max(-1)
+            if off.max() <= a.levels:
+                near.append(int((off > 0).sum()))
+                continue
             say = '%d pixels, by %d levels at most' % ((off > 0).sum(), off.max())
             if len(dlls) == 2:
                 # a build that differs from itself is a fault of another kind than two that differ
@@ -65,8 +69,8 @@ def check(dlls, a, case):
             a.out.mkdir(parents=True, exist_ok=True)
             path = a.out / ('%d-%d%s.ass' % (a.seed, case, ('-lens' if a.lens else '') + ('-masks' if a.masks else '') + ('-apertures' if a.apertures else '')))
             path.write_bytes(script)
-            return i, empty, 'case %d at %.3f s: %s\n    %s' % (case, when, say, path)
-        return len(times), empty, None
+            return i, empty, 'case %d at %.3f s: %s\n    %s' % (case, when, say, path), near
+        return len(times), empty, None, near
     finally:
         for s in subs:
             s.close()
@@ -82,6 +86,7 @@ def main():
     p.add_argument('--masks', action='store_true')
     p.add_argument('--apertures', action='store_true')
     p.add_argument('--threads', type=int, default=2, help='scripts drawn at the same time')
+    p.add_argument('--levels', type=int, default=0, help='two frames that differ by no more than this are the same')
     p.add_argument('--out', type=Path, default=Path('bin/random'))
     a = p.parse_args()
     if len(a.builds) > 2 or len(a.builds) == 2 and a.builds[0].samefile(a.builds[1]) or a.cases < 1 or not 1 <= a.threads <= 16:
@@ -89,11 +94,14 @@ def main():
     dlls = [Dll(str(b)) for b in a.builds]
     with ThreadPoolExecutor(a.threads) as pool:
         done = list(pool.map(lambda case: check(dlls, a, case), range(a.first, a.first + a.cases)))
-    wrong = [w for _, _, w in done if w]
+    wrong = [w for _, _, w, _ in done if w]
+    near = [n for d in done for n in d[3]]
     for w in wrong[:20]:
         print(w)
+    if near:
+        print('%d frames are off by up to %d levels, in %d pixels at most, %.1f on average' % (len(near), a.levels, max(near), sum(near) / len(near)))
     print('cases,frames_equal,frames_empty,cases_that_differ')
-    print(a.cases, sum(n for n, _, _ in done), sum(e for _, e, _ in done), len(wrong), sep=',')
+    print(a.cases, sum(d[0] for d in done), sum(d[1] for d in done), len(wrong), sep=',')
     return bool(wrong)
 
 
