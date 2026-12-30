@@ -754,7 +754,11 @@ async function checkAutomatic(options, sample, direct, webgpu) {
       await r.load(script);
       const frame = await r.renderRegion(2200,width,height);
       const dispatched = r.info.passes - before;
-      const useGPU = width > 640 && (device === 'WebGPU' || (device === 'WebGL 2' && edges === 120));
+      // The large fixture has enough tiles to share a chain of up to
+      // 64 passes between the owner and three or more helpers.
+      const tiled = r.info.helpers >= 3 && edges <= 64;
+      const useGPU = width > 640 && !tiled &&
+        (device === 'WebGPU' || (device === 'WebGL 2' && edges === 120));
       check(ref.data.length && same(frame.data,ref.data), 'Auto coverage changed ' + [width,edges]);
       check(!r.info.fallbacks && dispatched === (useGPU ? edges+2 : 0),
         'Unexpected auto decision ' + [device,width,edges,dispatched] + ' ' + JSON.stringify(r.info));
