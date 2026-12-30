@@ -35,6 +35,8 @@ Functions that can fail return `VMOD_OK` or an error, which `vmod_status` puts i
 
 libass finds the fonts of the system by itself. For a comparison between two computers, write down which font files were taken, and use the same ones on both.
 
+A font that is missing is replaced, and each system does that in its own way. On Windows the font that GDI takes stands in, as in the default renderer of VSFilterMod. On Linux libass asks Fontconfig and on macOS CoreText, and the web version has only the fonts it was given. So the same script can come out in other letters on another system. To have the same ones everywhere, hand over the font files with `vmod_add_font`, or name one with `vmod_set_default_font`.
+
 One case is different from ordinary libass: Chinese characters that a font lacks. Two installations of Windows can take them from the same font and still give them another size. For the fonts of the system with code page 936, the shaper compares one fixed Han character in two fixed families once to distinguish direct association from the shell font's link policy. The Windows font mapper also resolves unavailable family names. Script text goes through HarfBuzz and FreeType for shaping and outlines. This policy check is disabled when the track supplies fonts or a default family.
 
 ## The GPU

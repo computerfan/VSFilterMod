@@ -33,7 +33,7 @@ bin\smoke.exe C:\Windows\Fonts\arial.ttf
 
 C 调用者链接 `lib\ass-vmod.lib`，运行时把 DLL 放到播放器可加载的位置。每条轨道用 `vmod_create` 建立独立实例，同一实例上的调用应当串行执行。检查函数返回值，`VMOD_OK` 表示成功。`vmod_status` 可将错误码转换为文字，`vmod_warning` 提供字幕警告。完成时调用 `vmod_destroy`。
 
-1. 通过 `vmod_add_font` 和 `vmod_add_png` 提供附件，必要时用 `vmod_set_default_font` 指定字体内部家族名。Windows 可调用系统字体，Web 需要显式提供字体。跨端比较应固定相同的字体文件。
+1. 通过 `vmod_add_font` 和 `vmod_add_png` 提供附件，必要时用 `vmod_set_default_font` 指定字体内部家族名。缺少的字体由各系统自行替代：Windows 上与 VSFilterMod 的默认渲染器一样使用 GDI 选出的字体，Linux 上由 Fontconfig 选择，macOS 上由 CoreText 选择，Web 只能使用显式提供的字体。跨端比较应固定相同的字体文件。
 2. 完整文件可用 `vmod_load_auto`，UTF-8 字幕和 Matroska 头可用 `vmod_load`。加载失败时原轨道仍可使用。宿主提供的附件会保留到实例销毁。`vmod_track_info` 返回脚本尺寸、当前事件数和结束时间。
 3. 流式播放时，按 `ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text` 传入 UTF-8 字幕包，调用 `vmod_push` 并传入起止毫秒。`vmod_discard(ctx, t)` 删除结束时间不晚于 t 的事件。跳转后可调用 `vmod_discard(ctx, -1)` 清空事件，再由解复用器重送相关包。
 4. `vmod_set_video` 告知帧率（[`\motionblur`](tags.md#flat-line-motion-blur) 和 [`\shutter`](tags.md#motion-blur-shutter) 需要）以及 [HDR](hdr.md) 中白色的亮度。
