@@ -267,6 +267,67 @@ if (directory) {
     assert.deepEqual(draw(srt('<font color="#ff0000">I<font color="#000000">A</font>I</font>')),
       draw(srt('{\\1c&H0000ff&}I{\\1c&H000000&}A{\\1c&H0000ff&}I')));
     const scene = cases.find(c => c.name === 'text').script;
+    // Use the existing generated typeface. A newly loaded track renders
+    // its first frame through the parser, including after a reverse seek.
+    const oracle = await createRenderer({ fonts: { 'grid.ttf': read('grid.ttf') }, defaultFont: family });
+    try {
+      const T = String.raw;
+      const fixed = T`\an5\pos(150.625,89.375)\fs99\1a&H18&`;
+      const moving = T`\an5\fs103\move(134,-12,181,111,0,2600)\~vmoe~curve(y=y+8*sin(711*p))`;
+      const scale = T`\t(220,1700,\fscx47.25\fscy121\1a&HBC&\~vmoe~curve(0.4+0.5*sin(390*p+t*0.03)))`;
+      const turn = T`\t(630,2570,1.2,\frz-28\fscx154.5\1a&H34&)`;
+      const cases = [
+        [fixed + scale + turn, 'AI十I'],
+        [moving + T`\org(142.5,88.125)\fax-0.17` + turn + scale, 'A十'],
+        [moving + T`\t(\fr-17\~vmoe~curve(cos(719*p)))`, 'I'],
+        [fixed + T`\t(220,1700,\fscx-24\fscy0)`, 'A'],
+        [fixed + T`\fs30\fscy22\t(220,1700,\fscx4900\~vmoe~curve(1.5*p-0.1))`, '十'],
+        [fixed + T`\t(0,2600,\t(220,1700,\frz27)\fscx79)`, 'AI'],
+        [fixed + scale + T`\fscx170` + turn, 'IA'],
+        [fixed + T`\bord2.25\xshad1.375` + scale, T`I A{\fs58}I`],
+      ];
+      // Overlapping animated words can be prepared on different helpers.
+      // Vary their relative work over the same backwards seek schedule.
+      const cue = ([tags, text], layer) =>
+        'Dialogue: ' + layer + ',0:00:01.00,0:00:04.00,Bare,,0,0,0,,{' + tags + '}' + text + '\n';
+      const words = [
+        [fixed + T`\1c&H367ADC&` + scale + turn, 'IAI'],
+        [moving + T`\1c&HAB8813&` + turn, 'A'],
+        [fixed + T`\fs125\1c&H18D8DC&` + turn + scale, '十I'],
+        [moving + T`\fs121\1c&H416EEC&` + scale, 'A十IA'],
+      ];
+      const scripts = cases.map(entry => cue(entry, 0));
+      scripts.push(words.map(cue).join(''));
+      scripts.push([words[0], cases[7], words[2], words[3]].map(cue).join(''));
+      for (const [id, body] of scripts.entries()) {
+        const source = scene.slice(0, scene.indexOf('Dialogue:')) + body;
+        renderer.load(source);
+        let fps = -1, first, changed = false;
+        for (const [w, h, rate, times] of [
+          [320, 180, 30, [2821, 0, 219, 220, 1699, 1700, 2999, 2821]],
+          [407, 233, 24000/1001, [780, 230]],
+          [407, 233, 60, [1699, 1700]],
+          [320, 180, 30, [2821]],
+        ]) {
+          if (fps !== rate) renderer.setVideo(fps = rate);
+          for (const t of times) {
+            const want = oracle.load(source).setVideo(rate).render(1000+t, w, h);
+            const got = renderer.render(1000+t, w, h);
+            const label = 'text replay ' + [id, w, h, rate, t];
+            assert.deepEqual(got.bounds, want.bounds, label);
+            assert.equal(got.readsVideo, want.readsVideo, label);
+            const actual = Buffer.from(got.data.buffer, got.data.byteOffset, got.data.length);
+            assert.ok(actual.equals(Buffer.from(want.data.buffer, want.data.byteOffset, want.data.length)), label);
+            first ??= Buffer.from(actual);
+            if (w === 320 && !actual.equals(first)) changed = true;
+          }
+        }
+        if (id < 4) assert.ok(changed, 'expected visible text animation ' + id);
+      }
+    } finally {
+      renderer.setVideo(0);
+      oracle.destroy();
+    }
     const effect = tags => scene.replace('AI十I', '{' + tags + '}AI十I');
     // The usual Unicode SDR gallery cannot exercise a charset override
     // or the extra-light pass. U+5341 is A4 51 in Big5.

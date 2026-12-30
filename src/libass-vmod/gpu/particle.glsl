@@ -17,6 +17,7 @@ layout(push_constant) uniform Config {
     uint left, top, atlasWords, binWords;
     uint solid, background, moving, side;
     uint rotated, maskRows;
+    uint patches, packedPixels;
 } cfg;
 const uint WIDE=1, FULL=2, MOTION=4, FLAT=8;
 ivec2 xy(uint pair) { return ivec2(int(pair << 16) >> 16, int(pair) >> 16); }

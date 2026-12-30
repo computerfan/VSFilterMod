@@ -1938,7 +1938,21 @@ bool Tag::RunCurve(const float* values, double p, double span, double t, double 
     const Program* const c = Code(0);
     if(!c || on != Curve) return false;
     Floats rules;
-    Memory m(c->Cells() * 8);
+    // Curves execute once per placement, often hundreds per frame.
+    // Preserve Memory's alignment and zero initialization, and use no
+    // shared state: the ordinary and the worker paths may run together.
+    constexpr size_t localCells = 64;
+    alignas(32) float local[localCells * 8];
+    const size_t count = c->Cells() * 8;
+    std::vector<float> spill;
+    float* m = local;
+    if(c->Cells() <= localCells)
+        std::fill_n(local,count,0.0f);
+    else
+    {
+        spill.resize(count + 8);
+        m = (float*)(((size_t)spill.data() + 31) & ~(size_t)31);
+    }
     float given[gCount] = {};
     given[gT] = (float)t;
     given[gNow] = (float)now;
@@ -1954,8 +1968,8 @@ bool Tag::RunCurve(const float* values, double p, double span, double t, double 
         for(int k = 0; k < 4; k++) v[(n + q) * 4 + k] = more[q];
     float r[4][8];
     float* const out[4] = { r[0], r[1], r[2], r[3] };
-    c->Start(m.get(), given, v, NULL);
-    c->Run(m.get(), NULL, in ? (float)in[0] : 0, 0, in ? (float)in[1] : 0, 0, 0, 1, NULL, out);
+    c->Start(m, given, v, NULL);
+    c->Run(m, NULL, in ? (float)in[0] : 0, 0, in ? (float)in[1] : 0, 0, 0, 1, NULL, out);
     for(int k = 0; k < 4; k++) o[k] = r[k][0];
     return true;
 }

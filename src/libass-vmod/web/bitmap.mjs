@@ -25,10 +25,21 @@ precision highp float;
 precision highp int;
 uniform highp usampler2D pixels;
 uniform ivec2 origin;
+uniform int tileColumns;
 out vec4 outputColor;
+uvec4 fetchAt(int i) {
+  return texelFetch(pixels, ivec2(i & 2047, i >> 11), 0);
+}
 void main() {
-  ivec2 p = ivec2(gl_FragCoord.xy);
-  uvec4 c = texelFetch(pixels, ivec2(p.x-origin.x, origin.y-p.y), 0);
+  ivec2 xy = ivec2(gl_FragCoord.xy);
+  ivec2 p = ivec2(xy.x-origin.x, origin.y-xy.y);
+  uvec4 c;
+  if (tileColumns!=0) {
+    uvec4 info = fetchAt(4+(p.y>>3)*tileColumns+(p.x>>5));
+    int offset = int(info.r | (info.g<<8u) | (info.b<<16u));
+    int rowWidth = 32 * max(1,int(info.a));
+    c = offset==0 ? fetchAt(2) : fetchAt(offset+rowWidth*(p.y&7)+(p.x&31));
+  } else c = texelFetch(pixels, p, 0);
   outputColor = vec4(min(c, c.wwww)) / 255.0;
 }`;
 
@@ -88,11 +99,28 @@ function expandLayers(frame) {
   return { ...frame, data: out };
 }
 
+// Rebuild the private 32x8 tile packet if the GL source was lost.
+function expandTiles(frame) {
+  const { data, width, height } = frame;
+  const src = new Uint32Array(data.buffer,data.byteOffset,width*height);
+  const out = new Uint32Array(src.length);
+  out.fill(src[2]);
+  let i = 4;
+  for (let y=0; y<height; y+=8) for (let x=0; x<width; x+=32) {
+    const code = src[i++], step = 32 * ((code>>>24) || 1);
+    let start = code & 0xffffff;
+    if (!start) continue;
+    for (let j=0; j<8; ++j, start+=step)
+      out.set(src.subarray(start,start+32),(y+j)*width+x);
+  }
+  return { ...frame, data: new Uint8ClampedArray(out.buffer) };
+}
+
 // Straight alpha for the one frame already rendered if the GL upload
 // fails. The following frames request straight RGBA from Wasm as usual.
-function straight(frame) {
+function straight(frame, owned = false) {
   if (frame.stride == null) return frame; // Full video is opaque.
-  const data = frame.data.slice();
+  const data = owned ? frame.data : frame.data.slice();
   for (let i = 0; i < data.length; i += 4) {
     const a = data[i + 3];
     if (!a || a === 255) continue;
@@ -147,6 +175,7 @@ class BitmapPresenter {
     g.disable(g.DITHER);
     this.texture = texture();
     this.origin = g.getUniformLocation(program, 'origin');
+    this.tileColumns = g.getUniformLocation(program, 'tileColumns');
     this.limit = Math.min(g.getParameter(g.MAX_TEXTURE_SIZE), g.getParameter(g.MAX_RENDERBUFFER_SIZE),
       ...g.getParameter(g.MAX_VIEWPORT_DIMS));
     this.tw = this.th = 0;
@@ -155,7 +184,7 @@ class BitmapPresenter {
     if (!this.matches2D()) return false;
     if (this.layers) {
       try {
-        if (!this.matchesLayers()) this.layers = null;
+        if (!this.matchesLayers() || !this.matchesTiles()) this.layers = null;
       } catch {
         this.layers = null;
       } finally {
@@ -228,6 +257,36 @@ class BitmapPresenter {
     return true;
   }
 
+  matchesTiles() {
+    // Include base-only tiles and non-monotonic offsets on both sides
+    // of an atlas row. Parallel strips can arrive in either order.
+    const width=128, height=32, data=new Uint8ClampedArray(4*width*height);
+    const words=new Uint32Array(data.buffer);
+    words.set([2048,2,0xff5f438e,0]);
+    let next=14;
+    for (let t=0; t<16; ++t) {
+      if (t%4===1) continue;
+      const start=words[4+t]=256*next--;
+      for (let j=0; j<256; ++j) words[start+j]=0xff000000 | (j*0x10123+t*345);
+    }
+    // Two interleaved tiles use the same pair of blocks.
+    words[4]=(2<<24) | (13*256);
+    words[6]=words[4]+32;
+    const frame={ data, width, height, stride: width*4,
+      bounds: { left: 0, top: 0, right: width, bottom: height } };
+    const ref=expandTiles(frame).data;
+    const test=new OffscreenCanvas(width,height);
+    const output=test.getContext('bitmaprenderer');
+    const g=new OffscreenCanvas(width,height).getContext('2d', { willReadFrequently: true });
+    if (!output || !g) return false;
+    this.packet=-1;
+    this.upload(frame,output);
+    g.drawImage(test,0,0);
+    const actual=g.getImageData(0,0,width,height).data;
+    for (let i=0; i<ref.length; ++i) if (ref[i]!==actual[i]) return false;
+    return true;
+  }
+
   upload({ data, bounds, width, height, stride }, target) {
     const { gl: g, source } = this;
     if (width > this.limit || height > this.limit || g.isContextLost())
@@ -241,7 +300,7 @@ class BitmapPresenter {
       ? { left: 0, top: 0, right: width, bottom: height } : bounds;
     const w = right - left, h = bottom - top;
     g.clear(g.COLOR_BUFFER_BIT);
-    if (this.packet) {
+    if (this.packet > 0) {
       const words = new Int32Array(data.buffer,data.byteOffset,4+64*4+this.packet*12);
       const mw = words[1], mh = words[2];
       if (mw > this.limit || mh > this.limit) throw new Error('Mask texture too large');
@@ -262,16 +321,23 @@ class BitmapPresenter {
       g.useProgram(this.program);
       g.bindTexture(g.TEXTURE_2D, this.texture);
     } else if (w > 0 && h > 0) {
-      if (this.tw < w || this.th < h) {
+      const tiled = this.packet === -1;
+      const [tw,th] = tiled ? new Uint32Array(data.buffer,data.byteOffset,2) : [w,h];
+      if (tw>this.limit || th>this.limit) throw new Error('Pixel texture too large');
+      if (this.tw < tw || this.th < th) {
         // Round up the current rectangle only. Two differently shaped
         // regions must not reserve a texture as large as both extremes.
-        this.tw = Math.min(this.limit, Math.ceil(w/128)*128);
-        this.th = Math.min(this.limit, Math.ceil(h/128)*128);
+        this.tw = Math.min(this.limit, Math.ceil(tw/128)*128);
+        // A validation upload or a plain solid surface needs only a
+        // few atlas rows. Reserve larger groups for animated content.
+        const rows = tiled && th < 16 ? 16 : 128;
+        this.th = Math.min(this.limit, Math.ceil(th/rows)*rows);
         changed = true;
         g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8UI, this.tw, this.th, 0, g.RGBA_INTEGER, g.UNSIGNED_BYTE, null);
       }
-      const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-      g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, w, h, g.RGBA_INTEGER, g.UNSIGNED_BYTE, bytes);
+      const bytes = new Uint8Array(data.buffer, data.byteOffset, tw*th*4);
+      g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, tw, th, g.RGBA_INTEGER, g.UNSIGNED_BYTE, bytes);
+      g.uniform1i(this.tileColumns, tiled ? w/32 : 0);
       g.viewport(left, height-bottom, w, h);
       g.uniform2i(this.origin, left, height-top-1);
       g.drawArrays(g.TRIANGLES, 0, 3);
@@ -293,7 +359,8 @@ class BitmapPresenter {
         return;
       } catch {
         this.release();
-        frame = straight(this.packet ? expandLayers(frame) : frame);
+        if (this.packet) frame = this.packet === -1 ? expandTiles(frame) : expandLayers(frame);
+        frame = straight(frame, !!this.packet);
         this.packet = 0;
       }
     }

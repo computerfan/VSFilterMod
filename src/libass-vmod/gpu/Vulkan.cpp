@@ -16,6 +16,7 @@
 #include "vmod_particle3.h"
 #include "vmod_particle4.h"
 #include "vmod_particle5.h"
+#include "vmod_particle6.h"
 #endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -99,9 +100,9 @@ class Vulkan final : public Device
     } host, work;
     size_t capacity = 0;
 #ifdef VMOD_PARTICLES
-    enum { Jobs, Atlas, Bins, Masks, Screen, Staging };
-    Buffer particleBuffers[6];
-    size_t sizes[6] = {};
+    enum { Jobs, Atlas, Bins, Masks, Screen, Staging, Surface, Upload, ParticleBufferCount };
+    Buffer particleBuffers[ParticleBufferCount];
+    size_t sizes[ParticleBufferCount] = {};
     VkPipeline kernels[6] = {};
     VkDescriptorSet particleSet = VK_NULL_HANDLE;
     std::weak_ptr<vsfm::particles::Packet::Owner> owner;
@@ -117,17 +118,18 @@ class Vulkan final : public Device
         b=Buffer{};
     }
 
-    void createBuffer(Buffer& b, size_t size, bool upload)
+    void createBuffer(Buffer& b, size_t size, bool upload, bool storage=false)
     {
         VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         ci.size=size;
         ci.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        if(!upload) ci.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if(!upload || storage) ci.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         vkcheck(vkCreateBuffer(device,&ci,nullptr,&b.handle));
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(device,b.handle,&req);
         const VkMemoryPropertyFlags must = upload ?
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+            (storage ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT : 0) : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize=req.size;
         allocation.memoryTypeIndex=UINT32_MAX;
@@ -371,6 +373,7 @@ public:
 
     const char* name() const override { return properties.deviceName; }
 
+    bool integrated() const override { return properties.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }
     bool supportsNoise() const override { return noisePipeline!=VK_NULL_HANDLE; }
 
 #ifdef VMOD_PARTICLES
@@ -382,38 +385,64 @@ public:
         return readback(field,words,&pass,1);
     }
 
+    uint32_t* mapCoverage(size_t words) override
+    {
+        reserve(words*sizeof(uint32_t));
+        return static_cast<uint32_t*>(host.map);
+    }
+
     bool run(uint32_t* data, size_t words, const Pass* p, int count) override
     {
-        const auto* pixels=readback(data,words,p,count);
-        memcpy(data,pixels,size_t(p->w)*p->h*sizeof(uint32_t));
-        return true;
+        // Coverage was packed straight into the coherent mapping. Read
+        // only the final plane and leave it mapped for the CPU unpack.
+        return readback(nullptr,words,p,count)==data;
     }
 
 private:
     const uint32_t* readback(const void* data, size_t words, const Pass* p, int count)
     {
-        const size_t bytes=words*sizeof(uint32_t), result=size_t(p->w)*p->h*sizeof(uint32_t);
+        const uint32_t width=p->operation!=3 && p->packed() ? (p->w+1)/2 : p->w;
+        const bool sparse=p->operation==6;
+        const size_t bytes=words*sizeof(uint32_t);
+        // The first source starts just after all sparse tile descriptors.
+        // Only the active prefix is dispatched on any one pass.
+        const size_t result=(sparse ? words-p->src : size_t(width)*p->h)*sizeof(uint32_t);
         // A noise job uploads only its 9504-byte field and reads back
         // the colours. Coverage jobs ping-pong two full-sized planes.
         const auto kernel=p->operation==3 ? noisePipeline : pipeline;
         check(kernel!=VK_NULL_HANDLE);
-        reserve(std::max(bytes,result));
-        memcpy(host.map,data,bytes);
+        if(data)
+        {
+            reserve(std::max(bytes,result));
+            memcpy(host.map,data,bytes);
+        }
+        else check(bytes<=capacity && result<=capacity);
         beginCommands();
         VkBufferCopy copy{0,0,bytes};
         vkCmdCopyBuffer(cmd,host.handle,work.handle,1,&copy);
         constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         constexpr auto transfer=VK_PIPELINE_STAGE_TRANSFER_BIT;
-        barrier(transfer,VK_ACCESS_TRANSFER_WRITE_BIT,compute,VK_ACCESS_SHADER_READ_BIT);
+        if(sparse)
+        {
+            barrier(transfer,VK_ACCESS_TRANSFER_WRITE_BIT,transfer,VK_ACCESS_TRANSFER_READ_BIT);
+            VkBufferCopy initial{bytes-result,bytes,result};
+            vkCmdCopyBuffer(cmd,work.handle,work.handle,1,&initial);
+        }
+        barrier(transfer,VK_ACCESS_TRANSFER_WRITE_BIT,compute,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,kernel);
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&set,0,nullptr);
         for(int i=0; i<count; ++i)
         {
             if(i) barrier(compute,VK_ACCESS_SHADER_WRITE_BIT,compute,VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
             vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Pass),p+i);
-            vkCmdDispatch(cmd,(p[i].w+15)/16,(p[i].h+15)/16,1);
+            if(sparse) vkCmdDispatch(cmd,p[i].radius,1,1);
+            else vkCmdDispatch(cmd,(width+15)/16,(p[i].h+15)/16,1);
         }
-        barrier(compute,VK_ACCESS_SHADER_WRITE_BIT,transfer,VK_ACCESS_TRANSFER_READ_BIT);
+        // Constant pixels in the two sparse halos were written by the
+        // initial transfers rather than by a compute dispatch.
+        barrier(sparse ? compute|transfer : compute,
+                sparse ? VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_SHADER_WRITE_BIT,
+                transfer,VK_ACCESS_TRANSFER_READ_BIT);
         copy.srcOffset=size_t(p[count-1].dst)*sizeof(uint32_t);
         copy.size=result;
         vkCmdCopyBuffer(cmd,work.handle,host.handle,1,&copy);

@@ -212,14 +212,20 @@ struct SubPicDesc
         int width, height;
     };
     const Still* still=nullptr;
-    // Optional destination for an ordinary, premultiplied region. The
+    // Optional destination for an ordinary RGBA region. The
     // painter borrows this slot only for the duration of Render().
     struct Packed
     {
         std::unique_ptr<uint32_t[]>& output;
         size_t& capacity;
         uint32_t* layers;
-        bool ready=false;
+        bool straight;
+        bool atlas=false;
+        enum { Pending, InPlace, Separate } result=Pending;
+        // A previous full region can remain dirty until a batch first
+        // needs the transparent surface. A direct opaque fill replaces it.
+        const SubPicDesc* dirty=nullptr;
+        void Clear(bool serial=false);
 
         uint32_t* Reserve(size_t count)
         {
@@ -238,8 +244,38 @@ struct SubPicDesc
     Packed* packed=nullptr;
 #endif
 #ifdef VMOD_CSRI
+#if defined(_M_X64) && !defined(VMOD_DISABLE_NATIVE_REGION)
+#define VMOD_NATIVE_REGION
+    // Private region storage only. A full previous region may be cleared
+    // just before the first read, or replaced by an opaque first piece.
+    struct RegionPass
+    {
+        uint32_t* frame;
+        int width, height;
+        bool rgba, straight, dirty=false, ready=false, gradient=false;
+        CRect particles, packed;
+        uint32_t* result=nullptr;
+        void Clear(bool serial=false);
+        void Convert(int first, int last, int stride=0) const;
+        void PackReference();
+        struct Interval { int left, right; };
+        std::vector<Interval> intervals;
+        uint32_t underlay=0;
+        void Touch(const RECT& area);
+        void Materialize();
+        void FinishUnderlay();
+    };
+    RegionPass* regionPass=nullptr;
+#endif
     vmod::FrameBackup* backup=nullptr;
-    void Preserve(const RECT& area) const { if(backup) backup->Save(bits,area); }
+    void Preserve(const RECT& area) const
+    {
+        if(backup) backup->Save(bits,area);
+#if defined(VMOD_NATIVE_REGION) && defined(VMOD_BUILD)
+        if(regionPass && regionPass->frame==bits && !regionPass->intervals.empty())
+            regionPass->Touch(area);
+#endif
+    }
 #endif
 };
 

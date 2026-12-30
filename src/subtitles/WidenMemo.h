@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <memory>
 #include <new>
 #include <utility>
 #include <vector>
@@ -30,11 +31,12 @@ class WidenMemo
     struct Entry
     {
         Hint hint;
-        Buffer in, out;
+        std::shared_ptr<const Buffer> in;
+        Buffer out;
 #ifdef __EMSCRIPTEN__
         uint64_t id = 0;
 #endif
-        size_t Size() const { return (in.capacity()+out.capacity())*sizeof(Span); }
+        size_t Size() const { return (in->capacity()+out.capacity())*sizeof(Span); }
     };
     Hint recent[Recent];
     Entry entries[Slots];
@@ -57,7 +59,8 @@ public:
         return id;
     }
 #endif
-    bool Find(const Buffer& in,int rx,int ry,Buffer& out,bool& admit)
+    bool Find(const Buffer& in,int rx,int ry,Buffer& out,bool& admit,
+              const std::shared_ptr<const Buffer>& owner = {})
     {
         admit = false;
         if(!out.empty() || ry<4 || in.size()<64 || in.size()>Limit/sizeof(Span)) return false;
@@ -65,9 +68,16 @@ public:
         for(size_t i=0; i<count; ++i)
         {
             Entry& e = entries[i];
-            // Hints only filter candidates. Every single input span must
-            // agree, including unsampled rows and holes inside the glyph.
-            if(!(h==e.hint) || in!=e.in) continue;
+            // Shared immutable spans cannot be recycled while held.
+            // Otherwise compare every row, including unsampled holes.
+            if(!(h==e.hint) || (e.in.get()!=&in && *e.in!=in)) continue;
+            // Scan admission may follow width admission. Drop our copy
+            // on the first complete match with a shared fill.
+            if(owner.get()==&in && e.in!=owner && owner->capacity()<=e.in->capacity())
+            {
+                used-=(e.in->capacity()-owner->capacity())*sizeof(Span);
+                e.in=owner;
+            }
             try { out = e.out; }
             catch(...) { out.clear(); return false; } // (MFC throws an exception of its own)
             for(size_t j=i; j>0; --j) std::swap(entries[j],entries[j-1]);
@@ -82,14 +92,16 @@ public:
         next = (next+1)%Recent;
         return false;
     }
-    void Keep(const Buffer& in,int rx,int ry,const Buffer& out)
+    void Keep(const Buffer& in,int rx,int ry,const Buffer& out,
+              const std::shared_ptr<const Buffer>& owner = {})
     {
-        if(out.empty() || out.size()>Limit/sizeof(Span)-in.size()) return;
+        if(in.empty() || in.size()>Limit/sizeof(Span) || out.empty() ||
+           out.size()>Limit/sizeof(Span)-in.size()) return;
         try
         {
             Entry e;
             e.hint = Key(in,rx,ry);
-            e.in = in;
+            e.in = owner.get()==&in ? owner : std::make_shared<Buffer>(in);
             e.out = out;
             const size_t bytes = e.Size();
             if(bytes>Limit) return;

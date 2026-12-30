@@ -74,6 +74,24 @@ The report separates full CSRI and visible GDI differences from system vs attach
 
 The Windows and Wasm lens calculations use the same rounding order at projection boundaries and preserve coverage truncation. With `--cards --controls --current-formulas`, the 36-case test above matched all 3,276 samples against the reference with the test fonts. See the [diagnostic guide in Chinese](../../../docs/libass-vmod-diagnostics.zh-CN.md) for additional seeds and source locations.
 
+### Vulkan region output on Windows x64
+
+Use the same fonts and the same machine for both libraries. The second
+library supplies CPU reference pixels. These checks need Python, NumPy
+and an AVX2 host. The particle cases use Arial and a Vulkan FP64 device.
+
+~~~powershell
+python src/libass-vmod/tests/gpu_regions.py build-native/libass-vmod.dll --reference baseline/libass-vmod.dll
+python src/libass-vmod/tests/gpu_edge_regions.py build-native/libass-vmod.dll --reference baseline/libass-vmod.dll
+~~~
+
+The first test checks all four region formats, caller writes to a
+returned view, device changes, script replacement, mixed layers and seeks.
+The second varies pass parity, outline pitch, clipping and tile boundaries.
+For the unpacked edge path, set LIBASS_VMOD_PACKED_EDGES=0 in a fresh
+process. Both tests accept --mode 1 for Auto and --mode 0 for CPU only.
+Forced mode is the default and requires actual GPU passes.
+
 ## Timeline and seeking
 
 Use `timeline.py` to render each tag on one open track at 19 positions. Each sequence covers start and end boundaries, fractional frame times, repeated positions and a backwards seek. The filter rounds seconds to the nearest 100 ns tick. The test uses those same timestamps in the millisecond Web API. The API continues to accept fractional milliseconds. The optional `--font-report` identifies exact pairs of matching reference and candidate images from a typography survey. It never removes a difference from the counts.

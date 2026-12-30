@@ -3,6 +3,7 @@
 #include "../subtitles/Refused.h"
 #ifdef __EMSCRIPTEN__
 #include "../subtitles/MadeTags.h"
+#include "platform/WebTiles.h"
 #include <wasm_simd128.h>
 #endif
 #include "libass-vmod.h"
@@ -31,6 +32,10 @@ struct Vmod
     using Attachment = CSimpleTextSubtitle::Attachment;
     std::unique_ptr<CRenderedTextSubtitle> script;
     std::shared_ptr<vmod::Gpu> gpu;
+#ifdef VMOD_NATIVE_REGION
+    // Keep a returned mapping valid across track and device replacement.
+    std::shared_ptr<vmod::Gpu> regionDevice;
+#endif
     std::vector<Attachment> fonts, pictures;
     std::vector<uint32_t> frame;
 #ifdef VMOD_FRAME_ROWS
@@ -330,6 +335,79 @@ void endFrame(BYTE* dst, const uint32_t* src, int w, int h, int pitch, bool rgba
     }
 }
 
+#ifdef __EMSCRIPTEN__
+// Groups, particles and video readers can require a real working
+// surface. Compact its completed pixels only for private presentation.
+// Check the exact bytes of every omitted tile, including alpha.
+bool packWorkingTiles(uint32_t* frame, int w, int h)
+{
+    using namespace vmod::tiles;
+    if(!supported(w,h) || h>MaxWidth) return false;
+    const Layout layout(w,h);
+    const int cols=w/W, rows=h/H, band=w*H;
+    const uint32_t base=frame[0];
+    // At most 128 tiles per band. No second pixel buffer is needed.
+    uint8_t slots[MaxWidth/H][MaxWidth/W];
+    int offsets[MaxWidth/H+1];
+    vsfm::DrawingJobs(rows,[&](int i) {
+        const auto* p=frame+i*band;
+        const auto solid=wasm_i32x4_splat(base);
+        int n=0;
+        for(int j=0; j<cols; ++j)
+            if(!unchanged(p+j*W,w,solid)) slots[i][n++]=uint8_t(j);
+        offsets[i+1]=n*Size;
+    });
+    offsets[0]=layout.prefix;
+    for(int i=0; i<rows; ++i) offsets[i+1]+=offsets[i];
+    const int words=offsets[rows];
+    if(words>layout.limit || words>3*w*h/4) return false;
+
+    // Compact each band in place in original scan order. Its destination
+    // can never be ahead of its next unread pixel. The index records
+    // the new stride between successive rows within a tile.
+    vsfm::DrawingJobs(rows,[&](int i) {
+        auto* dst=frame+i*band;
+        const int n=(offsets[i+1]-offsets[i])/Size;
+        const auto alpha=wasm_i32x4_splat(0xff000000u);
+        for(int y=0; y<H; ++y)
+        {
+            const auto* row=frame+i*band+y*w;
+            for(int j=0; j<n; ++j)
+            {
+                const auto* src=row+slots[i][j]*W;
+                for(int x=0; x<W; x+=4)
+                {
+                    auto v=wasm_v128_xor(wasm_v128_load(src+x),alpha);
+                    wasm_v128_store(dst,swapChannels(v));
+                    dst+=4;
+                }
+            }
+        }
+    });
+    // A long dense prefix may need to move right to make room for
+    // the index. The shift can only decrease as empty tiles accrue.
+    // Move that prefix backwards, then move the remaining bands forward.
+    auto place = [&](int i) {
+        const int n=offsets[i+1]-offsets[i];
+        if(n) std::memmove(frame+offsets[i],frame+i*band,n*sizeof(uint32_t));
+    };
+    int pivot=0;
+    while(pivot<rows && offsets[pivot]>pivot*band) ++pivot;
+    for(int i=pivot; i>0;) place(--i);
+    for(int i=pivot; i<rows; ++i) place(i);
+    std::fill(frame+4,frame+layout.end,0);
+    for(int i=0; i<rows; ++i)
+    {
+        auto* index=frame+4+i*cols;
+        const int n=(offsets[i+1]-offsets[i])/Size;
+        for(int j=0; j<n; ++j)
+            index[slots[i][j]]=(uint32_t(n)<<24) | (offsets[i]+j*W);
+    }
+    layout.finish(frame,words,swapRB(base^0xff000000u));
+    return true;
+}
+#endif
+
 // Outside the subtitle bounds the overlay is transparent black. Replace
 // every output pixel, including on empty frames, without reading the empty
 // parts of the working surface. Preserve padding and unaligned layouts.
@@ -363,6 +441,119 @@ void writeOverlay(BYTE* pixels, int stride, const uint32_t* frame, int width, in
 #endif
 }
 }
+
+#ifdef VMOD_NATIVE_REGION
+void SubPicDesc::RegionPass::Clear(bool serial)
+{
+    if(!dirty) return;
+    if(serial) std::fill_n(frame,size_t(width)*height,0xff000000u);
+    else clearSurface(frame,width,height,width);
+    dirty=false;
+}
+
+// A proven opaque first layer can be generated directly in output
+// format wherever later layers never sample the working surface.
+void SubPicDesc::RegionPass::Touch(const RECT& area)
+{
+    const CRect r=CRect(area)&CRect(0,0,width,height);
+    if(r.IsRectEmpty()) return;
+    const int x=r.left, end=r.right;
+    auto fill=[&](int lo,int hi) {
+        for(int y=lo+r.top; y<hi+r.top; ++y)
+        {
+            Interval& e=intervals[y];
+            auto* row=frame+size_t(y)*width;
+            if(e.left==e.right)
+            {
+                std::fill(row+x,row+end,underlay);
+                e={x,end};
+                continue;
+            }
+            if(x<e.left)
+            {
+                std::fill(row+x,row+e.left,underlay);
+                e.left=x;
+            }
+            if(end>e.right)
+            {
+                std::fill(row+e.right,row+end,underlay);
+                e.right=end;
+            }
+        }
+    };
+    if(size_t(r.Width())*r.Height()>=256*1024)
+        vsfm::DrawingRows(r.Height(),r.Width(),fill,32,256*1024);
+    else fill(0,r.Height());
+}
+
+void SubPicDesc::RegionPass::Materialize()
+{
+    if(intervals.empty()) return;
+    Touch(CRect(0,0,width,height));
+    intervals.clear();
+}
+
+void SubPicDesc::RegionPass::FinishUnderlay()
+{
+    const uint32_t value=(rgba ? swapRB(underlay) : underlay)|0xff000000u;
+    vsfm::DrawingRows(height,width,[&](int lo,int hi) {
+        for(int y=lo; y<hi; ++y)
+        {
+            const Interval e=intervals[y];
+            auto* row=frame+size_t(y)*width;
+            std::fill(row,row+e.left,value);
+            if(e.left<e.right)
+                endFrame(reinterpret_cast<BYTE*>(row+e.left),row+e.left,e.right-e.left,1,width*4,rgba,false,straight,false);
+            std::fill(row+e.right,row+width,value);
+        }
+    },32,256*1024);
+    ready=true;
+}
+
+void SubPicDesc::RegionPass::Convert(int first, int last, int stride) const
+{
+    if(!stride) stride=width;
+    auto* row=frame+size_t(first)*stride;
+    endFrame(reinterpret_cast<BYTE*>(row),row,stride,last-first,stride*4,rgba,false,straight,false);
+}
+
+void SubPicDesc::RegionPass::PackReference()
+{
+    // On a probe, keep the CPU result for both a match and a rejected
+    // shader. Convert in place before moving overlapping rows forwards.
+    const int w=particles.Width(), h=particles.Height();
+    const size_t start=size_t(particles.top)*width+particles.left;
+    const bool compact=size_t(w)*h>start && (start || width!=w);
+    auto pack=[&](int lo, int hi) {
+        for(int y=lo; y<hi; ++y)
+        {
+            auto* row=frame+start+size_t(y)*width;
+            auto* out=compact ? row : frame+size_t(y)*w;
+            endFrame(reinterpret_cast<BYTE*>(out),row,w,1,w*4,rgba,false,straight,false);
+        }
+    };
+#ifdef VMOD_FRAME_ROWS
+    vsfm::DrawingRows(h,w,pack,32,128*1024);
+#else
+    pack(0,h);
+#endif
+    if(compact)
+        for(int y=0; y<h; ++y)
+            memmove(frame+size_t(y)*w,frame+start+size_t(y)*width,w*4);
+    ready=true;
+}
+#endif
+
+#ifdef __EMSCRIPTEN__
+void SubPicDesc::Packed::Clear(bool serial)
+{
+    if(!dirty) return;
+    auto* frame=static_cast<uint32_t*>(dirty->bits);
+    if(serial) std::fill_n(frame,size_t(dirty->w)*dirty->h,0xff000000u);
+    else clearSurface(frame,dirty->w,dirty->h,dirty->w);
+    dirty=nullptr;
+}
+#endif
 
 extern "C" {
 
@@ -572,7 +763,7 @@ int vmod_set_video(Vmod* ctx, double fps, float hdr)
 
 static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, int width, int height,
                        int stride, int format, int flags, VmodRect* rect, const uint8_t** region,
-                       const uint32_t* still=nullptr, uint32_t* layers=nullptr)
+                       const uint32_t* still=nullptr, uint32_t* layers=nullptr, bool atlas=false)
 {
     return checked(ctx,[&]() -> int {
         if(!ctx->script) return VMOD_NOT_LOADED;
@@ -583,6 +774,9 @@ static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, in
            (flags & ~VMOD_ON_VIDEO) || !std::isfinite(time_ms) || time_ms<INT_MIN || time_ms>INT_MAX)
             return VMOD_INVALID;
         auto& sub=*ctx->script;
+#ifdef VMOD_NATIVE_REGION
+        ctx->regionDevice.reset();
+#endif
         const bool video=flags & VMOD_ON_VIDEO, rgba=!(format&1);
         const size_t area=size_t(width)*height;
         const bool overlay=!video && !ctx->csri;
@@ -606,6 +800,14 @@ static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, in
         // frame, format change to video or resize needs a fresh surface.
         ctx->packedWidth=0;
         SubPicDesc pic;
+#if defined(VMOD_NATIVE_REGION) && defined(VMOD_FRAME_ROWS)
+        SubPicDesc::RegionPass pass{nullptr,width,height,rgba,!(format&2)};
+        if(region && overlay && area>=128*1024) pic.regionPass=&pass;
+#endif
+#ifdef __EMSCRIPTEN__
+        SubPicDesc::Packed packed{ctx->output,ctx->outputCapacity,layers,!(format&2),atlas};
+        if(region && rgba) pic.packed=&packed;
+#endif
 #ifdef VMOD_CSRI
         vmod::FrameBackup backup;
 #ifdef _M_X64
@@ -632,7 +834,15 @@ static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, in
         if(reuse)
         {
 #ifdef __EMSCRIPTEN__
-            if(!ctx->packedOnly)
+            if(!ctx->packedOnly && pic.packed && area>=128*1024 &&
+               ctx->packedBounds==CRect(0,0,width,height))
+                packed.dirty=&pic;
+            else if(!ctx->packedOnly)
+#endif
+#if defined(VMOD_NATIVE_REGION) && defined(VMOD_FRAME_ROWS)
+            if(pic.regionPass && ctx->packedBounds==CRect(0,0,width,height))
+                pass.dirty=true;
+            else
 #endif
                 clearPacked(ctx->frame,width,ctx->packedBounds,ctx->separate);
         }
@@ -660,12 +870,13 @@ static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, in
         pic.h=height;
         pic.pitch=width*4;
         if(!pic.bits) pic.bits=ctx->frame.data();
+#if defined(VMOD_NATIVE_REGION) && defined(VMOD_FRAME_ROWS)
+        pass.frame=ctx->frame.data();
+#endif
         pic.vidrect=CRect(0,0,width,height);
 #ifdef __EMSCRIPTEN__
         const SubPicDesc::Still source{still,pic.bits,width,height};
         if(still) pic.still=&source;
-        SubPicDesc::Packed packed{ctx->output,ctx->outputCapacity,layers};
-        if(region && format==VMOD_RGBA_PREMULTIPLIED) pic.packed=&packed;
         ctx->packedOnly=false;
 #endif
         sub.m_hdrPass=ctx->hdr;
@@ -696,12 +907,34 @@ static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, in
             ctx->separate=false;
 #ifdef VMOD_FRAME_ROWS
             const size_t n=size_t(r.Width())*r.Height();
-#ifdef __EMSCRIPTEN__
-            if(packed.ready)
+#ifdef VMOD_NATIVE_REGION
+            // Also handle a blank frame or an early return before Draw.
+            pass.Clear();
+            if(!pass.intervals.empty()) pass.FinishUnderlay();
+            if(pass.ready)
             {
-                ctx->separate=ctx->packedOnly=true;
-                dst=reinterpret_cast<BYTE*>(ctx->output.get());
+                const auto& supplied=pass.packed.IsRectEmpty() ? pass.particles : pass.packed;
+                if(r!=(supplied.IsRectEmpty() ? CRect(0,0,width,height) : supplied)) return VMOD_RENDER_ERROR;
+                if(pass.result)
+                {
+                    ctx->regionDevice=ctx->gpu;
+                    dst=reinterpret_cast<BYTE*>(pass.result);
+                }
             }
+            else
+#endif
+#ifdef __EMSCRIPTEN__
+            // A blank frame or a separate result can leave the previous
+            // full region untouched. Restore it before reusing the surface.
+            packed.Clear();
+            if(packed.result!=SubPicDesc::Packed::Pending)
+            {
+                ctx->separate=ctx->packedOnly=packed.result==SubPicDesc::Packed::Separate;
+                if(ctx->separate) dst=reinterpret_cast<BYTE*>(ctx->output.get());
+            }
+            else if(layers && r.Width()==width && r.Height()==height &&
+                    packWorkingTiles(ctx->frame.data(),width,height))
+                *layers=UINT32_MAX;
             else
 #endif
             if(!r.IsRectEmpty() && n>=128*1024)
@@ -744,10 +977,28 @@ static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, in
                     endFrame(dst+size_t(y-r.top)*pitch,ctx->frame.data()+size_t(y)*width+r.left,
                              r.Width(),1,pitch,rgba,false,!(format&2),false);
             *region=r.IsRectEmpty() ? nullptr : dst;
-            ctx->packedBounds=r;
             ctx->packedWidth=width;
-            if(!layers || !*layers)
-                ctx->rememberLiteral(time,format,reinterpret_cast<uint32_t*>(dst));
+#if defined(VMOD_NATIVE_REGION) && defined(VMOD_FRAME_ROWS)
+            // A mapped result did not touch the CPU working surface.
+            // Its old contents still require a clear before any CPU read.
+            // Directly packed rows also leave an unused tail. The next
+            // frame may replace it without a separate full clear.
+            if(pass.result || !pass.packed.IsRectEmpty()) ctx->packedBounds=CRect(0,0,width,height);
+            else
+#endif
+            {
+                ctx->packedBounds=r;
+#ifdef __EMSCRIPTEN__
+                // Coverage packets never enter the literal cache. Their
+                // unreferenced tail can still hold an older, larger frame.
+                // Mark the entire surface dirty, deferring its clear until
+                // a subsequent renderer actually needs the backing pixels.
+                if(layers && *layers==UINT32_MAX-1)
+                    ctx->packedBounds=CRect(0,0,width,height);
+#endif
+                if(!layers || !*layers)
+                    ctx->rememberLiteral(time,format,reinterpret_cast<uint32_t*>(dst));
+            }
         }
 #ifdef VMOD_CSRI
         else if(pic.backup)
@@ -799,9 +1050,12 @@ int vmod_render(Vmod* ctx, double time_ms, void* pixels, size_t bytes, int width
 VMOD_API int vmod_render_present(Vmod* ctx, double time_ms, int width, int height, int format,
                                 VmodRect* rect, const uint8_t** pixels, uint32_t* layers)
 {
+    // The private WebGPU presenter also accepts ordered coverage packets.
+    const bool atlas=format==(VMOD_RGBA_PREMULTIPLIED|4);
+    if(atlas) format=VMOD_RGBA_PREMULTIPLIED;
     if(!rect || !pixels || !layers || format!=VMOD_RGBA_PREMULTIPLIED) return VMOD_INVALID;
     *layers=0;
-    return renderFrame(ctx,time_ms,nullptr,0,width,height,0,format,VMOD_OVERLAY,rect,pixels,nullptr,layers);
+    return renderFrame(ctx,time_ms,nullptr,0,width,height,0,format,VMOD_OVERLAY,rect,pixels,nullptr,layers,atlas);
 }
 
 // A dedicated worker may still show the preceding region on its canvas.

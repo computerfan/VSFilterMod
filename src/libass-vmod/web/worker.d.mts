@@ -41,11 +41,13 @@ export interface WorkerRenderer {
   render(timeMs: number, width: number, height: number, options?: WorkerRenderOptions): Promise<Frame>;
   renderRegion(timeMs: number, width: number, height: number, options?: Pick<RenderOptions, 'premultiplied'>): Promise<Region>;
   /** Display path on the transferred canvas, independent of effect passes. */
-  readonly presentation: '2d' | 'webgl2' | null;
+  readonly presentation: 'webgpu' | '2d' | 'webgl2' | null;
   /** Transfer an unused drawing surface to this worker. Passing null
    * releases the surface. It cannot restore control of the HTML canvas.
-   * accelerated requests WebGL 2 after a local alpha check, with 2D fallback. */
-  setCanvas(canvas: OffscreenCanvas | null, options?: { accelerated?: boolean }): Promise<this>;
+   * true requests WebGL 2 with 2D fallback. 'webgpu' explicitly requests
+   * direct WebGPU presentation, independent of effect acceleration.
+   * It requires a fresh canvas and rejects if unavailable. */
+  setCanvas(canvas: OffscreenCanvas | null, options?: { accelerated?: boolean | 'webgpu' }): Promise<this>;
   /** Present on the transferred canvas in request order. No pixels cross
    * back. The default is a transparent overlay. A background draws the
    * whole frame. This does not cancel earlier requests on a seek. */

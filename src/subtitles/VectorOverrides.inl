@@ -207,6 +207,15 @@ struct VectorOverrides : VectorCursor, VectorPlacement
                 if(Take(L"fscx")) k = ScaleX;
                 else if(Take(L"fscy")) k = ScaleY;
                 else if(Take(L"fsc")) k = Scale;
+                else if(batch && !nested && Take(L"fs"))
+                {
+                    // A validated, positioned \p1 path takes its metrics
+                    // from its points. Keep relative or animated sizes,
+                    // extra text and unpositioned lines on the full parser.
+                    double size;
+                    if(!Real(size) || size <= 0) return false;
+                    continue;
+                }
                 else if(Take(L"blur")) k = Blur;
                 else if(Take(L"bord")) k = Border;
                 else if(Take(L"shad")) k = Shadow;

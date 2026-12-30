@@ -389,9 +389,10 @@ struct CRenderedTextSubtitle::ParticleBatch
         {
             const auto& e = owner.GetAt(active.subs[i]);
             // Reject unsupported geometry before sorting and allocating the batch.
-            if(!wcsncmp(e.str,L"{\\fsc",5) || !wcsncmp(e.str,L"{\\org",5) || !wcsncmp(e.str,L"{\\pos",5)) continue;
-            candidates += e.str.GetLength() <= 1024 && wcsstr(e.str,L"\\p1") &&
-                          !wcsstr(e.str,L"\\fsc") && !wcsstr(e.str,L"\\org");
+            // Cursor accepts no \fs* commands, and valid shape text cannot contain a backslash.
+            if(!wcsncmp(e.str,L"{\\fs",4) || !wcsncmp(e.str,L"{\\org",5) || !wcsncmp(e.str,L"{\\pos",5)) continue;
+            candidates += e.str.GetLength() <= 1024 && !wcsstr(e.str,L"\\fs") &&
+                          wcsstr(e.str,L"\\p1") && !wcsstr(e.str,L"\\org");
             if(candidates >= 128) break;
         }
         if(candidates < 128) return false;
@@ -522,7 +523,14 @@ struct CRenderedTextSubtitle::ParticleBatch
         int drawn = 0;
         for(const auto& image : images) drawn += image.src != nullptr;
         if(drawn != visible) return false;
-        if(!mixed) DrawParticles(spd,bbox,images.data(),n);
+        if(!mixed)
+        {
+#if defined(VMOD_NATIVE_REGION) && !defined(VSFM_DISABLE_MATTE_CLEAR)
+            // Failed and mixed batches still go through the ordered walk.
+            if(spd.regionPass) spd.regionPass->Clear();
+#endif
+            DrawParticles(spd,bbox,images.data(),n);
+        }
         return true;
     }
 };

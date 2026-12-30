@@ -20,7 +20,7 @@ from bench_particles import header, make
 
 
 CASES = ['scale', 'plain', 'layer', 'crop', 'flat', 'axis', 'spin', 'spinwide', 'spinuhd', 'flatuhd', 'cross', 'tiny', 'wide',
-         'still', 'large', 'small', 'switch', 'fallback', 'resize', 'overdraw', 'programs', 'unique', 'corners']
+         'still', 'large', 'small', 'switch', 'fallback', 'resize', 'overdraw', 'programs', 'unique', 'corners', 'patches']
 BGRA, BGRX = 2, 0x102
 
 
@@ -36,6 +36,27 @@ def scene(case, count):
         # Moving, shadowed and blurred drawings with no geometry override.
         src = shutter(count, 270)
         return re.sub(rb'\\t\(\d+,2600,.*?\\p1', rb'\\p1', src)
+    if case == 'patches':
+        # Alternate a sparse and a dense footprint in the same renderer.
+        # The cluster crosses tile boundaries and screen edges. Its
+        # lifetime changes both the job count and the live atlas size.
+        # Explicit drawing metrics select the general particle planner.
+        # The simpler fill-only batch would bypass the device entirely.
+        rng = random.Random(6981)
+        lines = []
+        for i in range(count):
+            x = rng.choice([-1, 15, 16, 31, 1007, 1887, 1919]) if i % 8 == 0 else rng.randrange(1920)
+            y = rng.randrange(1080)
+            dx, dy = rng.randrange(-10, 11), rng.randrange(-9, 10)
+            extra = i >= count - count // 8
+            if extra:
+                x, y = 783 + i % 21, 411 + i % 16
+            times = '0:00:00.50,0:00:02.00' if extra else '0:00:00.00,0:00:03.00'
+            tags = (r'\an7\move(%d,%d,%d,%d,0,3000)\motionblur(270)'
+                    r'\1c&H%06X&\1a&H63&\fs1\p1') % (x, y, x+dx, y+dy, rng.getrandbits(24))
+            shape = 'm 0 0 l 5 0 5 3 0 3' if extra else 'm 0 0 l 2 0 2 1 0 1'
+            lines.append('Dialogue: 0,'+times+',Default,,0,0,0,fx,{'+tags+'}'+shape)
+        return (header+'\n'.join(lines)+'\n').encode('utf-8-sig')
     if case == 'corners':
         # Share a pose, but vary subpixel phase, speed, direction and move
         # interval per event. Some have no motion mask on the same frame.
@@ -224,6 +245,8 @@ def main():
                 sizes = [(3840, 2160)]
             elif case in ("layer", "crop"):
                 sizes = [(1913, 1079)]
+            elif case == "patches":
+                sizes = [(3840, 2160), (640, 360), (1913, 1079), (4095, 2303), (1283, 725)]
             elif case in ("resize", "corners"):
                 sizes = [(1280, 720), (1920, 1080), (3840, 2160), (4097, 1080), (1913, 1079)]
             before = dll.vmod_gpu_passes(ctx)
@@ -241,7 +264,7 @@ def main():
             fails = dll.vmod_gpu_fallbacks(ctx)
             print(case, len(times), "frames,", passes, "dispatches,", fails, "failures", flush=True)
             assert not fails and dll.vmod_gpu_features(ctx) & 16, case
-            if case in ("axis", "scale", "flat", "spin", "layer", "resize", "switch"):
+            if case in ("axis", "scale", "flat", "spin", "layer", "resize", "switch", "patches"):
                 assert passes > 6, (case, "insufficient GPU activity")
             if case in ("small", "overdraw"):
                 assert not passes, (case, "expected CPU fallback")
