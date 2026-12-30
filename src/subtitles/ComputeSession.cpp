@@ -446,6 +446,18 @@ struct Session::State
     }
 };
 
+// A driver takes 100 to 200 MB while it starts, and may end the whole program where it does not get them. In pieces, as it
+// need not be there in one
+static bool RoomForDriver()
+{
+    void* got[8];
+    unsigned n = 0;
+    while(n < _countof(got) && (got[n] = VirtualAlloc(nullptr, 32u << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) != nullptr) ++n;
+    const bool all = n == _countof(got);
+    while(n) VirtualFree(got[--n], 0, MEM_RELEASE);
+    return all;
+}
+
 void* Session::StartThread(Effect effect, unsigned requested)
 {
     // A one-frame edit can close before startup is polled even once.
@@ -459,6 +471,12 @@ void* Session::StartThread(Effect effect, unsigned requested)
     busy = InterlockedCompareExchange(&pending.open, 1, 0) != 0;
     InterlockedExchange(&pending.wanted, busy);
     if(busy) return nullptr;
+    busy = !RoomForDriver();
+    if(busy)
+    {
+        InterlockedExchange(&pending.open, 0);
+        return nullptr;
+    }
     const size_t bytes = effect == Effect::Noise ? MapBytes : effect == Effect::Glass ? glass::MapBytes : particles::MapBytes;
     std::unique_ptr<State> s(new(std::nothrow) State(effect, requested, bytes));
     if(!s) InterlockedExchange(&pending.open, 0);

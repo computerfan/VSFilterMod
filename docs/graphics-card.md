@@ -94,7 +94,7 @@ Nothing else has to be installed. Without such a GPU, or when it fails, the CPU 
 
 - **It starts in the background.** The CPU draws until the GPU is ready, half a second or so.
 - **It is tested first.** The first frames of each kind are drawn by both, and compared. When a single byte differs, the GPU is not used. It is chosen only when it is more than 10% faster, the way there and back included. Later frames are not compared.
-- **It takes memory,** 130 to 220 MB for each kind of work on the PC above. One script at a time has the GPU, whatever the number of windows, clips or threads. The others draw on the CPU. After 20 seconds without work for it, or 3 when another script is waiting, the GPU is let go and its memory is free again.
+- **It takes memory,** 130 to 220 MB for each kind of work on the PC above. One script at a time has the GPU, whatever the number of windows, clips or threads. The others draw on the CPU. After 20 seconds without work for it, or 3 when another script is waiting, the GPU is let go and its memory is free again. While the program cannot get another 256 MB, the GPU is not started. The CPU draws, and the filter asks again later.
 - **A driver that crashes takes the program with it.** The filter can go back to the CPU after an error, but not after that. If a player closes by itself since you switched this on, switch it off.
 - **After a failure** the GPU is left alone until you open the script again. Switching the setting off and on tries it once more.
 

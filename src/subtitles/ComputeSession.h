@@ -57,7 +57,7 @@ protected:
     static constexpr DWORD IdleTime = 20000, WaitedTime = 3000; // ms
     int64_t launch = 0;
     bool rejected = false;
-    bool busy = false; // the last start was refused for now: another script has the session, or two are still closing
+    bool busy = false; // the last start was refused for now: another script has the session, two are still closing, or memory is short
     void* StartThread(Effect effect, unsigned requested);
     bool Submit();
     void Touch();         // work is being prepared: the time without work counts from here
