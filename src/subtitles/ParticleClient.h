@@ -237,18 +237,18 @@ struct Client : gpu::Channel<Packet>
         const int parts = min(16,1+(int)n/4096);
         counts.assign(tiles*parts,0);
         boxes.resize(n);
-        // Count live rows while binning. These two passes already visit
+        // Count live mask words while binning. These two passes already visit
         // every job, including jobs without a visible colour. A shadow
         // and its body can straddle two parts, so composite reads the
         // matching shadow's offset by job index.
-        unsigned rowStart[16]{};
+        unsigned wordStart[16]{};
         ParallelFor(parts,[&](int k) {
-            unsigned rows = 0;
+            unsigned words = 0;
             auto histogram = counts.data()+k*tiles;
             for(unsigned i=n*k/parts; i<n*(k+1)/parts; ++i)
             {
                 const Job& a = hdr->jobs[i];
-                rows += a.Rows();
+                words += a.MaskWords();
                 boxes[i] = 0;
                 if(!((a.color|a.outline)>>24)) continue;
                 const int x = (short)a.xy, y = (short)(a.xy>>16);
@@ -262,25 +262,31 @@ struct Client : gpu::Channel<Packet>
                 for(int v=0; v<ny; ++v)
                     for(int u=0; u<nx; ++u) ++histogram[(y0+v)*pitch+x0+u];
             }
-            rowStart[k] = rows;
+            wordStart[k] = words;
         });
+        unsigned maskWords = 0;
         for(int k=0; k<parts; ++k)
         {
-            unsigned rows = rowStart[k];
-            rowStart[k] = config.maskRows;
-            config.maskRows += rows;
+            const unsigned words = wordStart[k];
+            wordStart[k] = maskWords;
+            maskWords += words;
         }
+        // Per-job offsets are in packed words. The buffer allocator
+        // still counts whole rows at the shader variant's maximum pitch.
+        const unsigned wordsPerRow = config.side/2;
+        if(!wordsPerRow) return false;
+        config.maskRows = (maskWords+wordsPerRow-1)/wordsPerRow;
         const unsigned cursor = Offsets(tiles,parts);
         if(cursor>MaxBins || cursor<=(unsigned)tiles+1) return false;
         hdr->bins[tiles] = cursor;
         ParallelFor(parts,[&](int k) {
-            unsigned row = rowStart[k];
+            unsigned word = wordStart[k];
             auto dst = counts.data()+k*tiles;
             for(unsigned i=n*k/parts; i<n*(k+1)/parts; ++i)
             {
                 Job& a = hdr->jobs[i];
-                a.maskRow = row;
-                row += a.Rows();
+                a.maskRow = word;
+                word += a.MaskWords();
                 unsigned box = boxes[i];
                 if(!box) continue;
                 int first = box&65535, nx = (box>>16)&255, ny = box>>24;

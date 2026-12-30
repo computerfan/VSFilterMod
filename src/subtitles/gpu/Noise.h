@@ -26,6 +26,12 @@ struct NoiseInput
         double base;
         memcpy(&base,p+34,sizeof base);
         double z = base;
+        // The two exceptional gradients y+x and y-x equal x+y and
+        // -x+y for finite operands. Encode once, outside the pixel loop.
+        auto code = [](unsigned v) {
+            const unsigned h = s_perm[v]&15;
+            return h == 12 ? 0u : h == 14 ? 1u : h;
+        };
         for(int k=0; k<8; ++k)
         {
             if(k==6) z = base+1.9; // Y warp has two independent octaves
@@ -37,8 +43,8 @@ struct NoiseInput
             for(int i=0; i<256; ++i)
             {
                 const unsigned a = s_perm[i]+cell, b = s_perm[i+1]+cell;
-                corners[k][i] = (s_perm[a]&15) | ((s_perm[b]&15)<<4) |
-                    ((s_perm[a+1]&15)<<8) | ((s_perm[b+1]&15)<<12);
+                corners[k][i] = code(a) | (code(b)<<4) |
+                    (code(a+1)<<8) | (code(b+1)<<12);
             }
             z = z*1.6+5.3;
         }
@@ -176,6 +182,7 @@ struct Vk : Device {
         v.bind(2);
         v.pipeline(0,VSFM_NOISE_VK);
         if(direct) packet->available |= Aligned;
+        if(v.discrete()) packet->available |= Discrete;
     }
     void run(const NoiseInput& input, void* out) override {
         const auto* p = input.p;

@@ -111,7 +111,8 @@ struct Renderer
         if(p.maskRows)
         {
             const unsigned count=layout.paired ? layout.paired : p.count;
-            vk.dispatch(variant(p),(std::min)(count,32768u),(count+32767)/32768);
+            const unsigned rows = (count+32767u)/32768u;
+            vk.dispatch(variant(p),(count+rows-1)/rows,rows);
             vk.barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                        VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
         }

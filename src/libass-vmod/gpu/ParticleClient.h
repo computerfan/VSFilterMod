@@ -160,7 +160,7 @@ struct Client
         for(unsigned i=first; i<last; ++i)
         {
             const Job& a = data.jobs[i];
-            rows += a.Rows();
+            rows += a.MaskUnits();
             boxes[i] = 0;
             if(!((a.color|a.outline)>>24)) continue;
             const int x = (short)a.xy, y = (short)(a.xy>>16);
@@ -188,6 +188,13 @@ struct Client
             rowStart[k] = config.maskRows;
             config.maskRows += rows;
         }
+#ifndef __EMSCRIPTEN__
+        // rowStart holds word offsets on Vulkan. Only the allocation
+        // counter is rounded back to whole shader-side rows.
+        const unsigned wordsPerRow = config.side/2;
+        if(!wordsPerRow) return false;
+        config.maskRows = (config.maskRows+wordsPerRow-1)/wordsPerRow;
+#endif
         const unsigned cursor = Offsets(tiles,parts);
         if(cursor>MaxBins || cursor<=(unsigned)tiles+1) return false;
         data.bins[tiles] = cursor;
@@ -198,7 +205,7 @@ struct Client
             {
                 Job& a = data.jobs[i];
                 a.maskRow = row;
-                row += a.Rows();
+                row += a.MaskUnits();
                 unsigned box = boxes[i];
                 if(!box) continue;
                 int first = box&65535, nx = (box>>16)&255, ny = box>>24;

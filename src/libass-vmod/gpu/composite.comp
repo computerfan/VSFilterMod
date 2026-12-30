@@ -28,7 +28,7 @@ uint blend(uint old, uint tint, uint k)
     return even|odd;
 }
 
-// Motion rows have a fixed pitch. Sharp coverage is packed by width.
+// Motion rows are padded to even width. Sharp rows are contiguous.
 // Both store body and full coverage in the same order as the CPU painter.
 uint applyPaint(uint old, ivec2 at, Paint c)
 {
@@ -36,8 +36,8 @@ uint applyPaint(uint old, ivec2 at, Paint c)
     if(any(greaterThanEqual(d,c.size))) return old;
     uint k;
     if((c.flags&MOTION)!=0) {
-        uint i = d.y*cfg.side+d.x;
-        k = sample16(masks[c.source+(i>>1)],i);
+        uint offset = d.y*((c.size.x+1u)>>1)+(d.x>>1);
+        k = sample16(masks[c.source+offset],d.x);
     } else k = sharp(c.source,d.y*c.size.x+d.x);
     uint body = k&255u, border = k>>8;
     if((c.flags&FULL)==0) border -= min(body,border);
@@ -71,7 +71,7 @@ void main()
             if(motion) size += 2u*r;
             uint row = job.maskRow;
             if((job.src>>31)!=0) row=words[16u*(id-1u)+7u];
-            uint src = motion ? row*(cfg.side/2) : job.src;
+            uint src = motion ? row : job.src;
             batch[lane] = Paint(xy(p.x),size,p.z,p.w,src,flags);
         }
         barrier();

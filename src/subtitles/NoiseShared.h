@@ -13,8 +13,15 @@ struct NoiseSpan
     int octaves, type;
 };
 // both take whole groups of four pixels and pass over a group without coverage (two bytes a pixel). AVX2 has to be there
-// t: the levels, before the colour stops
-void NoiseLevels(const NoiseSpan& n, int count, const unsigned char* coverage, double* t);
+// Levels before the colour stops. When clamping to [0,1] immediately,
+// a saturated stripe needs only to stay on the same side of the ramp.
+void NoiseLevels(const NoiseSpan& n, int count, const unsigned char* coverage, double* t, bool clampStops = false);
+
+#if defined(_M_X64) && !defined(VMOD_SIMDE)
+// 2..8 packed ARGB stops, four levels per group as in NoiseLevels.
+void NoiseColours(const double* levels, int count, const unsigned char* coverage, const void* stops,
+                  int last, int opacity, int fade, void* colours);
+#endif
 
 struct GradientSpan
 {
@@ -29,7 +36,7 @@ void GradientColours(const GradientSpan& g, int count, const unsigned char* cove
 
 // The scalar and packed implementations use the same lattice and quantization.
 // Ken Perlin's reference permutation, twice: the noise is a fixed function of its inputs (no runtime randomness)
-static const unsigned char s_perm[512] = {
+static constexpr unsigned char s_perm[512] = {
     151,160,137,91,90,15,131,13,201,95,96,53,194,233,7,225,140,36,103,30,69,142,8,99,37,240,21,10,23,190,6,148,
     247,120,234,75,0,26,197,62,94,252,219,203,117,35,11,32,57,177,33,88,237,149,56,87,174,20,125,136,171,168,68,175,
     74,165,71,134,139,48,27,166,77,146,158,231,83,111,229,122,60,211,133,230,220,105,92,41,55,46,245,40,244,102,143,54,

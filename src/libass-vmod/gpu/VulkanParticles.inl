@@ -134,7 +134,10 @@ public:
         if(expose)
         {
             vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,expose);
-            vkCmdDispatch(cmd,std::min(32768u,p.count),(p.count+32767)/32768,1);
+            // Balance rows so the last row leaves at most three idle
+            // groups, even on tracks with just over 32768 jobs.
+            const unsigned height=(p.count+32767u)/32768u;
+            vkCmdDispatch(cmd,(p.count+height-1)/height,height,1);
             barrier(compute,VK_ACCESS_SHADER_WRITE_BIT,compute,VK_ACCESS_SHADER_READ_BIT);
         }
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,composite);

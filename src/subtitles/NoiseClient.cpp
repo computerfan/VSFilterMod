@@ -77,7 +77,7 @@ static bool Parameters(uint32_t* p, MOD_GRADIENT& g, int slot, int w, int h)
 {
     const MOD_NOISE& n = g.noise[slot];
     if(n.nstops < 2 || n.nstops > 8 || unsigned(n.screen) > 1 || unsigned(n.type) > 1 ||
-       n.octaves < 1 || n.octaves > 6 || !(n.scale >= 40)) return false;
+       n.octaves < 1 || n.octaves > 6 || !(n.scale >= 0.5)) return false;
     p[0] = w;
     p[1] = h;
     p[2] = n.octaves;
@@ -110,7 +110,7 @@ struct Client : Channel<Header>
     unsigned barred = 0; // backends whose colours were wrong
     unsigned known = 0;  // those that were ready when the session ended for want of work
     bool started = false, trace = false, dead = false, split = false;
-    bool canTryGL = false, waiting = false;
+    bool canTryGL = false, waiting = false, adaptive = false;
     int64_t freq = 0;
     Profile profile[3][2][3];
     Profile* watch = nullptr;
@@ -120,7 +120,9 @@ struct Client : Channel<Header>
     {
         wchar_t flag[4];
         trace = GetEnvironmentVariableW(L"VSFILTERMOD_NOISE_TRACE", flag, _countof(flag)) == 1 && flag[0] == L'1';
-        split = GetEnvironmentVariableW(L"VSFILTERMOD_NOISE_SPLIT", flag, _countof(flag)) == 1 && flag[0] == L'1';
+        const DWORD n = GetEnvironmentVariableW(L"VSFILTERMOD_NOISE_SPLIT", flag, _countof(flag));
+        split = n == 1 && flag[0] == L'1';
+        adaptive = !n;
         LARGE_INTEGER f;
         QueryPerformanceFrequency(&f);
         freq = f.QuadPart;
@@ -280,7 +282,10 @@ struct Client : Channel<Header>
     // dispatch, never change the already calculated base coordinates.
     int Tail(Profile& b, unsigned& backend, int w, int h)
     {
-        if(!split || requested != Both || w*h < 524288 || h < 96 || !b.cpu) return 0;
+        // Discrete GPUs can overlap an independent tail on the CPU.
+        // Let an explicit 0 or 1 override this on either kind of device.
+        if(!split && !(adaptive && (hdr->available & Discrete) && (ready & Vulkan))) return 0;
+        if(requested != Both || w*h < 524288 || h < 96 || !b.cpu) return 0;
         unsigned best = 0;
         for(unsigned i=0; i<2; ++i)
             if((ready & ~b.reject & (1u<<i)) && b.samples[i] >= 2 &&
@@ -331,11 +336,11 @@ struct Client : Channel<Header>
         }
         if(!Ready() || !Dense(src, step, w, h) || !Parameters(hdr->data, g, slot, w, h)) return nullptr;
         Profile& b = Kind(g.noise[slot], w, h);
-        // Skip WGL setup and the extra CPU probes when verified Vulkan
-        // already takes less than half the CPU time. A slower workload,
-        // a rejected device or a request for split rendering can retry.
+        // Avoid opening a second graphics context simply because the CPU
+        // is competitive. Keep the fallback for a rejected or very slow
+        // Vulkan device. An explicit OpenGL request bypasses this policy.
         if(canTryGL && b.samples[0] >= 2 &&
-           (split || (b.reject & Vulkan) || b.device[0]*2 >= b.cpu))
+           ((b.reject & Vulkan) || b.device[0] >= 2*b.cpu))
         {
             TryGL();
             return nullptr;

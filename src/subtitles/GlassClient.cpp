@@ -233,7 +233,6 @@ struct GlassClient : Channel<glass::Header>
         uint32_t* const data = DataOf(hdr);
         size_t at = 0, place = 0, lamp = 0, lampAt = 0, tiles = 0;
         last.clear();
-        hdr->bevelled = 0;
         for(size_t i = 0; i < jobs.size(); ++i)
         {
             const GlassJob& j = jobs[i];
@@ -256,7 +255,6 @@ struct GlassClient : Channel<glass::Header>
             {
                 p.box = g.box();
                 p.rise = g.rise();
-                hdr->bevelled = 1;
             }
             p.pitch = a.Width();
             p.picture = (uint32_t)(begin[part[i]] + (size_t)(j.reads.top - a.top) * a.Width() + j.reads.left - a.left);
@@ -315,7 +313,11 @@ struct GlassClient : Channel<glass::Header>
                     if(any) data[at++] = (uint32_t)(i << 24 | y / 8 << 12 | x);
                 }
         };
-        for(size_t i = 0; i < jobs.size(); ++i) list(i, false);
+        // Only the preparation list can be reordered. The drawing waves
+        // below retain the original dependencies between pieces.
+        for(size_t i = 0; i < jobs.size(); ++i) if(tables.pieces[i].flags & Bevel) list(i, false);
+        hdr->bevelled = (uint32_t)(at - hdr->tilesAt);
+        for(size_t i = 0; i < jobs.size(); ++i) if(!(tables.pieces[i].flags & Bevel)) list(i, false);
         hdr->waves = Waves(jobs);
         for(unsigned k = 0; k < hdr->waves; ++k)
         {

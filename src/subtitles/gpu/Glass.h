@@ -54,7 +54,7 @@ struct Glass
     bool run(glass::Header& p)
     {
         using namespace glass;
-        if(!p.tiles || p.tiles > MostTiles || p.waves > MostPieces || p.lamps > LampDoubles || p.data > DataBytes / 4 ||
+        if(!p.tiles || p.bevelled > p.tiles || p.tiles > MostTiles || p.waves > MostPieces || p.lamps > LampDoubles || p.data > DataBytes / 4 ||
            !p.picture || p.picture > MostPicture || !p.pixels || p.pixels > MostPixels) return false;
         vk.grow(Input, p.data * 4u, storage);
         vk.grow(Picture, p.picture * 4u, storage);
@@ -70,7 +70,7 @@ struct Glass
         {
             // three times along the rows, from the coverage (3) on, then three times down the columns
             static const uint32_t passes[6][3] = {{1,3,0}, {1,0,1}, {1,1,2}, {0,2,0}, {0,0,1}, {0,1,0}};
-            for(const auto& q : passes) step(0, p.tilesAt, p.tiles, q[0], q[1], q[2]);
+            for(const auto& q : passes) step(0, p.tilesAt, p.bevelled, q[0], q[1], q[2]);
         }
         step(1, p.tilesAt, p.tiles);
         for(unsigned i = 0; i < p.waves; ++i)

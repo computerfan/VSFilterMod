@@ -15,7 +15,7 @@ struct Header
     uint32_t data[Params];
 };
 
-constexpr uint32_t Aligned = 0x10000, Offset = 4096;
+constexpr uint32_t Aligned = 0x10000, Discrete = 0x40000, Offset = 4096;
 constexpr uint32_t MapBytes = Offset + MaxPixels * 4;
 static_assert(sizeof(Header) <= Offset, "noise output offset");
 inline void* Output(Header* h)

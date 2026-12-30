@@ -8,6 +8,7 @@
 #include <immintrin.h>
 #endif
 #include <string.h>
+#include <stdint.h>
 #include "NoiseShared.h"
 
 namespace noise_row
@@ -22,6 +23,44 @@ static __forceinline V fade(V x)
 {
     return mul(mul(mul(x, x), x), add(mul(x, sub(mul(x, all(6)), all(15))), all(10)));
 }
+
+#if defined(_M_X64) && !defined(VMOD_SIMDE)
+// Four neighbouring pixels need not share a cell at the finer octaves.
+// Store both Z gradients in one byte. The upper two bits of each
+// nibble select (x,y), (x,z) or (y,z), the lower two are their signs.
+struct Gradients
+{
+    unsigned char pair[512];
+    static constexpr int code(int k)
+    {
+        const int h = s_perm[k & 255] & 15;
+        if(h == 12 || h == 14) return (h-12)/2; // y+x and y-x
+        return h >= 8 ? h | 4 : h;
+    }
+    constexpr Gradients() : pair{}
+    {
+        for(int i=0; i<512; ++i) pair[i] = (unsigned char)(code(i) | (code(i+1)<<4));
+    }
+    __forceinline unsigned corners(int key, int z) const
+    {
+        const int x=key&255, y=key>>8;
+        const int a=s_perm[x]+y, b=s_perm[x+1]+y;
+        return unsigned(pair[s_perm[a]+z]) | unsigned(pair[s_perm[b]+z])<<8 |
+               unsigned(pair[s_perm[a+1]+z])<<16 | unsigned(pair[s_perm[b+1]+z])<<24;
+    }
+};
+static constexpr Gradients gradients;
+
+template<int shift>
+static __forceinline V corner(__m256i bits, V x, V y, V z)
+{
+    const V sign = _mm256_castsi256_pd(_mm256_set1_epi64x(INT64_MIN));
+    const V u = _mm256_blendv_pd(x,y,_mm256_castsi256_pd(_mm256_slli_epi64(bits,60-shift)));
+    const V v = _mm256_blendv_pd(y,z,_mm256_castsi256_pd(_mm256_slli_epi64(bits,61-shift)));
+    return add(_mm256_xor_pd(u,_mm256_and_pd(sign,_mm256_castsi256_pd(_mm256_slli_epi64(bits,63-shift)))),
+               _mm256_xor_pd(v,_mm256_and_pd(sign,_mm256_castsi256_pd(_mm256_slli_epi64(bits,62-shift)))));
+}
+#endif
 
 // Each corner chooses two signed coordinates. Save their indices, never their
 // values. Even a warped octave usually stays in one cell for many pixels.
@@ -73,11 +112,25 @@ struct Cell
         const int k = _mm_cvtsi128_si32(xy);
         if(_mm_movemask_epi8(_mm_cmpeq_epi32(xy, _mm_set1_epi32(k))) != 0xffff)
         {
+#if defined(_M_X64) && !defined(VMOD_SIMDE)
+            int keys[4];
+            _mm_storeu_si128((__m128i*)keys, xy);
+            const auto bits = _mm256_setr_epi64x(gradients.corners(keys[0],plane),gradients.corners(keys[1],plane),
+                                                gradients.corners(keys[2],plane),gradients.corners(keys[3],plane));
+            const V x=sub(xx,fx), y=sub(yy,fy), z0=all(z);
+            const V x1=sub(x,all(1)), y1=sub(y,all(1)), z1=all(z-1);
+            const V u=fade(x), v=fade(y);
+            return lerp(lerp(lerp(corner<0>(bits,x,y,z0),corner<8>(bits,x1,y,z0),u),
+                             lerp(corner<16>(bits,x,y1,z0),corner<24>(bits,x1,y1,z0),u),v),
+                        lerp(lerp(corner<4>(bits,x,y,z1),corner<12>(bits,x1,y,z1),u),
+                             lerp(corner<20>(bits,x,y1,z1),corner<28>(bits,x1,y1,z1),u),v),all(w));
+#else
             double X[4], Y[4], out[4];
             _mm256_storeu_pd(X, xx);
             _mm256_storeu_pd(Y, yy);
             for(int i = 0; i < 4; i++) out[i] = pnoise3(X[i], Y[i], ordinate);
             return _mm256_loadu_pd(out);
+#endif
         }
         if(k != key) prepare(k, plane);
         const V x = sub(xx, fx), y = sub(yy, fy);
@@ -114,12 +167,45 @@ static V field(Cell* cells, V x, V y, int count)
     }
     return _mm256_div_pd(sum, all(norm));
 }
+
+// Stripe coordinates move along the turned X axis. Warp is one
+// two-octave field at its own depth, not a pair of offsets.
+static void stripes(const vsfm::NoiseSpan& n, int count, const unsigned char* coverage, double* out, double stretch, bool clampStops)
+{
+    Cell cells[2];
+    if(n.warp!=0) start(cells,n.z*0.5,2);
+    // Each gradient sums two signed unit offsets. Interpolation and
+    // normalized octave weights keep the magnitude below 2 plus roundoff.
+    // Even a bound of 4 times 0.35 leaves margin here, including contrast.
+    const double bound = clampStops && n.contrast!=0 ?
+        2*fabs(n.warp)+1+1/fabs(n.contrast) : HUGE_VAL;
+    for(int r=0; r+4<=count; r+=4)
+    {
+        const unsigned char* a=coverage+2*r;
+        if(!(a[0]|a[2]|a[4]|a[6])) continue;
+        const V dx=add(all(n.u+r),_mm256_setr_pd(0,1,2,3));
+        const V px=sub(_mm256_div_pd(add(mul(dx,all(n.cosa)),all(n.v*n.sina)),all(stretch)),all(n.offset));
+        V pos=sub(_mm256_div_pd(px,all(n.scale)),all(n.z));
+        const V distance = _mm256_andnot_pd(all(-0.),pos);
+        if(n.warp!=0 && _mm256_movemask_pd(_mm256_cmp_pd(distance,all(bound),_CMP_GT_OQ))!=15)
+        {
+            const V py=sub(all(n.v*n.cosa),mul(dx,all(n.sina)));
+            const V sc=all(n.scale*3);
+            const V x=add(_mm256_div_pd(px,sc),all(n.seed*1.37));
+            const V y=add(_mm256_div_pd(py,sc),all(n.seed*0.71));
+            pos=add(pos,mul(all(n.warp*0.35),field(cells,x,y,2)));
+        }
+        const V level=add(pos,all(0.5));
+        _mm256_storeu_pd(out+r,add(mul(sub(level,all(0.5)),all(n.contrast)),all(0.5)));
+    }
+}
 }
 
-void vsfm::NoiseLevels(const NoiseSpan& n, int count, const unsigned char* coverage, double* t)
+void vsfm::NoiseLevels(const NoiseSpan& n, int count, const unsigned char* coverage, double* t, bool clampStops)
 {
     using namespace noise_row;
     const double stretch = fabs(n.stretch) > 0.01 ? n.stretch / 100.0 : 0.0001;
+    if(n.type == 2) return stripes(n,count,coverage,t,stretch,clampStops);
     const double z = n.z + n.seed * 3.271;
     const V sc = all(n.scale);
     Cell cells[4 + 6]; // two octaves for each warp, one to six for the fill
@@ -151,6 +237,52 @@ void vsfm::NoiseLevels(const NoiseSpan& n, int count, const unsigned char* cover
         _mm256_storeu_pd(t + r, add(mul(sub(level, all(0.5)), all(n.contrast)), all(0.5)));
     }
 }
+
+#if defined(_M_X64) && !defined(VMOD_SIMDE)
+void vsfm::NoiseColours(const double* levels, int count, const unsigned char* coverage, const void* stops,
+                        int last, int opacity, int fade, void* colours)
+{
+    using namespace noise_row;
+    const __m256i palette = _mm256_loadu_si256(static_cast<const __m256i*>(stops));
+    const __m128i one = _mm_set1_epi32(1);
+    const __m128i end = _mm_set1_epi32(last-1);
+    const __m128i mask = _mm_set1_epi32(0x00ff00ff);
+    const __m128i maskRGB = _mm_set1_epi32(0x00ffffff);
+    // floor(v/255) on [0,65025]. Keep the two truncations separate.
+    const auto attenuate = [](__m128i v, int opacity)
+    {
+        v = _mm_mullo_epi16(v,_mm_set1_epi32(opacity));
+        return _mm_srli_epi16(_mm_mulhi_epu16(v,_mm_set1_epi16(short(0x8081))),7);
+    };
+    for(int r=0;r<count;r+=4)
+    {
+        const auto* p = coverage+2*r;
+        if(!(p[0]|p[2]|p[4]|p[6])) continue;
+        const V t = _mm256_max_pd(all(0),_mm256_min_pd(all(1),_mm256_loadu_pd(levels+r)));
+        const V k = mul(t,all(last));
+        const __m128i i = _mm_min_epi32(_mm256_cvttpd_epi32(k),end);
+        const __m128i w = _mm256_cvttpd_epi32(mul(sub(k,_mm256_cvtepi32_pd(i)),all(256)));
+        const __m128i weights = _mm_or_si128(w,_mm_slli_epi32(w,16));
+        const __m256i indices = _mm256_set_m128i(_mm_add_epi32(i,one),i);
+        const __m256i pair = _mm256_permutevar8x32_epi32(palette,indices);
+        const __m128i a = _mm256_castsi256_si128(pair), b = _mm256_extracti128_si256(pair,1);
+        // Interpolate two independent lanes per word. Even when b<a
+        // the final unsigned numerator fits in 16 bits (255*256).
+        const auto blend = [&](__m128i a,__m128i b)
+        {
+            a = _mm_and_si128(a,mask);
+            b = _mm_and_si128(b,mask);
+            return _mm_srli_epi16(_mm_add_epi16(_mm_slli_epi16(a,8),
+                _mm_mullo_epi16(_mm_sub_epi16(b,a),weights)),8);
+        };
+        const __m128i rb = blend(a,b);
+        const __m128i ag = blend(_mm_srli_epi16(a,8),_mm_srli_epi16(b,8));
+        const __m128i alpha = attenuate(attenuate(_mm_srli_epi32(ag,16),opacity),fade);
+        const __m128i rgb = _mm_or_si128(rb,_mm_and_si128(maskRGB,_mm_slli_epi16(ag,8)));
+        _mm_storeu_si128(static_cast<__m128i*>(colours)+r/4,_mm_or_si128(rgb,_mm_slli_epi32(alpha,24)));
+    }
+}
+#endif
 
 // Truncates as MOD_GRADIENT::getmixcolor does. The place of a pixel may come out a little otherwise there, so a result that
 // comes close to an integer is left to it; a channel that is the same in all corners is what it is. All weights are in [0,1]

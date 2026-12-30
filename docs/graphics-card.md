@@ -109,7 +109,7 @@ Nothing else has to be installed. Without such a GPU, or when it fails, the CPU 
 **Noise.** The smooth and the vein pattern (`type` 0 and 1) with `screen` 0 or 1.
 
 - The area has at least 131,072 pixels, is at least 96 wide, and is covered for the most part.
-- The size of the noise is 40 pixels of the video or more, with 1 to 6 octaves and 2 to 8 colours.
+- On x64 the scale starts at 0.5 video pixels, with 1 to 6 octaves and 2 to 8 colours. Stripe fills (type 2) use the CPU.
 - Not in perspective, and not in the syllable a `\kf` is just running through.
 
 **Glass.** Lines with [`\glass`](tags.md#glass-glass), flat or on a `\3d` card with lights, in a `\group` and under a `\mask` too. The CPU makes the shape of the letters and their colours. The GPU rounds the bevel, bends the picture behind, and works out the light.
@@ -132,7 +132,7 @@ These environment variables are for tests. Set them before the program starts, a
 | `VSFILTERMOD_NOISE_BACKEND` | the same for noise alone. `opengl` is there too |
 | `VSFILTERMOD_GLASS_BACKEND` | the same for glass alone |
 | `VSFILTERMOD_GPU_DEVICE` | the name of [the GPU to use](#more-than-one-gpu), in place of `GPUDevice` |
-| `VSFILTERMOD_NOISE_SPLIT` | `1`: with `auto`, GPU and CPU share a large noise area when both are about as fast |
+| `VSFILTERMOD_NOISE_SPLIT` | `0` disables sharing, `1` also permits it on integrated GPUs. By default, automatic mode can split large fills between the CPU and a discrete GPU |
 | `VSFILTERMOD_GPU_STAGING` | `1`: copy the picture through a buffer of the driver, even where the GPU can write to the filter's memory |
 | `VSFILTERMOD_PARTICLE_TRACE`, `VSFILTERMOD_NOISE_TRACE`, `VSFILTERMOD_GLASS_TRACE` | `1`: tell what happens, on standard error and in the debugger |
 
@@ -157,7 +157,8 @@ What the trace says:
 How it chooses, in detail:
 
 - For particles, the kinds are told apart by their number, whether they are smeared, and the size of the picture. The first three frames of a kind are drawn by both, and so is the first with another shader. When the CPU wins, it draws the next 120 runs of this kind, then both are tried again; every time it wins again, it draws four times as many before the next try.
-- For noise, the kinds are told apart by the area, the octaves and the `warp`. The first two frames are drawn by both. Vulkan comes first. OpenGL is tried when Vulkan does not start, or needs more than half of the CPU's time.
+- For noise, the kinds are told apart by the area, the octaves and the `warp`. The first two frames are drawn by both. Vulkan comes first. OpenGL is tried if Vulkan fails, is rejected, or takes at least twice as long as the CPU in the initial measurements. Explicit OpenGL selection bypasses this policy.
+- Automatic noise sharing uses disjoint rows of a dense fill of at least 524,288 pixels and 96 rows. Both devices must have comparable timings. The split is adjusted after each draw and disabled for that profile after three consecutive draws at least as slow as the faster device alone.
 - For glass, the kinds are told apart by the number of letters that go together, their pixels, and whether they are lit. The first two of a kind are drawn by both. When the CPU wins, it draws the next 250 of this kind.
 - Starting may take 10 seconds, a frame half a second. After that the GPU counts as failed, and the script is drawn by the CPU to its end.
 - While a driver does not answer, no other script tries it.

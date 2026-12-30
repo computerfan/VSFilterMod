@@ -4773,8 +4773,16 @@ void MOD_GRADIENT::noiseRow(int tx, int ty, int i, int count, const BYTE* covera
         const int part = min(count - r, 256) & ~3;
         const double u = span.u;
         span.u = u + r;
-        vsfm::NoiseLevels(span, part, coverage + 2 * r, t);
+        vsfm::NoiseLevels(span, part, coverage + 2 * r, t, true);
         span.u = u;
+#if defined(_M_X64) && !defined(VMOD_SIMDE)
+        if(n.nstops >= 2 && n.nstops <= 8)
+        {
+            vsfm::NoiseColours(t,part,coverage+2*r,n.stops,n.nstops-1,255-(alphas[i]&255),255-fadalpha,out+r);
+            r += part;
+            continue;
+        }
+#endif
         for(int j = 0; j < part; j++)
         {
             const BYTE* a = coverage + 2 * (r + (j & ~3));

@@ -42,7 +42,7 @@ struct Header
     uint32_t available, success;
     int64_t finished;
     uint32_t lamps, data, picture, pixels; // how much of each there is: doubles, words, pixels, pixels
-    uint32_t bevelled;                     // whether any piece has a bevel
+    uint32_t bevelled;                     // length of the bevel prefix in the preparation tile list
     uint32_t tiles, tilesAt;               // all of them: a list in data[]
     uint32_t waves;                        // one after another, as a later one sees what an earlier one drew
     struct Wave { uint32_t tiles, at; } wave[MostPieces]; // the tiles that something covers

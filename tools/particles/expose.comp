@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 #include "packet.glsl"
 
 // MotionPlan and ParticleExposure multiply by the rounded reciprocal.
@@ -25,15 +26,14 @@ float sampleWeight(int steps)
 
 double inverseSteps(int steps) { return packDouble2x32(invCount[steps]); }
 double axisScale(Job job) { return packDouble2x32(floatBitsToUint(job.before.xy)); }
-#define VSFM_CONST const
-#define VSFM_SHARED shared
-#define VSFM_FN
-#include "exposure.inc"
+// Only the private paired layout retains a fixed row pitch.
+#define VSFM_ROW_MASKS
+#include "../../src/libass-vmod/gpu/exposure.glsl"
 
 layout(local_size_x=LANES) in;
 void main()
 {
-    uint id = gl_WorkGroupID.x+gl_WorkGroupID.y*32768;
+    uint id = gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
     if(id>=(cfg.paired!=0u ? cfg.paired : cfg.count)) return;
-    exposeJob(readJob(id),int(gl_LocalInvocationIndex));
+    exposeJob(readJob(id),int(gl_LocalInvocationIndex),id);
 }
