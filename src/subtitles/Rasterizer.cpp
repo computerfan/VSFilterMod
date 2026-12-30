@@ -42,6 +42,7 @@
 #include "LetterSize.h"
 #endif
 #include "Rasterizer.h"
+#include "DrawList.h"
 #if defined(__wasm_simd128__) || defined(_M_X64)
 #define VMOD_SPAN_PREFIX
 #include "SpanCoverage.h"
@@ -234,6 +235,20 @@ void Rasterizer::_TrashOverlay()
 #ifdef VMOD_PLAIN_BATCH
     PlainBatch::BeforeWrite();
 #endif
+    if(mLent && mLent.use_count() > 1)
+    {
+        // a drawing list still needs them
+        mLent->left = true;
+        if(DrawList* const list = DrawList::Current()) list->Left(mOverlayKept);
+        mpOverlayBuffer = NULL;
+        mpFine[0] = mpFine[1] = NULL;
+        mpSharp = NULL;
+        mpSharpFine[0] = mpSharpFine[1] = NULL;
+        mOverlayKept = 0;
+        mLent.reset();
+        return;
+    }
+    mLent.reset();
     vsfm::BigFree(mpOverlayBuffer);
     mpOverlayBuffer = NULL;
     for(int k = 0; k < 2; k++)
@@ -251,6 +266,50 @@ void Rasterizer::_TrashOverlay()
 #endif
     if(mOverlayKept) InterlockedExchangeAdd64(&s_overlaysKept, -mOverlayKept);
     mOverlayKept = 0;
+}
+
+Rasterizer::Bitmaps::~Bitmaps()
+{
+    if(!left) return;
+    vsfm::BigFree(overlay);
+    vsfm::BigFree(sharp);
+    for(int k = 0; k < 2; k++)
+    {
+        vsfm::BigFree(fine[k]);
+        vsfm::BigFree(sharpFine[k]);
+    }
+    if(kept) InterlockedExchangeAdd64(&s_overlaysKept, -kept);
+}
+
+std::shared_ptr<Rasterizer::Bitmaps> Rasterizer::Lend()
+{
+    if(mLent) return mLent;
+    const Bitmaps s = { mpOverlayBuffer, { mpFine[0], mpFine[1] }, mpSharp, { mpSharpFine[0], mpSharpFine[1] }, mOverlayKept,
+                      mOffsetX, mOffsetY, mOverlayWidth, mOverlayHeight, mInkHeight,
+                      mSharpX, mSharpY, mSharpW, mSharpH, mSharpInk, false };
+    return mLent = std::make_shared<Bitmaps>(s);
+}
+
+void Rasterizer::Swap(Bitmaps& s)
+{
+    std::swap(mpOverlayBuffer, s.overlay);
+    std::swap(mpSharp, s.sharp);
+    for(int k = 0; k < 2; k++)
+    {
+        std::swap(mpFine[k], s.fine[k]);
+        std::swap(mpSharpFine[k], s.sharpFine[k]);
+    }
+    std::swap(mOverlayKept, s.kept);
+    std::swap(mOffsetX, s.x);
+    std::swap(mOffsetY, s.y);
+    std::swap(mOverlayWidth, s.w);
+    std::swap(mOverlayHeight, s.h);
+    std::swap(mInkHeight, s.ink);
+    std::swap(mSharpX, s.sharpX);
+    std::swap(mSharpY, s.sharpY);
+    std::swap(mSharpW, s.sharpW);
+    std::swap(mSharpH, s.sharpH);
+    std::swap(mSharpInk, s.sharpInk);
 }
 
 // ScanConvert's edge and scan-line buffers, kept by each thread between calls: a glyph's are tens or hundreds of
@@ -3654,6 +3713,19 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
     const CPoint corner((xsub + mOffsetX + 4) >> 3, (ysub + mOffsetY + 4) >> 3);
     const CRect area = inside & CRect(corner, CSize(mOverlayWidth, mOverlayHeight));
     if(area.IsRectEmpty()) return nothing;
+    if(DrawList* const list = DrawList::Current())
+        if(list->Put(*this, spd, clipRect, pAlphaMask, CPoint(xsub, ysub), switchpts, fBody, fBorder, typ, mod_grad, mod_vc, mod_blendMode, ditherAt))
+            return nothing;
+    return DrawNow(spd, clipRect, pAlphaMask, xsub, ysub, switchpts, fBody, fBorder, typ, mod_grad, mod_vc, mod_blendMode, ditherAt);
+}
+
+CRect Rasterizer::DrawNow(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody,
+                          bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode, unsigned ditherAt)
+{
+    const CRect nothing(0, 0, 0, 0);
+    const CRect inside = CRect(0, 0, spd.w, spd.h) & clipRect;
+    const CPoint corner((xsub + mOffsetX + 4) >> 3, (ysub + mOffsetY + 4) >> 3);
+    const CRect area = inside & CRect(corner, CSize(mOverlayWidth, mOverlayHeight));
 
     // Those that wait go below this, or are its matte. Glass waits on if this neither lies there nor looks further around:
     // for the matte of a group, for the picture as it was (tiles, rays) or for colours made from it. New glass sees to it itself

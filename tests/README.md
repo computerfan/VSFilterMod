@@ -118,6 +118,8 @@ Keep a check free of things that differ between machines: compare two frames of 
 
 Most of these need an older build as well, and all are run by hand. Keep its DLL before you build again; both have to be of the same kind as the Python.
 
+The filter can write down the work of a frame and draw it at the end (`src/subtitles/DrawList.h`). This is off, and has to give the same bits as without. After a change to the drawing, run the tests and these comparisons with the environment variable `VSFILTERMOD_LIST` set to `1` too. With `trace` the filter also writes for each frame how many pieces there were, and why it had to draw before the end.
+
 | Script | What it does |
 |---|---|
 | `bench.py` | the time of a frame, alone or against an older build, and whether both draw the same bytes |

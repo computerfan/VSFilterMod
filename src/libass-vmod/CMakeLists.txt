@@ -31,7 +31,7 @@ endif()
 include(dependencies.cmake)
 include(interpreter.cmake)
 
-set(effects Encoding.cpp gpu/Device.cpp ${SUB}/RTS.cpp ${SUB}/Rasterizer.cpp ${SUB}/OverlayMix.cpp ${SUB}/MatteDepth.cpp
+set(effects Encoding.cpp gpu/Device.cpp ${SUB}/RTS.cpp ${SUB}/Rasterizer.cpp ${SUB}/DrawList.cpp ${SUB}/OverlayMix.cpp ${SUB}/MatteDepth.cpp
     ${SUB}/MadeCode.cpp ${SUB}/MadeTags.cpp ${SUB}/PackedLines.cpp
     ${SUB}/NoiseRow.cpp ${SUB}/STS.cpp ${SUB}/Refused.cpp)
 if(EMSCRIPTEN)

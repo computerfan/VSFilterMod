@@ -83,6 +83,9 @@
     <ClCompile Include="MatteDepth.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="DrawList.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="OverlayMix.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -197,6 +200,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MatteDepth.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="DrawList.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="OverlayMix.h">

@@ -31,6 +31,7 @@
 // \group: set while the lines of a group are drawn into the group's own buffer (see groupAtop)
 static thread_local bool s_isolated = false;
 void SetBlendIsolated(bool on) { s_isolated = on; }
+bool BlendIsolated() { return s_isolated; }
 static thread_local bool s_share = false;
 void SetBlendShare(bool on) { s_share = on; }
 bool BlendShare() { return s_share && !s_isolated; }
@@ -3598,6 +3599,7 @@ GlowsWait::~GlowsWait()
     s_waiting = (WaitingGlows*)was;
 }
 void SetGlowBox(CRect* got) { if (s_waiting) s_waiting->got = got; }
+CRect* GlowBox() { return s_waiting ? s_waiting->got : NULL; }
 void DropGlows()
 {
     if (!s_waiting) return;

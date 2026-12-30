@@ -380,7 +380,39 @@ protected:
     bool BlurAfterMotion(bool wide, double blurX, double blurY);
 #endif
 
+public:
+    // The bitmaps that Rasterize has made, and where they lie. A word lends them to a drawing list (DrawList.h) that still
+    // needs them; when it is painted again in the meantime, it leaves them to the list and makes new ones
+    struct Bitmaps
+    {
+        BYTE* overlay;
+        unsigned short* fine[2];
+        BYTE* sharp;
+        unsigned short* sharpFine[2];
+        long long kept;
+        int x, y, w, h, ink;
+        int sharpX, sharpY, sharpW, sharpH, sharpInk;
+        bool left; // the word has left them: they go with this
+        ~Bitmaps();
+    };
+    std::shared_ptr<Bitmaps> Lend();
+    // while it is there, the word has the bitmaps that it lent
+    class Borrow
+    {
+        Rasterizer& word;
+        Bitmaps& stamp;
+        const bool swapped;
+        Borrow(const Borrow&);
+        Borrow& operator=(const Borrow&);
+    public:
+        Borrow(Rasterizer& w, Bitmaps& s) : word(w), stamp(s), swapped(s.left) { if(swapped) word.Swap(stamp); }
+        ~Borrow() { if(swapped) word.Swap(stamp); }
+    };
+
 private:
+    std::shared_ptr<Bitmaps> mLent;
+    void Swap(Bitmaps& s);
+    friend class DrawList;
     friend struct PieceDraw; // the steps in which Draw draws a piece (Rasterizer.cpp)
     int Rings(const MOD_GRADIENT& grad, int typ, bool fBorder) const;
     void _TrashPath();
@@ -468,6 +500,10 @@ public:
     static double OcclusionAt(double u, double v, double z, double r, double k);
 #endif
     CRect Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode);
+private:
+    // what Draw does once it is known that there is something to draw. dither: the piece's number (s_ditherAt)
+    CRect DrawNow(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder, int typ, MOD_GRADIENT& mod_grad, MOD_MOVEVC& mod_vc, MOD_BLEND mod_blendMode, unsigned dither);
+public:
     void FillSolidRect(SubPicDesc& spd, int x, int y, int nWidth, int nHeight, DWORD lColor);
 };
 

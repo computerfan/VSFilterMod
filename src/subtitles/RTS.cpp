@@ -26,6 +26,7 @@
 #include "RTS.h"
 #include "Stagger.h"
 #include "OverlayMix.h"
+#include "DrawList.h"
 #include "StillNoise.h"
 #include "DrawingJobs.h"
 #include "NoiseClient.h"
@@ -1012,6 +1013,12 @@ void CWord::Paint(CPoint p, CPoint org)
     }
 
     if(!m_str) return;
+
+#ifdef _VSMOD
+    // the shadow of a card is looked up in its bitmaps, also for pieces that wait
+    if(m_mat.cast && mLit.geo && (!m_fDrawn || NeedsRasterize(p)))
+        if(DrawList* const list = DrawList::Current()) list->WorkOff(DrawList::Caster);
+#endif
 
     if(!m_fDrawn)
     {
@@ -8180,6 +8187,7 @@ private:
 
     void TakeCasters();
     void FlushGroups(ptrdiff_t upto);
+    void GroupOnto(size_t g);
     void ClearGroups();
 
     void DrawLine(size_t i, std::vector<WordPaint>* notes);
@@ -8558,16 +8566,23 @@ void FrameDraw::FlushGroups(ptrdiff_t upto)
         Group& rg = groups[g];
         if(rg.done || rg.last >= upto) continue;
         rg.done = true;
-        DrawGlows();
-        const CRect rc = rg.rc & CRect(0, 0, spd.w, spd.h);
-        if(rg.hide || rc.IsRectEmpty()) continue;
-#ifdef VMOD_CSRI
-        spd.Preserve(rc);
-#endif
-        CompositeGroup(spd.bits, spd.pitch, rts.m_groupBufs[g].data(), spd.w * 4, rc, rg.mode, rts.m_hdrPass > 1 || rts.m_hdrPass < 0);
-        if(rg.mode == BLEND_NORMAL) layers[g].under = spd.bits;
-        box |= rc;
+        if(DrawList* const list = DrawList::Current()) list->Then([this, g]() { GroupOnto(g); });
+        else GroupOnto(g);
     }
+}
+
+void FrameDraw::GroupOnto(size_t g)
+{
+    const Group& rg = groups[g];
+    DrawGlows();
+    const CRect rc = rg.rc & CRect(0, 0, spd.w, spd.h);
+    if(rg.hide || rc.IsRectEmpty()) return;
+#ifdef VMOD_CSRI
+    spd.Preserve(rc);
+#endif
+    CompositeGroup(spd.bits, spd.pitch, rts.m_groupBufs[g].data(), spd.w * 4, rc, rg.mode, rts.m_hdrPass > 1 || rts.m_hdrPass < 0);
+    if(rg.mode == BLEND_NORMAL) layers[g].under = spd.bits;
+    box |= rc;
 }
 
 void FrameDraw::ClearGroups()
@@ -8711,10 +8726,13 @@ void FrameDraw::Draw()
     if(spd.backup && spd.backup->plain) spd.backup->plain->Start(spd,plain);
 #endif
 #endif
+    std::unique_ptr<DrawList> list;
+    if(DrawList::Wanted()) list.reset(new DrawList([this]() { before.clear(); }));
     for(size_t i = 0; i < subs.size(); i++)
     {
         if(stopped())
         {
+            if(list) list->Drop();
             DropGlows();
             break;
         }
@@ -8723,6 +8741,8 @@ void FrameDraw::Draw()
         {
             size_t end = i + 1;
             while(end < subs.size() && dynamic->Ready(end)) ++end;
+            if(list) list->WorkOff(DrawList::Drawings);
+            const DrawList::Pause atOnce;
             dynamic->Draw(spd,box,i,end,[&](size_t j) { DrawLine(j,nullptr); });
             i = end - 1;
             continue;
@@ -8731,6 +8751,7 @@ void FrameDraw::Draw()
         {
             size_t end = i + 1;
             while(end < subs.size() && mixed->images[end].src) ++end;
+            if(list) list->WorkOff(DrawList::Drawings);
             DrawParticles(spd, box, &mixed->images[i], end-i);
             i = end - 1;
             continue;
@@ -8739,6 +8760,7 @@ void FrameDraw::Draw()
         {
             size_t end = i + 1;
             while(end < subs.size() && bodies[end].word) ++end;
+            if(list) list->WorkOff(DrawList::Drawings);
 #ifdef VMOD_PLAIN_BATCH
             if(auto* batch = PlainBatch::Current()) batch->Flush();
 #endif
@@ -8753,6 +8775,8 @@ void FrameDraw::Draw()
     batch.Finish(&spd,&box);
 #endif
     FlushGroups(subs.size());
+    if(list) list->WorkOff(DrawList::End);
+    list.reset();
     DrawGlows();
     ClearGroups();
     SetBlendIsolated(false);
@@ -8811,23 +8835,29 @@ void FrameDraw::DrawLine(size_t i, std::vector<WordPaint>* notes)
     if(s->m_fOccl) d.alpha = 255 - (int)((255 - d.alpha) * Seen(s) + 0.5);
     // the words' outlines as the script's own tags have them in this frame
     if(s->m_fMadeShape) rts.ShapeMade(s, d.to, d.top, d.org, d.turn);
+    DrawList* const list = DrawList::Current();
+    if(list && s->m_layers) list->WorkOff(DrawList::Layers);
     std::unique_ptr<FeatherLine> feather;
     if(d.maskAt.feather && !Rasterizer::DepthOf(d.to.bits) && FeatherLine::Needed(s, d.to, rts.m_late))
     {
+        if(list) list->WorkOff(DrawList::SoftClip);
         feather.reset(new FeatherLine(d.to, d.maskAt, d.mask));
         d.maskAt.tiles = feather.get();
         d.maskAt.feather = NULL;
         d.mask = NULL;
     }
 
-    before.clear();
+    if(list) list->NextLine();
+    else before.clear();
     if(s->m_layers) *d.got |= rts.DrawLayers(s, false, d.to, spd, d.top, d.org, d.turn, d.alpha, d.clips, d.nclips, d.mask, d.maskAt);
     vsfm::made::Scene scene = rts.SceneOf(s, spd);
     scene.late = late;
+    if(list && s->m_fMadeVideo) list->WorkOff(DrawList::Video);
     if(s->m_fMadeVideo) ReadFrame(spd, video, scene, grouped || OneFill(s), late);
     const MadeHere here(s->m_fMade ? &scene : NULL);
     Rasterizer::s_ditherAt = (unsigned)subs[i].idx * 5;
     PaintWords(d);
+    if(list && s->m_layers) list->WorkOff(DrawList::Layers);
     if(s->m_layers) *d.got |= rts.DrawLayers(s, true, d.to, spd, d.top, d.org, d.turn, d.alpha, d.clips, d.nclips, d.mask, d.maskAt);
     if(feather) feather->Finish();
 }

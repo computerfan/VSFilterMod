@@ -565,6 +565,7 @@ public:
     ~GlowsWait();
 };
 void SetGlowBox(CRect* got);
+CRect* GlowBox();
 void DrawGlows();
 void DrawGlowsAlone();
 void DrawGlass(const void* bits = NULL, const RECT* area = NULL);
@@ -600,6 +601,7 @@ void LayRays(const RasterizerNfo* Info, const RaysLight& of, const RECT& lim, co
 // \group: a group's lines are drawn into a buffer of its own, where blend modes recolour only what the group
 // holds (SetBlendIsolated); CompositeGroup puts the finished group onto dst
 void SetBlendIsolated(bool on);
+bool BlendIsolated();
 // while it is set on the thread that draws, the picture's alpha is brought down by how much of the picture each pixel no
 // longer shows, by blend modes, glass, glows and rays too; not set, these count their coverage or nothing. No colour changes
 void SetBlendShare(bool on);
