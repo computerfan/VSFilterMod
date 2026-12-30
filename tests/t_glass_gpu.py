@@ -37,6 +37,9 @@ DROP = r'\1a&H40&\1vc(&HFFD0A0&,&HFFFFFF&,&H80A0FF&,&HC0FFC0&)'
 SCENES = {
     'plain': letters(r'\1a&H30&\1c&HFFE8D0&\glass(9,60)'),
     'bevel': letters(r'\1a&H20&' + DROP + r'\glass(6,60,3,70)', step=70),
+    'mixed bevel': letters(r'\1a&H40&\glass(10,60)', 'OVER', 200, step=116) +
+                   letters(DROP + r'\glass(7,48,3,70)', 'X', 260, step=90) +
+                   letters(r'\1a&H40&\glass(-8,66)', 'under', 322, step=96),
     'wide bevel': letters(r'\1a&H20&\glass(-24,40,30,35,60)', 'BIG', step=170) + letters(r'\blur2\glass(14,60,8)', 'soft', 560, 1),
     'edges': letters(r'\glass(40,60,4,50)', 'Hello', 20) + letters(r'\glass(300,60,4,50)', 'Glass', 700),
     'lit': LIT + letters(MAT + DROP + r'\glass(7,60,2.5,90)'),

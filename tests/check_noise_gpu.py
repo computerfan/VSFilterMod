@@ -18,12 +18,12 @@ from head import head
 import numpy as np
 
 
-def script(w, h, count):
+def script(w, h, count, fine=False):
     rng = random.Random(9643)
     pick = rng.choice
     lines = []
     for i in range(count):
-        scale = pick([40, 64, 309, 1500])
+        scale = pick([.5, .999, 2, 4, 12, 24, 39.99, 40] if fine else [40, 64, 309, 1500])
         octaves = pick([1, 2, 3, 4, 5, 6])
         seed = pick([0, 3, 7, -2, 490, 64964, 9])
         warp = pick([0, .25, -.5, 2.4])
@@ -54,7 +54,7 @@ def script(w, h, count):
 
 def run(args):
     w, h = 648, 368
-    data = script(w, h, args.cases)
+    data = script(w, h, args.cases, args.fine)
     dll = Dll(str(args.dll))
     os.environ['VSFILTERMOD_NOISE_BACKEND'] = 'cpu'
     reference = Dll(str(args.reference)) if args.reference else dll
@@ -100,6 +100,7 @@ def main():
     parser.add_argument('--cases', type=int, default=24)
     parser.add_argument('--instances', type=int, default=1)
     parser.add_argument('--require-device', action='store_true')
+    parser.add_argument('--fine', action='store_true', help='cover small scales across the SIMD boundary')
     parser.add_argument('--global-mode', action='store_true')
     parser.add_argument('--out', type=Path)
     args = parser.parse_args()
@@ -116,6 +117,8 @@ def main():
             cmd.extend(['--reference', args.reference])
         if args.global_mode:
             cmd.append('--global-mode')
+        if args.fine:
+            cmd.append('--fine')
         p = subprocess.run(cmd, capture_output=True, encoding='utf-8', errors='replace')
         sys.stderr.write(p.stderr)
         p.check_returncode()

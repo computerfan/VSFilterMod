@@ -264,8 +264,11 @@ def main():
         assert hashes == target, (mode, 'pixel mismatch')
         result['mode'] = mode
         result['particle_gpu'] = trace.count('VSFM particles render ')
-        result['noise_gpu'] = trace.count('VSFM noise render ')
+        result['noise_split'] = trace.count('VSFM noise render-split ')
+        result['noise_gpu'] = trace.count('VSFM noise render ') + result['noise_split']
+        rendered_vk_noise = 'VSFM noise render backend=1' in trace or 'VSFM noise render-split backend=1' in trace
         result['glass_gpu'] = trace.count('VSFM glass render ')
+        rendered = {'noise': result['noise_gpu'], 'particles': result['particle_gpu'], 'glass': result['glass_gpu']}
         result['gl_checked'] = trace.count('VSFM noise verified backend=2')
         result['deferred_gl'] = trace.count('VSFM noise probe-gl ')
         if mode == 'reuse':
@@ -274,7 +277,7 @@ def main():
                 if args.require_device:
                     assert taken == 1, trace
                     assert trace.count(f'VSFM {effect} verified ') >= probes, trace
-                    assert trace.count(f'VSFM {effect} render ') >= 2, trace
+                    assert rendered[effect] >= 2, trace
         if fault:
             result['fault'] = fault
             for effect in (['noise'] if mode == 'opengl' else ['particles', 'noise', 'glass']):
@@ -289,7 +292,7 @@ def main():
                     assert f'VSFM {effect} isolate ' in trace, trace
                     tag = 'mismatch' if fault == 'probe-different' else 'fallback'
                     assert trace.count(f'VSFM {effect} {tag} ') == 1, (fault, trace)
-                    assert not result['particle_gpu'] and 'VSFM noise render backend=1' not in trace, trace
+                    assert not result['particle_gpu'] and not rendered_vk_noise, trace
                     if fault == 'probe-different':
                         assert result['deferred_gl'] == 1 and result['gl_checked'] >= 2, trace
                     continue
@@ -304,7 +307,7 @@ def main():
                         if fault in ('different', 'status'):
                             event = 'mismatch' if fault == 'different' else 'error'
                             assert f'VSFM noise {event} backend=1' in trace, trace
-                            assert 'VSFM noise render backend=1' not in trace, trace
+                            assert not rendered_vk_noise, trace
                         continue
                     if fault in ('slow-vk', 'no-gl'):
                         continue
@@ -312,7 +315,7 @@ def main():
                     assert trace.count(f'VSFM {effect} launch ') == 3, (mode, fault, trace)
                     # (the third and the fourth wait for the two that still close)
                     assert trace.count(f'VSFM {effect} busy ') == 2, (mode, fault, trace)
-                    assert f'VSFM {effect} render ' in trace, (mode, fault, trace)
+                    assert rendered[effect], (mode, fault, trace)
                     continue
                 tag = 'mismatch' if fault == 'different' else (
                     'unavailable' if fault in ('startup', 'runtime', 'entry') and effect != 'noise' else 'fallback')
@@ -321,7 +324,7 @@ def main():
                     assert trace.count(f'VSFM {effect} launch ') == 2, (mode, fault, trace)
                     assert trace.count(f'VSFM {effect} unavailable ') == 2, (mode, fault, trace)
                 if fault.startswith('late-') or fault == 'hold':
-                    assert f'VSFM {effect} render ' in trace, (mode, fault, trace)
+                    assert rendered[effect], (mode, fault, trace)
         else:
             assert ' mismatch ' not in trace, (mode, trace)
         # ('off' leaves the choice to the setting GPU, which is 0 unless the user of this PC has changed it)

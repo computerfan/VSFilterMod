@@ -39,6 +39,13 @@ struct Compute
     Compute(const Compute&) = delete;
     Compute& operator=(const Compute&) = delete;
 
+    bool discrete() const
+    {
+        VkPhysicalDeviceProperties properties;
+        vkGetPhysicalDeviceProperties(pd,&properties);
+        return properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    }
+
     static bool useStaging()
     {
         wchar_t flag[4]{};

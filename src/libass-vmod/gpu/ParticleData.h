@@ -30,7 +30,7 @@ struct Job
 #else
     float half;         // shutter
 #endif
-    uint32_t maskRow;   // first row in the compact exposure buffer
+    uint32_t maskRow;   // start in 32-bit mask words (WebGPU: rows)
 #ifdef __EMSCRIPTEN__
     // WebMotion packs the first nonempty lanes and vertical shifts.
     float move[8];
@@ -43,6 +43,20 @@ struct Job
 
     // A reused body reads the preceding shadow's mask. Leave the
     // shadow allocated even if its own colour happens to be transparent.
+    // A shadow and its reused body still refer to the same span.
+    // Vulkan pairs two 16-bit coverages in each row. Unused high
+    // halves of odd-width rows are never read by the compositor.
+    unsigned MaskUnits() const
+    {
+#ifdef __EMSCRIPTEN__
+        return Rows();
+#else
+        const unsigned rows = Rows();
+        if(!rows) return 0;
+        const unsigned pad = ((shape>>16)&15) + ((shape>>20)&15);
+        return rows * ((((shape&255)+1)>>1) + pad);
+#endif
+    }
     unsigned Rows() const
     {
         if(!(shape & (Motion<<24)) || (src & ReuseShadow)) return 0;

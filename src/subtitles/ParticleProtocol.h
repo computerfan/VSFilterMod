@@ -6,7 +6,7 @@
 // scripts or file names. The surface holds only the run's clipped rectangle.
 namespace vsfm {
 namespace particles {
-constexpr uint32_t Protocol = 0x50430007;
+constexpr uint32_t Protocol = 0x50430008;
 constexpr unsigned MaxJobs = 131072, MaxWidth = 4096, MaxHeight = 2304;
 constexpr unsigned Tile = 16, MaxTiles = (MaxWidth/Tile)*(MaxHeight/Tile);
 constexpr unsigned MaxAtlas = 2u << 20; // words
@@ -28,7 +28,7 @@ struct Job
     uint32_t src;       // atlas offset, 7-bit sharp x offset, reuse-shadow bit
     uint32_t center;    // first sharp pixel's centre in eighths, signed 16:16
     float half;         // shutter
-    uint32_t maskRow;   // first row in the compact exposure buffer
+    uint32_t maskRow;   // first 32-bit word in the exposure buffer
     // Before and after translations in x,z. The two halves have
     // opposite scale/spin. The cross terms occupy before.yw and
     // diagonal terms after.yw. One step denotes analytic axis exposure.
@@ -36,10 +36,12 @@ struct Job
 
     // A reused body reads the preceding shadow's mask. Leave the
     // shadow allocated even if its own colour happens to be transparent.
-    unsigned Rows() const
+    unsigned MaskWords() const
     {
         if(!(shape & (Motion<<24)) || (src & ReuseShadow)) return 0;
-        return ((shape>>8)&255)+2*(((shape>>16)&15)+((shape>>20)&15));
+        const unsigned pad = ((shape>>16)&15)+((shape>>20)&15);
+        const unsigned height = ((shape>>8)&255)+2*pad;
+        return height * ((((shape&255)+1)>>1)+pad);
     }
 };
 static_assert(sizeof(Job)==64, "particle compute job");

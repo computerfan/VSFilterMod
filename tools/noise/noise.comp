@@ -14,8 +14,11 @@ F fade(F t) { precise F r=t*t*t*(t*(t*6-15)+10); return r; }
 F lerp(F a,F b,F t) { precise F r=a+(b-a)*t; return r; }
 F grad(int h,F x,F y,F z) {
     h &= 15;
-    F u=h<8?x:y, v=h<4?y:((h==12||h==14)?x:z);
-    return ((h&1)!=0?-u:u) + ((h&2)!=0?-v:v);
+    F u=h<8?x:y, v=h<4?y:z;
+    uvec2 a=unpackDouble2x32(u), b=unpackDouble2x32(v);
+    a.y^=uint(h)<<31;
+    b.y^=(uint(h)&2u)<<30;
+    return packDouble2x32(a)+packDouble2x32(b);
 }
 F pn(F x,F y,uint octave) {
     F fx=floor(x),fy=floor(y);

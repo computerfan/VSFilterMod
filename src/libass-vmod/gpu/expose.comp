@@ -32,7 +32,7 @@ double axisScale(Job job) { return packDouble2x32(floatBitsToUint(job.before.xy)
 layout(local_size_x=LANES) in;
 void main()
 {
-    uint id = gl_WorkGroupID.x+gl_WorkGroupID.y*32768;
+    uint id = gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
     if(id>=cfg.count) return;
-    exposeJob(readJob(id),int(gl_LocalInvocationIndex));
+    exposeJob(readJob(id),int(gl_LocalInvocationIndex),id);
 }

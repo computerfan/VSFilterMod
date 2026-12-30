@@ -18,7 +18,26 @@ const int SIDE=16, INPUT=8, STEPS=4, GUARD=1;
 #endif
 #endif
 const int MAX_SPAN=INPUT+2*GUARD;
-shared uint source[INPUT*INPUT], exposed[MAX_SPAN*MAX_SPAN], horizontal[SIDE*MAX_SPAN];
+// Both coverage planes share storage. A translating stamp stores
+// rounded, weighted pairs. Other variants read the raw mask in x.
+const int STRIDE=INPUT+1;
+shared uvec2 source[STRIDE*STRIDE];
+#if defined(VMOD_REUSE_MASK) && ROTATED && LARGE == 2 && LANES >= 128
+#define HOLD_MASK 1
+#else
+#define HOLD_MASK 0
+shared uint exposed[MAX_SPAN*MAX_SPAN];
+#endif
+#if ROTATED && LARGE == 2
+// The affine table dies at the barrier before horizontal blur. Reuse
+// those 1280 words for at most 32*22 horizontal filter accumulators.
+shared uint horizontal[5*INPUT*2*STEPS], sourceRows[MAX_SPAN*STEPS];
+#else
+shared uint horizontal[SIDE*MAX_SPAN];
+#endif
+#if ROTATED && LARGE == 2
+struct Row { float x, y, second, secondY; int first; };
+#else
 struct Row { float x, dx, y; int first;
 #if LARGE
     float second;
@@ -32,8 +51,11 @@ struct Row { float x, dx, y; int first;
     int lo, hi;
 #endif
 };
+#endif
 #if ROTATED
+#if LARGE != 2
 shared Row rows[INPUT*2*STEPS];
+#endif
 #else
 shared Row rows[INPUT*STEPS];
 shared int startX[2*INPUT];
@@ -44,17 +66,24 @@ shared uint filterTap[6];
 
 uint planeAt(int x, int y, int plane)
 {
-    return (source[INPUT*y+x]>>(8*plane))&255;
+    return (source[STRIDE*y+x].x>>(8*plane))&255;
 }
 
 // Same lane grouping as MotionRow_AVX2, including the empty lanes after
 // the last source pixel. Whether a row crosses an integer displacement
 // determines whether its two contributions are added before accumulation.
-void prepareRow(Job job, int j, int steps, int y, int plane, int w)
+void prepareRow(Job job, int j, int steps, int y, int plane, int w, bool owner)
 {
 #if ROTATED
     int first=0;
-    while(first<w && planeAt(first,y,plane)==0) ++first;
+    while(first<w && source[STRIDE*y+first][plane]==0u) ++first;
+#if LARGE == 2
+    // The first lane of each time slice owns the two slopes even if
+    // its plane has no ink at y=0. Stroke-only slices use plane 1.
+    if(first==w && !owner) return;
+#else
+    if(first==w) return;
+#endif
 #else
     // With no cross terms the row displacement depends only on y, and
     // horizontal displacement only on the first active AVX2 lane. Build
@@ -76,13 +105,26 @@ void prepareRow(Job job, int j, int steps, int y, int plane, int w)
     double tx=tau<0 ? -job.before.y : job.before.y;
     double ty=tau<0 ? -job.before.w : job.before.w;
     precise double dy = t*ty;
+#if LARGE == 2
+    // Translation and rotating exposure are mutually exclusive within
+    // a job. Reuse their step table, preserving the binary32 rounding.
+    if(owner) {
+        shiftX[j]=floatBitsToInt(float(dx));
+        shiftY[j]=floatBitsToInt(float(dy));
+    }
+    if(first==w) return;
+#endif
     precise double bx = t*(mx+sx*x+tx*py);
     precise double by = t*(my+ty*x+sy*py);
     precise double baseY = by+dy*double(start+first);
+#if LARGE != 2
     rows[index].dy=float(dy);
+#endif
 #if LARGE
     precise double secondY = by+dy*double(start+first+8);
+#if LARGE != 2
     rows[index].secondY=float(secondY);
+#endif
 #endif
 #else
     int index=INPUT*j+y;
@@ -90,15 +132,73 @@ void prepareRow(Job job, int j, int steps, int y, int plane, int w)
     precise double baseY = t*(my+sy*py);
 #endif
     precise double base = bx+dx*double(start+first);
+#if !ROTATED || LARGE != 2
     rows[index].x=float(base);
     rows[index].dx=float(dx);
     rows[index].y=float(baseY);
     rows[index].first=first;
+#endif
 #if LARGE
     precise double second = bx+dx*double(start+first+8);
+#if !ROTATED || LARGE != 2
     rows[index].second=float(second);
 #endif
-#if !ROTATED
+#endif
+#if ROTATED
+#if LARGE
+    // The reference merges adjacent eight-pixel groups only when both
+    // components have matching integer shifts on all eight lanes.
+    precise float endX=float(base)+7.0f*float(dx);
+    precise float endY=float(baseY)+7.0f*float(dy);
+    int ix=int(floor(float(base))), iy=int(floor(float(baseY)));
+    bool one=int(floor(endX))==ix && int(floor(endY))==iy;
+    if(first+8<w) {
+        precise float end2X=float(second)+7.0f*float(dx);
+        precise float end2Y=float(secondY)+7.0f*float(dy);
+        one=one && int(floor(float(second)))==ix && int(floor(end2X))==ix &&
+            int(floor(float(secondY)))==iy && int(floor(end2Y))==iy;
+    }
+    int tag=first;
+    if(one && uint(ix+8)<16u && uint(iy+8)<16u)
+        tag|=32|((ix&15)<<6)|((iy&15)<<10);
+#if LARGE == 2
+    int p=5*index;
+    horizontal[p]=floatBitsToUint(float(base));
+    horizontal[p+1]=floatBitsToUint(float(baseY));
+    horizontal[p+2]=floatBitsToUint(float(second));
+    horizontal[p+3]=floatBitsToUint(float(secondY));
+    horizontal[p+4]=uint(tag);
+#else
+    rows[index].first=tag;
+#endif
+#endif
+    // The horizontal blur scratch is idle during exposure. For each
+    // step and output row, record just the contributing source rows.
+    // Monotone rounded displacements reach their extrema at endpoints.
+    precise float y0=float(baseY);
+    precise float y1=y0+float(min(7,w-1-first))*float(dy);
+    precise float low=min(y0,y1), high=max(y0,y1);
+#if LARGE
+    if(first+8<w) {
+        precise float y2=float(secondY);
+        precise float y3=y2+float(w-9-first)*float(dy);
+        low=min(low,min(y2,y3)); high=max(high,max(y2,y3));
+    }
+#endif
+    int reach=int((job.paint.y>>20)&15u);
+#if LARGE == 2
+    // Each plane has at most 16 rows. Their masks share one uint.
+    int offset=MAX_SPAN*j+y+GUARD;
+#else
+    int offset=MAX_SPAN*(2*j+plane)+y+GUARD;
+#endif
+    for(int dy0=max(-reach,int(floor(low))); dy0<=min(reach,int(floor(high))+1); ++dy0)
+#if LARGE == 2
+        atomicOr(sourceRows[offset+dy0],1u<<(plane*16+y));
+#else
+        atomicOr(horizontal[offset+dy0],1u<<y);
+#endif
+#else
     precise float x0=float(base), x1=x0+7.0f*float(dx);
     precise float low=min(x0,x1), high=max(x0,x1);
 #if LARGE
@@ -119,9 +219,60 @@ uint affine(Job job, int steps, int plane, int x, int y, int w, int h, int reach
 {
     precise float sum=0;
     for(int j=0; j<steps; ++j) {
-        for(int sy=max(0,y-reach); sy<=min(y+reach,h-1); ++sy) {
+#if LARGE == 2
+        precise float stepX=intBitsToFloat(shiftX[j]);
+        precise float stepY=intBitsToFloat(shiftY[j]);
+        uint mask=bitfieldExtract(sourceRows[MAX_SPAN*j+y+GUARD],plane*16,16);
+#else
+        uint mask=horizontal[MAX_SPAN*(2*j+plane)+y+GUARD];
+#endif
+        while(mask!=0u) {
+            int sy=findLSB(mask);
+            mask&=mask-1;
+#if LARGE == 2
+            int p=5*(INPUT*(2*j+plane)+sy);
+            Row a=Row(uintBitsToFloat(horizontal[p]),uintBitsToFloat(horizontal[p+1]),
+                uintBitsToFloat(horizontal[p+2]),uintBitsToFloat(horizontal[p+3]),int(horizontal[p+4]));
+#else
             Row a=rows[INPUT*(2*j+plane)+sy];
+            precise float stepX=a.dx, stepY=a.dy;
+#endif
             precise float part=0;
+#if LARGE
+            // Across an integer-uniform row, the only possible taps
+            // are at x-shift-1 and x-shift. Compute each against its
+            // own original rounded vector base before combining them.
+            if((a.first & 32)!=0) {
+                int first=a.first&31;
+                int ix=bitfieldExtract(a.first,6,4);
+                int iy=bitfieldExtract(a.first,10,4);
+                int row=y-sy-iy;
+                if(uint(row)<2u) {
+                    {
+                        int sx=x-ix-1, col=sx-first;
+                        precise float bx=col<8 ? a.x : a.second;
+                        precise float by=col<8 ? a.y : a.secondY;
+                        precise float fx=bx+float(col&7)*stepX-float(ix);
+                        precise float fy=by+float(col&7)*stepY-float(iy);
+                        int at=uint(col)<uint(w-first) ? sx : INPUT;
+                        precise float v=uintBitsToFloat(source[STRIDE*sy+at][plane]);
+                        part+=v*fx*(row==0 ? 1.0f-fy : fy);
+                    }
+                    {
+                        int sx=x-ix, col=sx-first;
+                        precise float bx=col<8 ? a.x : a.second;
+                        precise float by=col<8 ? a.y : a.secondY;
+                        precise float fx=bx+float(col&7)*stepX-float(ix);
+                        precise float fy=by+float(col&7)*stepY-float(iy);
+                        int at=uint(col)<uint(w-first) ? sx : INPUT;
+                        precise float v=uintBitsToFloat(source[STRIDE*sy+at][plane]);
+                        part+=v*(1.0f-fx)*(row==0 ? 1.0f-fy : fy);
+                    }
+                }
+                sum+=part;
+                continue;
+            }
+#endif
 #if LARGE
             int priorX=0, priorY=0;
             for(int first=a.first; first<w; first+=8) {
@@ -132,7 +283,7 @@ uint affine(Job job, int steps, int plane, int x, int y, int w, int h, int reach
                 int first=a.first;
                 precise float bx=a.x, by=a.y;
 #endif
-                precise float lastX=bx+7.0f*a.dx, lastY=by+7.0f*a.dy;
+                precise float lastX=bx+7.0f*stepX, lastY=by+7.0f*stepY;
                 int cx=int(floor(bx)), cy=int(floor(by));
                 bool together=cx==int(floor(lastX)) && cy==int(floor(lastY));
 #if LARGE
@@ -151,24 +302,25 @@ uint affine(Job job, int steps, int plane, int x, int y, int w, int h, int reach
                     if(uint(row)<2u) {
                         int l=x-cx-1, hi=min(w,first+8);
                         if(l>=first && l<hi) {
-                            precise float fx=bx+float(l-first)*a.dx-float(cx);
-                            precise float fy=by+float(l-first)*a.dy-float(cy);
-                            precise float v=float(planeAt(l,sy,plane))*sampleWeight(steps);
+                            precise float fx=bx+float(l-first)*stepX-float(cx);
+                            precise float fy=by+float(l-first)*stepY-float(cy);
+                            precise float v=uintBitsToFloat(source[STRIDE*sy+l][plane]);
                             part+=v*fx*(row==0 ? 1.0f-fy : fy);
                         }
                         if(l+1>=first && l+1<hi) {
-                            precise float fx=bx+float(l+1-first)*a.dx-float(cx);
-                            precise float fy=by+float(l+1-first)*a.dy-float(cy);
-                            precise float v=float(planeAt(l+1,sy,plane))*sampleWeight(steps);
+                            precise float fx=bx+float(l+1-first)*stepX-float(cx);
+                            precise float fy=by+float(l+1-first)*stepY-float(cy);
+                            precise float v=uintBitsToFloat(source[STRIDE*sy+l+1][plane]);
                             part+=v*(1.0f-fx)*(row==0 ? 1.0f-fy : fy);
                         }
                     }
-                } else for(int sx=max(first,x-reach); sx<=min(min(first+7,w-1),x+reach); ++sx) {
-                    precise float u=bx+float(sx-first)*a.dx, v=by+float(sx-first)*a.dy;
+                } else for(int sx=max(max(first,x-reach),x-max(cx,int(floor(lastX)))-1);
+                    sx<=min(min(min(first+7,w-1),x+reach),x-min(cx,int(floor(lastX)))); ++sx) {
+                    precise float u=bx+float(sx-first)*stepX, v=by+float(sx-first)*stepY;
                     int dx=x-sx-int(floor(u)), dy=y-sy-int(floor(v));
                     if(uint(dx)>=2u || uint(dy)>=2u) continue;
                     precise float fx=u-floor(u), fy=v-floor(v);
-                    precise float value=float(planeAt(sx,sy,plane))*sampleWeight(steps);
+                    precise float value=uintBitsToFloat(source[STRIDE*sy+sx][plane]);
                     precise float q=value*(dx==0 ? 1.0f-fx : fx)*(dy==0 ? 1.0f-fy : fy);
                     sum+=q;
                 }
@@ -261,34 +413,58 @@ uint affine(Job job, int steps, int plane, int x, int y, int w, int h, int reach
 
 #endif
 
-// Analytic integration for a purely horizontal or vertical translation.
-// The source array is at most 12 pixels long. Reconstruct the two integer
-// prefix sums without ever fetching a sample outside the sharp rectangle.
-double edge(int pos, int n, int other, bool vert, int plane, double offset)
+// AxisExposure uses the same two fractional edge weights everywhere.
+// Prefixes for body and outline fit side by side (at most 16*255 each).
+shared int edgeIndex[2];
+shared dvec2 edgeWeights[2];
+
+int axisAt(int pos, int other, bool vert)
 {
-    int k=int(floor(offset)), i=pos+k;
-    precise double f=offset-double(k);
-    precise double b=double(0.5f)*f*f, a=double(0.5f)+f-b;
-    uint prefix=0, left=0, right=0;
-    for(int j=0; j<n && j<=i+1; ++j) {
-        uint v=vert ? planeAt(other,j,plane) : planeAt(j,other,plane);
-        if(j<i) prefix+=v;
-        else if(j==i) left=v;
-        else right=v;
-    }
-    precise double result=double(prefix)+a*double(left)+b*double(right);
-    return result;
+    return vert ? STRIDE*pos+other : STRIDE*other+pos;
 }
 
-uint axis(Job job, int plane, int x, int y, int w, int h)
+void prepareAxis(Job job, int lane, int w, int h)
+{
+    bool vert=job.center!=0;
+    if(lane<2) {
+        precise double extent=abs(double(vert ? job.after.z : job.after.x)*double(job.shutter));
+        precise double offset=lane==0 ? extent : -extent;
+        int k=int(floor(offset));
+        precise double f=offset-double(k);
+        precise double b=double(0.5f)*f*f, a=double(0.5f)+f-b;
+        edgeIndex[lane]=k;
+        edgeWeights[lane]=dvec2(a,b);
+    }
+    if(lane >= (vert ? w : h)) return;
+    uint prefix=0;
+    for(int j=0; j<(vert ? h : w); ++j) {
+        int i=axisAt(j,lane,vert);
+        uint v=source[i].x;
+        prefix+=(v&255u)|((v&65280u)<<8);
+        source[i].y=prefix;
+    }
+}
+
+dvec2 edgePair(int pos, int n, int other, bool vert, int e)
+{
+    int i=pos+edgeIndex[e];
+    uint prefix=i>0 ? source[axisAt(min(n,i)-1,other,vert)].y : 0u;
+    uint left=uint(i)<uint(n) ? source[axisAt(i,other,vert)].x : 0u;
+    uint right=uint(i+1)<uint(n) ? source[axisAt(i+1,other,vert)].x : 0u;
+    dvec2 weights=edgeWeights[e];
+    precise dvec2 v=dvec2(prefix&65535u,prefix>>16)+
+        weights.x*dvec2(left&255u,left>>8)+weights.y*dvec2(right&255u,right>>8);
+    return v;
+}
+
+uint axisPair(Job job, int x, int y, int w, int h, bool wide)
 {
     bool vert=job.center!=0;
     int pos=vert ? y : x, n=vert ? h : w, other=vert ? x : y;
     if(uint(other)>=uint(vert ? w : h)) return 0;
-    precise double extent=abs(double(vert ? job.after.z : job.after.x)*double(job.shutter));
-    precise double scale=axisScale(job);
-    precise double v=(edge(pos,n,other,vert,plane,extent)-edge(pos,n,other,vert,plane,-extent))*scale;
-    return uint(v+double(0.5f));
+    precise dvec2 v=(edgePair(pos,n,other,vert,0)-edgePair(pos,n,other,vert,1))*axisScale(job);
+    uvec2 q=uvec2(v+double(0.5f));
+    return q.x|(wide ? q.y<<8 : 0u);
 }
 
 // A straight small diagonal uses ParticleExposure's source-first order.
@@ -306,25 +482,43 @@ void prepareTap(Job job, int j, int steps)
     precise float a=(1.0f-fx)*(1.0f-fy), b=fx*(1.0f-fy), c=(1.0f-fx)*fy, d=fx*fy;
     taps[4*j]=a; taps[4*j+1]=b; taps[4*j+2]=c; taps[4*j+3]=d;
 }
-uint translate(Job job, int steps, int plane, int x, int y, int w, int h, int reach)
+// Sort the four contributions of each shutter sample once per stamp.
+// The CPU walks source y, then source x, then sample number. Ordering
+// by (source - destination) gives that same order for all output pixels.
+shared ivec2 delta[4*STEPS];
+shared float factor[4*STEPS];
+void orderTap(int i, int steps, int reach)
 {
-    precise float sum = 0;
-    for(int sy=max(0,y-reach); sy<=min(y+reach,h-1); ++sy)
-        for(int sx=max(0,x-reach); sx<=min(x+reach,w-1); ++sx) {
-            precise float v = float(planeAt(sx,sy,plane))*sampleWeight(steps);
-            for(int j=0; j<steps; ++j) {
-                int dx=x-sx-shiftX[j], dy=y-sy-shiftY[j];
-                if(uint(dx)<2u && uint(dy)<2u) sum += v*taps[4*j+2*dy+dx];
-            }
-        }
-    return uint(sum+0.5f);
+    int j=i/4;
+    int x=shiftX[j]+(i&1), y=shiftY[j]+((i>>1)&1);
+    int rank=0;
+    for(int k=0; k<steps; ++k) {
+        int dx=shiftX[k]-x, dy=shiftY[k]-y;
+        // Greater shifts mean earlier source pixels. Each sample is a
+        // two-by-two square, and equal shifts retain the sample order.
+        int left=dx>0 ? 2 : dx==0 ? 1 : 0;
+        if((dx==0 || dx==-1) && k<j) ++left;
+        rank += dy>0 ? 4 : dy==0 ? 2+left : dy==-1 ? left : 0;
+    }
+    delta[rank]=ivec2(x,y);
+    factor[rank]=abs(x)<=reach && abs(y)<=reach ? taps[i] : 0.0f;
+}
+uint translatePair(int steps, int x, int y, bool wide)
+{
+    precise vec2 sum=vec2(0);
+    for(int k=0; k<4*steps; ++k) {
+        // Out-of-range coordinates map to the extra zero row or column.
+        uvec2 p=min(uvec2(ivec2(x,y)-delta[k]),uvec2(INPUT));
+        precise vec2 v=uintBitsToFloat(source[STRIDE*p.y+p.x])*factor[k];
+        sum+=v;
+    }
+    uvec2 q=uvec2(sum+0.5f);
+    return q.x|(wide ? q.y<<8 : 0u);
 }
 
-uint coverage(Job job, int steps, int plane, int x, int y, int w, int h, int reach, bool linear)
+uint coverage(Job job, int steps, int plane, int x, int y, int w, int h, int reach)
 {
     if(steps==0) return uint(x)<uint(w) && uint(y)<uint(h) ? planeAt(x,y,plane) : 0u;
-    if(steps==1) return axis(job,plane,x,y,w,h);
-    if(linear) return translate(job,steps,plane,x,y,w,h,reach);
     return affine(job,steps,plane,x,y,w,h,reach);
 }
 
@@ -348,12 +542,42 @@ uint vertical(int x, int y, int w, int h, int r, float scale, bool wide)
     return lo|(hi<<16);
 }
 
-void exposeJob(Job job, int lane)
+#if HOLD_MASK
+#define EXPOSURE_OUT(i) pending[(i)/LANES]
+#define EXPOSURE_AT(i) horizontal[SIDE*MAX_SPAN+(i)]
+#else
+#define EXPOSURE_OUT(i) exposed[i]
+#define EXPOSURE_AT(i) exposed[i]
+#endif
+
+uint maskWord(uint base, int i, int x, int y)
+{
+#ifdef VSFM_ROW_MASKS
+    if(cfg.stride!=0u) return (base+uint(y))*uint(SIDE/2)+uint(x/2);
+#endif
+    return base+uint(i);
+}
+void exposeJob(Job job, int lane, uint id)
 {
     uint shape = job.paint.y, flags=shape>>24;
     if((flags&MOTION)==0 || (job.src>>31)!=0) return;
     bool wide = (flags&WIDE)!=0, linear=(flags&FLAT)!=0;
     int w=int(shape&255), h=int((shape>>8)&255), r=int((shape>>16)&15), steps=int(flags>>4);
+#if ROTATED && LARGE
+    // An opaque-shaped shadow with no fill can use just the outside
+    // plane. The body only matters when it is subtracted from the rim,
+    // it paints ink, or another stamp reuses this job's pair of masks.
+    bool onlyStroke=false;
+#ifdef VSFM_ROW_MASKS
+    bool raw=cfg.stride==0u;
+#else
+    const bool raw=true;
+#endif
+    if(raw && wide && (flags&FULL)!=0u && (job.paint.z>>24)==0u && !linear && steps>1)
+        onlyStroke=id+1u>=cfg.count || (words[16u*(id+1u)+4u]>>31)==0u;
+#else
+    const bool onlyStroke=false;
+#endif
 #if LARGE
     int reach=int((shape>>20)&15);
 #else
@@ -364,16 +588,41 @@ void exposeJob(Job job, int lane)
     for(int i=lane; i<INPUT*INPUT; i+=LANES) {
         int sx=i%INPUT, sy=i/INPUT;
         uint index=uint(sy*w+sx);
-        source[i] = sx<w && sy<h ? ((atlas[src+8+(index>>1)]>>((index&1u)*16u))&65535u) : 0u;
+        uint b = sx<w && sy<h ? ((atlas[src+8+(index>>1)]>>((index&1u)*16u))&65535u) : 0u;
+#if ROTATED
+        if(steps>1) {
+#else
+        if(linear && steps>1) {
+#endif
+            precise vec2 v=vec2(b&255u,b>>8)*sampleWeight(steps);
+            source[STRIDE*sy+sx]=floatBitsToUint(v);
+        } else source[STRIDE*sy+sx]=uvec2(b,0);
     }
+    if(linear && steps>1 && lane<STRIDE) {
+        source[STRIDE*INPUT+lane]=uvec2(0);
+        if(lane<INPUT) source[STRIDE*lane+INPUT]=uvec2(0);
+    }
+#if ROTATED
+    if(!linear && steps>1) {
+#if LARGE == 2
+        for(int i=lane; i<steps*MAX_SPAN; i+=LANES) sourceRows[i]=0;
+#else
+        for(int i=lane; i<2*steps*MAX_SPAN; i+=LANES) horizontal[i]=0;
+#endif
+#if LARGE
+        if(lane<INPUT) source[STRIDE*lane+INPUT]=uvec2(0);
+#endif
+    }
+#endif
     barrier();
-    if(linear) {
+    if(steps==1) prepareAxis(job,lane,w,h);
+    else if(linear) {
         if(steps>1 && lane<steps) prepareTap(job,lane,steps);
     } else {
 #if ROTATED
-        int planes=wide ? 2 : 1;
+        int planes=wide && !onlyStroke ? 2 : 1;
         for(int i=lane; i<planes*INPUT*steps; i+=LANES)
-            if(i%INPUT<h) prepareRow(job,i/(planes*INPUT),steps,i%INPUT,(i/INPUT)%planes,w);
+            if(i%INPUT<h) prepareRow(job,i/(planes*INPUT),steps,i%INPUT,onlyStroke ? 1 : (i/INPUT)%planes,w,i%(planes*INPUT)==0);
 #else
         if(lane<2*INPUT) {
             int first=0;
@@ -381,26 +630,48 @@ void exposeJob(Job job, int lane)
             startX[lane]=first;
         }
         for(int i=lane; i<INPUT*steps; i+=LANES)
-            if(i%INPUT<max(w,h)) prepareRow(job,i/INPUT,steps,i%INPUT,0,w);
+            if(i%INPUT<max(w,h)) prepareRow(job,i/INPUT,steps,i%INPUT,0,w,false);
 #endif
     }
     barrier();
+    if(linear && steps>1) {
+        if(lane<4*steps) orderTap(lane,steps,reach);
+        barrier();
+    }
     int ew=w+2*reach, eh=h+2*reach;
+#if HOLD_MASK
+    // A lane computes at most four entries since 22*22 < 4*128.
+    uvec4 pending=uvec4(0);
+#endif
     for(int i=lane; i<ew*eh; i+=LANES) {
         int x=i%ew-reach, y=i/ew-reach;
-        uint k = coverage(job,steps,0,x,y,w,h,reach,linear);
-        if(wide) k |= coverage(job,steps,1,x,y,w,h,reach,linear)<<8;
-        exposed[i]=k;
+        if(steps==1) EXPOSURE_OUT(i)=axisPair(job,x,y,w,h,wide);
+        else if(linear && steps>1) EXPOSURE_OUT(i)=translatePair(steps,x,y,wide);
+        else {
+            uint k=0u;
+            if(!onlyStroke) k=coverage(job,steps,0,x,y,w,h,reach);
+            if(wide) k |= coverage(job,steps,1,x,y,w,h,reach)<<8;
+            EXPOSURE_OUT(i)=k;
+        }
     }
+#if HOLD_MASK
+    // All reads of the row records have completed. Horizontal blur
+    // uses at most 704 words and the exposure consumes at most 484,
+    // fitting together inside the 1280-word table.
+    barrier();
+    for(int i=lane; i<ew*eh; i+=LANES)
+        horizontal[SIDE*MAX_SPAN+i]=pending[i/LANES];
+#endif
     barrier();
     // Identity filter. Exposure has already rounded the two coverages
     // to bytes and the horizontal/vertical scales cancel exactly.
     if(r==0) {
-        for(int i=lane; i<(SIDE/2)*eh; i+=LANES) {
-            int x=2*(i%(SIDE/2)), y=i/(SIDE/2);
-            uint a=x<ew ? exposed[y*ew+x] : 0;
-            uint b=x+1<ew ? exposed[y*ew+x+1] : 0;
-            masks[job.maskRow*(SIDE/2)+i]=a|(b<<16);
+        int pairs=(ew+1)>>1;
+        for(int i=lane; i<pairs*eh; i+=LANES) {
+            int y=i/pairs, x=2*(i-y*pairs);
+            uint a=EXPOSURE_AT(y*ew+x);
+            uint b=x+1<ew ? EXPOSURE_AT(y*ew+x+1) : 0;
+            masks[maskWord(job.maskRow,i,x,y)]=a|(b<<16);
         }
         return;
     }
@@ -410,7 +681,7 @@ void exposeJob(Job job, int lane)
         if(x>=width) { horizontal[i]=0; continue; }
         uint sum=0, body=0;
         for(int k=max(0,x-2*r); k<=min(ew-1,x); ++k) {
-            uint b=exposed[y*ew+k];
+            uint b=EXPOSURE_AT(y*ew+k);
             if(k==x-r) body=b&255;
             sum += (wide ? b>>8 : b)*filterTap[abs(x-r-k)];
         }
@@ -418,8 +689,9 @@ void exposeJob(Job job, int lane)
         horizontal[i] = (body<<16)|uint(roundEven(v));
     }
     barrier();
-    for(int i=lane; i<(SIDE/2)*(eh+2*r); i+=LANES) {
-        int x=2*(i%(SIDE/2)), y=i/(SIDE/2);
-        masks[job.maskRow*(SIDE/2)+i]=vertical(x,y,width,eh,r,uintBitsToFloat(atlas[src+7]),wide);
+    int pairs=(width+1)>>1;
+    for(int i=lane; i<pairs*(eh+2*r); i+=LANES) {
+        int y=i/pairs, x=2*(i-y*pairs);
+        masks[maskWord(job.maskRow,i,x,y)]=vertical(x,y,width,eh,r,uintBitsToFloat(atlas[src+7]),wide);
     }
 }

@@ -90,7 +90,10 @@ double lampOf(uint i) { return lamp[p.lampAt+i]; }
 #endif
 uint size() { return uint(p.w)*uint(p.h); }
 uint inside(int c, int r) { return at(ivec2(clamp(c,0,p.w-1),clamp(r,0,p.h-1))); }
-float over255(float x) { precise double r=double(x)/255.0lf; return float(r); } // (precise: or it is multiplied by 1/255)
+// For a finite float, x/255 is at least 1/(2*255) float ulp
+// from a rounding midpoint. The binary64 reciprocal and product
+// introduce less than 2^-27 float ulp together.
+float over255(float x) { precise double r=double(x)*(1.0lf/255.0lf); return float(r); }
 
 #if PASS == 0
 float value(int c, int r) { return from==3u ? over255(float(cover(c,r))) : plane[at(ivec2(c,r))+from*size()]; }

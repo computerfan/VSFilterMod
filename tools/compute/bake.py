@@ -23,7 +23,8 @@ CANVASES = ['canvas'] + sum(LIGHTS.values(), []) + PANES
 
 
 def sources():
-    return [NOISE, GLASS, *sorted(p for p in CANVAS.iterdir() if p.suffix in ('.glsl', '.comp')), *sorted(p for p in PARTICLES.iterdir() if p.suffix in ('.glsl', '.comp', '.inc'))]
+    shared = HERE.parents[1] / 'src/libass-vmod/gpu/exposure.glsl'
+    return [NOISE, GLASS, shared, *sorted(p for p in CANVAS.iterdir() if p.suffix in ('.glsl', '.comp')), *sorted(p for p in PARTICLES.iterdir() if p.suffix in ('.glsl', '.comp', '.inc'))]
 
 
 def digest(folder):

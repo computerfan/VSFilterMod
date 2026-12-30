@@ -855,6 +855,14 @@ static const DWORD* CornerColors(MOD_GRADIENT& g, int slot, int w, int h)
 }
 #endif
 
+// The Win64 cross-cell kernel also handles fine noise. Other
+// targets still evaluate four independent scalar samples there.
+#if defined(_M_X64) && !defined(VMOD_SIMDE)
+static constexpr double MinSpanScale = 0.5;
+#else
+static constexpr double MinSpanScale = 40;
+#endif
+
 bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot, bool body)
 {
     RasterizerNfo* const info = mix.Info;
@@ -864,7 +872,7 @@ bool vsfm::StillNoise::Draw(COverlayMixer& mix, MOD_GRADIENT& g, int slot, bool 
     const bool packed = vsfm::HasAVX2();
     // Use the same colour kernel as the uncached draw. The second
     // karaoke colour and hollow outlines are evaluated one pixel at a time.
-    const bool span = body && info->Sung() && packed && n.scale >= 40 && n.type != 2;
+    const bool span = body && info->Sung() && packed && n.scale >= MinSpanScale;
     if(n.speed != 0 || n.screen == 2 ||
        n.octaves < 1 || n.octaves > 6 || n.nstops < 2 || n.nstops > 8 ||
        info->mod_blendMode != BLEND_NORMAL || shares(info) || (double)w*h > limit || w*h < 8192 ||
@@ -2146,14 +2154,14 @@ bool COverlayMasked::DrawPlainMask(RasterizerNfo* info, bool body)
 
 #ifdef _VSMOD
 // Whether a gradient or a noise that fills all of a piece is worked out by the row (gradientRow, noiseRow).
-// Nearby pixels share very few lattice cells at small scales. Leave those
-// fills, perspective coordinates and wrapped colours on the scalar path.
+// Perspective coordinates and wrapped colours stay on the scalar path, and so do small scales (MinSpanScale) where
+// four pixels of different lattice cells cannot be worked out together.
 static bool FillsRows(const MOD_GRADIENT* g, int slot, int gran, int W, int H, bool Body)
 {
     if(!g || !Body || (!gran && g->mode[slot] != 1) || !vsfm::HasAVX2()) return false;
     if(g->mode[slot] != 3) return g->packedGradient(slot, W, H);
     const MOD_NOISE& n = g->noise[slot];
-    return n.screen != 2 && n.scale >= 40 && n.type != 2 && n.octaves >= 1 && n.octaves <= 6;
+    return n.screen != 2 && n.scale >= MinSpanScale && n.octaves >= 1 && n.octaves <= 6;
 }
 #endif
 
@@ -2746,7 +2754,14 @@ void DrawGlassPiece(const GlassPiece& g, COverlayGetter& Color, int gran, const 
     // idle storage when an animated card repeatedly changes its extents.
     const size_t count = (size_t)w*h;
     GlassBuffer image = NewGlassBuffer((size_t)bw*bh*sizeof(DWORD));
-    GlassBuffer slopeX = NewGlassBuffer(count*sizeof(float)), slopeY = NewGlassBuffer(count*sizeof(float));
+    // Without a bevel the four subpixel samples can only reach one
+    // row either side. Each parallel band owns a three-row ring and
+    // reads its halo from immutable coverage. A bevel still needs the
+    // full scratch planes for the horizontal and vertical filters.
+    const int band = 16;
+    const bool rolling = BV <= 0 && h >= 4 && h < 1048576;
+    const size_t slopes = rolling ? size_t((h+band-1)/band)*3*w : count;
+    GlassBuffer slopeX = NewGlassBuffer(slopes*sizeof(float)), slopeY = NewGlassBuffer(slopes*sizeof(float));
     GlassBuffer height(nullptr, &vsfm::BigFree);
     if(BV > 0) height = NewGlassBuffer(count*sizeof(float));
     DWORD* const buf = static_cast<DWORD*>(image.get());
@@ -2796,29 +2811,38 @@ void DrawGlassPiece(const GlassPiece& g, COverlayGetter& Color, int gran, const 
         return hm[(size_t)r * w + c];
     };
 
-    // the slope at every pixel, 64 for a hard edge's: the bevel's, or that of the coverage itself
-    vsfm::ParallelRows(h, w * 2, [&](int r0, int r1)
+    auto slopeRow = [&](int r, size_t start)
     {
-        for (int r = r0; r < r1; r++)
-            for (int c = 0; c < w; c++)
+        if(BV > 0)
+        {
+            for(int c = 0; c < w; ++c)
             {
-                float gx, gy;
-                if (BV > 0)
-                {
-                    gx = (hgt(c + 1, r) - hgt(c - 1, r)) * hk;
-                    gy = (hgt(c, r + 1) - hgt(c, r - 1)) * hk;
-                }
-                else
-                {
-                    gx = (cov(c + 1, r) - cov(c - 1, r)) * (64.0f / kCovered);
-                    gy = (cov(c, r + 1) - cov(c, r - 1)) * (64.0f / kCovered);
-                }
-                slx[(size_t)r * w + c] = gx;
-                sly[(size_t)r * w + c] = gy;
+                slx[start+c] = (hgt(c + 1, r) - hgt(c - 1, r)) * hk;
+                sly[start+c] = (hgt(c, r + 1) - hgt(c, r - 1)) * hk;
             }
-    });
+            return;
+        }
+        const byte* row = cvp + size_t(r)*w;
+        const byte* above = r ? row-w : row;
+        const byte* below = r+1 < h ? row+w : row;
+        for(int c = 0; c < w; ++c)
+        {
+            const int l = c ? c-1 : c, u = c+1 < w ? c+1 : c;
+            slx[start+c] = (row[u] - row[l]) * (64.0f / kCovered);
+            sly[start+c] = (below[c] - above[c]) * (64.0f / kCovered);
+        }
+    };
+    if(!rolling)
+        vsfm::ParallelRows(h, w * 2, [&](int r0, int r1)
+        {
+            for(int r = r0; r < r1; ++r) slopeRow(r, size_t(r)*w);
+        });
+    auto offset = [&](int bank, int row) -> size_t
+    {
+        return size_t(rolling ? bank + row % 3 : row) * w;
+    };
     // between the pixels' middles
-    auto slopeAt = [&](float x, float y, float& gx, float& gy)
+    auto slopeAt = [&](int bank, float x, float y, float& gx, float& gy)
     {
         const float xf = floorf(x), yf = floorf(y);
         const float fx = x - xf, fy = y - yf;
@@ -2827,7 +2851,8 @@ void DrawGlassPiece(const GlassPiece& g, COverlayGetter& Color, int gran, const 
         c1 = c1 < 0 ? 0 : c1 >= w ? w - 1 : c1;
         r0 = r0 < 0 ? 0 : r0 >= h ? h - 1 : r0;
         r1 = r1 < 0 ? 0 : r1 >= h ? h - 1 : r1;
-        const size_t i00 = (size_t)r0 * w + c0, i01 = (size_t)r0 * w + c1, i10 = (size_t)r1 * w + c0, i11 = (size_t)r1 * w + c1;
+        const size_t a = offset(bank,r0), b = offset(bank,r1);
+        const size_t i00 = a+c0, i01 = a+c1, i10 = b+c0, i11 = b+c1;
         gx = (slx[i00] * (1 - fx) + slx[i01] * fx) * (1 - fy) + (slx[i10] * (1 - fx) + slx[i11] * fx) * fy;
         gy = (sly[i00] * (1 - fx) + sly[i01] * fx) * (1 - fy) + (sly[i10] * (1 - fx) + sly[i11] * fx) * fy;
     };
@@ -2838,11 +2863,21 @@ void DrawGlassPiece(const GlassPiece& g, COverlayGetter& Color, int gran, const 
 
     vsfm::ParallelRows(h, (own || BV > 0 || Color.costly()) ? w * 8 : w, [&](int r0, int r1)
     {
+    const int bank = (r0/band)*3;
+    if(rolling)
+    {
+        if(r0) slopeRow(r0-1,offset(bank,r0-1));
+        slopeRow(r0,offset(bank,r0));
+    }
     COverlayLit::GlassPoint gp;
     if(Lit && w >= 16 && w <= 16384 && r1-r0 > 1) gp.hits.resize(w+1);
     for (int r = r0; r < r1; r++)
     {
         DWORD* dst = (DWORD*)((char*)g.bits + (ptrdiff_t)(g.fy + r) * g.pitch) + g.fx;
+        const size_t mid = offset(bank,r);
+        const size_t prev = r ? offset(bank,r-1) : mid;
+        const size_t next = r+1 < h ? offset(bank,r+1) : mid;
+        if(rolling && r+1 < h) slopeRow(r+1,next);
         const int hh = h - 1 - r;
         for (int c = 0; c < w; c++)
         {
@@ -2851,14 +2886,24 @@ void DrawGlassPiece(const GlassPiece& g, COverlayGetter& Color, int gran, const 
             const DWORD col = c < gran ? Color.getcolor1(c, hh) : Color.getcolor2(c, hh);
             const int op = (int)Of255(a * (col >> 24)); // 0..255
             if (op <= 0) continue;
-            const size_t at = (size_t)r * w + c;
+            const size_t at = mid + c;
             const float gx0 = slx[at], gy0 = sly[at]; // -64..64
             // does the slope change across this pixel?
             bool vary = false;
             {
-                const size_t n[4] = {c > 0 ? at - 1 : at, c + 1 < w ? at + 1 : at, r > 0 ? at - w : at, r + 1 < h ? at + w : at};
+                const size_t n[4] = {c > 0 ? at - 1 : at, c + 1 < w ? at + 1 : at, prev + c, next + c};
                 for (int q = 0; q < 4 && !vary; q++)
                     vary = fabsf(slx[n[q]] - gx0) > 0.75f || fabsf(sly[n[q]] - gy0) > 0.75f;
+            }
+            // A flat, untinted sample at its own video pixel leaves
+            // all four bytes alone. The last row/column can clamp to a
+            // fractional coordinate, and shared layers update alpha.
+            if(!vary && gx0 == 0 && gy0 == 0 && !own && !g.group && !g.share &&
+               (col & 0xffffffu) == 0xffffffu)
+            {
+                const int x = g.fx + c - x0, y = g.fy + r - y0;
+                if(x >= 0 && y >= 0 && x+1 < bw && y+1 < bh && buf[size_t(y)*bw+x] == dst[c])
+                    continue;
             }
             const int ns = vary ? NS : 1;
             // An edge or not? Beside an edge the pixels about this one go from open to covered: then cover is how
@@ -2896,7 +2941,7 @@ void DrawGlassPiece(const GlassPiece& g, COverlayGetter& Color, int gran, const 
                 {
                     dx = spots[j][0];
                     dy = spots[j][1];
-                    slopeAt(c + dx, r + dy, gx, gy);
+                    slopeAt(bank, c + dx, r + dy, gx, gy);
                 }
                 float sx = (float)(g.fx + c - x0) + dx + S * gx / 64.0f;
                 float sy = (float)(g.fy + r - y0) + dy + S * gy / 64.0f;
@@ -2973,7 +3018,7 @@ void DrawGlassPiece(const GlassPiece& g, COverlayGetter& Color, int gran, const 
                 dst[c] = (dst[c] & 0xff000000) | out;
         }
     }
-    });
+    }, rolling ? band : Lit ? 4 : 8);
 }
 #pragma float_control(pop)
 
@@ -3716,20 +3761,27 @@ bool GlowShape::like(const GlowShape& g) const
     return R >= 1 && R == g.R && F == g.F && N == g.N && lim.left == g.lim.left && lim.top == g.lim.top
            && lim.right == g.lim.right && lim.bottom == g.lim.bottom;
 }
-std::vector<float> GlowShape::weights() const
+// How the blur and the levels are rounded is written out in the next two, and not left to the fast arithmetic of the rest. There
+// it was the compiler that chose, by what else is in this file, where to divide and where to multiply by 1/x. The two may round
+// to neighbouring numbers, and with the dither a pixel of the glow to another level
+#pragma float_control(precise, on, push)
+__declspec(noinline) std::vector<float> GlowShape::weights() const
 {
     const int kr = kernel();
     std::vector<float> kw(2 * kr + 1);
     float sum = 0;
-#ifdef __EMSCRIPTEN__
-    // The desktop renderer rounds the common coefficient once.
-    // The same rounding matters before normalization and dithering.
+#if defined(__EMSCRIPTEN__) || defined(_MSC_VER) && !defined(__clang__)
+    // The common coefficient is rounded once.
     const float scale = -1.0f / (2 * R * R);
     for (int k = -kr; k <= kr; k++) sum += kw[k + kr] = expf((k * k) * scale);
     const float exact = 1.f / sum;
-    // MSVC normalizes blocks of 16 with one Newton step after RCPPS.
-    // Its scalar tail uses a correctly rounded reciprocal.
+    // Blocks of 16 are normalized with one Newton step after RCPPS,
+    // the scalar tail with a correctly rounded reciprocal.
+#ifdef __EMSCRIPTEN__
     const float r = vsfm::ReciprocalEstimate(sum);
+#else
+    const float r = _mm_cvtss_f32(_mm_rcp_ss(_mm_set_ss(sum)));
+#endif
     const float refined = (r + r) - (r * r) * sum;
     const int packed = (2 * kr + 1) & ~15;
     for (int k = 0; k < packed; ++k) kw[k] *= refined;
@@ -3740,12 +3792,23 @@ std::vector<float> GlowShape::weights() const
 #endif
     return kw;
 }
-float GlowShape::share(int level) const
+__declspec(noinline) float GlowShape::share(int level) const
 {
     float tot = 0;
-    for (int k = 0; k < N; k++) tot += powf(F, (float)k);
-    return powf(F, (float)level) / tot;
+    int k = 0;
+#if defined(_MSC_VER) && !defined(__clang__)
+    // four at a time, as the compiler had it
+    __m128 four = _mm_setzero_ps();
+    for (; k + 4 <= N; k += 4)
+        four = _mm_add_ps(four, _mm_pow_ps(_mm_set1_ps(F), _mm_set_ps(k + 3.0f, k + 2.0f, k + 1.0f, (float)k)));
+    four = _mm_add_ps(_mm_movehl_ps(four, four), four);
+    tot = _mm_cvtss_f32(_mm_add_ss(four, _mm_shuffle_ps(four, four, 0xf5)));
+#endif
+    for (; k < N; k++) tot += powf(F, (float)k);
+    const float own = powf(F, (float)level), one = 1.0f / tot;
+    return level == N - 1 ? own / tot : own * one;
 }
+#pragma float_control(pop)
 
 GlowsWait::GlowsWait() : was(s_waiting) { s_waiting = new WaitingGlows; }
 GlowsWait::~GlowsWait()

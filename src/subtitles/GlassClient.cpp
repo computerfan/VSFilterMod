@@ -42,7 +42,7 @@ DWORD* Row(const GlassPiece& g, int x, int y) { return (DWORD*)((char*)g.bits + 
 // What is known of submissions of about one size
 struct Kind
 {
-    unsigned samples = 0, slow = 0, rest = 0;
+    unsigned samples = 0, slow = 0, rest = 0, wins = 0;
     int64_t device = 0, cpu = 0;
 };
 
@@ -233,7 +233,6 @@ struct GlassClient : Channel<glass::Header>
         uint32_t* const data = DataOf(hdr);
         size_t at = 0, place = 0, lamp = 0, lampAt = 0, tiles = 0;
         last.clear();
-        hdr->bevelled = 0;
         for(size_t i = 0; i < jobs.size(); ++i)
         {
             const GlassJob& j = jobs[i];
@@ -256,7 +255,6 @@ struct GlassClient : Channel<glass::Header>
             {
                 p.box = g.box();
                 p.rise = g.rise();
-                hdr->bevelled = 1;
             }
             p.pitch = a.Width();
             p.picture = (uint32_t)(begin[part[i]] + (size_t)(j.reads.top - a.top) * a.Width() + j.reads.left - a.left);
@@ -315,7 +313,11 @@ struct GlassClient : Channel<glass::Header>
                     if(any) data[at++] = (uint32_t)(i << 24 | y / 8 << 12 | x);
                 }
         };
-        for(size_t i = 0; i < jobs.size(); ++i) list(i, false);
+        // Only the preparation list can be reordered. The drawing waves
+        // below retain the original dependencies between pieces.
+        for(size_t i = 0; i < jobs.size(); ++i) if(tables.pieces[i].flags & Bevel) list(i, false);
+        hdr->bevelled = (uint32_t)(at - hdr->tilesAt);
+        for(size_t i = 0; i < jobs.size(); ++i) if(!(tables.pieces[i].flags & Bevel)) list(i, false);
         hdr->waves = Waves(jobs);
         for(unsigned k = 0; k < hdr->waves; ++k)
         {
@@ -353,7 +355,11 @@ struct GlassClient : Channel<glass::Header>
             --k.rest;
             return Pass();
         }
-        if(!probe && mode == Auto && k.device * 10 >= k.cpu * 9)
+        // CPU comparisons interrupt consecutive GPU submissions. If the
+        // first two timings are close, let the device warm up before
+        // committing to 250 CPU draws. Clearly slower devices skip the trial.
+        const bool trial = !probe && mode == Auto && k.device * 10 >= k.cpu * 9;
+        if(trial && (k.device * 10 > k.cpu * 14 || k.samples >= 5))
         {
             // The processor draws these. Its work or its clock may change, so that is looked at again later
             Log("cpu %.3f ms, GPU %.3f ms", Ms(k.cpu), Ms(k.device));
@@ -399,6 +405,13 @@ struct GlassClient : Channel<glass::Header>
             k.cpu = k.samples ? min(k.cpu, cpu) : cpu;
             k.device = k.samples ? min(k.device, device) : device; // the first one may still set the device up
             k.samples++;
+        }
+        else if(trial)
+        {
+            // Require the usual 10% margin in two of up to three normal
+            // draws. Both pixel checks already passed for this kind.
+            ++k.samples;
+            if(device * 10 < k.cpu * 9 && ++k.wins == 2) k.device = device;
         }
         else if(mode == Auto)
         {
