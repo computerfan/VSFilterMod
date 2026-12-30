@@ -109,9 +109,9 @@ void main()
         if(mode == GLOW)
         {
             uint at = data[p + 4] + 3 * (uint(c.y) * data[p + 5] + uint(c.x));
-            vec3 l = light(at);
-            if(l.x + l.y + l.z < 0.0005) continue;
-            vec3 glow = 1.0 - exp(-uintBitsToFloat(data[p + 12]) * l);
+            vec3 l = uintBitsToFloat(data[p + 12]) * light(at);
+            if(l.x + l.y + l.z < 1.0 / 8192.0) continue; // (GlowLeast: it can change nothing)
+            vec3 glow = 1.0 - exp(-l);
             uvec3 lit = min(d + uvec3(glow * vec3(255 - d) + bayer[(q.y & 3) * 4 + (q.x & 3)] / 16.0), uvec3(255));
             if((flags & SHARE) != 0 && lit != d) alpha = left(alpha, d, lit, 255);
             d = lit;

@@ -3307,6 +3307,10 @@ static inline void maskSpan(int m, int x, int& lo, int& hi)
     if (x + (int)b1 + 1 > hi) hi = x + (int)b1 + 1;
 }
 
+// The least light, all three colours together, that can change a pixel. With the strength (and the HDR pass's factor) it has to
+// come to 1/32 of a level, as the dither adds at most 31/32. So what lies below it is left out and nothing of the glow is lost
+static inline float GlowLeast(float K, float HK) { return 1.0f / (8192.0f * K * HK); }
+
 // DrawBloom's screen, eight pixels at a time (AVX2) from x0 while eight are left: dst[x] and the glow starting at a;
 // returns where it stopped, and widens [lo, hi) by what it wrote
 static int BloomScreenRow_AVX2(DWORD* dst, const float* a, int x0, int x1, int X0, float K, float HK, const float* tone,
@@ -3314,7 +3318,7 @@ static int BloomScreenRow_AVX2(DWORD* dst, const float* a, int x0, int x1, int X
 {
     const __m256i p0 = _mm256_setr_epi32(0, 3, 6, 1, 4, 7, 2, 5), p1 = _mm256_setr_epi32(1, 4, 7, 2, 5, 0, 3, 6);
     const __m256i p2 = _mm256_setr_epi32(2, 5, 0, 3, 6, 1, 4, 7);
-    const __m256 vK = _mm256_set1_ps(K), vHK = _mm256_set1_ps(HK), least = _mm256_set1_ps(0.0005f);
+    const __m256 vK = _mm256_set1_ps(K), vHK = _mm256_set1_ps(HK), least = _mm256_set1_ps(GlowLeast(K, HK));
     const int ph = X0 + x0;
     const __m256 d = _mm256_setr_ps(bay[ph & 3], bay[(ph + 1) & 3], bay[(ph + 2) & 3], bay[(ph + 3) & 3],
                                     bay[ph & 3], bay[(ph + 1) & 3], bay[(ph + 2) & 3], bay[(ph + 3) & 3]);
@@ -3746,7 +3750,9 @@ GlowShape::GlowShape(const MOD_GRADIENT& paint, const RECT& within, const RECT& 
     F = max(0.0f, paint.bloomFall);
     N = max(1, min(8, paint.bloomLv));
 }
-int GlowShape::kernel() const { return max(1, (int)ceil(R * 2.5f)); }
+// 3.5 radii to either side. At 2.5 the sum of what is left out is 1/80 of the light, and a strong glow ended with a step of
+// some levels; now it is 1/2000
+int GlowShape::kernel() const { return max(1, (int)ceil(R * 3.5f)); }
 RECT GlowShape::region(const RECT& b, bool several) const
 {
     // the glow reaches no more than 1024 pixels past the letters: a radius of 400 already fills that, and a
@@ -3987,6 +3993,7 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
     // The first pixel in a is column xa, even for a scratch row
     // whose allocation starts there instead of column zero.
     const bool avx2 = vsfm::HasAVX2();
+    const float least = GlowLeast(K, HK);
     auto screenRow = [&](int y, const float* a, int xa, int xb, BloomBox& bb)
     {
 #ifdef VMOD_CSRI
@@ -4005,7 +4012,7 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
         for (; x < xb; x++)
         {
             const float* p = a + (x - xa) * 3;
-            if (p[0] + p[1] + p[2] < 0.0005f) continue;
+            if (p[0] + p[1] + p[2] < least) continue;
             DWORD o = dst[x] & 0xff000000;
             for (int ch = 0; ch < 3; ch++)
             {

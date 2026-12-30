@@ -3,7 +3,7 @@
     "noise.comp": "6903f5639c6c6cc2749c312afb38dd45776fd0bf6b680faa91e24357529b0cec",
     "glass.comp": "4eb2dfbf75522cd972f1ff5010b22365af230c3c07a060f0ccf7b054e4c90126",
     "exposure.glsl": "b0319f6e63ca824cc9a77b2210bb6916cc8dcbf1dc7d378c9b86cde75673f392",
-    "canvas.comp": "82006bcdc391218ffce2a985a4a66b088ccb4129dd343ff6578690b710306256",
+    "canvas.comp": "6f6c7c56132e82b64560c2f3e92b4316b33023175de7db900d31368a9b0a6cac",
     "glow.comp": "a3cd20b50cac55e209761678ff1e8a7fd9e7275227be294953c3e47641a8daf9",
     "lens.comp": "7e75492c94f3462c049e8b000be796fd12c059b5dfe631b77437d2a7a4a9ed91",
     "light.glsl": "4bfa9fdea12039148a892bdc820f7192c9a24944c20e7865e969f8e59246dade",
@@ -17,7 +17,7 @@
   },
   "spirv": {
     "noise": "c7f3d4ee20922b4a11aa86b1eb88aa5554552aa17f51440ff1af8ec8c483f0ca",
-    "canvas": "5df666dbb9be649308f8f80450a9b1957da77940f6396fbc947dbbd676fa9e13",
+    "canvas": "ae9fd634f16b73d288d6fe2bebde8a73522a65b8ba64e551c432a5194bc22ce4",
     "glowLight": "8718f9ed44fa06f8dbf4655ac93d389264ef3f50ffed1d2f55ab3178a1341e1c",
     "glowHalf": "4e93e7bbaf71ccfee85b05d4a6d34db15413200d665d5d676542ba3909f2fdd5",
     "glowBlur": "bdd4bf34eefd9b2a9cf9100cd9ae437f474bcbf5b3818a9cc25103424f1949d6",

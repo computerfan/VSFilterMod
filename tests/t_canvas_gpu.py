@@ -143,8 +143,6 @@ for m in MODES:
 # Two modes, glows and rays are worked out in floating point, and may round a tie the other way. The fourth channel, how much of
 # the film still shows, is a quotient of two colours, so there it is the colours alone that are compared
 def floats(name): return re.match('(in a group, )?(blend (color|lum)|modes)|layer (color|lum)|glass in a layer|a layer of light|glow|rays|between|glass and all|glass with rays|lens', name)
-# A strong glow ends with a rim of a few levels. There a pixel may have the light of one and not of the other
-RIM = '^(glow|glass and all|lens and all|glass in a layer|a layer of light)'
 # Those of which the processor still draws a part
 PART = 'more layers|once it lies|matte|between|above white|move'
 
@@ -217,6 +215,6 @@ if __name__ == '__main__':
         for q in out.splitlines():
             m = re.match(r'(.*): (\w+), worst (\d+), (\d+) pixels, (\d+) by more than 1, GPU (\d+), left (\d+) \((.*)\)', q)
             ok = m.group(2) == 'shown' and m.group(8) in (('',) if has else ('', 'unavailable')) and (not has or int(m.group(6)) > 0) and (m.group(7) == '0' or bool(re.search(PART, q))) and \
-                (int(m.group(3)) <= (1 if floats(q) else 0) or bool(re.search(RIM, q)) and int(m.group(3)) <= 4 and int(m.group(5)) <= 3 * len(TIMES))
+                (int(m.group(3)) <= (1 if floats(q) else 0))
             bad += not ok; print('ok   ' if ok else 'WRONG', q)
     sys.exit(bad > 0)

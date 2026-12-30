@@ -38,6 +38,13 @@ for g in ('','{\\group(g,add)}'):
     for n,k in ((5,2.5),(7,0.8),(7,0.2)):
         l=lambda K: g+'{\\pos(480,180)%s}O'%(B%('6,%g,5'%K)); a=draw([(0,l(k))]*n); t=draw([(0,l(k*n))]); m=lambda q: q.reshape(H//4,4,W//4,4,3).mean((1,3)); e=np.abs(m(a)-m(t)).max()
         check('%d x %.1f on one spot%s'%(n,k,', in a group' if g else ''),e<=1 and abs((a-t).mean())<0.05,'squares: most %.2f'%e)
+# a strong glow fades out: the rows above and below a long bar get darker by less than a level until nothing is left
+def fading(tag):
+    """the faintest row of the glow that shows, in levels, and the largest step between two rows darker than 12"""
+    v=draw([(0,'{\\an7\\pos(0,0)%s\\p1}m -400 176 l 1360 176 1360 184 -400 184{\\p0}'%tag)],back=(0,0,0))[...,:3].max(-1).astype(float)
+    r=v.reshape(H//4,4,W).mean((1,2)); r=r[r>0]; low=r[r<12]; return r.min(),np.abs(np.diff(np.sort(low))).max() if len(low)>1 else 99
+for tag in ('\\1c&HFF0000&\\bloom(12,45,3)','\\1c&HFFFFFF&\\bloom(12,45,3)','\\1c&H0000FF&\\bloom(5,16,4)'):
+    f,s=fading(tag); check('a strong glow fades out: '+tag[1:],f<1 ,'faintest row %.2f levels, largest step below 12: %.2f'%(f,s))
 # one line, and what lies between or above
 one='{\\pos(480,180)%s}Alone'%(B%'5,1.6,5'); a,b=both([one]); check('one glow is what it was, to the bit',(np.abs(a-b)[8:]).max()==0)
 text='{\\pos(480,180)\\1c&H20FF60&}between'; g1,g2='{\\pos(300,180)%s}First'%(B%'6,1.6,5'),'{\\pos(660,180)%s}Next'%(B%'6,1.6,5')

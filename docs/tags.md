@@ -1830,6 +1830,14 @@ The first row: a `radius` of 1 and of 6 with three levels each, then a weak and 
 
 > *Changed in r5.3.1-vmod.1.* Before, every line's glow was worked out by itself, at about a millisecond for each line and frame at 1920 × 1080. Each was also rounded by itself to the 256 levels of the picture, so that many glows over each other left a fine grain.
 
+**The end of a glow.** A glow gets darker and darker with the distance from the letters, until nothing is left of it. On a dark video the last levels can be seen, so a glow that ends too early has an edge.
+
+![The end of a strong glow in two versions. In the first it stops at a line, in the second it fades out](img/bloom-end.png)
+
+A strong glow on black, `\bloom(14,13.6,3)`, with the dark levels made 16 times brighter to show its end.
+
+> *Changed in r5.3.1-vmod.1.* Before, the blur stopped at 2.5 times the `radius`. The light that is left there is faint, but a high `strength` makes it visible: at 13.6 the last 6 of 255 levels were gone within about ten pixels. Now the blur goes on to 3.5 times the `radius`, and light is left out only where it can't change a pixel. Near the letters the glow looks as before. At its end it is brighter, by up to 3 levels at a `strength` of 5 and 8 at 13.6.
+
 ### Light rays: `\rays`
 
 `\rays(length[,strength[,edge[,x,y]]])`, text
@@ -2580,6 +2588,7 @@ What r5.3.1-vmod.1 draws differently than r5.3.1-vmod and all builds before it:
 | `\blur`, `\xblur`, `\yblur` in a script with `ScaledBorderAndShadow: yes`, on a video of another size than the script | script pixels in r5.3.1-vmod, pixels of the video in all builds before it | pixels of the video ([more](#what-blur-counts-in)) | for the look of r5.3.1-vmod, give `LayoutResX` and `LayoutResY` the size of `PlayRes` |
 | `\$noise`, `\mask` with numbers, `\$img` | the pattern shook a little under a moving word | it holds still, up to a pixel or two beside its old place ([more](#a-pattern-on-the-letters-screen-2)) | – |
 | `\mask(name)` on a line with a layer of the script's own | the layer stayed whole | the matte covers it too ([more](#the-layers-of-the-scripts-own-tags)) | draw the layer with a line of its own, without the `\mask` |
+| `\bloom` with a high `strength` | ended with an edge | fades out, up to 3 levels of 255 brighter at its end at `strength` 5, 8 at 13.6 ([more](#glow-bloom)) | – |
 | patterns, gradients and pictures on cards under `\dof` or `\shutter` | stayed sharp inside blurred letters | blurred with the letters ([more](#what-is-on-the-letters-is-blurred-too)) | bring the card closer to the `focus`, or make the `aperture` smaller |
 | `\fscx`, `\fscy` with a fraction | the fraction was cut off | it counts ([more](#font-scale)) | leave the fraction out |
 | letters larger than about 300 to 512 pixels, depending on the font | not drawn, or folded over | whole ([more](#very-large-letters)) | leave the line out |

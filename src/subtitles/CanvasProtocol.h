@@ -64,9 +64,10 @@ enum Shader : uint32_t { Lay, GlowLight, GlowHalf, GlowBlur, GlowSum, RaysLight,
 struct Pass { uint32_t shader, wait, x, y, values[20]; };
 static_assert(sizeof(Pass) == 96, "canvas pass");
 
-// Of light that is worked on at once, floats, and of products in all blurs of a frame. More goes to the processor
+// Of light that is worked on at once, floats, and of products in all blurs of a frame. More goes to the processor. A glow with
+// light all over the frame has room up to a radius of 81 at 1280 x 720, and of 36 at 1920 x 1080
 constexpr uint32_t MostField = 64u << 20;
-constexpr double MostWork = 3e9;
+constexpr double MostWork = 4.2e9;
 
 // The modes that are worked out by a table: for each of them a byte for every light below and every colour
 constexpr uint32_t Tables = 4, TableBytes = Tables << 16;

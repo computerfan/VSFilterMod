@@ -1110,11 +1110,7 @@ struct CanvasClient : Channel<canvas::Header>
             // (the light of glows and rays is worked out in floats. What still shows is a quotient of two colours, and beside black
             // or white one level of these is a third of it)
             const bool floats = !glows.empty() || !rays.empty() || !smeared.empty();
-            // (and a glow ends where its light falls below 0.0005. At that rim only one of the two may still have it)
-            float strongest = 0;
-            for(const Glow& g : glows) strongest = max(strongest, g.strength);
-            const int most = floats ? max(2, 1 + (int)ceil(255 * (1 - exp(-0.0005f * strongest)))) : 1;
-            if(worst > most || shown > (floats ? 85 : 1))
+            if(worst > (floats ? 2 : 1) || shown > (floats ? 85 : 1))
             {
                 rejected = true;
                 Fail("mismatch");
