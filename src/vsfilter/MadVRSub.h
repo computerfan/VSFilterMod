@@ -12,7 +12,8 @@
 #include "DirectVobSubFilter.h"
 #include <d3d9.h>
 
-// madVR's interfaces for drawing over the picture it has rendered (as its developer headers, mvrInterfaces.h, give them)
+// madVR's interfaces for drawing over the picture it has rendered (as its developer headers, mvrInterfaces.h, give them:
+// Copyright (C) 2011 - 2017 www.madshi.net, BSD license)
 // what a render callback returns: nothing drawn, an info display, a user interface (madVR keeps latency low for it)
 const static HRESULT CALLBACK_EMPTY = 4306;
 const static HRESULT CALLBACK_INFO_DISPLAY = 0;

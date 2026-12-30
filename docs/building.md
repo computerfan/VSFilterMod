@@ -114,6 +114,8 @@ On GitHub the same run follows every build, on the 64-bit DLL of the artifact, a
 | XZ Embedded | 2026-11-20 (`52f2742`) | 0BSD | `src/xz` |
 | Vulkan headers | 350 | Apache 2.0 | `tools/compute/headers` |
 | VapourSynth headers | R82 | LGPL 2.1 or later | `vapoursynth` |
+| CSRI headers | 2007-06-20 | BSD | `src/vsfilter/csri.h`, `src/vsfilter/csri` |
+| madVR's interfaces | 1.0.10 | BSD | `src/vsfilter/MadVRSub.h` |
 
 The list of the characters that stand in vertical text, `src/subtitles/VerticalTable.h`, is made from Unicode 15.1 (Unicode License v3, `src/subtitles/LICENSE-UNICODE`).
 

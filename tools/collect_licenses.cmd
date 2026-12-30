@@ -31,6 +31,8 @@ call :one src\zlib\LICENSE                    zlib.txt                    || exi
 call :one src\zstd\LICENSE                    Zstandard.txt               || exit /b 1
 call :one src\xz\COPYING                      XZ-Embedded.txt             || exit /b 1
 call :one src\BaseClasses\LICENSE             DirectShow-BaseClasses.txt  || exit /b 1
+call :one src\vsfilter\LICENSE-CSRI           CSRI.txt                    || exit /b 1
+call :one src\vsfilter\LICENSE-MADVR          madVR-interfaces.txt        || exit /b 1
 exit /b 0
 
 :one
