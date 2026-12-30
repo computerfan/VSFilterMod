@@ -7,18 +7,18 @@ const same = (bytes, ref) => bytes.length === ref.length && bytes.every((n, i) =
 // Exercise the private presentation path without passing a packet to
 // a caller of renderRegion. Both a successful transfer and a lost source
 // must match an ordinary straight-alpha full frame at the same timestamp.
-async function checkLayers() {
+async function checkLayers(gpuCanvas) {
   if (typeof OffscreenCanvas !== 'function') return 'unavailable';
   const { bitmapPresenter } = await import('./bitmap.mjs');
   const w=641, h=361, canvas=new OffscreenCanvas(w,h);
-  const presenter = bitmapPresenter(canvas);
+  const presenter = gpuCanvas ? await gpuCanvas(canvas) : bitmapPresenter(canvas);
   if (!presenter?.layers) {
     presenter?.release();
-    return 'ordinary';
+    return presenter ? 'left out' : 'ordinary';
   }
   const r=await createRenderer();
   const g=new OffscreenCanvas(w,h).getContext('2d',{ willReadFrequently: true });
-  const lose=presenter.gl.getExtension('WEBGL_lose_context');
+  const lose=presenter.gl?.getExtension('WEBGL_lose_context');
   const lines=[
     '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 641', 'PlayResY: 361',
     'ScaledBorderAndShadow: yes', '[V4+ Styles]',
@@ -40,17 +40,146 @@ async function checkLayers() {
       r.m.vmodPresenter=presenter;
       const frame = r.renderRegion(t,w,h,{premultiplied:true});
       r.m.vmodPresenter=null;
-      check(presenter.packet>0,'Missing mask packet at '+t);
+      check(presenter.packet>0 || (gpuCanvas && presenter.packet===-3),'Missing mask packet at '+t);
       if (lose && t===1781) lose.loseContext();
       presenter.draw(frame);
       g.globalCompositeOperation='copy';
       g.drawImage(canvas,0,0);
       check(same(g.getImageData(0,0,w,h).data,ref),'Mask presentation mismatch at '+t);
       if (lose && t===1781) check(!presenter.gl,'Missing 2D fallback on lost mask upload');
-      else check(presenter.gl,'Unexpected mask upload fallback at '+t);
+      else check(presenter.webgpu || presenter.gl,'Unexpected mask upload fallback at '+t);
       frame.data.fill(93);
     }
-    return lose ? 'webgl2 / loss / 2d' : 'webgl2';
+    return gpuCanvas ? 'webgpu' : lose ? 'webgl2 / loss / 2d' : 'webgl2';
+  } finally {
+    presenter.release();
+    r.destroy();
+  }
+}
+
+// A single rotated path has sufficiently many subrow crossings for
+// GPU stroke expansion, without requiring an installed font. Include
+// odd pitches, non-circular pens, a clip, a seek and a legacy presenter.
+export async function checkStrokes(gpuCanvas) {
+  const { WebGPUCoverage } = await import('./webgpu.mjs');
+  const w=1024,h=576;
+  const canvas=new OffscreenCanvas(w,h);
+  const presenter=await gpuCanvas(canvas);
+  const test=await createRenderer(), ref=await createRenderer();
+  const read=new OffscreenCanvas(w,h).getContext('2d',{willReadFrequently:true});
+  const expected=new OffscreenCanvas(w,h).getContext('2d',{willReadFrequently:true});
+  const path=[];
+  for(let i=0;i<23;i++){
+    const x=i*35;
+    path.push('m',x,8,'l',x+24,0,x+18,85,x+3,81);
+  }
+  const script=[
+    '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1024', 'PlayResY: 576',
+    'ScaledBorderAndShadow: yes', '[V4+ Styles]',
+    'Style: Default,Arial,42,&H00112233,&H00FFFF00,&H57142FFE,&H80303030,0,0,0,0,100,100,0,0,1,3,1,5,0,0,0,1',
+    '[Events]',
+    'Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,'+
+      '{\\an5\\pos(512,288)\\p1\\xbord3\\ybord4\\frz-14\\t(\\frz14)}'+path.join(' '),
+    'Dialogue: 0,0:00:05.00,0:00:09.00,Default,,0,0,0,,'+
+      '{\\an5\\pos(350,280)\\p1\\clip(123,20,901,521)\\frz11\\t(\\frz-10)}'+path.join(' '),
+    ''
+  ].join('\n');
+  let jobs=0;
+  try {
+    const gpu=await WebGPUCoverage.create(test.m);
+    test.selectGPU(1,()=>gpu);
+    await presenter.strokeReady;
+    check(presenter.strokePipeline,'Missing stroke pipeline');
+    ref.load(script);
+    test.load(script);
+    for (const t of [800,0,2440,6590,8123,800,1201,1337,4900]) {
+      const full=await ref.render(t,w,h,{copy:true});
+      expected.putImageData(new ImageData(full.data,w,h),0,0);
+      const legacy=t===1201;
+      const request=legacy ? {layers:true,webgpu:true} : presenter;
+      test.m.vmodPresenter=request;
+      const frame=await test.renderRegion(t,w,h,{premultiplied:true});
+      test.m.vmodPresenter=null;
+      presenter.packet=request.packet;
+      if (legacy) check(presenter.packet>=-2,'Sent new masks to an old presenter');
+      const passes=presenter.draw(frame);
+      if(presenter.packet===-4) {
+        check(passes===1,'Wrong stroke pass count');
+        ++jobs;
+      }
+      read.globalCompositeOperation='copy';
+      read.drawImage(canvas,0,0);
+      check(same(read.getImageData(0,0,w,h).data,expected.getImageData(0,0,w,h).data),
+        'Stroke mismatch at '+t+' with packet '+presenter.packet);
+      frame.data.fill(213);
+    }
+    check(jobs>=2 && !presenter.error,'Stroke path not exercised');
+    return jobs;
+  } finally {
+    test.m.vmodPresenter=null;
+    test.destroy();
+    ref.destroy();
+    presenter.release();
+  }
+}
+
+async function checkTiles(gpuCanvas) {
+  if (typeof OffscreenCanvas !== 'function') return 'unavailable';
+  const { bitmapPresenter } = await import('./bitmap.mjs');
+  const w=1024, h=576, canvas=new OffscreenCanvas(w,h);
+  const presenter=gpuCanvas ? await gpuCanvas(canvas) : bitmapPresenter(canvas);
+  if (!presenter?.layers) {
+    presenter?.release();
+    return presenter ? 'left out' : 'ordinary';
+  }
+  const r=await createRenderer();
+  const g=new OffscreenCanvas(w,h).getContext('2d',{ willReadFrequently: true });
+  const lose=presenter.gl?.getExtension('WEBGL_lose_context');
+  const lines=[
+    '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1024', 'PlayResY: 576',
+    'ScaledBorderAndShadow: yes', '[V4+ Styles]',
+    'Style: Default,Arial,45,&H00112233,&H00FFFF00,&H57142FFE,&H80303030,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1',
+    '[Events]',
+    'Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\an7\\pos(0,0)\\p1}m 0 0 l 1024 0 1024 576 0 576',
+    'Dialogue: 1,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\an7\\move(-18,0,930,410)\\p1\\bord7\\1a&H66&\\1c&H035EA0&}m 0 0 l 280 0 170 165 0 71',
+    // A dense packet would exceed the borrowed allocation. The usual
+    // premultiplied full-frame upload must still work, including the seek.
+    'Dialogue: 2,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\\an7\\pos(0,0)\\1c&HF0D2A3&\\p1}m 0 0 l 1024 0 1024 576 0 576',
+    // A transparent fill can leave most of a large outline implicit.
+    // Such a pair must never be copied into the GPU mask packet.
+    'Dialogue: 1,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\\an7\\pos(50,25)\\p1\\bord6\\shad0\\1a&HFF&}m 0 0 l 884 0 816 441 0 512',
+    // A transparent surface and a video reader need a working image.
+    // All tiles of the first three bands change, so space for the index
+    // must be made before packing the more sparsely populated bands.
+    'Dialogue: 0,0:00:06.00,0:00:08.00,Default,,0,0,0,,{\\an7\\pos(0,0)\\1a&H71&\\p1}m 0 0 l 1024 0 1024 576 0 576',
+    'Dialogue: 1,0:00:06.00,0:00:08.00,Default,,0,0,0,,{\\an7\\pos(1,0)\\1c&H46C181&\\p1}m 0 0 l 1023 0 1023 24 0 24',
+    'Dialogue: 1,0:00:07.00,0:00:08.00,Default,,0,0,0,,{\\an7\\pos(1,0)\\1c&H46C181&\\p1}m 0 0 l 1023 0 1023 576 0 576',
+    'Dialogue: 2,0:00:06.00,0:00:08.00,Default,,0,0,0,,{\\an7\\move(150,200,780,345)\\1a&H58&\\glass(3,.5,4,2,16)\\p1}m 0 0 l 220 66 55 122 0 99',
+  ];
+  try {
+    r.load(lines.join('\n')+'\n');
+    for (const t of [0,1750,2510,4800,5500,3100,1781,6310,7310,1735,6890]) {
+      const full=r.render(t,w,h,{copy:true});
+      g.putImageData(new ImageData(full.data,w,h),0,0);
+      const ref=g.getImageData(0,0,w,h).data;
+      // Request the original tile format even on a WebGPU destination.
+      // verifyAtlas covers the additional WebGPU-only command stream.
+      const request = { layers: true };
+      r.m.vmodPresenter=request;
+      const frame=r.renderRegion(t,w,h,{premultiplied:true});
+      r.m.vmodPresenter=null;
+      presenter.packet=request.packet;
+      check(presenter.packet===(t===2510 || t===5500 || t===7310 ? 0 : -1),'Unexpected tile packet at '+t);
+      if (lose && t===6890) lose.loseContext();
+      presenter.draw(frame);
+      g.globalCompositeOperation='copy';
+      g.drawImage(canvas,0,0);
+      check(same(g.getImageData(0,0,w,h).data,ref),'Tile presentation mismatch at '+t);
+      if (lose && t===6890) check(!presenter.gl,'Missing 2D fallback on lost tile upload');
+      else check(presenter.webgpu || presenter.gl,'Unexpected tile upload fallback at '+t);
+      frame.data.fill(179);
+    }
+    return gpuCanvas ? 'webgpu' : lose ? 'webgl2 / loss / 2d' : 'webgl2';
   } finally {
     presenter.release();
     r.destroy();
@@ -479,6 +608,82 @@ export async function verifyVideo(file = 'video.webm', blob = true) {
   }
 }
 
+// Compare the four-lane kernel against the original scalar WebGPU
+// kernel. Odd strides exercise row tails. Disabled axes still normalize.
+async function checkGaussianJobs(gpu) {
+  const pairs = [];
+  const tests = [
+    [1,1,1,1], [2,7,3,0], [3,1,0,2], [4,5,4,4], [5,3,5,5],
+    [15,13,6,6], [16,17,7,0], [17,32,0,8], [63,49,13,13],
+    [64,9,32,32], [65,61,50,50], [257,259,128,128],
+    // Column tails, partial groups of four packed words, single-axis
+    // passes, truncated centre, repeated radii and both threshold edges.
+    [253,256,20,20,4,[20,19,14,1]], [254,257,36,36,4,[36,34,21,16]],
+    [255,262,95,95,1,[95,42]], [256,259,128,128,1,[128,128]],
+    [257,258,96,0,1,[96]], [258,259,0,112,1,[112,67]],
+    [1001,67,128,128,2,[128,36]], [254,255,36,36,4,[36,32,21,7]],
+    [257,257,19,19,4,[19,17,13,2]],
+  ];
+  for (const [w,h,rx,ry,centre,boxes] of tests) {
+    const taps = Array.from({length: Math.max(rx,ry)+1}, (_,i) =>
+      !boxes ? 1+(i%5) : i === 0 ? centre : boxes.filter(r => r >= i).length);
+    const sum = taps.reduce((a,b) => a+2*b, -taps[0]);
+    const source = Uint8Array.from({length: w*h}, (_,i) => i%3 ? 255 : (i*167) % 256);
+    const run = async compact => {
+      const pitch = compact ? Math.ceil(w/4) : w;
+      const words = pitch*h+taps.length;
+      const data = 16, passes = data+4*words;
+      const heap = new Uint8Array(passes+72);
+      heap.fill(73,0,data);
+      const view = compact ? new Uint8Array(heap.buffer,data) : new Uint32Array(heap.buffer,data);
+      const stride = compact ? 4*pitch : w;
+      for (let y=0; y<h; y++) view.set(source.subarray(y*w,(y+1)*w),y*stride);
+      new Uint32Array(heap.buffer,data+4*pitch*h).set(taps);
+      const p = new Uint32Array(heap.buffer,passes);
+      const f = new Float32Array(heap.buffer,passes);
+      p.set([w,h,0,words,0,rx,0,compact?4:0,0,w,h,words,0,1,ry,0,compact?4:0,0]);
+      f[8] = 64/(rx ? sum : 1);
+      f[17] = 1/(64*(ry ? sum : 1));
+      const last = data+4*pitch*h;
+      const tail = heap.slice(last);
+      const before = compact ? heap.slice(data,passes) : null;
+      check(await gpu.run(heap,data,words,passes,2), 'Gaussian dispatch '+gpu.error);
+      if (compact) pairs.push({before, after: heap.slice(data,passes), params: p.slice()});
+      check(heap.subarray(0,data).every(x=>x===73) && same(heap.subarray(last),tail),
+        'Gaussian transfer changed adjacent memory');
+      const out = new Uint8Array(w*h);
+      for (let y=0; y<h; y++) out.set(view.subarray(y*stride,y*stride+w),y*w);
+      return out;
+    };
+    check(same(await run(false),await run(true)), 'Gaussian mismatch '+[w,h,rx,ry]);
+  }
+  // Mix pitches and weights in one round trip, including unaligned row
+  // tails. Each image, its padding and the taps must match a separate run.
+  const data = 16, bytes = pairs.reduce((n,p) => n+p.before.length, 0);
+  const words = bytes/4, passes = data+bytes;
+  const heap = new Uint8Array(passes+72*pairs.length);
+  heap.fill(91,0,data);
+  let at = data;
+  for (let i=0; i<pairs.length; ++i) {
+    const {before, params} = pairs[i];
+    heap.set(before,at);
+    params[2] = params[12] = (at-data)/4;
+    params[3] = params[11] = words;
+    new Uint32Array(heap.buffer,passes+72*i,18).set(params);
+    at += before.length;
+  }
+  const tail = heap.slice(passes);
+  check(await gpu.run(heap,data,words,passes,2*pairs.length), 'Batch dispatch '+gpu.error);
+  check(heap.subarray(0,data).every(v=>v===91) && same(heap.subarray(passes),tail),
+    'Batch changed adjacent memory');
+  at = data;
+  for (const {after} of pairs) {
+    check(same(heap.subarray(at,at+after.length),after),'Batch mismatch at '+at);
+    at += after.length;
+  }
+  return tests.length;
+}
+
 // Check the device boundary separately from ASS layout. The scalar reference
 // has one value per pixel and never packs adjacent samples into a word.
 async function checkEdgeJobs(gpu) {
@@ -549,7 +754,11 @@ async function checkAutomatic(options, sample, direct, webgpu) {
       await r.load(script);
       const frame = await r.renderRegion(2200,width,height);
       const dispatched = r.info.passes - before;
-      const useGPU = width > 640 && (device === 'WebGPU' || (device === 'WebGL 2' && edges === 120));
+      // The large fixture has enough tiles to share a chain of up to
+      // 64 passes between the owner and three or more helpers.
+      const tiled = r.info.helpers >= 3 && edges <= 64;
+      const useGPU = width > 640 && !tiled &&
+        (device === 'WebGPU' || (device === 'WebGL 2' && edges === 120));
       check(ref.data.length && same(frame.data,ref.data), 'Auto coverage changed ' + [width,edges]);
       check(!r.info.fallbacks && dispatched === (useGPU ? edges+2 : 0),
         'Unexpected auto decision ' + [device,width,edges,dispatched] + ' ' + JSON.stringify(r.info));
@@ -788,6 +997,23 @@ export async function verify({ gpu, workerGPU, webgpu, workerURL }) {
     }
     stats.bitmap = await checkBitmap();
     stats.layers = await checkLayers();
+    stats.tiles = await checkTiles();
+    // The presenter tries these packets when it starts, and goes without them if a pixel is wrong.
+    check(stats.layers !== 'left out' && stats.tiles !== 'left out', 'The WebGL 2 presenter left out its packets');
+    const { verifyOpaqueBatch } = await import('./opaque-batch.mjs');
+    const batch = await createRenderer();
+    try { stats.opaqueBatch = await verifyOpaqueBatch(batch); }
+    finally { batch.destroy(); }
+    if (webgpu) {
+      const { gpuCanvas } = await import('./canvas-gpu.mjs');
+      const { verifyAtlas } = await import('./opaque-batch.mjs');
+      const atlas = await createRenderer();
+      try { stats.atlas = await verifyAtlas(atlas, gpuCanvas); }
+      finally { atlas.destroy(); }
+      stats.webgpuLayers = await checkLayers(gpuCanvas);
+      stats.webgpuStrokes = await checkStrokes(gpuCanvas);
+      stats.webgpuTiles = await checkTiles(gpuCanvas);
+    }
     stats.worker = await checkWorker(options, cases, expected, width, height, r);
     if (workerGPU) check(stats.worker.passes > 0 && !stats.worker.fallbacks, 'Worker could not use WebGL 2');
     if (!stats.worker.passes) check(stats.worker.gpu === 'CPU' && stats.worker.gpuError, 'Missing CPU fallback');
@@ -808,6 +1034,7 @@ export async function verify({ gpu, workerGPU, webgpu, workerURL }) {
       stats.chainLost = await checkLayerLoss(r, cases.find(c => c.name === 'layer-chain'), WebGPUCoverage);
       const device = await WebGPUCoverage.create(r.m);
       r.selectGPU(2, () => device);
+      stats.gaussianJobs = await checkGaussianJobs(device);
       stats.edgeJobs = await checkEdgeJobs(device);
       device.device.destroy();
       await device.device.lost;

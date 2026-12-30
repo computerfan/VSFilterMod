@@ -383,7 +383,7 @@
         }
     };
 
-    bool Stage(const SubPicDesc& spd, int hits)
+    bool Stage(const SubPicDesc& spd, int hits, int time)
     {
         using namespace vsfm::particles;
         if(hits<4096 || !vmod::particleMode()) return false;
@@ -420,7 +420,7 @@
         hits = best;
         const int moving = motion;
         const int stride = shadows ? 2 : 1;
-        if(!device.Begin(spd.w,spd.h,stride*hits,stride*moving)) return false;
+        if(!device.Begin(spd.w,spd.h,stride*hits,stride*moving,time)) return false;
         UploadStamps();
         device.data.persistent = device.atlasWords;
         device.pending = device.atlasWords;
@@ -474,7 +474,7 @@
         {
             if(!supported[i])
             {
-                device.Unsupported();
+                device.Unsupported(time);
                 return false;
             }
             device.bounds |= areas[i];
@@ -485,7 +485,7 @@
         if(device.bounds.IsRectEmpty()) return false;
         if(!device.Bin(parts))
         {
-            device.Unsupported();
+            device.Unsupported(time);
             return false;
         }
         deviceFirst = first;
@@ -513,6 +513,9 @@
         {
             DrawGlows();
             device.Draw(spd,box,[&] {
+#ifdef VMOD_NATIVE_REGION
+                if(spd.regionPass && !spd.regionPass->particles.IsRectEmpty()) spd.regionPass->Clear();
+#endif
                 Link(deviceMoving,deviceOffset,deviceOffset+deviceEnd-deviceFirst);
                 // Match the ordinary CPU path even under frame cache pressure.
                 // A missing mask returns its entire event to DrawLine.

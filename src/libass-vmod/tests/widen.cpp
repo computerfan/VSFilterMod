@@ -32,6 +32,49 @@ int main()
 {
     std::mt19937 rng(9173);
     {
+        vsfm::PairOrder order;
+        const Span guard{~uint64_t(0),~uint64_t(0)};
+        std::mt19937 gen(9385);
+        int hits=0;
+        for(unsigned trial=0;trial<3600;++trial)
+        {
+            const unsigned n=(trial/12)%134;
+            std::vector<int> keys;
+            for(unsigned i=0;i<n;++i)
+                keys.push_back(int(20*i+2*(trial%5)+(i&1)));
+            if(n>=4)
+            {
+                std::swap(keys[0],keys[3]);
+                switch(trial%12)
+                {
+                    case 2: std::swap(keys[n-2],keys[n-3]); break;
+                    case 3: keys[1]^=1; break;
+                    case 4: keys[0]=keys[1]; break;
+                    case 5: keys[3]=-2; break;
+                    case 6: keys[1]=keys[3]+1; break;
+                    case 7: keys[1]=0x7fffffff; break;
+                    case 8: std::shuffle(keys.begin(),keys.end(),gen); break;
+                    case 9: std::reverse(keys.begin(),keys.end()); break;
+                    case 10: for(int& x:keys) x=int(gen()%128)-64; break;
+                }
+            }
+            const auto orig=keys;
+            const uint64_t base=(uint64_t(trial)<<32)+0x4000000040000000ULL;
+            Buffer actual(2+n/2,guard),expected;
+            const bool ok=order.Write(keys.data(),n,base,actual.data()+1);
+            if(keys!=orig || actual.front()!=guard || actual.back()!=guard) return 71;
+            if(!ok) continue;
+            ++hits;
+            std::sort(keys.begin(),keys.end());
+            vsfm::ScanSpans<false>(keys.data(),keys.data()+n,0,[&](size_t a,size_t b) {
+                if(b>a) expected.emplace_back(base+a,base+b);
+            });
+            if(expected.size()!=n/2 ||
+               !std::equal(expected.begin(),expected.end(),actual.begin()+1)) return 72;
+        }
+        if(hits<300) return 73;
+    }
+    {
         struct Edge { int next, posandflag; };
         vsfm::EdgeRows cache;
         std::mt19937 gen(502);
@@ -85,6 +128,27 @@ int main()
             std::sort(b.begin(),b.end());
             vsfm::SortEdges(a.data(),a.size());
             if(a!=b) return 7;
+        }
+    }
+    {
+        std::mt19937 gen(711);
+        for(int trial=0;trial<24000;++trial)
+        {
+            const int n=trial%13;
+            int edges[12];
+            for(int i=0;i<n;++i) edges[i]=int(gen() % (trial%2 ? 8 : 4096));
+            const int way=trial%4>=2 ? 0 : trial%2 ? 1 : -1;
+            Buffer actual, expected;
+            const bool ok=vsfm::ScanFew(edges,n,way,[&](size_t a,size_t b) {
+                if(b>a) actual.emplace_back(a,b);
+            });
+            if(!ok && !actual.empty()) return 27;
+            if(!ok) continue;
+            std::sort(edges,edges+n);
+            vsfm::ScanSpans<false>(edges,edges+n,way,[&](size_t a,size_t b) {
+                if(b>a) expected.emplace_back(a,b);
+            });
+            if(actual!=expected) return 28;
         }
     }
     {
@@ -148,22 +212,23 @@ int main()
         unsigned char types[11]{};
         Point path[11]{};
         path[2].x=2;
-        Buffer in(100,{123,456}), out;
+        Buffer in(100,{123,456});
+        std::shared_ptr<const Buffer> out;
         bool admit=false;
-        auto find = [&]() { return memo.Find(types,path,11,out,admit); };
+        auto find = [&]() { out=memo.Find(types,path,11,admit); return bool(out); };
         if(find() || admit || find() || !admit) return 2;
         memo.Keep(types,path,11,in);
-        if(!find() || out!=in) return 3;
-        out.clear();
+        if(!find() || *out!=in) return 3;
+        out.reset();
         // Same length, sampled points and bounding box. The different
         // control point or opcode must still cause a full scan.
         path[3].x=1;
-        if(find() || !out.empty()) return 4;
+        if(find() || out) return 4;
         path[3].x=0;
         types[6]=2;
-        if(find() || !out.empty()) return 5;
+        if(find() || out) return 5;
         types[6]=0;
-        if(!find() || out!=in) return 6;
+        if(!find() || *out!=in) return 6;
     }
     // Exercise aligned neighbouring spans at both signed lookup limits,
     // one step outside, and where the two centres can just touch an end.

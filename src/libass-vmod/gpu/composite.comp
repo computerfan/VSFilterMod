@@ -46,18 +46,47 @@ uint applyPaint(uint old, ivec2 at, Paint c)
     return old;
 }
 
+// A final private overlay is already in the mapped output buffer.
+// Use the same fixed-point table rule as platform/FramePixels.h.
+uint packRegion(uint v)
+{
+    v ^= 0xff000000u;
+    uint a=v>>24;
+    if((cfg.solid&2u)==0u && a>0u && a<255u) {
+        uint scale=(255u*65536u+((a&1u)!=0u ? a/2u : a-1u))/a;
+        uvec3 c=uvec3(v,v>>8,v>>16)&255u;
+        c=min(uvec3(255u),(c*scale+32768u)>>16);
+        v=c.x|(c.y<<8)|(c.z<<16)|(a<<24);
+    }
+    if((cfg.solid&1u)==0u)
+        v=(v&0xff00ff00u)|((v&255u)<<16)|((v>>16)&255u);
+    return v;
+}
+
 void main()
 {
-    uvec2 cell = gl_WorkGroupID.xy;
-    uint tile = (cell.y+cfg.top/16)*cfg.pitch+cell.x+cfg.left/16;
+    uvec2 origin = uvec2(cfg.left,cfg.top);
+    uvec2 extent = uvec2(cfg.width,cfg.height);
+    uvec2 q = gl_WorkGroupID.xy*16u+gl_LocalInvocationID.xy;
+    uint offset = 0;
+    if(cfg.patches!=0) {
+        // Each workgroup owns one disjoint rectangle within a non-empty tile.
+        uint base = cfg.binWords-2u*cfg.patches+2u*gl_WorkGroupID.x;
+        uint rect = bins[base];
+        origin = uvec2(rect,rect>>12)&4095u;
+        extent = (uvec2(rect>>24,rect>>28)&15u)+1u;
+        offset = bins[base+1];
+        q = gl_LocalInvocationID.xy;
+    }
+    uvec2 cell = (origin+q-gl_LocalInvocationID.xy)/16u;
+    uint tile = cell.y*cfg.pitch+cell.x;
     uint first = bins[tile], last = bins[tile+1];
-    uvec2 q = cell*16u+gl_LocalInvocationID.xy;
-    ivec2 at = ivec2(q+uvec2(cfg.left,cfg.top));
-    uint addr = q.y*cfg.width+q.x;
-    bool ok0 = q.x<cfg.width && q.y<cfg.height;
-    bool ok1 = q.x<cfg.width && q.y+8<cfg.height;
+    ivec2 at = ivec2(q+origin);
+    uint addr = offset+q.y*extent.x+q.x;
+    bool ok0 = q.x<extent.x && q.y<extent.y;
+    bool ok1 = q.x<extent.x && q.y+8<extent.y;
     uint lo = cfg.solid!=0 || !ok0 ? cfg.background : pixels[addr];
-    uint hi = cfg.solid!=0 || !ok1 ? cfg.background : pixels[addr+8*cfg.width];
+    uint hi = cfg.solid!=0 || !ok1 ? cfg.background : pixels[addr+8*extent.x];
     for(uint a=first; a<last; a+=128) {
         uint n = min(last-a,128u);
         uint lane = gl_LocalInvocationIndex;
@@ -81,6 +110,14 @@ void main()
         }
         barrier();
     }
+    if(cfg.solid>=4u) {
+        uint x=(cfg.solid>>4)&15u, y=(cfg.solid>>8)&15u;
+        uint pitch=extent.x-x;
+        if(q.x<x) return;
+        if(ok0 && q.y>=y) pixels[(q.y-y)*pitch+q.x-x]=packRegion(lo);
+        if(ok1 && q.y+8u>=y) pixels[(q.y+8u-y)*pitch+q.x-x]=packRegion(hi);
+        return;
+    }
     if(ok0) pixels[addr] = lo;
-    if(ok1) pixels[addr+8*cfg.width] = hi;
+    if(ok1) pixels[addr+8*extent.x] = hi;
 }

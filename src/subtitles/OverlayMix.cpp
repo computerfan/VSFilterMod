@@ -2,12 +2,19 @@
 #include "stdafx.h"
 #include <array>
 #include "OverlayMix.h"
+#include "WebStroke.h"
 #include "MatteDepth.h"
 #include "StillNoise.h"
 #ifdef _M_X64
 #include "StampMix.h"
+#if defined(_M_X64) && !defined(VSFM_DISABLE_FLAT_RANGE)
+#include "FlatRange.h"
 #endif
-#ifdef VMOD_VULKAN
+#endif
+#if (defined(_M_X64) || defined(__wasm_simd128__)) && !defined(VSFM_DISABLE_MASK_RAMP)
+#include "MaskRamp.h"
+#endif
+#if defined(VMOD_VULKAN) || (defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL))
 #include "../libass-vmod/gpu/Device.h"
 #endif
 #include "Blur.h"
@@ -16,6 +23,7 @@
 #include <memory>
 #include "DrawingJobs.h"
 #include "BigBlocks.h"
+#include "WebTextMask.h"
 #include "SeparableFilter.h"
 #include "NoiseClient.h"
 #include "GlassClient.h"
@@ -23,6 +31,8 @@
 #include <climits>
 #ifdef __EMSCRIPTEN__
 #include "../libass-vmod/platform/Simd.h"
+#include "../libass-vmod/platform/WebTiles.h"
+#include <atomic>
 #endif
 #ifdef __wasm_simd128__
 #include <wasm_simd128.h>
@@ -36,7 +46,16 @@ static thread_local bool s_share = false;
 void SetBlendShare(bool on) { s_share = on; }
 bool BlendShare() { return s_share && !s_isolated; }
 bool LayerShares() { return s_share; }
+#ifdef __EMSCRIPTEN__
+// 2 is a read of just the pixel currently being composed. A general
+// picture read always wins, regardless of the order of the two walks.
+// Both values still report readsVideo to all public clients.
+static thread_local unsigned char s_read = 0;
+void NoteLocalBlendRead() { if(!s_isolated && !s_read) s_read = 2; }
+bool OnlyLocalBlendRead() { return s_read == 2; }
+#else
 static thread_local bool s_read = false;
+#endif
 void SetPictureRead(bool on) { s_read = on; }
 void NotePictureRead(bool frame) { if (frame || !s_isolated) s_read = true; }
 bool PictureRead() { return s_read; }
@@ -978,6 +997,71 @@ static inline v128_t MixFour(v128_t dst, v128_t rgb, v128_t alpha)
     return wasm_v128_or(wasm_u16x8_shr(rb,8),wasm_v128_andnot(ga,mask));
 }
 
+// Flat blending truncates the channel product before the two
+// rounded opacity and source-over operations. Keep the exact same
+// arithmetic for an immediate draw and a deferred mask replay.
+template<MOD_BLEND Mode>
+static inline v128_t MixFlatFour(v128_t p,v128_t alpha,v128_t solid)
+{
+    const auto m=wasm_i16x8_splat(255);
+    auto product=[&](v128_t p,v128_t c) {
+        if(Mode==BLEND_SCREEN) p=wasm_i16x8_sub(m,p);
+        const auto t=wasm_i16x8_add(wasm_i16x8_mul(p,c),wasm_i16x8_splat(1));
+        const auto q=wasm_u16x8_shr(wasm_i16x8_add(t,wasm_u16x8_shr(t,8)),8);
+        return Mode==BLEND_SCREEN ? wasm_i16x8_sub(m,q) : q;
+    };
+    v128_t result;
+    if(Mode==BLEND_DIFFERENCE)
+        result=wasm_v128_or(wasm_u8x16_sub_sat(p,solid),wasm_u8x16_sub_sat(solid,p));
+    else
+    {
+        const auto rb=product(wasm_v128_and(p,m),wasm_v128_and(solid,m));
+        const auto ga=product(wasm_u16x8_shr(p,8),wasm_u16x8_shr(solid,8));
+        result=wasm_v128_or(rb,wasm_i16x8_shl(ga,8));
+    }
+    return MixFour(p,wasm_v128_and(result,wasm_i32x4_splat(0xffffff)),alpha);
+}
+
+// This row always follows an observed fully opaque first body. Even
+// on a pending-mask barrier or atlas overflow its destination has no
+// video contribution, so shareAlpha cannot change the result.
+template<bool Packed, MOD_BLEND Mode>
+static void LocalBlendRow128(DWORD* dst,const BYTE* s,int x,int end,DWORD ink,bool body,bool high)
+{
+    const DWORD opacity=ink>>24;
+    if(!opacity) return;
+    if(Packed) ink=((ink&255)<<16) | (ink&0xff00) | ((ink>>16)&255);
+    constexpr DWORD flip=Packed ? 0xff000000u : 0;
+    const auto mask=wasm_i16x8_splat(255);
+    const auto solid=wasm_i32x4_splat(Mode==BLEND_SCREEN ? ~ink : ink);
+    const auto toggle=wasm_i32x4_splat(flip);
+    for(;x+8<=end;x+=8)
+    {
+        // Always load a complete pair from its even address, including
+        // the rightmost pixel of a full-outline body.
+        const auto pair=wasm_v128_load(s+2*x);
+        const auto lo=wasm_v128_and(pair,mask), hi=wasm_u16x8_shr(pair,8);
+        const auto k=body ? (high ? hi : lo) : wasm_u16x8_sub_sat(hi,lo);
+        if(!wasm_v128_any_true(k)) continue;
+        const auto a=opacity==255 ? k : Rounded255(wasm_i16x8_mul(k,wasm_i16x8_splat(opacity)));
+        auto apply=[&](int off,v128_t alpha) {
+            const auto d=wasm_v128_xor(wasm_v128_load(dst+off),toggle);
+            const auto b=MixFlatFour<Mode>(d,alpha,solid);
+            wasm_v128_store(dst+off,wasm_v128_xor(b,toggle));
+        };
+        apply(x,wasm_i16x8_shuffle(a,a,0,0,1,1,2,2,3,3));
+        apply(x+4,wasm_i16x8_shuffle(a,a,4,4,5,5,6,6,7,7));
+    }
+    for(;x<end;++x)
+    {
+        const int k=body ? s[2*x+int(high)] : int(s[2*x+1])-s[2*x];
+        if(k<=0) continue;
+        DWORD d=dst[x]^flip;
+        const DWORD b=blendMixColor(&d,&ink,Mode);
+        dst[x]=ColourOver(d,b,Of255(k*opacity))^flip;
+    }
+}
+
 template<bool Packed = false>
 static void PlainRow128(DWORD* dst, const byte* s, int x, int end, DWORD color, bool body)
 {
@@ -1039,7 +1123,8 @@ static void VideoRow(vmod::FrameBackup* backup, int y, int x, int w, DWORD* dst,
 #endif
 
 #ifdef __EMSCRIPTEN__
-PlainBatch::PlainBatch(const SubPicDesc& spd, bool enable)
+static bool WaitingForGlow();
+PlainBatch::PlainBatch(const SubPicDesc& spd, bool enable, bool waitForMask)
 #else
 void PlainBatch::Commit()
 {
@@ -1052,16 +1137,23 @@ void PlainBatch::Start(const SubPicDesc& spd, bool enable)
 #endif
 {
     if(active) active->Finish();
-    if(!enable || spd.bpp!=32 || spd.pitch!=4*spd.w) return;
 #ifdef __EMSCRIPTEN__
-    if(BlendShare()
+    packedTarget = spd.packed;
+    if(waitForMask) return; // BeginMatte either activates this batch or clears the target
+    if(enable && spd.bpp==32 && spd.pitch==4*spd.w && (BlendShare()
 #ifdef VMOD_WEB_HELPERS
        || vsfm::WebWorkers().Capacity()>1
 #endif
-       ) active = this;
+       )) active = this;
+    else if(packedTarget) packedTarget->Clear();
 #else
+    if(!enable || spd.bpp!=32 || spd.pitch!=4*spd.w) return;
+#ifdef VMOD_NATIVE_REGION
+    region = spd.regionPass;
+#endif
     backup = spd.backup;
-    if(backup && vsfm::HasAVX2()) active = this;
+    surface = spd.bits;
+    if(surface && vsfm::HasAVX2()) active = this;
 #endif
 }
 
@@ -1072,9 +1164,75 @@ PlainBatch::~PlainBatch()
 }
 
 #ifdef __EMSCRIPTEN__
-template<bool Packed>
-#endif
+void PlainBatch::BeginMatte(const Rasterizer::GroupLayer& layer, CRect box)
+{
+    if(!active && packedTarget && BlendShare() && !PictureRead() &&
+       !WaitingForGlow() && (layer.ranges || box.IsRectEmpty() ||
+          int64_t(box.Width())*box.Height()<=256*1024))
+    {
+        active = this;
+        matte = &layer;
+        matteBox = box;
+    }
+    else if(packedTarget) packedTarget->Clear();
+}
+
+// Always return frame coordinates. A small drawing may be below the
+// convex converter threshold. In that case keep all its actual samples.
+vsfm::RimRow PlainBatch::MatteRow(int y) const
+{
+    if(y<matteBox.top || y>=matteBox.bottom) return {};
+    if(!matte->ranges)
+    {
+        const uint16_t a=uint16_t(matteBox.left), b=uint16_t(matteBox.right);
+        return {a,b,b,b};
+    }
+    if(unsigned(y-matte->y)>=unsigned(matte->ranges->h)) return {};
+    const auto& row=matte->ranges->rows[y-matte->y];
+    if(row.lo>=row.hi) return {};
+    auto clip=[&](int x) { return uint16_t(max(int(matteBox.left),min(int(matteBox.right),matte->x+x))); };
+    return {clip(row.lo),clip(row.left),clip(row.right),clip(row.hi)};
+}
+
+bool PlainBatch::AddMatte(const RasterizerNfo& info, COverlayGetter& getter)
+{
+    const auto& g=info.mod_grad;
+    if(!matte || !pristine || !count || count>=Limit-1 || !BlendShare() ||
+       g.matteBits!=matte->bits || g.matteChan || g.matteCard || g.maskOn!=2 ||
+       info.fw!=matte->w || info.fh!=matte->h || g.matteW!=info.fw || g.matteH!=info.fh ||
+       info.fbits==matte->bits || info.pitch!=info.fw*4 ||
+       info.fx<0 || info.fy<0 || info.w>info.fw-info.fx || info.h>info.fh-info.fy ||
+       int64_t(g.scrLeft)+g.xoffset!=info.fx ||
+       int64_t(g.scrBottom)-g.clipDiff-(info.h-1)!=info.fy ||
+       !SolidBase(info.fw,info.fh)) return false;
+    auto* masked=dynamic_cast<COverlayMasked*>(&getter);
+    DWORD ink;
+    const int split=info.Sung();
+    if(!masked || (split && split!=info.w) || !masked->FlatInk(!split,ink)) return false;
+    // Match the original double/truncation for every possible stored alpha.
+    // The alpha used by the shader is unassociated, in the range [0,255].
+    for(int k=0;k<256;++k)
+    {
+        const DWORD q=DWORD(g.maskLevel(k/255.0)*256);
+        const DWORD a=ink>>24;
+        if((a*q>>8)!=(a*(k+(k==255))>>8)) return false;
+    }
+    if(!(ink>>24) || matteBox.IsRectEmpty()) return true;
+    const int at=2*(info.yo*info.overlayp+info.xo);
+    pieces[count++]={{0,info.fx,info.fy,info.w,info.h,at,MaskedBody,ink,0,true},
+                     info.src,info.dst,info.pitch/4,2*info.overlayp,nullptr,info.xo};
+    hasMatte=true;
+    top=min(top,info.fy);
+    bottom=max(bottom,info.fy+info.h);
+    pixels+=int64_t(info.w)*info.h;
+    return true;
+}
+
+template<bool Packed, bool Strip>
+void PlainBatch::Rows(int first, int last, int from, int until, DWORD* strip) const
+#else
 void PlainBatch::Rows(int first, int last, int from, int until) const
+#endif
 {
     for(int i=0; i<count; ++i)
     {
@@ -1087,20 +1245,195 @@ void PlainBatch::Rows(int first, int last, int from, int until) const
         for(int y=max(first-p.top,0); y<end; ++y)
         {
             DWORD* dst = p.dst + ptrdiff_t(y)*p.pitch;
+#ifdef VMOD_NATIVE_REGION
+            if(!p.coverage)
+            {
+                std::fill_n(dst,p.w,p.first&0xffffff);
+                continue;
+            }
+#elif defined(__EMSCRIPTEN__)
+            if(Strip) dst=strip+ptrdiff_t(p.top+y-first)*p.pitch+p.left;
+#endif
             const BYTE* s = p.coverage + ptrdiff_t(y)*p.step;
 #ifdef __EMSCRIPTEN__
-            if(p.split>a) PlainRow128<Packed>(dst,s,a,min(b,p.split),p.first,p.body);
-            if(p.split<b) PlainRow128<Packed>(dst,s,max(a,p.split),b,p.second,p.body);
+            if(p.split==MaskedBody)
+            {
+                // BeforeWrite, Tiles, a packet overflow or a later effect
+                // must all replay the exact same ordered operation.
+                const int sy=p.top+y;
+                const auto row=MatteRow(sy);
+                if(row.lo>=row.hi) continue;
+                const auto* raw=matte->bits+size_t(sy)*matte->w+p.left;
+                const DWORD c=p.first;
+                const DWORD rgb=Packed ? ((c&255)<<16) | (c&0xff00) | ((c>>16)&255) : c;
+                constexpr DWORD flip=Packed ? 0xff000000u : 0;
+                row.paint(p.left,a,b,[&](int x,int z) {
+                    for(;x<z;++x)
+                    {
+                        const int level=255-(raw[x]>>24);
+                        const int alpha=((c>>24)*(level+(level==255)))>>8;
+                        if(alpha) dst[x]=ColourOver(dst[x]^flip,rgb,Of255(s[2*x]*alpha))^flip;
+                    }
+                });
+                const int lo=max(a,int(row.left)-p.left), hi=min(b,int(row.right)-p.left);
+                if(lo<hi) PlainRow128<Packed>(dst,s,lo,hi,c,true);
+                continue;
+            }
+            if(p.split<=-2)
+            {
+                const bool high=(p.offset&1)!=0;
+                if(p.split==-2) LocalBlendRow128<Packed,BLEND_DIFFERENCE>(dst,s-high,a,b,p.first,p.body,high);
+                else if(p.split==-3) LocalBlendRow128<Packed,BLEND_SCREEN>(dst,s-high,a,b,p.first,p.body,high);
+                else LocalBlendRow128<Packed,BLEND_MULTIPLY>(dst,s-high,a,b,p.first,p.body,high);
+                continue;
+            }
+            if(p.split<0)
+            {
+                // The packet can overflow, or a later mixer may force
+                // pending rows to be consumed before the mask changes.
+                PlainRow128<Packed>(dst,s,a,b,rowColors[p.first+y],true);
+                continue;
+            }
+            auto draw = [&](int x, int z) {
+                if(p.split>x) PlainRow128<Packed>(dst,s,x,min(z,p.split),p.first,p.body);
+                if(p.split<z) PlainRow128<Packed>(dst,s,max(x,p.split),z,p.second,p.body);
+            };
+            if(p.rim) p.rim[y].paint(p.origin,a,b,draw);
+            else draw(a,b);
 #else
-            VideoRow(backup,p.top+y,p.left,p.w,dst,s,p.split,p.first,p.second,p.body);
+            if(p.rim)
+                p.rim[y].paint(p.origin,0,p.w,[&](int x, int z) {
+                    const int split = max(0,min(z,p.split)-x);
+                    VideoRow(backup,p.top+y,p.left+x,z-x,dst+x,s+2*x,split,p.first,p.second,false);
+                });
+            else VideoRow(backup,p.top+y,p.left,p.w,dst,s,p.split,p.first,p.second,p.body);
 #endif
         }
     }
 }
 
+#if defined(VMOD_NATIVE_REGION) || defined(__EMSCRIPTEN__)
+static bool WaitingForGlow();
+
+bool PlainBatch::Solids(const SubPicDesc& spd, CRect& box, const SolidBody* bodies, size_t n)
+{
+    // Leave medium runs in order beside the other pending masks. A
+    // full background and the final region conversion can then share
+    // the same pass over the private frame. Keep large runs in bins.
+#ifdef __EMSCRIPTEN__
+    // Each full queue flushes in order below. The native binning threshold
+    // must not switch a packed frame to a full CPU upload for the next item.
+    if(!packedTarget || !packedTarget->atlas || WaitingForGlow()) return false;
+#else
+#ifdef VSFM_DISABLE_MEDIUM_RUNS
+    constexpr int SolidLimit = 32;
+#else
+    constexpr int SolidLimit = 1024;
+#endif
+    if(!region || backup || surface!=spd.bits || n>SolidLimit || WaitingForGlow()) return false;
+#endif
+    for(size_t i=0; i<n; ++i)
+    {
+        const CRect& c=bodies[i].clip;
+        if(c.left<0 || c.top<0 || c.right>spd.w || c.bottom>spd.h) return false;
+    }
+    // The masks stay borrowed until Finish or the next BeforeWrite.
+    for(size_t i=0; i<n; ++i)
+    {
+        const auto& b=bodies[i];
+        int x, y, w, h;
+        const auto* mask=b.word->Coverage(b.at.x,b.at.y,w,h,x,y);
+        if(!mask) continue;
+        const CRect r=b.clip & CRect(x,y,x+w,y+h);
+        if(r.IsRectEmpty()) continue;
+        box |= r;
+        if(!(b.color>>24)) continue;
+        const int ox=r.left-x, oy=r.top-y;
+#ifdef __EMSCRIPTEN__
+        // The atlas and the phase cache require a real mask and a stable
+        // identity, including for a solid background and for clipped words.
+        uint64_t& id=b.word->CoverageID();
+        if(!id) id=vsfm::WebMasks::NewId();
+        const int offset=2*(oy*w+ox);
+        auto* dst=static_cast<DWORD*>(spd.bits)+ptrdiff_t(r.top)*spd.w+r.left;
+        pieces[count++]={{id,int(r.left),int(r.top),r.Width(),r.Height(),offset,r.Width(),b.color,0,true},
+                         mask+offset,dst,spd.w,2*w,nullptr,ox};
+#else
+        const bool solid=(b.color>>24)==255 && b.word->FullBody(ox,oy,r.Width(),r.Height());
+        const BYTE* src=solid ? nullptr : mask+2*(size_t(oy)*w+ox);
+        auto* dst=static_cast<DWORD*>(spd.bits)+ptrdiff_t(r.top)*spd.w+r.left;
+        pieces[count++]={{0,int(r.left),int(r.top),r.Width(),r.Height(),0,r.Width(),b.color,0,true},
+                         src,dst,spd.w,2*w,nullptr,ox};
+#endif
+        top=min(top,int(r.top));
+        bottom=max(bottom,int(r.bottom));
+        pixels+=int64_t(r.Width())*r.Height();
+        if(count==Limit) Flush();
+    }
+    return true;
+}
+
+#endif
+
+#ifdef VMOD_NATIVE_REGION
+// Only the last, complete private surface may be returned in caller
+// format. Each band finishes all ordered blends before in-place conversion.
+void PlainBatch::FinishRegion(const SubPicDesc& spd, const CRect& box)
+{
+    if(active!=this) return;
+    if(!region || backup || !count || surface!=spd.bits || region->frame!=spd.bits ||
+       region->width!=spd.w || region->height!=spd.h)
+        return Finish();
+    const int w=box.Width(), h=box.Height();
+    if(box!=CRect(0,0,spd.w,spd.h))
+    {
+        // Never relocate an earlier blend or a borrowed video surface.
+        // Only a single untouched batch with a proven final rectangle
+        // can write its rows using the returned pitch from the outset.
+        if(!pristine || !region->intervals.empty() || region->ready ||
+           box.left<0 || box.top<0 || box.right>spd.w || box.bottom>spd.h ||
+           w<=0 || h<=0 || size_t(w)*h<=1024*1024)
+            return Finish();
+        for(int i=0; i<count; ++i)
+        {
+            const auto& p=pieces[i];
+            if(p.left<box.left || p.top<box.top || p.w<=0 || p.h<=0 ||
+               p.w>box.right-p.left || p.h>box.bottom-p.top || p.pitch!=spd.w ||
+               p.dst!=static_cast<DWORD*>(spd.bits)+size_t(p.top)*spd.w+p.left)
+                return Finish();
+        }
+        for(int i=0; i<count; ++i)
+        {
+            auto& p=pieces[i];
+            p.left-=box.left;
+            p.top-=box.top;
+            p.pitch=w;
+            p.dst=static_cast<DWORD*>(spd.bits)+size_t(p.top)*w+p.left;
+        }
+        region->packed=box;
+    }
+    active=nullptr;
+    const auto& first=pieces[0];
+    const bool opaque=!first.coverage && !first.left && !first.top && first.w==w && first.h==h;
+    const bool clear=region->dirty && !opaque;
+    vsfm::DrawingRows(h,1,[&](int a,int b) {
+        if(clear) std::fill_n(region->frame+size_t(a)*w,size_t(b-a)*w,0xff000000u);
+        Rows(a,b);
+        region->Convert(a,b,w);
+    },16,0);
+    region->dirty=false;
+    region->ready=true;
+    Clear();
+}
+#endif
+
 void PlainBatch::Clear()
 {
 #ifdef __EMSCRIPTEN__
+    colorCount = 0;
+    hasMatte = false;
+#endif
+#if defined(__EMSCRIPTEN__) || defined(VMOD_NATIVE_REGION)
     pristine = false;
 #endif
     count = bottom = 0;
@@ -1113,14 +1446,23 @@ void PlainBatch::Clear()
 // either a write or a free. This also works from a rasterizer destructor.
 void PlainBatch::BeforeWrite()
 {
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+    Rasterizer::WebBlurRun::Replay();
+#endif
     if(active && active->count)
     {
+#ifdef VMOD_NATIVE_REGION
+        if(active->region) active->region->Clear(true);
+#elif defined(__EMSCRIPTEN__)
+        if(active->packedTarget) active->packedTarget->Clear(true);
+#endif
         active->Rows(active->top,active->bottom);
         active->Clear();
     }
 }
 
-bool PlainBatch::Add(const RasterizerNfo& info, bool body, DWORD first, DWORD second, uint64_t* id)
+bool PlainBatch::Add(const RasterizerNfo& info, bool body, DWORD first, DWORD second, uint64_t* id, bool full,
+                     const vsfm::RimRow* rim)
 {
     uint64_t mask = 0;
 #ifdef __EMSCRIPTEN__
@@ -1128,25 +1470,40 @@ bool PlainBatch::Add(const RasterizerNfo& info, bool body, DWORD first, DWORD se
     if(!*id) *id = vsfm::WebMasks::NewId();
     mask = *id;
 #else
-    // Only the original video surface uses this rollback log. Prepare
-    // both vectors before lending any rows to the worker pool.
-    if(info.mod_grad.maskOn || info.mod_grad.borders || shares(&info) ||
+    // A transparent overlay has no caller-owned pixels to back up.
+    // Restrict both paths to the original surface. For a video frame
+    // prepare the rollback log before lending rows to the pool.
+    if(surface!=info.fbits || info.mod_grad.maskOn || info.mod_grad.borders || shares(&info) ||
        info.fx<0 || info.fy<0 || info.w>info.fw-info.fx || info.h>info.fh-info.fy ||
-       !backup->Prepare(info.fbits)) return false;
+       (backup && !backup->Prepare(info.fbits))) return false;
 #endif
     const BYTE* src = body ? info.s : info.src;
     const int at = 2*(info.yo*info.overlayp+info.xo)+int(src-info.src);
-    pieces[count++] = {{mask,info.fx,info.fy,info.w,info.h,at,info.Sung(),first,second,body},
-                       src,info.dst,info.pitch/4,2*info.overlayp};
+    const int split=info.Sung();
+#ifdef VMOD_NATIVE_REGION
+    if(full && region && !backup && (split==0 || split==info.w || first==second))
+    {
+        const DWORD c=split ? first : second;
+        if((c>>24)==255) { src=nullptr; first=c; }
+    }
+#endif
+    pieces[count++] = {{mask,info.fx,info.fy,info.w,info.h,at,split,first,second,body},
+                       src,info.dst,info.pitch/4,2*info.overlayp,rim,info.xo};
     top = min(top,info.fy);
     bottom = max(bottom,info.fy+info.h);
     pixels += int64_t(info.w)*info.h;
-    if(count == Limit)
 #ifdef __EMSCRIPTEN__
-        Finish();
-#else
-        Flush();
+    // Flushing a full queue loses the direct RGBA and tile paths. Extend
+    // pristine WebGPU overlays or batches with an opaque first mask.
+    // The normal lifetime barriers still consume borrowed masks before use
+    // of any other mixer or a write to their backing storage.
+    if(count == 768 && (!packedTarget || !packedTarget->atlas)) Flush();
+    if(count == 1536 && !(pristine && packedTarget && packedTarget->atlas &&
+       packedTarget->layers && pixels <= int64_t(info.fw)*info.fh*2)) Flush();
+    if(count == CacheLimit && !(pristine && packedTarget && BlendShare() &&
+       size_t(info.fw)*info.fh>=128*1024 && (packedTarget->atlas || SolidBase(info.fw,info.fh)))) Flush();
 #endif
+    if(count == Limit) Flush();
     return true;
 }
 
@@ -1157,10 +1514,13 @@ bool PlainBatch::Add(const RasterizerNfo& info, bool body, DWORD first, DWORD se
 // in order inside the changed interval. Nothing here retains borrowed data.
 bool PlainBatch::Reuse(int packedHeight) const
 {
-    if(!count || pixels < 8192 || !BlendShare()) return false;
+    if(hasMatte) return false;
+    if(PictureRead()) return false;
+    if(colorCount) return false;
+    if(!count || count>CacheLimit || pixels < 8192 || !BlendShare()) return false;
     struct Saved
     {
-        Paint paint[Limit];
+        Paint paint[CacheLimit];
         std::unique_ptr<DWORD[]> image;
         int count = 0, capacity = 0;
         bool valid = false, packed = false;
@@ -1261,12 +1621,182 @@ bool PlainBatch::Reuse(int packedHeight) const
 
 #endif
 
+#ifdef __EMSCRIPTEN__
+// Gather each borrowed RG8 mask once, even when a later paint reuses
+// it after other shadows or glyphs. A narrow clipped run need not have
+// the pitch of the widest line. Keep the draw records in script order.
+bool PlainBatch::Stream(DWORD* out, int w, int h, bool& stroke) const
+{
+    constexpr int Max=48, Bands=64, Ops=4+Bands*4;
+    if(count>Max || !count || h>Bands*32 || w>4096 || w*h<8192 ||
+       pixels<16384 || colorCount || hasMatte) return false;
+    const int prefix=Ops+12*count;
+    struct Group {
+        uint64_t mask;
+        int pitch,x,y,r,b;
+        unsigned start;
+    };
+    struct History {
+        Group group[Max];
+        int count, paints;
+        uint64_t serial;
+    };
+    static thread_local History last{};
+    Group g[Max];
+    const BYTE* data[Max];
+    int index[Max], n=0;
+    for(int i=0;i<count;++i)
+    {
+        const auto& p=pieces[i];
+        if(!p.coverage || !p.mask || p.rim || p.step<=0 || (p.step&1) ||
+           p.split<0 || p.offset<0 || p.w<=0 || p.h<=0) return false;
+        const int x=(p.offset%p.step)/2, y=p.offset/p.step;
+        if(x+p.w>p.step/2) return false;
+        const BYTE* base=p.coverage-p.offset;
+        int j=0;
+        for(;j<n;++j) if(g[j].mask==p.mask && g[j].pitch==p.step && data[j]==base) break;
+        index[i]=j;
+        if(j==n)
+        {
+            g[n]={p.mask,p.step,x,y,x+p.w,y+p.h,0};
+            data[n++]=base;
+        }
+        else
+        {
+            auto& a=g[j];
+            a.x=min(a.x,x); a.r=max(a.r,x+p.w);
+            a.y=min(a.y,y); a.b=max(a.b,y+p.h);
+        }
+    }
+    size_t size=prefix;
+#ifdef VSFM_WEB_STROKE
+    const vsfm::WebStroke::Slot* jobs[Max]={};
+    unsigned lines=0, extra=0;
+    for(int i=0;i<n;++i)
+        if((jobs[i]=vsfm::WebStroke::Find(data[i])))
+        {
+            const auto& a=g[i];
+            const auto& job=*jobs[i];
+            if(a.pitch!=2*job.w || a.r>job.w || a.b>job.h) return false;
+            lines+=job.h;
+            extra+=job.Pitch()*job.h/2;
+            size+=job.data.size()+4*job.h;
+        }
+    if(lines>4096 || extra>4*1024*1024 || size>size_t(w)*h) return false;
+    stroke=lines!=0;
+#endif
+    bool same=n==last.count && count==last.paints;
+    for(int i=0;i<n;++i)
+    {
+        auto& a=g[i];
+        const auto& b=last.group[i];
+        same=same && a.mask==b.mask && a.pitch==b.pitch &&
+             a.x==b.x && a.y==b.y && a.r==b.r && a.b==b.b;
+#ifdef VSFM_WEB_STROKE
+        if(jobs[i]) continue;
+#endif
+        a.start=unsigned(size*2);
+        size+=(size_t(a.r-a.x)*(a.b-a.y)+1)/2;
+        if(size>size_t(w)*h) return false;
+    }
+#ifdef VSFM_WEB_STROKE
+    if(stroke)
+    {
+        unsigned at=prefix, base=prefix+4*lines, cursor=unsigned(size);
+        // WGSL reads one row descriptor per workgroup. Scratch starts
+        // beyond all immutable words and is disjoint for every row.
+        for(int i=0;i<n;++i) if(jobs[i])
+        {
+            const auto& job=*jobs[i];
+            auto& a=g[i];
+            a.x=a.y=0; a.r=job.Pitch(); a.b=job.h;
+            a.start=2*cursor;
+            std::memcpy(out+base,job.data.data(),4*job.data.size());
+            for(int y=0;y<job.h;++y)
+            {
+                out[at++]=base;
+                out[at++]=cursor;
+                out[at++]=job.Pitch()|(job.h<<16);
+                out[at++]=unsigned(y)|(job.ry<<16);
+                cursor+=job.Pitch()/2;
+            }
+            base+=unsigned(job.data.size());
+        }
+    }
+#endif
+    auto* info=reinterpret_cast<int32_t*>(out);
+    for(int i=0;i<Bands;++i)
+    {
+        auto* band=info+4+i*4;
+        band[0]=count; band[1]=0; band[2]=w; band[3]=0;
+    }
+    for(int i=0;i<count;++i)
+    {
+        const auto& p=pieces[i];
+        const auto& a=g[index[i]];
+        const int x=(p.offset%p.step)/2-a.x, y=p.offset/p.step-a.y;
+        auto* op=info+Ops+12*i;
+        op[0]=p.left; op[1]=p.top; op[2]=p.w; op[3]=p.h;
+        op[4]=int(a.start)+y*(a.r-a.x)+x; op[5]=a.r-a.x;
+        op[6]=p.body ? (p.offset&1) : 2; op[7]=p.split;
+        op[8]=int32_t(p.first); op[9]=int32_t(p.second);
+        op[10]=op[11]=0;
+        for(int b=p.top/32;b<=(p.top+p.h-1)/32;++b)
+        {
+            auto* band=info+4+4*b;
+            band[0]=min(band[0],i); band[1]=i+1;
+            band[2]=min(band[2],p.left); band[3]=max(band[3],p.left+p.w);
+        }
+    }
+    for(int i=0;i<n;++i)
+    {
+        const auto& a=g[i];
+#ifdef VSFM_WEB_STROKE
+        if(jobs[i]) continue;
+#endif
+        const auto* p=data[i]+size_t(a.y)*a.pitch+2*a.x;
+        auto* dst=reinterpret_cast<BYTE*>(out)+2*a.start;
+        const int width=2*(a.r-a.x);
+        if(width==a.pitch) std::memcpy(dst,p,size_t(width)*(a.b-a.y));
+        else for(int j=0;j<a.b-a.y;++j)
+            std::memcpy(dst+j*width,p+size_t(j)*a.pitch,width);
+        if(((a.r-a.x)*(a.b-a.y))&1) std::memset(dst+width*(a.b-a.y),0,2);
+    }
+#ifdef VSFM_WEB_STROKE
+    if(stroke)
+    {
+        out[0]=DWORD(size); out[1]=prefix;
+        out[2]=lines; out[3]=extra;
+        return true;
+    }
+#endif
+    if(!same)
+    {
+        last.serial=vsfm::WebMasks::NewId();
+        last.count=n;
+        last.paints=count;
+        std::copy_n(g,n,last.group);
+    }
+    out[0]=DWORD(size); out[1]=prefix;
+    out[2]=DWORD(last.serial); out[3]=DWORD(last.serial>>32);
+    return true;
+}
+#endif
+
 // An intervening direct draw or a full queue is a barrier. Preserve
 // the ability to batch subsequent pieces after this one is consumed.
 void PlainBatch::Flush()
 {
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+    Rasterizer::WebBlurRun::Replay();
+#endif
+#ifdef VMOD_NATIVE_REGION
+    pristine = false;
+    if(region) region->Clear();
+#endif
 #ifdef __EMSCRIPTEN__
     pristine = false;
+    if(packedTarget) packedTarget->Clear();
 #endif
     if(active!=this || !count) return;
     Finish();
@@ -1279,6 +1809,7 @@ void PlainBatch::Flush()
 // Divide the target into 32-row intervals to limit the per-pixel loop.
 bool PlainBatch::Masks(DWORD* out, int w, int h) const
 {
+    if(colorCount) return false;
     constexpr int Bands=64, Max=48;
     if(count>Max || h>Bands*32 || w>4096 || w*h<16384 || pixels<49152) return false;
     constexpr unsigned Prefix=4+4*Bands+12*Max;
@@ -1307,7 +1838,10 @@ bool PlainBatch::Masks(DWORD* out, int w, int h) const
         for(;j<count && pieces[j].mask==p.mask;++j)
         {
             const auto& q=pieces[j];
-            if(q.step!=p.step || q.offset<0 || q.coverage-q.offset!=p.coverage-p.offset) return false;
+            // A rim may omit the full and empty parts of its mask.
+            // Only Rows can consume these strips without materializing
+            // both planes. Never copy their unspecified bytes to GL.
+            if(q.rim || q.step!=p.step || q.offset<0 || q.coverage-q.offset!=p.coverage-p.offset) return false;
             const int x=(q.offset%p.step)/2, y=q.offset/p.step;
             if(q.w>p.step/2-x) return false;
             l=min(l,x); r=max(r,x+q.w);
@@ -1355,12 +1889,813 @@ bool PlainBatch::Masks(DWORD* out, int w, int h) const
     return true;
 }
 
+// The first piece can replace the transparent base if every sampled
+// byte is fully covered. Keep only the result for the last immutable
+// mask and crop. The same mask may be placed or coloured differently.
+bool PlainBatch::SolidBase(int w, int h) const
+{
+    const auto& p = pieces[0];
+#ifdef VMOD_ACCEL
+#ifdef VSFM_WEB_TEXT_MASK
+    if(vsfm::WebTextMask::Kind(p)) return false;
+#endif
+    if(auto* run=Rasterizer::WebBlurRun::display; run && run->Find(p.coverage-p.offset)>=0) return false;
+#endif
+    if(p.split<0 || !p.body || !p.mask || p.w!=w || p.h!=h || (p.split>0 && p.split<w && p.first!=p.second) ||
+       ((p.split ? p.first : p.second)>>24)!=255) return false;
+    struct Check
+    {
+        uint64_t id;
+        int offset, step, w, h;
+        bool solid;
+    };
+    static thread_local Check last{};
+    if(last.id==p.mask && last.offset==p.offset && last.step==p.step && last.w==w && last.h==h)
+        return last.solid;
+    last={p.mask,p.offset,p.step,w,h,false};
+    const auto full = wasm_i16x8_splat(255);
+    for(int y=0; y<h; ++y)
+    {
+        const BYTE* s=p.coverage+ptrdiff_t(y)*p.step;
+        int x=0;
+        auto all=full;
+        // An outline used as a body starts on the second byte. Keep
+        // the last sample scalar to avoid reading past the row.
+        for(; x+8<w; x+=8) all=wasm_v128_and(all,wasm_v128_load(s+2*x));
+        if(!wasm_i16x8_all_true(wasm_i16x8_eq(all,full))) return false;
+        for(; x<w; ++x) if(s[2*x]!=255) return false;
+    }
+    return last.solid=true;
+}
+
+// Negative split values -2/-3/-4 select difference, screen and multiply.
+// Prove the complete base before borrowing any such paint, so all
+// earlier exits (including BeforeWrite) can replay the same operation.
+bool PlainBatch::AddLocalBlend(const RasterizerNfo& info, DWORD ink, bool body)
+{
+    if(!pristine || !packedTarget || !packedTarget->atlas || !packedTarget->layers ||
+       !BlendShare() || !OnlyLocalBlendRead() || !(info.hdrK<0) || !count ||
+       count>=Limit-1 || !SolidBase(info.fw,info.fh)) return false;
+    if(!(ink>>24)) return true;
+    const int mode=info.mod_blendMode==BLEND_DIFFERENCE ? -2 :
+                   info.mod_blendMode==BLEND_SCREEN ? -3 : -4;
+    const auto* src=body ? info.s : info.src;
+    const int at=2*(info.yo*info.overlayp+info.xo)+int(src-info.src);
+    pieces[count++]={{0,info.fx,info.fy,info.w,info.h,at,mode,ink,0,body},
+                     src,info.dst,info.pitch/4,2*info.overlayp,nullptr,info.xo};
+    top=min(top,info.fy);
+    bottom=max(bottom,info.fy+info.h);
+    pixels+=int64_t(info.w)*info.h;
+    return true;
+}
+
+#ifdef VMOD_ACCEL
+// A Gaussian run borrows its masks up to the last presenter barrier.
+// The flags 11 in op[4] select a cropped view of a packed job plane.
+// Every offset is in 32-bit words except the byte offset and stride
+// inside a view. frame[1] carries the job count above the tile pitch.
+struct GaussianAtlas
+{
+    Rasterizer::WebBlurRun* run=Rasterizer::WebBlurRun::display;
+    unsigned used=0;
+
+    template<class Piece>
+    static bool Redirect(Piece* pieces, int count)
+    {
+        // Redirect a proven identical pair before packing either lane.
+        // Replay also materializes the aliases on CPU, so this is safe on
+        // overflow as long as every pointer is borrowed from the same run.
+        if(auto* run=Rasterizer::WebBlurRun::display)
+            for(int i=0;i<count;++i)
+            {
+                auto& p=pieces[i];
+                if(!p.coverage || p.offset<0) return false;
+                const int j=run->Find(p.coverage-p.offset);
+                if(j<0) continue;
+                const auto& q=run->pending[j];
+                if(!p.body || p.rim || p.step!=2*q.w || p.w>q.w-(p.offset/2)%q.w ||
+                   p.h>q.h-p.offset/2/q.w) return false;
+                p.coverage=q.pixels+p.offset;
+            }
+        return true;
+    }
+
+    template<class Piece>
+    int Job(const Piece& p, int64_t& area)
+    {
+        const int j=run->Find(p.coverage-p.offset);
+        if(j<0) return -1;
+        const auto& q=run->pending[j];
+        if((p.offset&1)!=q.plane) return -1;
+        if(!(used&(1u<<j))) area+=int64_t(q.w)*q.h;
+        used|=1u<<j;
+        return j;
+    }
+
+    template<class Piece>
+    bool Publish(DWORD* frame, int limit, const Piece* pieces, const int* start,
+                 int first, int count, int records)
+    {
+        // Each job owns one byte plane followed by its taps. Two-word
+        // views point into that plane. Multiple colours can crop it
+        // independently. The trailing job list stays inside the cap.
+        unsigned pos=frame[0], view[16]={}, n=0;
+        for(unsigned j=0;j<run->pending.size();++j)
+        {
+            if(!(used&(1u<<j))) continue;
+            const auto& p=run->pending[j];
+            const unsigned length=((p.w+3)/4)*p.h+p.taps.size();
+            if(pos+length>unsigned(limit)) return false;
+            const vmod::Job job{p.pixels,nullptr,p.plane,p.w,p.h,p.taps.data(),int(p.taps.size())-1,
+                                p.divisor,0,0,0,p.from.data(),p.to.data()};
+            if(!vmod::packCanvasGaussian(job,frame+pos)) return false;
+            view[j]=pos;
+            pos+=length;
+            ++n;
+        }
+        for(int i=first;i<count;++i)
+        {
+            if(start[i]>=0) continue;
+            if(pos+2>unsigned(limit)) return false;
+            const int j=-start[i]-1, pixel=pieces[i].offset/2;
+            const int pitch=((run->pending[j].w+3)/4)*4;
+            const int dx=pixel%run->pending[j].w, dy=pixel/run->pending[j].w;
+            frame[records+8*(i-first)+4]=0xc0000000u | pos;
+            frame[pos++]=4*view[j]+dy*pitch+dx;
+            frame[pos++]=pitch;
+        }
+        if(pos+5*n>unsigned(limit)) return false;
+        const bool gaps=vmod::webGaussianCanvas()>=2;
+        for(unsigned j=0;j<run->pending.size();++j)
+        {
+            if(!view[j]) continue;
+            const auto& p=run->pending[j];
+            // gaussianBytes has zeroed every row outside these bounds.
+            // Carry the first/last in the spare upper halves only when
+            // the presenter can skip transfers of complete blank rows.
+            int top=0, bottom=p.h;
+            if(gaps && size_t(p.w)*p.h>=192*1024 && p.from.size()>=size_t(p.h) && p.to.size()>=size_t(p.h))
+            {
+                while(top<bottom && p.from[top]>=p.to[top]) ++top;
+                while(bottom>top && p.from[bottom-1]>=p.to[bottom-1]) --bottom;
+            }
+            frame[pos++]=p.w | (top<<16);
+            frame[pos++]=p.h | ((p.h-bottom)<<16);
+            frame[pos++]=view[j];
+            frame[pos++]=p.taps.size()-1;
+            frame[pos++]=p.divisor;
+        }
+        frame[0]=pos;
+        frame[1]|=n<<16;
+        run->Discard();
+        return true;
+    }
+};
+#endif
+
+// A private WebGPU packet for a solid or transparent base. Each 32x32 tile has
+// an ordered range of paint indices. Small and partial masks are dense.
+// Large masks have a 16x8 block map. A block is empty (0), solid (1)
+// or an absolute byte offset into the same, frame-sized scratch buffer.
+// At most 3/4 of the surface can be uploaded. On overflow discard the
+// entire packet and replay the still-borrowed paints via Tiles or Rows.
+bool PlainBatch::Atlas(DWORD* frame, int w, int h, DWORD base) const
+{
+    if((count < 2 && !colorCount
+#ifdef VMOD_ACCEL
+        && !Rasterizer::WebBlurRun::display
+#endif
+        ) || w>4096 || h>4096) return false;
+    const int cols=(w+31)/32, rows=(h+31)/32, tiles=cols*rows;
+    const bool tiled=vmod::tiles::supported(w,h);
+    constexpr int MaxJobs=8192;
+    unsigned jobs[MaxJobs];
+    // Integer translations can expose different rows of an unchanged
+    // mask. Store only the extents of constant runs. Mask identities
+    // follow the same invalidation rules as the composite reuse path.
+    struct RunIndex
+    {
+        uint64_t id;
+        int pitch,x,w;
+        struct Span { uint16_t lo, hi; } run[32];
+        int count;
+        void record(const Piece& p,int top)
+        {
+            count=0;
+            auto same=[&](int a,int b) {
+                const auto* s=p.coverage+size_t(a)*p.step;
+                const auto* t=p.coverage+size_t(b)*p.step;
+                int x=0;
+                for(;x+16<=2*p.w;x+=16)
+                    if(wasm_v128_any_true(wasm_v128_xor(wasm_v128_load(s+x),wasm_v128_load(t+x)))) return false;
+                return x==2*p.w || std::memcmp(s+x,t+x,2*p.w-x)==0;
+            };
+            // Only an aligned 8-row strip can consume this proof. Probe
+            // its far edge first to reject scattered and curved shapes.
+            for(int a=0;a+16<=p.h && count<32;)
+            {
+                if(!same(a,a+15)) { ++a; continue; }
+                int b=a+1;
+                while(b<p.h && same(a,b)) ++b;
+                if(b>=a+16) run[count++]={uint16_t(top+a),uint16_t(top+b)};
+                a=b;
+            }
+        }
+    };
+    static thread_local RunIndex constant[128]{};
+    int num=0, start[Limit], refs=0, cursor=0;
+    bool sparse[Limit];
+#ifdef VSFM_WEB_TEXT_MASK
+    bool mono[Limit];
+#ifdef VSFM_WEB_ROW_ATLAS
+    vsfm::WebTextMask::RowAtlas rowAtlas;
+#endif
+#endif
+#ifdef VMOD_ACCEL
+    GaussianAtlas blur;
+#endif
+    // A shared immutable plane can be uploaded once. Hash collisions
+    // just miss the reuse. Each draw keeps its own geometry and colour.
+    uint16_t seen[256]={}, small[256]={};
+    // Separate words can rasterize to the same small, dense body. Compare
+    // every sampled byte. Placement, colours and karaoke stay per paint.
+    auto sameBody=[](const Piece& p,const Piece& q) {
+        if(p.w!=q.w || p.h!=q.h) return false;
+        if(p.coverage==q.coverage && p.step==q.step) return true;
+        if(p.step==2*p.w && q.step==p.step)
+            return std::memcmp(p.coverage,q.coverage,size_t(p.step)*p.h)==0;
+        const auto low=wasm_i16x8_splat(255);
+        for(int y=0;y<p.h;++y)
+        {
+            const auto* a=p.coverage+size_t(y)*p.step;
+            const auto* b=q.coverage+size_t(y)*q.step;
+            int x=0;
+            for(;x+8<=p.w;x+=8)
+            {
+                const auto d=wasm_v128_xor(wasm_v128_load(a+2*x),wasm_v128_load(b+2*x));
+                if(wasm_v128_any_true(wasm_v128_and(d,low))) return false;
+            }
+            for(;x<p.w;++x) if(a[2*x]!=b[2*x]) return false;
+        }
+        return true;
+    };
+    int64_t area=0;
+    // A solid first paint is already represented by the base word.
+    const int first=base ? 1 : 0;
+    for(int i=first;i<count;++i)
+    {
+        const auto& p=pieces[i];
+        if(!p.coverage || p.w<=0 || p.h<=0 || p.w>w || p.h>h) return false;
+#ifdef VSFM_WEB_TEXT_MASK
+        vsfm::WebTextMask::Slot* source=nullptr;
+        const int format=vsfm::WebTextMask::Kind(p,&source);
+        if(format<0) return false;
+        mono[i]=format!=0;
+#ifdef VSFM_WEB_ROW_ATLAS
+        if(source && source->rows)
+        {
+            if(!blur.run && rowAtlas.Add(*source,p,i))
+            {
+                area+=int64_t(p.w)*p.h;
+                if(area>int64_t(w)*h*6) return false;
+                start[i]=-1;
+                sparse[i]=false;
+                continue;
+            }
+            vsfm::WebTextMask::Resolve(*source);
+        }
+#endif
+#endif
+        // An outline can have an unmaterialized centre. Only its two
+        // edge intervals contain samples, even after clipping. Send those
+        // intervals instead of allocating and scanning the empty rectangle.
+#ifdef VMOD_ACCEL
+        if(blur.run)
+        {
+            const int job=blur.Job(p,area);
+            if(job>=0)
+            {
+                if(area>int64_t(w)*h*6) return false;
+                start[i]=-1-job;
+                sparse[i]=false;
+                continue;
+            }
+        }
+#endif
+        sparse[i]=p.w>=64 && p.h>=8 && !p.rim;
+        if(p.rim)
+        {
+            if(p.body) return false;
+            const int n=(p.h+7)/8;
+            if(n>MaxJobs-num) return false;
+            for(int y=0;y<n;++y) jobs[num++]=(i<<16)|y;
+            start[i]=cursor;
+            cursor+=3*p.h;
+            continue;
+        }
+        if(sparse[i])
+        {
+            const auto key=uint32_t(reinterpret_cast<uintptr_t>(p.coverage));
+            auto& entry=seen[(key*0x9e3779b9u)>>24];
+            if(entry)
+            {
+                const int j=entry-1;
+                const auto& q=pieces[j];
+                if(p.coverage==q.coverage && p.step==q.step && p.offset==q.offset &&
+                   p.w==q.w && p.h==q.h && p.body==q.body)
+                {
+                    start[i]=start[j];
+                    continue;
+                }
+            }
+            entry=uint16_t(i+1);
+        }
+#ifdef VSFM_WEB_TEXT_MASK
+        else if(mono[i]) {} // no shared-pair probe for a private R8 word
+#endif
+        else if(p.body && !p.rim && !(p.offset&1) &&
+                (p.w*p.h<=2048 || ((p.w<=8 || p.h<=8) && p.w*p.h<=8192)))
+        {
+            // Even offsets guarantee a complete pair for the final SIMD
+            // lane. The four edge samples only select a candidate slot.
+            const auto* mid=p.coverage+size_t(p.h/2)*p.step;
+            const int x=2*(p.w/2);
+            const uint32_t edges=mid[0] | (uint32_t(mid[2*(p.w-1)])<<8) |
+                (uint32_t(p.coverage[x])<<16) | (uint32_t(p.coverage[size_t(p.h-1)*p.step+x])<<24);
+            const uint32_t shape=(uint32_t(p.w)<<16) | uint32_t(p.h);
+            auto& entry=small[((shape^edges)*0x9e3779b9u)>>24];
+            if(entry && sameBody(p,pieces[entry-1]))
+            {
+                start[i]=start[entry-1];
+                continue;
+            }
+            entry=uint16_t(i+1);
+        }
+        // Apply the work limit to the actual number of samples packed.
+        // The independent per-cell draw limit still counts every layer.
+        area+=int64_t(p.w)*p.h;
+        if(area>int64_t(w)*h*6) return false;
+        const int n=sparse[i] ? (p.h+7)/8 : 1;
+        if(n>MaxJobs-num) return false;
+        const RunIndex* runs=nullptr;
+        int top=0, next=0;
+        if(sparse[i] && p.body && p.mask && p.split>=0 && p.h>=32 &&
+#ifdef VSFM_WEB_TEXT_MASK
+           !mono[i] &&
+#endif
+           p.step>=2*p.w && p.offset>=0 && !(p.offset&1))
+        {
+            top=p.offset/p.step;
+            const int x=p.offset%p.step;
+            if(top+p.h<=65535 && x+2*p.w<=p.step)
+            {
+                auto& row=constant[p.mask&127];
+                if(row.id!=p.mask || row.pitch!=p.step || row.x!=x || row.w!=p.w)
+                {
+                    row.id=p.mask; row.pitch=p.step; row.x=x; row.w=p.w; row.count=-1;
+                }
+                else
+                {
+                    if(row.count<0) row.record(p,top);
+                    if(row.count>0) runs=&row;
+                }
+            }
+        }
+        for(int y=0;y<n;)
+        {
+            int repeat=1;
+            if(runs)
+            {
+                const int first=top+8*y;
+                while(next<runs->count && runs->run[next].hi<=first) ++next;
+                if(next<runs->count && runs->run[next].lo<=first)
+                {
+                    const int end=min(int(runs->run[next].hi),top+p.h);
+                    repeat=max(1,min(128,(end-first)/8));
+                }
+            }
+            jobs[num++]=(i<<16)|((repeat-1)<<9)|y;
+            y+=repeat;
+        }
+        start[i]=cursor;
+        cursor+=sparse[i] ? n*((p.w+15)/16) : (p.w*p.h+3)/4;
+    }
+    const int records=4+tiles+1, lists=records+8*(count-first);
+    if(lists+cursor>w*h*3/4) return false;
+    frame[1]=cols; frame[2]=base; frame[3]=h;
+    auto* index=frame+4;
+    std::fill_n(index,tiles+1,0);
+    // A single closed alpha group serves every masked draw. Only its two
+    // antialiased margins per row need bytes. Omit cells known transparent.
+    int edgeBytes=0;
+    struct Span { int begin, end; } bands[128];
+    if(hasMatte)
+    {
+        if(!base || !matte || w!=matte->w || h!=matte->h) return false;
+        for(int b=0;b<rows;++b) bands[b]={cols,0};
+        for(int y=0;y<h;++y)
+        {
+            const auto r=MatteRow(y);
+            if(r.lo>=r.hi) continue;
+            edgeBytes+=int(r.left)-r.lo+int(r.hi)-r.right;
+            Span& b=bands[y>>5];
+            b.begin=min(b.begin,int(r.lo)>>5);
+            b.end=max(b.end,(int(r.hi)+31)>>5);
+        }
+    }
+    // Both list passes visit the same clipped edge cells. Keep a
+    // bitset per 32-row strip in unused job slots. The second pass
+    // walks paints backwards but the strips in each paint forwards.
+    const int room=(MaxJobs-num)/4;
+    int saved=0;
+    auto visit=[&](const Piece& p, bool writing, auto emit) {
+        const int firstRow=p.top/32, endRow=(p.top+p.h-1)/32+1;
+        if(p.rim && writing) saved-=endRow-firstRow;
+        for(int y=firstRow; y<endRow; ++y)
+        {
+            if(!p.rim)
+            {
+                int a=p.left/32, b=(p.left+p.w+31)/32;
+                if(p.split==MaskedBody)
+                {
+                    a=max(a,bands[y].begin);
+                    b=min(b,bands[y].end);
+                }
+                for(int x=a;x<b;++x) emit(y*cols+x);
+                continue;
+            }
+            // A 4096-pixel-wide packet spans at most 128 cells. One
+            // operation per touched cell, even if both strips visit it.
+            const int mark=saved+y-firstRow;
+            unsigned scratch[4], *used=mark<room ? jobs+num+4*mark : scratch;
+            if(!writing || mark>=room)
+            {
+                std::fill_n(used,4,0u);
+                const int end=min(p.h,(y+1)*32-p.top);
+                for(int row=max(0,y*32-p.top); row<end; ++row)
+                    p.rim[row].paint(p.origin,0,p.w,[&](int a,int b) {
+                        for(int x=(p.left+a)/32;x<=(p.left+b-1)/32;++x)
+                            used[x>>5] |= 1u<<(x&31);
+                    });
+            }
+            for(int j=0;j<4;++j)
+                for(uint32_t bits=used[j];bits;bits&=bits-1)
+                    emit(y*cols+j*32+__builtin_ctz(bits));
+        }
+        if(p.rim && !writing) saved+=endRow-firstRow;
+    };
+    for(int i=first;i<count;++i)
+        visit(pieces[i],false,[&](int k) { ++index[k]; });
+    // Avoid excessive fragment loops in small, densely stacked areas.
+    int occupied=0;
+    for(int k=0;k<tiles;++k)
+    {
+        if(index[k]>128) return false;
+        if(index[k]) ++occupied;
+        refs+=index[k];
+    }
+    const int colors=lists+refs, mask=colors+colorCount;
+    const int data=mask+(hasMatte ? 3*h+(edgeBytes+3)/4 : 0);
+    const int words=data+cursor;
+    int limit=w*h*3/4;
+    if(words>limit) return false;
+    if(tiled)
+    {
+        // Each occupied cell can change at most four legacy 32x8
+        // tiles. Do not upload more than their rounded upper bound.
+        const vmod::tiles::Layout layout(w,h);
+        const int pitch=vmod::tiles::Pitch;
+        const int bound=layout.prefix+occupied*4*vmod::tiles::Size;
+        if(bound<=layout.limit) limit=min(limit,((bound+pitch-1)/pitch)*pitch);
+        if(words>limit) return false;
+    }
+    if(colorCount) std::memcpy(frame+colors,rowColors.get(),size_t(colorCount)*sizeof(DWORD));
+    if(hasMatte)
+    {
+        int at=(mask+3*h)*4;
+        auto* raw=reinterpret_cast<BYTE*>(frame);
+        if(edgeBytes&3) frame[data-1]=0;
+        for(int y=0;y<h;++y)
+        {
+            auto* line=frame+mask+3*y;
+            const auto r=MatteRow(y);
+            line[0]=unsigned(r.lo)|(unsigned(r.hi)<<16);
+            line[1]=unsigned(r.left)|(unsigned(r.right)<<16);
+            line[2]=at;
+            const DWORD* src=matte->bits+size_t(y)*w;
+            r.paint(0,0,w,[&](int a,int b) {
+                for(int x=a;x<b;++x) raw[at++]=BYTE(255-(src[x]>>24));
+            });
+        }
+    }
+    int end=lists;
+    for(int k=0;k<=tiles;++k) { end+=index[k]; index[k]=end; }
+    // Fill from the end of each range to preserve ASS source order.
+    for(int i=count-1;i>=first;--i)
+    {
+        const auto& p=pieces[i];
+        const int at=records+8*(i-first);
+        auto* op=frame+at;
+        op[0]=p.left; op[1]=p.top; op[2]=p.w; op[3]=p.h;
+        if(start[i]<0) op[4]=0; // The compute packet supplies the view.
+        else op[4]=p.rim ? 0x40000000u | (data+start[i]) :
+            sparse[i] ? 0x80000000u | (data+start[i]) : (data+start[i])*4;
+        // A normal split never exceeds the canvas width. Bit 31
+        // instead selects the exact CPU-generated colour for this row.
+        op[5]=p.split<=-2 ? 0x40000000u | DWORD(-p.split-2) :
+              p.split<0 ? 0x80000000u | (colors+p.first) : DWORD(p.split);
+        op[6]=p.first; op[7]=p.second;
+        if(p.split==MaskedBody)
+        {
+            // One flat colour was normalized on entry, including a fully
+            // unsung word. The now unused second colour carries a row base.
+            op[3]|=0x80000000u;
+            op[5]=p.w;
+            op[7]=mask;
+        }
+        visit(p,true,[&](int k){frame[--index[k]]=at;});
+    }
+    // Long runs sharing a sparse plane and an RGB colour only differ
+    // in origin and opacity. Reuse their existing list entries. Reserve
+    // the unused second colour of the first draw for its own coordinates.
+    if(refs>=2048 && count-first>=8 && w<=4096 && h<=4096 && lists<=65536)
+    {
+        auto compatible=[](const DWORD* a, const DWORD* b) {
+            return b[4]==a[4] && b[2]==a[2] && b[3]==a[3] &&
+                b[5]==a[5] && ((b[6]^a[6])&0xffffffu)==0;
+        };
+        auto item=[](const DWORD* p) {
+            return p[0] | (p[1]<<12) | (p[6]&0xff000000u);
+        };
+        for(int cell=0;cell<tiles;++cell)
+        {
+            const DWORD end=index[cell+1];
+            for(DWORD j=index[cell];j+4<=end;)
+            {
+                const DWORD head=frame[j];
+                auto* a=frame+head;
+                if((a[4]>>30)!=2 || a[5]!=a[2] || (a[3]&0x80000000u))
+                { ++j; continue; }
+                DWORD r=j+1;
+                while(r<end && compatible(a,frame+frame[r])) ++r;
+                if(r>=j+4)
+                {
+                    a[7]=item(a);
+                    frame[j]=0x80000000u | ((r-j)<<16) | head;
+                    for(DWORD t=j+1;t<r;++t) frame[t]=item(frame+frame[t]);
+                }
+                j=r;
+            }
+        }
+    }
+    // Parallel strips may contain the same vertical edge, even in
+    // different paints. Publish only complete immutable eight-row blocks.
+    std::atomic<unsigned> bars[64]{};
+    for(auto& slot : bars) slot.store(0,std::memory_order_relaxed);
+    std::atomic<int> next{words};
+    vsfm::DrawingJobs(num,[&](int j){
+        if(next.load(std::memory_order_relaxed)>limit) return;
+        const int i=jobs[j]>>16;
+        const auto& p=pieces[i];
+        if(p.rim)
+        {
+            const int y0=(jobs[j]&65535)*8, n=min(8,p.h-y0);
+            auto* rows=frame+data+start[i]+3*y0;
+            alignas(16) BYTE temp[4096*8];
+            int used=0;
+            for(int y=0;y<n;++y)
+            {
+                const auto* s=p.coverage+size_t(y0+y)*p.step;
+                auto* line=rows+3*y;
+                line[0]=line[1]=0;
+                line[2]=used;
+                p.rim[y0+y].paint(p.origin,0,p.w,[&](int a,int b) {
+                    *line++=unsigned(a)|(unsigned(b)<<16);
+                    int x=a;
+                    for(;x+8<=b;x+=8)
+                    {
+                        const auto v=wasm_v128_load(s+2*x);
+                        const auto d=wasm_u8x16_sub_sat(wasm_u16x8_shr(v,8),v);
+                        const auto edge=wasm_i8x16_shuffle(d,d,0,2,4,6,8,10,12,14,0,2,4,6,8,10,12,14);
+                        wasm_v128_store64_lane(temp+used,edge,0);
+                        used+=8;
+                    }
+                    for(;x<b;++x)
+                        temp[used++]=BYTE(max(0,int(s[2*x+1])-s[2*x]));
+                });
+            }
+            if(!used) return;
+            while(used&3) temp[used++]=0;
+            const int pos=next.fetch_add(used/4,std::memory_order_relaxed);
+            if(pos+used/4>limit) return;
+            std::memcpy(frame+pos,temp,used);
+            for(int y=0;y<n;++y) rows[3*y+2]+=pos*4;
+            return;
+        }
+        if(sparse[i])
+        {
+            const int band=jobs[j]&511, y0=band*8, n=min(8,p.h-y0);
+            const int copies=(jobs[j]>>9)&127;
+            const int blocks=(p.w+15)/16;
+            auto* map=frame+data+start[i]+band*blocks;
+            // The same eight scanlines often contain repeated bars or
+            // hard edges. All offsets stay local until this job publishes.
+            uint16_t previous[16]={};
+            uint32_t publish[256];
+            int barCount=0;
+            bool shared=false;
+            alignas(16) BYTE temp[4096*8];
+            int used=0;
+            for(int x=0;x<p.w;x+=16)
+            {
+                auto* block=temp+used;
+                v128_t any=wasm_i32x4_splat(0), all=wasm_i32x4_splat(-1);
+                for(int k=0;k<n;++k)
+                {
+                    const auto* s=p.coverage+size_t(y0+k)*p.step+2*x;
+                    v128_t v;
+#ifdef VSFM_WEB_TEXT_MASK
+                    if(mono[i])
+                    {
+                        const auto* line=p.coverage-p.offset/2+size_t(y0+k)*(p.step/2)+x;
+                        if(x+16<=p.w) v=wasm_v128_load(line);
+                        else
+                        {
+                            BYTE edge[16]={};
+                            std::memcpy(edge,line,p.w-x);
+                            v=wasm_v128_load(edge);
+                        }
+                    }
+                    else
+#endif
+                    // An outer-plane body can start at an odd byte offset.
+                    if(x+16<p.w || (x+16==p.w && !(p.offset&1)))
+                    {
+                        const auto a=wasm_v128_load(s), b=wasm_v128_load(s+16);
+                        const auto r=wasm_i8x16_shuffle(a,b,0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30);
+                        const auto g=wasm_i8x16_shuffle(a,b,1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31);
+                        v=p.body ? r : wasm_u8x16_sub_sat(g,r);
+                    }
+                    else
+                    {
+                        BYTE edge[16]={};
+                        for(int t=0;t<p.w-x;++t)
+                            edge[t]=p.body ? s[2*t] : BYTE(max(0,int(s[2*t+1])-s[2*t]));
+                        v=wasm_v128_load(edge);
+                    }
+                    wasm_v128_store(block+k*16,v);
+                    any=wasm_v128_or(any,v);
+                    all=wasm_v128_and(all,v);
+                }
+                if(!wasm_v128_any_true(any)) map[x/16]=0;
+                else if(!wasm_v128_any_true(wasm_v128_not(all))) map[x/16]=1;
+                else
+                {
+                    if(n==8 && blocks>=6)
+                    {
+                        const uint32_t shape=wasm_i8x16_bitmask(any) |
+                            (uint32_t(wasm_i8x16_bitmask(all))<<16);
+                        auto& last=previous[(shape*0x9e3779b9u)>>28];
+                        // Hashing selects a candidate only. Reuse requires
+                        // an exact match including every fractional edge.
+                        if(last && !std::memcmp(temp+(last-2),block,128))
+                        {
+                            map[x/16]=last;
+                            continue;
+                        }
+                        if(!wasm_v128_any_true(wasm_v128_xor(any,all)))
+                        {
+                            const unsigned index=(shape*0x9e3779b9u)>>26;
+                            const unsigned off=bars[index].load(std::memory_order_acquire);
+                            // Both are vertical repetitions. The eight input
+                            // rows are identical by the OR/AND test above.
+                            if(off && !std::memcmp(reinterpret_cast<const BYTE*>(frame)+off,block,16))
+                            {
+                                map[x/16]=0x80000000u|off;
+                                shared=true;
+                                continue;
+                            }
+                            publish[barCount++]=(index<<16)|used;
+                        }
+                        last=uint16_t(2+used);
+                    }
+                    map[x/16]=2+used;
+                    used+=16*n;
+                }
+            }
+            if(!used && !shared && !copies) return;
+            const int pos=next.fetch_add(used/4,std::memory_order_relaxed);
+            if(pos+used/4>limit) return;
+            std::memcpy(frame+pos,temp,used);
+            for(int j=0;j<barCount;++j)
+            {
+                const auto r=publish[j];
+                bars[r>>16].store(pos*4+(r&65535u),std::memory_order_release);
+            }
+            for(int x=0;x<blocks;++x)
+                if(map[x]>1) map[x]=(map[x]>>31) ? (map[x]&0x7fffffffu) : map[x]+pos*4-2;
+            for(int r=1;r<=copies;++r)
+                std::memcpy(map+r*blocks,map,blocks*sizeof(*map));
+            return;
+        }
+        auto* dst=reinterpret_cast<BYTE*>(frame+data+start[i]);
+        frame[data+start[i]+(p.w*p.h-1)/4]=0;
+#ifdef VSFM_WEB_TEXT_MASK
+        if(mono[i])
+        {
+            const auto* source=p.coverage-p.offset/2;
+            if(p.step==2*p.w) std::memcpy(dst,source,size_t(p.w)*p.h);
+            else for(int y=0;y<p.h;++y)
+                std::memcpy(dst+size_t(y)*p.w,source+size_t(y)*(p.step/2),p.w);
+            return;
+        }
+#endif
+        for(int y=0;y<p.h;++y,dst+=p.w)
+        {
+            const auto* src=p.coverage+size_t(y)*p.step;
+            const auto emit=[&](int x,int b){
+                for(;x+16<b;x+=16)
+                {
+                    auto a=wasm_v128_load(src+2*x);
+                    auto c=wasm_v128_load(src+2*x+16);
+                    const auto r=wasm_i8x16_shuffle(a,c,0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30);
+                    const auto g=wasm_i8x16_shuffle(a,c,1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31);
+                    wasm_v128_store(dst+x,p.body ? r : wasm_u8x16_sub_sat(g,r));
+                }
+                for(;x<b;++x)
+                    dst[x]=p.body ? src[2*x] : BYTE(max(0,int(src[2*x+1])-src[2*x]));
+            };
+            if(p.rim)
+            {
+                std::memset(dst,0,p.w);
+                p.rim[y].paint(p.origin,0,p.w,emit);
+            }
+            else emit(0,p.w);
+        }
+    });
+    frame[0]=next.load(std::memory_order_relaxed);
+    if(frame[0]>unsigned(limit)) return false;
+#ifdef VMOD_ACCEL
+#ifdef VSFM_WEB_ROW_ATLAS
+    if(!rowAtlas.Pack(frame,limit,first,records)) return false;
+#endif
+    if(blur.run) return blur.Publish(frame,limit,pieces,start,first,count,records);
+#endif
+    return true;
+}
+
+// Private offscreen presentation only. Assemble each eight-row strip
+// in thread-local scratch and omit tiles equal to the known base colour.
+// The output contains a 4-pixel header, one pixel offset per tile and
+// 32x8 RGBA blocks. A zero offset selects the base. If every block is
+// occupied there may be no space for the index. Replay normally then.
+bool PlainBatch::Tiles(DWORD* frame, int w, int h, DWORD base) const
+{
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+    Rasterizer::WebBlurRun::Replay();
+#endif
+    using namespace vmod::tiles;
+    if(!supported(w,h)) return false;
+    const Layout layout(w,h);
+    const int limit=layout.limit;
+    std::atomic<int> next{layout.prefix};
+    vsfm::DrawingJobs(h/H,[&](int i) {
+        if(next.load(std::memory_order_relaxed)>limit) return;
+        DWORD strip[MaxWidth*H];
+        std::fill_n(strip,H*w,base);
+        Rows<true,true>(H*i,H*i+H,0,w,strip);
+        DWORD* index=frame+4+i*(w/W);
+        const auto solid=wasm_i32x4_splat(base);
+        int slots[MaxWidth/W], n=0;
+        for(int x=0; x<w; x+=W)
+        {
+            if(unchanged(strip+x,w,solid)) index[x/W]=0;
+            else slots[n++]=x;
+        }
+        if(!n) return;
+        int offset=next.fetch_add(n*Size,std::memory_order_relaxed);
+        if(offset+n*Size>limit) return;
+        for(int j=0; j<n; ++j,offset+=Size)
+        {
+            const int x=slots[j];
+            index[x/W]=offset;
+            for(int y=0; y<H; ++y)
+                std::memcpy(frame+offset+W*y,strip+w*y+x,4*W);
+        }
+    });
+    const int words=next.load(std::memory_order_relaxed);
+    if(words>limit) return false;
+    layout.finish(frame,words,base);
+    return true;
+}
+
 // A complete plain batch has no preceding draws and never reads video.
 // Draw into the packed result in final channel order, clearing each strip
 // in the same job. The full-size surface remains transparent for reuse.
 bool PlainBatch::Pack(const SubPicDesc& spd, CRect box)
 {
-    if(!pristine || !spd.packed || !BlendShare() || PictureRead()) return false;
+    if(!pristine || !spd.packed || !BlendShare() ||
+       (PictureRead() && !OnlyLocalBlendRead())) return false;
     box &= CRect(0,0,spd.w,spd.h);
     if(box.IsRectEmpty() || box.top>top || box.bottom<bottom) return false;
     const int w=box.Width(), h=box.Height();
@@ -1370,7 +2705,51 @@ bool PlainBatch::Pack(const SubPicDesc& spd, CRect box)
         if(p.left<box.left || p.w>box.right-p.left || p.pitch!=spd.w ||
            p.dst!=static_cast<DWORD*>(spd.bits)+size_t(p.top)*spd.w+p.left) return false;
     }
-    auto* target = spd.packed->Reserve(size_t(w)*h);
+#ifdef VMOD_ACCEL
+#ifdef VSFM_WEB_STROKE
+    if(vsfm::WebStroke::display && (Rasterizer::WebBlurRun::display || count>48 || colorCount ||
+       (w==spd.w && h==spd.h) || !(spd.packed->maskCaps&2))) vsfm::WebStroke::Replay();
+#endif
+    if(!GaussianAtlas::Redirect(pieces,count)) return false;
+#endif
+    if(w==spd.w && h==spd.h && size_t(w)*h>=128*1024 && SolidBase(w,h))
+    {
+        // Every subsequent normal blend leaves alpha at 255. Both
+        // straight and premultiplied RGBA therefore have the same bytes.
+        auto* frame=static_cast<DWORD*>(spd.bits);
+        const DWORD c=pieces[0].split ? pieces[0].first : pieces[0].second;
+        const DWORD base=(c&0xff00ff00u) | ((c&255)<<16) | ((c>>16)&255);
+        pieces[0].h=0;
+        if(spd.packed->atlas && spd.packed->layers && Atlas(frame,w,h,base))
+            *spd.packed->layers=UINT32_MAX-1;
+        else if(spd.packed->layers && Tiles(frame,w,h,base))
+            *spd.packed->layers=UINT32_MAX;
+        else
+            vsfm::DrawingRows(h,1,[&](int a, int b) {
+                std::fill_n(frame+size_t(a)*w,size_t(b-a)*w,base);
+                Rows<true>(a,b);
+            },12,0);
+        spd.packed->dirty=nullptr;
+        spd.packed->result=SubPicDesc::Packed::InPlace;
+        return true;
+    }
+    if(spd.packed->straight || PictureRead()) return false;
+    // For large, sparse overlays write the private packet at the start
+    // of the existing frame, just like a packed region. The paints only
+    // read borrowed masks. On packet overflow repaint every row in place.
+    const bool regionAtlas=spd.packed->atlas && spd.packed->layers &&
+                           (count>48 || colorCount
+#ifdef VMOD_ACCEL
+                           || Rasterizer::WebBlurRun::display
+#endif
+                           ) && size_t(w)*h>256*1024 && w<=4096 && h<=4096;
+#ifdef VMOD_ACCEL
+    if(!regionAtlas && Rasterizer::WebBlurRun::display) Rasterizer::WebBlurRun::Replay();
+#ifdef VSFM_WEB_TEXT_MASK
+    if(!regionAtlas) vsfm::WebTextMask::Replay();
+#endif
+#endif
+    auto* target = regionAtlas ? static_cast<DWORD*>(spd.bits) : spd.packed->Reserve(size_t(w)*h);
     if(!target) return false;
     top-=box.top;
     bottom-=box.top;
@@ -1382,12 +2761,33 @@ bool PlainBatch::Pack(const SubPicDesc& spd, CRect box)
         p.dst=target+size_t(p.top)*w+p.left;
         p.pitch=w;
     }
-    if(!Reuse(h))
+    bool stroke=false;
+    if(!regionAtlas && spd.packed->maskCaps && spd.packed->layers && Stream(target,w,h,stroke))
     {
-        if(spd.packed->layers && Masks(target,w,h))
+        *spd.packed->layers=stroke ? UINT32_MAX-3 : UINT32_MAX-2;
+        spd.packed->result=SubPicDesc::Packed::Separate;
+        return true;
+    }
+#ifdef VSFM_WEB_STROKE
+    vsfm::WebStroke::Replay();
+#endif
+    if(regionAtlas || !Reuse(h))
+    {
+        if(regionAtlas && Atlas(target,w,h,0))
+        {
+            *spd.packed->layers=UINT32_MAX-1;
+            spd.packed->dirty=nullptr;
+            spd.packed->result=SubPicDesc::Packed::InPlace;
+            return true;
+        }
+#ifdef VMOD_ACCEL
+        Rasterizer::WebBlurRun::Replay();
+#endif
+        if(regionAtlas) spd.packed->Clear();
+        else if(spd.packed->layers && Masks(target,w,h))
         {
             *spd.packed->layers=count;
-            spd.packed->ready=true;
+            spd.packed->result=SubPicDesc::Packed::Separate;
             return true;
         }
         auto paint = [&](int a, int b) {
@@ -1397,7 +2797,7 @@ bool PlainBatch::Pack(const SubPicDesc& spd, CRect box)
         if(pixels>=128*1024) vsfm::DrawingRows(h,1,paint,12,0);
         else paint(0,h);
     }
-    spd.packed->ready = true;
+    spd.packed->result=regionAtlas ? SubPicDesc::Packed::InPlace : SubPicDesc::Packed::Separate;
     return true;
 }
 
@@ -1408,16 +2808,28 @@ void PlainBatch::Finish()
 {
     if(active != this) return;
     active = nullptr;
+#ifdef VMOD_NATIVE_REGION
+    if(region) region->Clear();
+#elif defined(__EMSCRIPTEN__)
+    if(count && spd && box && Pack(*spd,*box)) { Clear(); return; }
+#if defined(__EMSCRIPTEN__) && defined(VMOD_ACCEL)
+    Rasterizer::WebBlurRun::Replay();
+#endif
+    if(packedTarget) packedTarget->Clear();
+#endif
     if(!count) return;
 #ifdef __EMSCRIPTEN__
-    if((spd && box && Pack(*spd,*box)) || Reuse()) { Clear(); return; }
+    if(Reuse()) { Clear(); return; }
 #ifdef VMOD_WEB_HELPERS
     const int band = 12, minimum = 128*1024;
 #endif
 #else
     // Splitting one ordinary run once avoids waking the pool separately
     // for shadow, outline and body. Disjoint rows also protect SaveRow.
-    const int band = pixels>=512*1024 ? 16 : 8, minimum = 96*1024;
+    const int band = pixels>=512*1024 ? 16 : 8;
+    // One plain mask is usually cheaper than the same area spread over
+    // several layers. Leave short single-piece runs on the calling thread.
+    const int minimum = count == 1 ? 192 * 1024 : 128 * 1024;
 #endif
 #if defined(VMOD_WEB_HELPERS) || !defined(__EMSCRIPTEN__)
     if(pixels >= minimum)
@@ -1444,7 +2856,7 @@ static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, boo
 #endif
     if (!Padded && !vsfm::HasAVX2()) return false;
 #ifdef _M_X64
-    if(!Masked && !Padded && x1-x0 >= 16)
+    if(!Masked && x1-x0 >= (Padded ? 64 : 16))
         x0 += vsfm::SolidPixels((unsigned char*)(dst+x0),s+2*x0,x1-x0,color,body);
 #endif
     const __m256i low = _mm256_set1_epi16(0x00ff), half = _mm256_set1_epi16(128);
@@ -1494,6 +2906,197 @@ static bool PlainRow(DWORD* dst, const byte* s, int x0, int x1, DWORD color, boo
     return true;
 }
 
+#ifdef VSFM_PLAIN_BATCH
+thread_local PlainBatch* PlainBatch::active = nullptr;
+
+PlainBatch::PlainBatch(const SubPicDesc& spd, bool enable) : frame(spd), top(spd.h)
+{
+    if(active) active->Finish();
+    // Also accept bottom-up video. Bands must address disjoint whole rows.
+    if(enable && spd.bits && spd.bpp == 32 && spd.w > 0 && spd.h > 0 && !(spd.pitch % 4) &&
+       (spd.pitch / 4 >= spd.w || spd.pitch / 4 <= -spd.w) && vsfm::HasAVX2())
+        active = this;
+}
+
+PlainBatch::~PlainBatch()
+{
+    // Unwinding discards the frame. No borrowed pointers may survive it.
+    if(active == this) active = nullptr;
+}
+
+PlainBatch::Piece& PlainBatch::Append()
+{
+    if(count == capacity)
+    {
+        // Flush in order on allocation failure or at the hard limit.
+        if(capacity < Limit && !overflow)
+        {
+            overflow.reset(new(std::nothrow) Piece[Limit]);
+            if(overflow)
+            {
+                std::copy_n(pieces, count, overflow.get());
+                pieces = overflow.get();
+                capacity = Limit;
+            }
+        }
+        if(count == capacity) Flush();
+    }
+    return pieces[count++];
+}
+
+bool PlainBatch::Add(const RasterizerNfo& info, const BYTE* mask, bool body, DWORD first, DWORD second,
+                     const vsfm::RimRow* rim, bool full)
+{
+    if(info.mod_grad.maskOn || info.mod_grad.borders || shares(&info) ||
+       info.fbits != frame.bits || info.pitch != frame.pitch || info.fw != frame.w || info.fh != frame.h ||
+       info.fx < 0 || info.fy < 0 || info.w <= 0 || info.h <= 0 ||
+       info.w > frame.w - info.fx || info.h > frame.h - info.fy ||
+       info.dst != info.fbits + ptrdiff_t(info.fy) * (frame.pitch / 4) + info.fx)
+        return false;
+
+    const int split = info.Sung();
+    const DWORD color = split ? first : second;
+    const bool solid = full && (color >> 24) == 255 && (!split || split == info.w || first == second);
+    Append() = {mask, solid ? nullptr : body ? info.s : info.src, info.dst, info.fy, info.w, info.h,
+                       2 * info.overlayp, split, color, second, body, rim, info.xo};
+    top = min(top, info.fy);
+    bottom = max(bottom, info.fy + info.h);
+    pixels += (long long)info.w * info.h;
+    return true;
+}
+
+static bool WaitingForGlow();
+
+// Borrow short solid runs in the same order as other plain pieces.
+// No intermediate framebuffer read may cross a pending glow.
+bool PlainBatch::Solids(const SubPicDesc& spd, CRect& box, const SolidBody* bodies, size_t n)
+{
+    if(&spd != &frame || n > SolidLimit || WaitingForGlow()) return false;
+    for(size_t i = 0; i < n; ++i)
+    {
+        const auto& b = bodies[i];
+        if(b.clip.left < 0 || b.clip.top < 0 || b.clip.right > frame.w || b.clip.bottom > frame.h) return false;
+    }
+    for(size_t i = 0; i < n; ++i)
+    {
+        const auto& b = bodies[i];
+        int x, y, w, h;
+        const auto* mask = b.word->Coverage(b.at.x, b.at.y, w, h, x, y);
+        if(!mask) continue;
+        const CRect r = b.clip & CRect(x,y,x+w,y+h);
+        if(r.IsRectEmpty()) continue;
+        box |= r;
+        if(!(b.color >> 24)) continue;
+        const int ox = r.left - x, oy = r.top - y;
+        const bool solid = (b.color >> 24) == 255 && b.word->FullBody(ox,oy,r.Width(),r.Height());
+        const BYTE* src = solid ? nullptr : mask + 2 * (size_t(oy) * w + ox);
+        auto* dst = (DWORD*)frame.bits + ptrdiff_t(r.top) * (frame.pitch/4) + r.left;
+        Append() = {mask,src,dst,r.top,r.Width(),r.Height(),2*w,r.Width(),b.color,0,true,nullptr,ox};
+        top = min(top,int(r.top));
+        bottom = max(bottom,int(r.bottom));
+        pixels += int64_t(r.Width()) * r.Height();
+    }
+    return true;
+}
+
+void PlainBatch::Rows(int first, int last) const
+{
+    // Keep the original layer order, karaoke split and rounding at each pixel.
+    for(int i = 0; i < count; ++i)
+    {
+        const Piece& p = pieces[i];
+        const int end = min(last - p.top, p.h);
+#ifndef VSFM_DISABLE_NARROW_ROWS
+        // A very narrow body has no complete AVX2 group. Avoid a temporary
+        // tail, a masked write and a lane reset for every scanline. Only
+        // read individual coverage bytes, even for a clipped full outline.
+        if(p.w < 8 && p.body && p.coverage && !p.rim && p.split == p.w)
+        {
+            const DWORD alpha = p.first >> 24;
+            if(!alpha) continue;
+            for(int y = max(first - p.top, 0); y < end; ++y)
+            {
+                DWORD* dst = p.dst + ptrdiff_t(y) * (frame.pitch / 4);
+                const BYTE* s = p.coverage + ptrdiff_t(y) * p.step;
+                for(int x = 0; x < p.w; ++x)
+                {
+                    const DWORD k = s[2*x];
+                    if(!k) continue;
+                    const DWORD a = alpha == 255 ? k : Of255(k * alpha);
+                    dst[x] = a == 255 ? p.first & 0xffffff : ColourOver(dst[x], p.first, a);
+                }
+            }
+            continue;
+        }
+#endif
+        for(int y = max(first - p.top, 0); y < end; ++y)
+        {
+            DWORD* dst = p.dst + ptrdiff_t(y) * (frame.pitch / 4);
+            if(!p.coverage)
+            {
+                std::fill_n(dst, p.w, p.first & 0xffffff);
+                continue;
+            }
+            const BYTE* s = p.coverage + ptrdiff_t(y) * p.step;
+            auto draw = [&](int x, int z) {
+                if(x < p.split && (p.first >> 24)) PlainRow(dst, s, x, min(z,p.split), p.first, p.body);
+                if(p.split < z && (p.second >> 24)) PlainRow(dst, s, max(x,p.split), z, p.second, p.body);
+            };
+            if(p.rim) p.rim[y].paint(p.origin,0,p.w,draw);
+            else draw(0,p.w);
+        }
+    }
+}
+
+void PlainBatch::Flush(bool parallel)
+{
+    if(!count) return;
+    // One plain mask is usually cheaper than the same area spread over
+    // several layers. Leave short single-piece runs on the calling thread.
+    const int minimum = count == 1 ? 192 * 1024 : 128 * 1024;
+    long long work = pixels;
+#ifndef VSFM_DISABLE_TALL_BATCH
+    // A narrow row still requires a destination and a coverage lookup.
+    // Charge at most one vector for those short tails, only when the
+    // regular policy would otherwise leave a long stack on one worker.
+    if(parallel && count >= 32 && bottom - top >= 128 && pixels < minimum)
+        for(int i = 0; i < count && work < minimum; ++i)
+        {
+            const Piece& p = pieces[i];
+            if(p.coverage && p.body && !p.rim && p.split == p.w && p.w < 8)
+                work += (8 - p.w) * int64_t(p.h);
+        }
+#endif
+    if(parallel && work >= minimum)
+        vsfm::ParallelRows(bottom - top, 1, [&](int a, int b) { Rows(top + a, top + b); },
+                           pixels < minimum ? 32 : pixels >= 512 * 1024 ? 16 : 8, 0);
+    else Rows(top, bottom);
+    count = bottom = 0;
+    top = frame.h;
+    pixels = 0;
+}
+
+void PlainBatch::Finish()
+{
+    if(active != this) return;
+    active = nullptr;
+    Flush();
+}
+
+// A shadow and its body can use different subpixel positions. Drain the
+// queue before that word reuses or frees its buffer, even in a destructor.
+void PlainBatch::BeforeWrite(const BYTE* mask, bool parallel)
+{
+    if(!active || !mask) return;
+    for(int i = active->count; i-- > 0;)
+        if(active->pieces[i].mask == mask)
+        {
+            active->Flush(parallel);
+            break;
+        }
+}
+#endif
+
 // Karaoke may use a pattern only before (or after) a word is sung.
 // Ask the actual getter for the plain side's colour. Its fade and HDR
 // rounding need not match the original switch colours.
@@ -1510,6 +3113,45 @@ static bool PlainFillActive(COverlayGetter* color, int split, int width)
 #endif
     return false;
 }
+
+#if defined(_VSMOD) && (defined(_M_X64) || defined(__wasm_simd128__))
+bool DrawFlatRim(const RasterizerNfo& info, COverlayGetter& color, bool body, const vsfm::RimRow* rows, bool flat, bool edgesOnly)
+{
+    if(shares(&info)) return false;
+    const int split = info.Sung();
+    const DWORD first = split ? color.getcolor1(0,0) : 0;
+    const DWORD second = split < info.w ? color.getcolor2(0,0) : 0;
+    // A transparent body commonly follows a visible outline. Preserve
+    // its reported dirty box without making the interior readable.
+    if(flat && (!body || split != info.w || first >> 24 != 255)) return false;
+    if(!((first | second) >> 24)) return true;
+    if(body != flat) return false;
+#ifndef __wasm_simd128__
+    if(!vsfm::HasAVX2()) return false;
+#endif
+    // A full centre contributes zero to a border, or an opaque fill
+    // to a flat body. PlainRow reads only the two antialiased edges.
+    auto draw = [&](int begin, int end) {
+        for(int y = begin; y < end; ++y)
+        {
+            DWORD* dst = (DWORD*)((char*)info.dst + ptrdiff_t(info.pitch)*y);
+            const byte* src = info.src + ptrdiff_t(2)*info.overlayp*y;
+            rows[y].paint(info.xo,0,info.w,[&](int x, int z) {
+                if(x < split && (first >> 24)) PlainRow(dst,src,x,min(z,split),first,flat);
+                if(z > split && (second >> 24)) PlainRow(dst,src,max(x,split),z,second,flat);
+            });
+            if(flat && !edgesOnly)
+            {
+                const int x = max(0,int(rows[y].left)-info.xo), z = min(info.w,int(rows[y].right)-info.xo);
+                if(x < z) std::fill(dst+x,dst+z,first & 0xffffff);
+            }
+        }
+    };
+    if(flat && !edgesOnly) vsfm::DrawingRows(info.h,info.w,draw,32,131072);
+    else draw(0,info.h);
+    return true;
+}
+#endif
 
 #if defined(VMOD_CSRI) && defined(_M_X64)
 static void VideoRow(vmod::FrameBackup* backup, int y, int x, int w, DWORD* dst, const byte* s,
@@ -1543,7 +3185,7 @@ bool DrawPlainVideo(const RasterizerNfo& info, COverlayGetter* color, bool body,
             const byte* s = base + (ptrdiff_t)2*info.overlayp*r;
             VideoRow(&backup,info.fy+r,info.fx,info.w,dst,s,split,a,b,body);
         }
-    },16,96*1024);
+    },16,128*1024);
     return true;
 }
 #endif
@@ -1556,7 +3198,7 @@ bool DrawPlainVideo(const RasterizerNfo& info, COverlayGetter* color, bool body,
 static const BYTE* BodyPixels(const SolidBody& b, const CRect&, CRect& clip, int& w, int& h, int& x, int& y)
 {
     clip = b.clip;
-    return b.word->Coverage(b.at.x, b.at.y, w, h, x, y);
+    return b.word->Coverage(b.at.x, b.at.y, w, h, x, y, true);
 }
 
 static const BYTE* BodyPixels(const ParticleImage& b, const CRect& screen, CRect& clip, int& w, int& h, int& x, int& y)
@@ -1580,6 +3222,50 @@ static void TrimInk(const ParticleImage& b, int& x, int& y, int& w, int h, CRect
     w -= c.left+c.right;
 }
 
+// A short run of large shapes can touch more pixels than thousands
+// of particles. Split that run by destination rows too. The first
+// walk only borrows masks and never changes the reported bounds.
+static bool LargeRun(const SolidBody* bodies, size_t count)
+{
+    int64_t work = 0;
+    for(size_t i = 0; i < count; ++i)
+    {
+        const SolidBody& b = bodies[i];
+        if(!(b.color >> 24)) continue;
+        int w, h, x, y;
+        if(!b.word->Coverage(b.at.x, b.at.y, w, h, x, y, true)) continue;
+        const CRect box = b.clip & CRect(x, y, x+w, y+h);
+        if(!box.IsRectEmpty()) work += int64_t(box.Width()) * box.Height();
+        if(work >= 256 * 1024) return true;
+    }
+    return false;
+}
+static bool LargeRun(const ParticleImage*, size_t) { return false; }
+
+#if (defined(VMOD_NATIVE_REGION) || defined(_M_X64)) && !defined(VSFM_DISABLE_FULL_RUN)
+// The row proof is made during scan conversion. Use it only after
+// clipping, for a completely opaque body with no separate outline.
+static bool CoversRun(const ParticleImage&, int, int, int, int) { return false; }
+static bool CoversRun(const SolidBody& b, int x, int y, int w, int h)
+{
+    return (b.color >> 24) == 255 && b.word->FullBody(x,y,w,h);
+}
+#endif
+
+#if defined(_M_X64) && !defined(VSFM_DISABLE_FLAT_RANGE)
+// A particle always uses its original, padded image. Keep its bin small.
+struct ParticleRange
+{
+    template<class F> bool blit(int, DWORD*, int, unsigned, F) const { return false; }
+};
+static ParticleRange BodyRange(const ParticleImage&, int, int) { return {}; }
+static vsfm::FlatRange BodyRange(const SolidBody& body, int x, int y)
+{
+    const auto* rows = body.word->FlatRows();
+    return {rows ? rows + y : nullptr, x};
+}
+#endif
+
 template<bool trimmed = false, class Body>
 static void DrawBodies(SubPicDesc& spd, CRect& bbox, const Body* bodies, size_t count)
 {
@@ -1589,9 +3275,13 @@ static void DrawBodies(SubPicDesc& spd, CRect& bbox, const Body* bodies, size_t 
         int stride, x, y, w, h;
         DWORD color, outline;
         bool full;
+#if defined(_M_X64) && !defined(VSFM_DISABLE_FLAT_RANGE)
+        decltype(BodyRange(*bodies,0,0)) range;
+#endif
     };
     const int band = trimmed ? 12 : 32;
-    const bool parallel = count >= 512 && spd.h >= 2*band && spd.h <= 16384;
+    const bool parallel = spd.h >= 2*band && spd.h <= 16384 &&
+                          (count >= 512 || LargeRun(bodies, count));
     // Build independent lists for consecutive chunks. Each destination
     // band consumes them in script order, even for translucent shadows.
     const int rows = parallel ? (spd.h + band - 1) / band : 1;
@@ -1621,14 +3311,23 @@ static void DrawBodies(SubPicDesc& spd, CRect& bbox, const Body* bodies, size_t 
                 TrimInk(b,x,y,w,h,visible);
                 if(visible.IsRectEmpty()) continue;
             }
+#if (defined(VMOD_NATIVE_REGION) || defined(_M_X64)) && !defined(VSFM_DISABLE_FULL_RUN)
+            if(!trimmed && CoversRun(b,visible.left-x,visible.top-y,visible.Width(),visible.Height()))
+                src = nullptr;
+#endif
             const int first = parallel ? visible.top / band : 0;
             const int last = parallel ? (visible.bottom - 1) / band : 0;
             for(int j = first; j <= last; ++j)
             {
                 const int top = parallel ? max(visible.top, j*band) : visible.top;
                 const int bottom = parallel ? min(visible.bottom, (j+1)*band) : visible.bottom;
-                local[j].push_back({src + 2*((size_t)(top-y)*w + visible.left-x), 2*w,
-                                   visible.left, top, visible.Width(), bottom-top, b.color, OutlinePaint(b), FullBorder(b)});
+                const BYTE* firstRow = src ? src + 2*((size_t)(top-y)*w + visible.left-x) : nullptr;
+                local[j].push_back({firstRow, 2*w,
+                                   visible.left, top, visible.Width(), bottom-top, b.color, OutlinePaint(b), FullBorder(b)
+#if defined(_M_X64) && !defined(VSFM_DISABLE_FLAT_RANGE)
+                                   , BodyRange(b, visible.left-x, top-y)
+#endif
+                                 });
             }
         }
         areas[part] = bounds;
@@ -1657,10 +3356,28 @@ static void DrawBodies(SubPicDesc& spd, CRect& bbox, const Body* bodies, size_t 
                 continue;
             }
 #endif
+#if (defined(VMOD_NATIVE_REGION) || defined(_M_X64)) && !defined(VSFM_DISABLE_FULL_RUN)
+            if(!b.src)
+            {
+                for(int r = 0; r < b.h; ++r)
+                {
+                    DWORD* dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)(b.y+r)*spd.pitch) + b.x;
+                    std::fill_n(dst,b.w,b.color & 0xffffff);
+                }
+                continue;
+            }
+#endif
             for(int r = 0; r < b.h; ++r)
             {
                 DWORD* dst = (DWORD*)((char*)spd.bits + (ptrdiff_t)(b.y+r)*spd.pitch) + b.x;
                 const BYTE* src = b.src + (ptrdiff_t)r*b.stride;
+#if defined(_M_X64) && !defined(VSFM_DISABLE_FLAT_RANGE)
+                // Do not round a borrowed strip's last load up to eight
+                // pixels. A full reader can still initialize its neighbours.
+                if(b.range.blit(r,dst,b.w,b.color,[&](int x,int z) {
+                    PlainRow(dst,src,x,z,b.color,true);
+                })) continue;
+#endif
                 // As in PaintOutline: a fully opaque body covers the centre,
                 // otherwise use widened coverage minus the body.
                 if(b.outline >> 24) PlainRow<false,true>(dst, src + b.full, 0, b.w, b.outline, b.full);
@@ -1680,6 +3397,15 @@ void DrawParticles(SubPicDesc& spd, CRect& bbox, const ParticleImage* images, si
 
 void DrawSolidRun(SubPicDesc& spd, CRect& bbox, const SolidBody* bodies, size_t count)
 {
+#ifdef VSFM_PLAIN_BATCH
+    if(auto* batch = PlainBatch::Current())
+    {
+#ifndef VSFM_DISABLE_SOLID_JOIN
+        if(batch->Solids(spd,bbox,bodies,count)) return;
+#endif
+        batch->Flush();
+    }
+#endif
     DrawBodies(spd, bbox, bodies, count);
 }
 #endif
@@ -2069,13 +3795,17 @@ static void LateDraw(const RasterizerNfo* I, COverlayGetter* Color, COverlayGett
 #ifdef _VSMOD
 // Keep the original double precision levels and truncation before applying
 // the piece's coverage. A screen matte has only 256 possible inputs.
-bool COverlayMasked::DrawPlainMask(RasterizerNfo* info, bool body)
+bool COverlayMasked::DrawPlainMask(RasterizerNfo* info, bool body, bool rangesOnly)
 {
     const MOD_GRADIENT& g = mod_grad;
     const int w = info->w, h = info->h;
-    if(!in->plain() || !g.matteBits || g.maskOn != 2 || g.matteChan == 1 || unsigned(g.matteChan) > 4 ||
+    if(!in->plain() || g.maskOn != 2 || g.matteChan == 1 || unsigned(g.matteChan) > 4 ||
        w < 32 || (size_t)w*h < 4096 || info->mod_blendMode != BLEND_NORMAL || shares(info)) return false;
     const bool projected = g.matteCard && g.matteOwn;
+    if(rangesOnly && (projected || !g.matteBits)) return false;
+    // A missing screen group samples transparent black. Keep the original
+    // draw for inverted or shifted levels that give this sample any opacity.
+    if(!g.matteBits) return !projected && g.maskLevel(0.0) == 0.0;
 #ifndef VMOD_PORTABLE
     if(projected || !vsfm::HasAVX2()) return false;
 #endif
@@ -2126,7 +3856,133 @@ bool COverlayMasked::DrawPlainMask(RasterizerNfo* info, bool body)
     }
     const int shift = g.matteChan ? 8*(4-g.matteChan) : 24;
     const DWORD* screen = g.matteBits + (size_t)y0*g.matteW + (size_t)x0;
+#if (defined(_M_X64) || defined(__wasm_simd128__)) && !defined(VSFM_DISABLE_FLAT_RANGE)
+    // An opaque single-interval writer proves the two constant regions
+    // without sampling the group. The strips still read the exact stored
+    // alpha and use the ordinary levels table, including its truncation.
+    if(body && info->s == info->src && !projected && !g.matteChan &&
+#ifndef __wasm_simd128__
+       vsfm::HasAVX2() &&
+#endif
+       (!split || split == w) && size_t(w)*h >= 32768)
+    {
+        const DWORD ink = split ? c1 : c2;
+        const int* lut = table[split ? 0 : 1];
+        const int64_t first = int64_t(dst), last = first + int64_t(h-1)*info->pitch;
+        const int64_t bytes = int64_t(w)*4;
+        const int64_t maskEnd = int64_t(src) + int64_t(g.matteW)*g.matteH*4;
+        const bool separate = (first >= maskEnd && last >= maskEnd) ||
+                              (first+bytes <= int64_t(src) && last+bytes <= int64_t(src));
+        if(separate && (info->pitch >= bytes || info->pitch <= -bytes) &&
+           lut[255] == 0 && lut[0] == int(ink >> 24))
+        for(int i = 0; i < Rasterizer::s_groupLayerCount; ++i)
+        {
+            const auto& layer = Rasterizer::s_groupLayers[i];
+            if(layer.bits != g.matteBits || !layer.ranges ||
+               layer.w != g.matteW || layer.h != g.matteH) continue;
+            const int ox = int(x0)-layer.x, oy = int(y0)-layer.y;
+            vsfm::DrawingRows(h,w,[&](int begin, int end) {
+                for(int r = begin; r < end; ++r)
+                {
+                    if(unsigned(oy+r) >= unsigned(layer.ranges->h)) continue;
+                    const auto& row = layer.ranges->rows[oy+r];
+                    if(row.lo >= row.hi) continue;
+                    DWORD* out = (DWORD*)((char*)info->dst + ptrdiff_t(info->pitch)*r);
+                    const byte* s = base + ptrdiff_t(2)*info->overlayp*r;
+                    const DWORD* matte = screen + size_t(g.matteW)*r;
+                    row.paint(ox,0,w,[&](int x, int z) {
+                        for(; x < z; ++x)
+                        {
+                            const int k = s[2*x];
+                            if(k) out[x] = ColourOver(out[x],ink,Of255(k*lut[matte[x] >> 24]));
+                        }
+                    });
+                    const int a = max(0,int(row.left)-ox), b = min(w,int(row.right)-ox);
+                    if(a < b) PlainRow(out,s,a,b,ink,true);
+                }
+            },16,131072);
+            return true;
+        }
+    }
+#endif
+    if(rangesOnly) return false;
+#if defined(__wasm_simd128__) && !defined(VSFM_DISABLE_MASK_RAMP)
+    // Only use a direct alpha ramp after checking every possible table
+    // result. Keep projected, channel, split and overlapping reads unchanged.
+    if(shift == 24 && (!split || split == w) && (!body || info->s == info->src) &&
+       size_t(w)*h >= 32768)
+    {
+        const int64_t first = int64_t(dst), last = first + int64_t(h-1)*info->pitch;
+        const int64_t bytes = int64_t(w)*4;
+        const int64_t maskEnd = int64_t(src) + int64_t(g.matteW)*g.matteH*4;
+        const bool separate = (first >= maskEnd && last >= maskEnd) ||
+                              (first+bytes <= int64_t(src) && last+bytes <= int64_t(src));
+        const DWORD ink = split ? c1 : c2;
+        const int* lut = table[split ? 0 : 1];
+        if(separate && (info->pitch >= bytes || info->pitch <= -bytes) &&
+           vsfm::IsMaskRamp(lut,ink,shift))
+        {
+            if(!(ink>>24)) return true;
+            vsfm::DrawingRows(h,w,[&](int begin, int end) {
+                const auto low = wasm_i16x8_splat(255);
+                const auto solid = wasm_i32x4_splat(ink&0xffffff);
+                const auto opacity = wasm_i16x8_splat(ink>>24);
+                for(int r=begin; r<end; ++r)
+                {
+                    DWORD* out = (DWORD*)((char*)info->dst + ptrdiff_t(info->pitch)*r);
+                    const byte* row = base + ptrdiff_t(2)*info->overlayp*r;
+                    const DWORD* m = screen + size_t(g.matteW)*r;
+                    int x = 0;
+                    for(; x+8<=w; x+=8)
+                    {
+                        const auto pair = wasm_v128_load(row+2*x);
+                        const auto in = wasm_v128_and(pair,low);
+                        const auto k = body ? in : wasm_u16x8_sub_sat(wasm_u16x8_shr(pair,8),in);
+                        if(!wasm_v128_any_true(k)) continue;
+                        const auto a = wasm_v128_load(m+x), b = wasm_v128_load(m+x+4);
+                        // Stored alpha is inverted. Duplicate each alpha byte
+                        // and keep its complemented low byte in a 16-bit lane.
+                        const auto raw = wasm_i8x16_shuffle(a,b,3,3,7,7,11,11,15,15,
+                                                              19,19,23,23,27,27,31,31);
+                        const auto level = wasm_v128_andnot(low,raw);
+                        if(!wasm_v128_any_true(level)) continue;
+                        if((ink>>24)==255 && wasm_i16x8_all_true(
+                                wasm_i16x8_eq(wasm_v128_and(level,k),low)))
+                        {
+                            wasm_v128_store(out+x,solid);
+                            wasm_v128_store(out+x+4,solid);
+                            continue;
+                        }
+                        // floor(level*256/255) equals level + (level==255).
+                        const auto scale = wasm_i16x8_sub(level,wasm_i16x8_eq(level,low));
+                        const auto alpha = wasm_u16x8_shr(wasm_i16x8_mul(opacity,scale),8);
+                        const auto weight = Rounded255(wasm_i16x8_mul(k,alpha));
+                        const auto left = wasm_i16x8_shuffle(weight,weight,0,0,1,1,2,2,3,3);
+                        const auto right = wasm_i16x8_shuffle(weight,weight,4,4,5,5,6,6,7,7);
+                        wasm_v128_store(out+x,MixFour(wasm_v128_load(out+x),solid,left));
+                        wasm_v128_store(out+x+4,MixFour(wasm_v128_load(out+x+4),solid,right));
+                    }
+                    for(; x<w; ++x)
+                    {
+                        const int k = body ? row[2*x] : row[2*x+1]-row[2*x];
+                        if(k>0) out[x] = ColourOver(out[x],ink,Of255(k*lut[m[x]>>24]));
+                    }
+                }
+            },16,131072);
+            return true;
+        }
+    }
+#endif
     const bool packed = vsfm::HasAVX2();
+#if defined(_M_X64) && !defined(VSFM_DISABLE_MASK_RAMP)
+    // Exclude overlap in either direction, including a bottom-up destination.
+    const int64_t offset = int64_t(h-1) * info->pitch;
+    const bool separate = dst < src ? src - dst >= 4*size_t(w) + size_t(offset > 0 ? offset : 0)
+                                   : dst - src >= 4*size_t(g.matteW)*g.matteH + size_t(offset < 0 ? -offset : 0);
+    const bool ramp = packed && separate && w >= 48 && size_t(w)*h >= 32768 &&
+        (!split || vsfm::IsMaskRamp(table[0],c1,shift)) &&
+        (split == w || vsfm::IsMaskRamp(table[1],c2,shift));
+#endif
     vsfm::ParallelRows(h, w, [&](int begin, int end) {
         for(int r=begin; r<end; r++)
         {
@@ -2144,6 +4000,22 @@ bool COverlayMasked::DrawPlainMask(RasterizerNfo* info, bool body)
                 }
                 continue;
             }
+#if defined(_M_X64) && !defined(VSFM_DISABLE_MASK_RAMP)
+            if(ramp)
+            {
+                auto slice = [&](int x, int last, DWORD color, const int* levels)
+                {
+                    BYTE* const d = (BYTE*)(out+x);
+                    const BYTE* const m = (const BYTE*)(matte+x);
+                    x += body ? vsfm::MaskRampPixels<true>(d,coverage+2*x,m,last-x,color,shift)
+                              : vsfm::MaskRampPixels<false>(d,coverage+2*x,m,last-x,color,shift);
+                    if(x < last) PlainRow<true>(out,coverage,x,last,color,body,matte,levels,shift);
+                };
+                if(split) slice(0,split,c1,table[0]);
+                if(split < w) slice(split,w,c2,table[1]);
+                continue;
+            }
+#endif
             if(split) PlainRow<true>(out, coverage, 0, split, c1, body, matte, table[0], shift);
             if(split < w) PlainRow<true>(out, coverage, split, w, c2, body, matte, table[1], shift);
         }
@@ -2163,9 +4035,435 @@ static bool FillsRows(const MOD_GRADIENT* g, int slot, int gran, int W, int H, b
     const MOD_NOISE& n = g->noise[slot];
     return n.screen != 2 && n.scale >= MinSpanScale && n.octaves >= 1 && n.octaves <= 6;
 }
+
+static inline bool VerticalGradient(const MOD_GRADIENT* g, int slot, const RasterizerNfo* info)
+{
+    return g && g->mode[slot]==1 && g->width>0 && g->height>0 &&
+        info->mod_blendMode==BLEND_NORMAL && !shares(info) &&
+        g->color[slot][0]==g->color[slot][1] && g->color[slot][2]==g->color[slot][3] &&
+        g->alpha[slot][0]==g->alpha[slot][1] && g->alpha[slot][2]==g->alpha[slot][3];
+}
+
+#ifdef __EMSCRIPTEN__
+bool PlainBatch::AddVertical(const RasterizerNfo& info, COverlayGetter& getter)
+{
+    if(!pristine || !packedTarget || !packedTarget->atlas || !packedTarget->layers ||
+       !BlendShare() || (PictureRead() && !OnlyLocalBlendRead()) || info.w<32 || info.h<=0 ||
+       info.h>MaxRowColors-colorCount || count>=Limit-1) return false;
+    const int split=info.Sung();
+    if(split && split!=info.w) return false;
+    int slot=0;
+    const auto* g=getter.gradient(slot);
+    if(!VerticalGradient(g,split ? slot : 1,&info)) return false;
+
+    if(!rowColors)
+    {
+        rowColors.reset(new(std::nothrow) DWORD[MaxRowColors]);
+        if(!rowColors) return false;
+    }
+    // Sample the ordinary getter while it is alive. It already knows
+    // the clipped origin, corner alpha, rounding and interpolated fade.
+    // Rows are stored in top-down screen order just like the mask.
+    for(int y=0;y<info.h;++y)
+    {
+        const int h=info.h-1-y;
+        rowColors[colorCount+y]=split ? getter.getcolor1(0,h) : getter.getcolor2(0,h);
+    }
+    // This coverage cannot enter Reuse or SolidBase. Leave the
+    // phase cache dormant, exactly as on an ordinary gradient draw.
+    const int at=2*(info.yo*info.overlayp+info.xo);
+    pieces[count++]={{0,info.fx,info.fy,info.w,info.h,at,-1,DWORD(colorCount),0,true},
+                     info.src,info.dst,info.pitch/4,2*info.overlayp,nullptr,info.xo};
+    colorCount+=info.h;
+    top=min(top,info.fy);
+    bottom=max(bottom,info.fy+info.h);
+    pixels+=int64_t(info.w)*info.h;
+    return true;
+}
+#endif
+
+// An in-progress karaoke split can have independent paints even
+// when both sides are constant across the current scanline. Short
+// clipped strips can also miss the general gradient threshold. Preserve
+// the exact Sung() boundary and query the actual getter on each side.
+static bool SplitVerticalGradient(COverlayGetter* color, const RasterizerNfo* info)
+{
+    if(info->mod_blendMode!=BLEND_NORMAL || shares(info)) return false;
+    int first = 0;
+    const auto* g = color->gradient(first);
+    if(!g) return false;
+    auto row = [&](int slot) { return g->mode[slot]==0 || VerticalGradient(g,slot,info); };
+    const int split = info->Sung();
+    return (!split || row(first)) && (split==info->w || row(1));
+}
+#endif
+
+#if defined(_VSMOD) && (defined(_M_X64) || defined(__wasm_simd128__)) && !defined(VSFM_DISABLE_GRADIENT_RUNS)
+#define VSFM_GRADIENT_RUNS
+// With equal lower corners, each CornerMix channel is monotone in x:
+// top = tl + (tr-tl)*x, result = bottom + (top-bottom)*y. The actual
+// getter's truncation and alpha/fade rounding preserve this property.
+// The directions may differ. A colour that changes cannot return.
+static bool ShortGradient(const MOD_GRADIENT* g, int slot, const RasterizerNfo* info)
+{
+    if(!g || !g->packedGradient(slot,info->w,info->h) ||
+       info->mod_blendMode!=BLEND_NORMAL || shares(info) || info->s!=info->src)
+        return false;
+#ifdef _M_X64
+    if(!vsfm::HasAVX2()) return false;
+#endif
+    const auto* c = g->color[slot];
+    const auto* a = g->alpha[slot];
+    if(c[2]!=c[3] || a[2]!=a[3]) return false;
+    int changes = abs(int(a[0])-int(a[1]));
+    for(int shift=0; shift<24; shift+=8)
+        changes += abs(int((c[0]>>shift)&255)-int((c[1]>>shift)&255));
+    return changes<=8;
+}
+
+static void DrawGradientRuns(DWORD* dst, const byte* s, int w, int y,
+                             COverlayGetter* color, bool first)
+{
+    int left=0, right=w;
+#ifdef _M_X64
+    vsfm::TrimSolidRow(s,left,right,true);
+#else
+    const auto low = wasm_i16x8_splat(255);
+    auto empty = [&](int x) {
+        const auto pair = wasm_v128_or(wasm_v128_load(s+2*x),wasm_v128_load(s+2*x+16));
+        return !wasm_v128_any_true(wasm_v128_and(pair,low));
+    };
+    while(left+16<=right && empty(left)) left+=16;
+    while(left+16<=right && empty(right-16)) right-=16;
+#endif
+    while(left<right && !s[2*left]) ++left;
+    while(left<right && !s[2*(right-1)]) --right;
+    if(left==right) return;
+
+    auto sample = [&](int x) { return first ? color->getcolor1(x,y) : color->getcolor2(x,y); };
+    const DWORD last = sample(right-1);
+    DWORD current = sample(left);
+    for(;;)
+    {
+        if(current==last)
+        {
+            if(current>>24) PlainRow(dst,s,left,right,current,true);
+            return;
+        }
+        // Both ends have been sampled. Locate the first changed pixel
+        // with the original getter, including the exact boundary case.
+        int lo=left, hi=right-1;
+        DWORD next=last;
+        while(hi-lo>1)
+        {
+            const int x = lo+(hi-lo)/2;
+            const DWORD c = sample(x);
+            if(c==current) lo=x;
+            else { hi=x; next=c; }
+        }
+        if(current>>24) PlainRow(dst,s,left,hi,current,true);
+        left=hi;
+        current=next;
+    }
+}
+#endif
+
+#ifdef VMOD_NATIVE_REGION
+// Combine an untouched opaque underlay and a vertical gradient without
+// first clearing the entire bounding box of a slanted or clipped shape.
+bool DrawUnderlayGradient(const RasterizerNfo& info, COverlayGetter& color, SubPicDesc::RegionPass& pass)
+{
+    if(info.w<96 || size_t(info.w)*info.h<128*1024 || info.Sung()!=info.w ||
+       info.fine[0] || !vsfm::HasAVX2()) return false;
+    int slot=0;
+    const auto* g=color.gradient(slot);
+    if(!VerticalGradient(g,slot,&info)) return false;
+    for(int r=0; r<info.h; ++r)
+    {
+        const auto& e=pass.intervals[info.fy+r];
+        if(e.left!=e.right) return false;
+    }
+
+    vsfm::DrawingRows(info.h,info.w,[&](int lo,int hi) {
+        const auto low=_mm256_set1_epi16(255);
+        const auto base=_mm256_set1_epi32((int)pass.underlay);
+        for(int r=lo; r<hi; ++r)
+        {
+            const DWORD c=color.getcolor1(0,info.h-1-r);
+            if(!(c>>24)) continue;
+            const BYTE* s=info.s+2*ptrdiff_t(r)*info.overlayp;
+            int x=0, end=info.w;
+            vsfm::TrimSolidRow(s,x,end,true);
+            if(x==end) continue;
+            // Claim only what we initialize. Interior holes still receive
+            // raw underlay so Touch can keep a single interval per row.
+            pass.intervals[info.fy+r]={info.fx+x,info.fx+end};
+            DWORD* dst=(DWORD*)((BYTE*)info.dst+ptrdiff_t(r)*info.pitch);
+            const auto full=_mm256_set1_epi32((int)ColourOver(pass.underlay,c,c>>24));
+            const vsfm::StampInk ink(c);
+            for(; x+16<=end; x+=16)
+            {
+                const auto k=_mm256_and_si256(_mm256_loadu_si256((const __m256i*)(s+2*x)),low);
+                __m256i a=full,b=full;
+                if(!_mm256_testc_si256(k,low))
+                {
+                    a=ink.Over(base,_mm256_castsi256_si128(k));
+                    b=ink.Over(base,_mm256_extracti128_si256(k,1));
+                }
+                _mm256_storeu_si256((__m256i*)(dst+x),a);
+                _mm256_storeu_si256((__m256i*)(dst+x+8),b);
+            }
+            for(; x<end; ++x) dst[x]=ColourOver(pass.underlay,c,Of255(s[2*x]*(c>>24)));
+        }
+        _mm256_zeroupper();
+    },32,128*1024);
+    pass.gradient=true;
+    return true;
+}
+#endif
+
+#if defined(_VSMOD) && (defined(_M_X64) || defined(__wasm_simd128__)) && !defined(VSFM_DISABLE_ALPHA_PLANE)
+#define VSFM_ALPHA_PLANE
+// The colour is fixed, but the four opacity corners can be unrelated.
+// Cache the exact two x-dependent operands of CornerMix for this draw.
+// A full table of colours would cost 4*w*h bytes, these need only 16*w.
+#ifdef _MSC_VER
+#pragma float_control(precise, on, push)
+#endif
+static bool DrawAlphaPlane(RasterizerNfo* info, COverlayGetter* color, MOD_GRADIENT& g, int slot)
+{
+    const int w=info->w, h=info->h;
+    if(w>8192 || h<16 || size_t(w)*h<16384 || info->s!=info->src ||
+       info->mod_blendMode!=BLEND_NORMAL || shares(info) || !g.packedGradient(slot,w,h)) return false;
+    const auto* c=g.color[slot];
+    if(c[0]!=c[1] || c[0]!=c[2] || c[0]!=c[3]) return false;
+#ifdef _M_X64
+    // Prefer the existing colour cache for smaller unfaded gradients.
+    if(!vsfm::HasAVX2() || (!g.fadalpha && size_t(w)*h<=512*1024)) return false;
+#endif
+    std::unique_ptr<double[]> scratch(new(std::nothrow) double[2*w]);
+    if(!scratch) return false;
+    double* const bottom=scratch.get();
+    double* const delta=bottom+w;
+    const auto* a=g.alpha[slot];
+    for(int i=0; i<w; ++i)
+    {
+        const double x=double(g.xoffset+i)/g.width;
+        const double top=a[0]+(a[1]-a[0])*x;
+        bottom[i]=a[2]+(a[3]-a[2])*x;
+        delta[i]=top-bottom[i];
+    }
+    const DWORD rgb=c[0]&0xffffff;
+    const int fade=255-g.fadalpha;
+    const bool first=info->Sung()==w;
+    vsfm::DrawingRows(h,w,[&](int begin,int end) {
+        for(int r=begin; r<end; ++r)
+        {
+            info->SaveVideoRow(r);
+            const byte* s=info->s+2*ptrdiff_t(r)*info->overlayp;
+            DWORD* dst=(DWORD*)((char*)info->dst+ptrdiff_t(r)*info->pitch);
+            const int y=h-1-r;
+            int x=0, last=w;
+#ifdef _M_X64
+            vsfm::TrimSolidRow(s,x,last,true);
+            const vsfm::StampInk ink(rgb);
+            const auto f=_mm256_set1_pd(double(y)/g.height);
+            const auto ff=_mm_set1_epi16(255);
+            auto sample=[&](int q) {
+                const auto v=_mm256_mul_pd(_mm256_loadu_pd(delta+q),f);
+                return _mm256_cvttpd_epi32(_mm256_add_pd(_mm256_loadu_pd(bottom+q),v));
+            };
+            auto rounded=[](__m128i v) {
+                return _mm_mulhi_epu16(_mm_add_epi16(v,_mm_set1_epi16(128)),_mm_set1_epi16(257));
+            };
+            for(; x+8<=last; x+=8)
+            {
+                const auto k=_mm_and_si128(_mm_loadu_si128((const __m128i*)(s+2*x)),ff);
+                if(_mm_testz_si128(k,k)) continue;
+                const auto alpha=_mm_packus_epi32(sample(x),sample(x+4));
+                const auto raw=_mm_sub_epi16(ff,alpha);
+                const auto opacity=fade==255 ? raw : rounded(_mm_mullo_epi16(raw,_mm_set1_epi16((short)fade)));
+                const auto mix=rounded(_mm_mullo_epi16(k,opacity));
+                if(_mm_testz_si128(mix,mix)) continue;
+                auto* ptr=(__m256i*)(dst+x);
+                _mm256_storeu_si256(ptr,ink.Blend(_mm256_loadu_si256(ptr),mix));
+            }
+#else
+            const auto ff=wasm_i16x8_splat(255);
+            const auto f=wasm_f64x2_splat(double(y)/g.height);
+            const auto solid=wasm_i32x4_splat(rgb);
+            auto pair=[&](int q) {
+                const auto v=wasm_f64x2_mul(wasm_v128_load(delta+q),f);
+                return wasm_i32x4_trunc_sat_f64x2_zero(wasm_f64x2_add(wasm_v128_load(bottom+q),v));
+            };
+            auto sample=[&](int q) {
+                const auto a0=pair(q), a1=pair(q+2);
+                return wasm_i32x4_shuffle(a0,a1,0,1,4,5);
+            };
+            for(; x+8<=last; x+=8)
+            {
+                const auto k=wasm_v128_and(wasm_v128_load(s+2*x),ff);
+                if(!wasm_v128_any_true(k)) continue;
+                const auto alpha=wasm_i16x8_narrow_i32x4(sample(x),sample(x+4));
+                const auto raw=wasm_i16x8_sub(ff,alpha);
+                const auto opacity=fade==255 ? raw : Rounded255(wasm_i16x8_mul(raw,wasm_i16x8_splat(fade)));
+                const auto mix=Rounded255(wasm_i16x8_mul(k,opacity));
+                if(!wasm_v128_any_true(mix)) continue;
+                const auto p=MixFour(wasm_v128_load(dst+x),solid,wasm_i16x8_shuffle(mix,mix,0,0,1,1,2,2,3,3));
+                const auto q=MixFour(wasm_v128_load(dst+x+4),solid,wasm_i16x8_shuffle(mix,mix,4,4,5,5,6,6,7,7));
+                wasm_v128_store(dst+x,p);
+                wasm_v128_store(dst+x+4,q);
+            }
+#endif
+            for(; x<last; ++x)
+                if(s[2*x])
+                {
+                    const DWORD v=first ? color->getcolor1(x,y) : color->getcolor2(x,y);
+                    dst[x]=ColourOver(dst[x],v,Of255(s[2*x]*(v>>24)));
+                }
+        }
+#ifdef _M_X64
+        _mm256_zeroupper();
+#endif
+    },16,64*1024);
+    return true;
+}
+#ifdef _MSC_VER
+#pragma float_control(pop)
+#endif
 #endif
 
 // Draw
+#if defined(_VSMOD) && (defined(_M_X64) || defined(__wasm_simd128__)) && !defined(VSFM_DISABLE_SCREEN_ROWS)
+// Screen and multiply truncate the channel product. Difference needs
+// only unsigned distances. Opacity and ColourOver round separately.
+// A shared overlay with zero inverse alpha stays opaque under shareAlpha.
+template<MOD_BLEND Mode>
+static bool DrawFlatBlend(RasterizerNfo* info, COverlayGetter* color, bool body)
+{
+    const int w=info->w, h=info->h, split=info->Sung();
+    // In the HDR passes, difference has an additional light factor.
+    if(Mode==BLEND_DIFFERENCE && !(info->hdrK < 0)) return false;
+    if(s_isolated || w<16 || (split && split!=w) || !color->plain() ||
+       (body && info->s!=info->src && info->s!=info->src+1)) return false;
+#ifdef _M_X64
+    if(!vsfm::HasAVX2()) return false;
+#endif
+    const bool shared=shares(info), high=body && info->s!=info->src;
+    const DWORD ink=split ? color->getcolor1(0,0) : color->getcolor2(0,0);
+    const unsigned opacity=ink>>24;
+    if(!opacity) return true;
+    vsfm::DrawingRows(h,w,[&](int first,int last) {
+        for(int r=first;r<last;++r)
+        {
+            info->SaveVideoRow(r);
+            // Load pairs from the even byte even when the full outline
+            // is selected, so the final lane stays inside the allocation.
+            const byte* s=info->src+ptrdiff_t(2)*info->overlayp*r;
+            auto* out=(DWORD*)((char*)info->dst+ptrdiff_t(info->pitch)*r);
+            auto scalar=[&](int x,int end) {
+                for(;x<end;++x)
+                {
+                    const int k=body ? s[2*x+int(high)] : int(s[2*x+1])-s[2*x];
+                    if(k<=0) continue;
+                    DWORD c=ink, d=out[x];
+                    const DWORD a=Of255(k*opacity), b=blendMixColor(&d,&c,Mode);
+                    const DWORD mixed=ColourOver(d,b,a);
+                    out[x]=shared && (d>>24) ? (mixed&0xffffff)|shareAlpha(d,b,a) : mixed;
+                }
+            };
+            int x=0;
+            for(;x+8<=w;x+=8)
+            {
+#ifdef _M_X64
+                const auto m=_mm_set1_epi16(255);
+                const auto pair=_mm_loadu_si128((const __m128i*)(s+2*x));
+                const auto l=_mm_and_si128(pair,m), u=_mm_srli_epi16(pair,8);
+                const auto k=body ? (high ? u : l) : _mm_subs_epu16(u,l);
+                if(_mm_testz_si128(k,k)) continue;
+                const auto d=_mm256_loadu_si256((const __m256i*)(out+x));
+                if(shared && !_mm256_testz_si256(d,_mm256_set1_epi32(int(0xff000000u))))
+                {
+                    scalar(x,x+8);
+                    continue;
+                }
+#ifndef VSFM_DISABLE_FULL_DIFFERENCE
+                // A fully covered difference replaces RGB by abs(d-c).
+                // Alpha is then zero in the inverse-alpha surface. The
+                // shared case with any remaining video took scalar above.
+                if(Mode==BLEND_DIFFERENCE && opacity==255 && _mm_testc_si128(k,m))
+                {
+                    const auto src=_mm256_set1_epi32(int(ink));
+                    const auto diff=_mm256_or_si256(_mm256_subs_epu8(d,src),_mm256_subs_epu8(src,d));
+                    _mm256_storeu_si256((__m256i*)(out+x),_mm256_and_si256(diff,_mm256_set1_epi32(0xffffff)));
+                    continue;
+                }
+#endif
+                const auto zero=_mm256_setzero_si256(), all=_mm256_set1_epi16(255);
+                const auto solid=_mm256_unpacklo_epi8(_mm256_set1_epi32(int(Mode==BLEND_SCREEN ? ~ink : ink)),zero);
+                const auto a=_mm256_cvtepu16_epi32(opacity==255 ? k : _mm_mulhi_epu16(
+                    _mm_add_epi16(_mm_mullo_epi16(k,_mm_set1_epi16((short)opacity)),_mm_set1_epi16(128)),
+                    _mm_set1_epi16(257)));
+                const auto rep=_mm256_or_si256(a,_mm256_slli_epi32(a,16));
+                auto mix=[&](__m256i p,__m256i alpha) {
+                    __m256i result;
+                    if(Mode==BLEND_DIFFERENCE)
+                        result=_mm256_abs_epi16(_mm256_sub_epi16(p,solid));
+                    else
+                    {
+                        const auto t=_mm256_mullo_epi16(solid,Mode==BLEND_SCREEN ? _mm256_sub_epi16(all,p) : p);
+                        const auto q=_mm256_mulhi_epu16(_mm256_add_epi16(t,_mm256_set1_epi16(1)),_mm256_set1_epi16(257));
+                        result=Mode==BLEND_SCREEN ? _mm256_sub_epi16(all,q) : q;
+                    }
+                    const auto c=_mm256_and_si256(result,_mm256_set1_epi64x(0x000000ff00ff00ffLL));
+                    return Over255(_mm256_add_epi16(_mm256_mullo_epi16(p,_mm256_sub_epi16(all,alpha)),
+                                                     _mm256_mullo_epi16(c,alpha)));
+                };
+                const auto lo=mix(_mm256_unpacklo_epi8(d,zero),_mm256_unpacklo_epi32(rep,rep));
+                const auto hi=mix(_mm256_unpackhi_epi8(d,zero),_mm256_unpackhi_epi32(rep,rep));
+                _mm256_storeu_si256((__m256i*)(out+x),_mm256_packus_epi16(lo,hi));
+#else
+                const auto m=wasm_i16x8_splat(255);
+                const auto pair=wasm_v128_load(s+2*x);
+                const auto l=wasm_v128_and(pair,m), u=wasm_u16x8_shr(pair,8);
+                const auto k=body ? (high ? u : l) : wasm_u16x8_sub_sat(u,l);
+                if(!wasm_v128_any_true(k)) continue;
+                const auto d=wasm_v128_load(out+x), e=wasm_v128_load(out+x+4);
+                if(shared && wasm_v128_any_true(wasm_u32x4_shr(wasm_v128_or(d,e),24)))
+                {
+                    scalar(x,x+8);
+                    continue;
+                }
+#ifndef VSFM_DISABLE_FULL_DIFFERENCE
+                if(Mode==BLEND_DIFFERENCE && opacity==255 && wasm_i16x8_all_true(wasm_i16x8_eq(k,m)))
+                {
+                    const auto src=wasm_i32x4_splat(ink);
+                    auto absolute=[&](v128_t p) {
+                        const auto diff=wasm_v128_or(wasm_u8x16_sub_sat(p,src),wasm_u8x16_sub_sat(src,p));
+                        return wasm_v128_and(diff,wasm_i32x4_splat(0xffffff));
+                    };
+                    wasm_v128_store(out+x,absolute(d));
+                    wasm_v128_store(out+x+4,absolute(e));
+                    continue;
+                }
+#endif
+                const auto a=opacity==255 ? k : Rounded255(wasm_i16x8_mul(k,wasm_i16x8_splat(opacity)));
+                const auto solid=wasm_i32x4_splat(Mode==BLEND_SCREEN ? ~ink : ink);
+                auto mix=[&](v128_t p,v128_t alpha) { return MixFlatFour<Mode>(p,alpha,solid); };
+                wasm_v128_store(out+x,mix(d,wasm_i16x8_shuffle(a,a,0,0,1,1,2,2,3,3)));
+                wasm_v128_store(out+x+4,mix(e,wasm_i16x8_shuffle(a,a,4,4,5,5,6,6,7,7)));
+#endif
+            }
+#ifdef _M_X64
+            _mm256_zeroupper();
+#endif
+            scalar(x,w);
+        }
+    },8,16384);
+    return true;
+}
+#endif
+
 void COverlayMixer::Draw(bool Body)
 {
 #ifdef _VSMOD
@@ -2185,6 +4483,11 @@ void COverlayMixer::Draw(bool Body)
     if(Info->mod_grad.borders)
         if(COverlayBorders* borders = dynamic_cast<COverlayBorders*>(Color))
             if(borders->DrawSolid(*this)) return;
+#if (defined(_M_X64) || defined(__wasm_simd128__)) && !defined(VSFM_DISABLE_SCREEN_ROWS)
+    if(Info->mod_blendMode==BLEND_SCREEN && DrawFlatBlend<BLEND_SCREEN>(Info,Color,Body)) return;
+    if(Info->mod_blendMode==BLEND_MULTIPLY && DrawFlatBlend<BLEND_MULTIPLY>(Info,Color,Body)) return;
+    if(Info->mod_blendMode==BLEND_DIFFERENCE && DrawFlatBlend<BLEND_DIFFERENCE>(Info,Color,Body)) return;
+#endif
 #endif
     // a pixel with no coverage leaves dst as it is, so its colour (a noise field can be costly) is not asked for.
     // Rows are independent: with a costly colour they are drawn by several threads.
@@ -2194,7 +4497,7 @@ void COverlayMixer::Draw(bool Body)
     const bool iso = s_isolated;
     const bool normal = Info->mod_blendMode == BLEND_NORMAL && PlainFillActive(Color,gran,W);
 #ifdef _VSMOD
-    const bool plain = normal && !shares(Info);
+    bool plain = normal && !shares(Info);
 #else
     const bool plain = normal;
 #endif
@@ -2206,13 +4509,29 @@ void COverlayMixer::Draw(bool Body)
         if(vsfm::StillNoise* memo = vsfm::CurrentStillNoise())
             if(memo->Draw(*this,*g,slot,Body)) return;
     if(!Body || (g && !gran && g->mode[slot]!=1)) g = NULL;
-    const bool byRow = FillsRows(g,slot,gran,W,H,Body);
-    const bool corners = byRow && g->mode[slot] != 3;
+    // Equal horizontal endpoints make both x terms in CornerMix zero.
+    // Keep the exact original y interpolation and fade, once per row.
+    const bool vertical = VerticalGradient(g,slot,Info) ||
+        (Body && !plain && W>=32 && (W<96 || (gran>0 && gran<W)) &&
+         SplitVerticalGradient(Color,Info));
+    plain |= vertical;
+#ifdef VSFM_GRADIENT_RUNS
+    // g exists only for a single active slot over the complete row.
+    const bool runs = !vertical && ShortGradient(g,slot,Info);
+#else
+    constexpr bool runs = false;
+#endif
+#ifdef VSFM_ALPHA_PLANE
+    if(g && !vertical && !runs && DrawAlphaPlane(Info,Color,*g,slot)) return;
+#endif
+    const bool corners = g && !vertical && !runs && g->packedGradient(slot,W,H) && vsfm::HasAVX2();
 #if defined(_M_X64)
     const DWORD* const sheet = corners && Info->mod_blendMode==BLEND_NORMAL && !shares(Info)
                                 ? CornerColors(*g,slot,W,H) : nullptr;
 #endif
-    bool span = byRow && !corners;
+    bool span = g && g->mode[slot] == 3 && g->noise[slot].screen != 2 &&
+        g->noise[slot].scale >= MinSpanScale &&
+        g->noise[slot].octaves >= 1 && g->noise[slot].octaves <= 6 && vsfm::HasAVX2();
 #ifdef VMOD_VULKAN
     vmod::NoisePixels field;
     const uint32_t* colors = nullptr;
@@ -2242,7 +4561,7 @@ void COverlayMixer::Draw(bool Body)
             job.z = n.z + n.seed*3.271;
             job.warp = n.warp;
             job.contrast = n.contrast;
-            colors = field.draw(job, base, (ptrdiff_t)2 * Info->overlayp);
+            colors = field.draw(job, base, (ptrdiff_t)2 * Info->overlayp, span);
             if(colors) span = true;
         }
     }
@@ -2282,6 +4601,13 @@ void COverlayMixer::Draw(bool Body)
             const byte* s = base + (ptrdiff_t)2 * Info->overlayp * r;
             DWORD* dst = (DWORD*)((char*)Info->dst + (ptrdiff_t)Info->pitch * r);
             Info->SaveVideoRow(r);
+#ifdef VSFM_GRADIENT_RUNS
+            if(runs)
+            {
+                DrawGradientRuns(dst,s,W,h,Color,gran==W);
+                continue;
+            }
+#endif
             if (plain && (!gran || PlainRow(dst, s, 0, gran, Color->getcolor1(0, h), Body))
                 && (gran==W || PlainRow(dst, s, gran, W, Color->getcolor2(0, h), Body)))
                 continue;
@@ -2334,6 +4660,11 @@ void COverlayMixer::Draw(bool Body)
             }
         }
     };
+#if defined(_VSMOD) && defined(VMOD_WEB_HELPERS)
+    if(vertical || runs)
+        vsfm::DrawingRows(H,W,rows,16,64*1024);
+    else
+#endif
     if (Color->costly())
         vsfm::ParallelRows(H, W, rows, 4, 2048);
 #if defined(VMOD_PORTABLE)
@@ -2344,7 +4675,7 @@ void COverlayMixer::Draw(bool Body)
 #endif
 #ifdef _M_X64
     else if(plain)
-        vsfm::ParallelRows(H, W, rows, 32, 96*1024);
+        vsfm::ParallelRows(H, W, rows, 32, 128*1024);
 #endif
     else
         rows(0, H);
@@ -3845,6 +6176,9 @@ void DrawGlass(const void* bits, const RECT* area)
     if (s_waiting && s_waiting->glass.Touches((const DWORD*)bits, area)) s_waiting->glass.Draw();
 #endif
 }
+#if defined(VMOD_NATIVE_REGION) || defined(VSFM_PLAIN_BATCH) || defined(__EMSCRIPTEN__)
+static bool WaitingForGlow() { return s_waiting && !s_waiting->glows.empty(); }
+#endif
 void DrawGlows()
 {
     DrawGlass();
@@ -3853,7 +6187,7 @@ void DrawGlows()
 void DrawGlowsAlone()
 {
     if (!s_waiting || s_waiting->glows.empty()) return;
-#ifdef VMOD_PLAIN_BATCH
+#if defined(VMOD_PLAIN_BATCH) || defined(VSFM_PLAIN_BATCH)
     if(auto* batch = PlainBatch::Current()) batch->Finish();
 #endif
     std::vector<BloomGlow> glows;

@@ -4,7 +4,7 @@ import { bitmapPresenter } from './bitmap.mjs';
 
 let renderer, canvas, displayed, bitmap;
 function invalidateCanvas() { displayed = null; }
-function presentation() { return !canvas ? null : bitmap?.gl ? 'webgl2' : '2d'; }
+function presentation() { return !canvas ? null : bitmap?.webgpu ? 'webgpu' : bitmap?.gl ? 'webgl2' : '2d'; }
 
 function prepareParticles() {
   // A single event can contribute at most one body and one shadow.
@@ -34,7 +34,9 @@ async function setGPU(mode = 'auto', pending) {
   try {
     const { gpu, error } = await (pending || requestGPU(renderer.m));
     if (!gpu) throw error;
+    gpu.direct = !auto;
     renderer.selectGPU(auto ? 1 : 2, () => gpu);
+    await bitmap?.prepare?.(gpu);
     prepareParticles();
   } catch (error) {
     // WebGL 2 is an ordinary choice in auto mode. Expose the WebGPU
@@ -90,9 +92,12 @@ async function dispatch({ id, action, args }) {
         break;
       }
       case 'canvas': {
-        const next = args[0] && args[1] ? bitmapPresenter(args[0]) : null;
+        const next = !args[0] || !args[1] ? null : args[1] === 'webgpu'
+          ? await (await import('./canvas-gpu.mjs')).gpuCanvas(args[0])
+          : bitmapPresenter(args[0]);
         if (args[0] !== null && !next && !args[0].getContext('2d', { willReadFrequently: true }))
           throw new Error('A 2D canvas is required');
+        await next?.prepare?.(renderer?.m.vmodGpu);
         bitmap?.release();
         bitmap = next;
         canvas?.removeEventListener('contextlost', invalidateCanvas);
@@ -111,10 +116,11 @@ async function dispatch({ id, action, args }) {
         const method = display ? (options.background == null ? 'renderRegion' : 'render') : action;
         // Present the borrowed view before this queue lets another request
         // resize or overwrite it. Only transferable results need a copy.
-        const repeat = display && method === 'renderRegion' && previous &&
+        // After an error of the canvas nothing is repeated: draw() reports it.
+        const repeat = display && method === 'renderRegion' && previous && !bitmap?.error &&
           previous.width === width && previous.height === height && Number.isFinite(time) &&
           renderer.m._vmod_can_repeat_region(renderer.ctx, time);
-        if (display && bitmap?.gl) {
+        if (display && (bitmap?.gl || bitmap?.webgpu)) {
           options.premultiplied = true;
           if (method === 'renderRegion') renderer.m.vmodPresenter = bitmap;
           bitmap.packet = 0;
@@ -122,7 +128,14 @@ async function dispatch({ id, action, args }) {
         frame = repeat ? previous : await renderer[method](time, width, height, { ...options, copy: !display });
         if (display) {
           if (!repeat) {
-            if (bitmap) bitmap.draw(frame);
+            if (bitmap) {
+              const passes = bitmap.draw(frame);
+              if (bitmap.webgpu && passes) {
+                frame.activity.gpuPasses += passes;
+                const gpu = renderer.m.vmodGpu;
+                gpu.canvasPasses = ((gpu.canvasPasses || 0)+passes)>>>0;
+              }
+            }
             else present(canvas, frame);
           }
           const { data, ...summary } = frame;

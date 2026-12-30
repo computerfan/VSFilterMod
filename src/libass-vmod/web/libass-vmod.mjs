@@ -185,7 +185,7 @@ class Renderer {
       warning: m.UTF8ToString(m._vmod_warning(h)),
       gpu: m.UTF8ToString(m._vmod_gpu_name(h)),
       gpuFeatures: ['blur', 'be', 'noise', 'grid', 'particles'].filter((_, i) => features & (1 << i)),
-      passes: m._vmod_gpu_passes(h) >>> 0,
+      passes: (m._vmod_gpu_passes(h)+(m.vmodGpu?.canvasPasses || 0)) >>> 0,
       fallbacks: m._vmod_gpu_fallbacks(h) >>> 0,
       gpuError: m.vmodGpu?.error || m.vmodGpu?.grid?.error || m.vmodGpu?.particles?.error || this.gpuError || '',
     };
@@ -241,7 +241,7 @@ class Renderer {
     const masks = presenter?.layers && premultiplied && !copy;
     const run = masks ? (m.vmodGpu?.renderPresent ?? m._vmod_render_present)
       : (m.vmodGpu?.renderRegion ?? m._vmod_render_region);
-    const code = run(ctx, timeMs, width, height, premultiplied ? 2 : 0,
+    const code = run(ctx, timeMs, width, height, masks && presenter.webgpu ? 6 : premultiplied ? 2 : 0,
       this.scratch, this.scratch + 16, this.scratch + 20);
     const finish = status => {
       this.check(status);

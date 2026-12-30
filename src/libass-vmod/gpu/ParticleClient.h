@@ -26,6 +26,10 @@ struct Client
         uint64_t checked = 0;
         unsigned samples = 0, slow = 0, cooldown = 0;
         bool unsupported = false;
+#ifdef VMOD_NATIVE_REGION
+        int lastTime = 0;
+        unsigned trial = 0, wins = 0;
+#endif
     } profiles[2][3][2], *current = nullptr;
     Packet data;
     Config config{};
@@ -47,15 +51,20 @@ struct Client
 #endif
     }
 
-    void Unsupported()
+    void Unsupported(int time)
     {
+#ifdef VMOD_NATIVE_REGION
+        current->lastTime=time;
+#else
+        (void)time;
+#endif
         // A shutter at the first or last instant of a move can be
         // asymmetric for just one frame. Back off on consecutive misses.
         if(automatic && current->unsupported) current->cooldown = 12;
         current->unsupported = true;
     }
 
-    bool Begin(int w, int h, int count, int moving)
+    bool Begin(int w, int h, int count, int moving, int time)
     {
         const int mode = vmod::particleMode();
         if(!mode || (mode==1 && moving<16384) || count<4096 || (unsigned)count>MaxJobs ||
@@ -68,8 +77,17 @@ struct Client
             if(!--p.cooldown) p = Profile();
             return false;
         }
+#ifdef VMOD_NATIVE_REGION
+        // Repainting the same unsupported shutter endpoint is a single
+        // miss. Do not suppress the next twelve distinct frames after
+        // pausing on an endpoint or requesting its preview twice.
+        if(automatic && p.unsupported && p.lastTime==time) return false;
+#else
+        (void)time;
+#endif
         start = Now();
         prepared = 0;
+        data.jobCount = unsigned(count);
         if(!vmod::mapParticles(data,size_t(w)*h*4)) return false;
         if(!data.atlas) data.atlas.reset(new uint32_t[MaxAtlas]);
         variants = 0;
@@ -177,6 +195,88 @@ struct Client
         rowStart[k] = rows;
     }
 
+#ifndef __EMSCRIPTEN__
+    // Pack only the part of each tile touched by this run. Job order and
+    // the original tile lists stay intact. The appended pairs are an
+    // absolute 12:12:4:4 rectangle and its pixel offset in the transfer.
+    void PackTiles()
+    {
+        static_assert(Tile==16 && MaxWidth<=4096 && MaxHeight<=4096, "packed tile");
+        const unsigned area=config.width*config.height;
+        if(area<256*1024 || config.count>area/40) return;
+        unsigned cursor=config.bins, pixels=0;
+        const int right=config.left+config.width, bottom=config.top+config.height;
+        // Avoid chasing every job in a dense run only to reject the
+        // footprint. The offset table is already hot and read-only.
+        unsigned active=0;
+        for(int y=config.top; y<bottom; y+=Tile)
+        {
+            unsigned index=y/Tile*config.pitch+config.left/Tile;
+            for(int x=config.left; x<right; x+=Tile,++index)
+                active+=data.bins[index]!=data.bins[index+1];
+        }
+        if(active*Tile*Tile>area*3/4 || 2*active>data.binCapacity-cursor) return;
+
+        for(int y=config.top; y<bottom; y+=Tile)
+        {
+            unsigned index=y/Tile*config.pitch+config.left/Tile;
+            for(int x=config.left; x<right; x+=Tile,++index)
+            {
+                const unsigned first=data.bins[index], last=data.bins[index+1];
+                if(first==last) continue;
+                int l=x+int(Tile), t=y+int(Tile), r=x, b=y;
+                for(unsigned k=first; k<last; ++k)
+                {
+                    const Job& a=data.jobs[data.bins[k]];
+                    const int u=(short)a.xy, v=(short)(a.xy>>16);
+                    const int pad=2*(((a.shape>>16)&15)+((a.shape>>20)&15));
+                    l=min(l,u); t=min(t,v);
+                    r=max(r,u+int(a.shape&255)+pad);
+                    b=max(b,v+int((a.shape>>8)&255)+pad);
+                }
+                l=max(l,x); t=max(t,y);
+                r=min(r,min(right,x+int(Tile)));
+                b=min(b,min(bottom,y+int(Tile)));
+                if(l>=r || t>=b) return;
+                data.bins[cursor++]=unsigned(l)|(unsigned(t)<<12)|(unsigned(r-l-1)<<24)|(unsigned(b-t-1)<<28);
+                data.bins[cursor++]=pixels;
+                pixels+=(r-l)*(b-t);
+                if(pixels>area/2) return;
+            }
+        }
+        config.patches=(cursor-config.bins)/2;
+        config.pixels=pixels;
+        config.bins=cursor;
+    }
+
+    enum class Transfer { Gather, Publish, Compare };
+
+    template<Transfer way>
+    bool TransferTiles(const SubPicDesc& spd)
+    {
+        volatile LONG mismatch=0;
+        const auto* rects=data.bins+config.bins-2*config.patches;
+        DrawingRows(config.patches,256,[&](int lo,int hi) {
+            for(int i=lo; i<hi; ++i)
+            {
+                unsigned rect=rects[2*i];
+                const int x=rect&4095, y=(rect>>12)&4095;
+                const int w=((rect>>24)&15)+1, h=(rect>>28)+1;
+                uint32_t* packed=data.pixels+rects[2*i+1];
+                for(int j=0; j<h; ++j)
+                {
+                    auto* row=(BYTE*)spd.bits+ptrdiff_t(y+j)*spd.pitch+4*x;
+                    if(way==Transfer::Gather) memcpy(packed,row,4*w);
+                    else if(way==Transfer::Publish) memcpy(row,packed,4*w);
+                    else if(memcmp(row,packed,4*w)) { InterlockedOr(&mismatch,1); return; }
+                    packed+=w;
+                }
+            }
+        },192,65536);
+        return !mismatch;
+    }
+#endif
+
     // Prefix sums give disjoint output spans in script order, even when
     // worker threads finish out of order. No atomic colour operations.
     bool Bin(int parts)
@@ -196,7 +296,7 @@ struct Client
         config.maskRows = (config.maskRows+wordsPerRow-1)/wordsPerRow;
 #endif
         const unsigned cursor = Offsets(tiles,parts);
-        if(cursor>MaxBins || cursor<=(unsigned)tiles+1) return false;
+        if(cursor>data.binCapacity || cursor<=(unsigned)tiles+1) return false;
         data.bins[tiles] = cursor;
         DrawingJobs(parts,[&](int k) {
             unsigned row = rowStart[k];
@@ -220,6 +320,9 @@ struct Client
         config.width = bounds.right-config.left;
         config.height = bounds.bottom-config.top;
         if(!Valid(config)) return false;
+#ifndef __EMSCRIPTEN__
+        PackTiles();
+#endif
         current->unsupported = false;
         prepared = Now()-start;
         return true;
@@ -306,12 +409,57 @@ struct Client
         const unsigned shader = config.side==MaxSide ? 4 : 2*config.rotated + (config.side==LargeSide);
         const int64_t t = Now();
         const int w = config.width, h = config.height;
+#ifndef __EMSCRIPTEN__
+        data.output=0;
+        if(!vmod::mapParticleSurface(config,data)) { cpu(); return; }
+#ifdef VMOD_NATIVE_REGION
+        auto* pass = spd.regionPass;
+        if(pass && !pass->intervals.empty())
+        {
+            if(!config.patches || !pass->gradient)
+                pass->Touch(CRect(config.left,config.top,config.left+w,config.top+h));
+            else
+            {
+                // PackTiles emits disjoint tiles in row-major order. Gather
+                // and Publish only visit their patches. A CPU fallback still
+                // calls Preserve on its own full drawing bounds.
+                const auto* end=data.bins+config.bins;
+                const auto* patch=end-2*config.patches;
+                auto band=[](unsigned rect) { return int((rect>>12)&0xff0u); };
+                while(patch!=end)
+                {
+                    const int x=*patch&4095, y=band(*patch);
+                    do { patch+=2; } while(patch!=end && band(*patch)==y);
+                    const unsigned last=patch[-2];
+                    pass->Touch(CRect(x,y,int(last&4095)+int((last>>24)&15)+1,(std::min)(y+16,int(config.top)+h)));
+                }
+            }
+        }
+        if(pass && !pass->particles.IsRectEmpty())
+        {
+            // The shader keeps the original tile coordinates for bin
+            // reads and packs the requested rectangle from offset zero.
+            const unsigned x=bounds.left-config.left, y=bounds.top-config.top;
+            data.output=4u | (pass->rgba ? 0u : 1u) | (pass->straight ? 0u : 2u) |
+                        (x<<4) | (y<<8);
+            config.background = 0xff000000u;
+            config.uniform = 1;
+        }
+        else
+#endif
+        if(config.patches) TransferTiles<Transfer::Gather>(spd);
+        else
+#endif
         Background(spd);
         // Eight exposure paths for each of the five shader sizes, then
-        // the three ways to supply the background to the composite pass.
+        // the background paths and private region formats. A shifted
+        // origin needs a separate check from a tile-aligned full frame.
         unsigned input = config.uniform;
 #ifdef __EMSCRIPTEN__
         if(config.stillWidth) input = 2;
+#else
+        if(config.patches) input = 3;
+        if(data.output) input=(data.output&7u)+(data.output>=16u ? 4u : 0u);
 #endif
         const uint64_t methods = (uint64_t(variants) << (8*shader)) | (uint64_t(1) << (40+input));
         const bool probe = p.samples<3 || (methods & ~p.checked);
@@ -330,11 +478,43 @@ struct Client
         {
             const int64_t before = Now();
             cpu();
+#ifdef VMOD_NATIVE_REGION
+            if(data.output && box==bounds) pass->PackReference();
+#endif
             reference = Now()-before;
             if(box.left!=expected.left || box.top!=expected.top || box.right!=expected.right || box.bottom!=expected.bottom) { vmod::rejectParticles(); return; }
         }
         const int64_t copyStart = Now();
         volatile LONG mismatch = 0;
+#ifndef __EMSCRIPTEN__
+#ifdef VMOD_NATIVE_REGION
+        if(data.output)
+        {
+            if(probe)
+            {
+                const int width=bounds.Width();
+                DrawingRows(bounds.Height(),width,[&](int lo,int hi) {
+                    const size_t i=size_t(lo)*width;
+                    if(memcmp(pass->frame+i,data.pixels+i,size_t(hi-lo)*width*4))
+                        InterlockedOr(&mismatch,1);
+                },32,128*1024);
+            }
+            else
+            {
+                pass->result=data.pixels;
+                pass->dirty=false;
+                pass->ready=true;
+            }
+        }
+        else
+#endif
+        if(config.patches)
+        {
+            if(!probe) TransferTiles<Transfer::Publish>(spd);
+            else if(!TransferTiles<Transfer::Compare>(spd)) mismatch=1;
+        }
+        else
+#endif
         DrawingRows(h,w,[&](int lo,int hi) {
             for(int y=lo; y<hi; ++y)
             {
@@ -346,13 +526,31 @@ struct Client
         },64,1048576);
         if(mismatch) { vmod::rejectParticles(); return; }
         if(!probe) box |= bounds;
-        const int64_t duration = elapsed + Now()-copyStart;
+        int64_t duration = elapsed + Now()-copyStart;
+#ifdef VMOD_NATIVE_REGION
+        if(data.output) duration=elapsed; // Comparing the probe is not part of a normal frame.
+#endif
         if(probe)
         {
             p.checked |= methods;
             if(!p.cpu || reference<p.cpu) p.cpu = reference;
             if(!p.gpu || duration<p.gpu) p.gpu = duration;
-            if(++p.samples==3 && automatic && p.gpu*10>=p.cpu*9) p.cooldown = 120;
+            if(++p.samples==3 && automatic)
+            {
+#ifdef VMOD_NATIVE_REGION
+                // After all three comparisons have passed, a GPU leaving
+                // idle can still be at its initial clock. For a direct
+                // result, measure a few ordinary frames before committing
+                // to a long cooldown. Keep rejecting clear losses at once.
+                if(data.output)
+                {
+                    if(p.gpu*10>=p.cpu*16) p.cooldown=120;
+                    else if(p.gpu*100>=p.cpu*98) p.trial=6;
+                }
+                else
+#endif
+                if(p.gpu*10>=p.cpu*9) p.cooldown=120;
+            }
         }
         else
         {
@@ -360,6 +558,17 @@ struct Client
             {
                 p.slow = duration*10>p.cpu*14 ? p.slow+1 : 0;
                 if(p.slow>=3) p.cooldown = 90;
+#ifdef VMOD_NATIVE_REGION
+                if(p.trial)
+                {
+                    if(!data.output) p.cooldown=120;
+                    else
+                    {
+                        if(duration*100<p.cpu*98) ++p.wins;
+                        if(!--p.trial && p.wins<2) p.cooldown=120;
+                    }
+                }
+#endif
             }
         }
     }

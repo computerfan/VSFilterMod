@@ -82,12 +82,14 @@ struct Config
     uint32_t rotated, maskRows; // shader variant and live rows
 #ifdef __EMSCRIPTEN__
     uint32_t stillWidth; // nonzero only for an exact match to the uploaded still
+#else
+    uint32_t patches, pixels; // optional packed Vulkan surface, in tiles and RGBA words
 #endif
 };
 #ifdef __EMSCRIPTEN__
 static_assert(sizeof(Config)==60, "WebGPU compute constants");
 #else
-static_assert(sizeof(Config)==56, "compute constants");
+static_assert(sizeof(Config)==64, "compute constants");
 #endif
 inline unsigned ExposurePipeline(const Config& p)
 {
@@ -105,12 +107,25 @@ struct Packet
     std::unique_ptr<uint32_t[]> atlas;
     struct Owner {};
     std::shared_ptr<Owner> owner;
+#ifndef __EMSCRIPTEN__
+    uint32_t output=0;
+#endif
     unsigned persistent = 0; // append-only atlas prefix, in words
     size_t screenBytes = 0;
+    unsigned jobCount = MaxJobs, binCapacity = MaxBins;
 };
 
 inline bool Valid(const Config& p)
 {
+#ifndef __EMSCRIPTEN__
+    if(p.patches || p.pixels)
+    {
+        if(!p.patches || p.patches>MaxTiles || p.patches*2>=p.bins ||
+           p.bins-2*p.patches<=p.pitch*((p.top+p.height+Tile-1)/Tile) ||
+           p.pixels<p.patches || p.pixels>p.patches*Tile*Tile ||
+           p.pixels>size_t(p.width)*p.height || p.uniform) return false;
+    }
+#endif
     return p.count && p.count <= MaxJobs && p.width && p.height &&
            p.width <= MaxWidth && p.height <= MaxHeight &&
            p.left <= MaxWidth-p.width && p.top <= MaxHeight-p.height &&

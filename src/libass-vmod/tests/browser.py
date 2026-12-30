@@ -366,12 +366,13 @@ def main():
             (root / 'parallel').mkdir()
             worker_url = './parallel/render-worker.mjs'
         for name in ["ass-vmod.wasm", "ass-vmod.mjs", "gpu.mjs", "player.mjs", "libass-vmod.mjs",
-                     "worker.mjs", "render-worker.mjs", "bitmap.mjs", "webgpu.mjs", "grid.mjs", "particles.mjs"]:
+                     "worker.mjs", "render-worker.mjs", "bitmap.mjs", "canvas-gpu.mjs", "webgpu.mjs", "grid.mjs", "particles.mjs"]:
             copy(args.web/name, root)
             if args.parallel and name != 'worker.mjs':
                 copy(args.parallel/name, root / 'parallel')
         copytree(args.web/"demo", root/"demo")
         copy(HERE/"browser.mjs", root)
+        copy(HERE/"opaque-batch.mjs", root)
         if args.webgpu:
             from gpu_particles import shutter
             copy(HERE/"web-particles.mjs", root)

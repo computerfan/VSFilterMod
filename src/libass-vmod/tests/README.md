@@ -74,6 +74,34 @@ The report separates full CSRI and visible GDI differences from system vs attach
 
 The Windows and Wasm lens calculations use the same rounding order at projection boundaries and preserve coverage truncation. With `--cards --controls --current-formulas`, the 36-case test above matched all 3,276 samples against the reference with the test fonts. See the [diagnostic guide in Chinese](../../../docs/libass-vmod-diagnostics.zh-CN.md) for additional seeds and source locations.
 
+### Pens and edges against another build
+
+`pen_widths.py` draws wide borders with two different widths with the plugin's own renderer and with the library, and compares them pixel by pixel. Both have to come from the same commit.
+
+~~~powershell
+python src/libass-vmod/tests/pen_widths.py "bin/x64/VSFilter/Release (MOD)/VSFilterMod.dll" build-native/libass-vmod.dll
+~~~
+
+`web-coverage.mjs` checks blurred edges that WebGPU works out against those of Wasm. Copy it next to the modules of `dist/web`, serve the folder, and call `verifyCoverage()` in a browser with WebGPU.
+
+### Vulkan region output on Windows x64
+
+Use the same fonts and the same machine for both libraries. The second
+library supplies CPU reference pixels. These checks need Python, NumPy
+and an AVX2 host. The particle cases use Arial and a Vulkan FP64 device.
+
+~~~powershell
+python src/libass-vmod/tests/gpu_regions.py build-native/libass-vmod.dll --reference baseline/libass-vmod.dll
+python src/libass-vmod/tests/gpu_edge_regions.py build-native/libass-vmod.dll --reference baseline/libass-vmod.dll
+~~~
+
+The first test checks all four region formats, caller writes to a
+returned view, device changes, script replacement, mixed layers and seeks.
+The second varies pass parity, outline pitch, clipping and tile boundaries.
+For the unpacked edge path, set LIBASS_VMOD_PACKED_EDGES=0 in a fresh
+process. Both tests accept --mode 1 for Auto and --mode 0 for CPU only.
+Forced mode is the default and requires actual GPU passes.
+
 ## Timeline and seeking
 
 Use `timeline.py` to render each tag on one open track at 19 positions. Each sequence covers start and end boundaries, fractional frame times, repeated positions and a backwards seek. The filter rounds seconds to the nearest 100 ns tick. The test uses those same timestamps in the millisecond Web API. The API continues to accept fractional milliseconds. The optional `--font-report` identifies exact pairs of matching reference and candidate images from a typography survey. It never removes a difference from the counts.
@@ -139,7 +167,7 @@ python src/libass-vmod/tests/summarize_win64.py mix-cpu.jsonl mix-auto.jsonl --c
 
 ## Speed in a browser
 
-For the browser comparison, install JASSUB 2.5.40, esbuild and Python Playwright with Chromium Headless Shell. `compare_web.py` alternates requests on the same timeline and verifies visible ink and overlap. The timing covers Worker communication and canvas submission. Use `--profile` separately for internal timing. `--isolated` serves the test page with cross-origin isolation, `--offscreen` transfers the vmod canvas, and `--accelerated` adds the WebGL 2 presentation check. The scenes use common ASS features. Vmod extensions need separate tests.
+For the browser comparison, install JASSUB 2.5.40, esbuild and Python Playwright with Chromium Headless Shell. `compare_web.py` alternates requests on the same timeline and verifies visible ink and overlap. The timing covers Worker communication and canvas submission. Use `--profile` separately for internal timing. `--isolated` serves the test page with cross-origin isolation, `--offscreen` transfers the vmod canvas, and `--accelerated` adds the WebGL 2 presentation check. Use `--presentation 2d|webgl2|webgpu` to transfer the canvas and require a specific backend. The `--gpu` flag controls effects separately. The scenes use common ASS features. Vmod extensions need separate tests.
 
 ```sh
 python src/libass-vmod/tests/compare_web.py build-parallel --jassub node_modules/jassub --font /path/to/arial.ttf --width 1920 --isolated --offscreen --accelerated --rounds 7 --frames 84 --report browser-en.json

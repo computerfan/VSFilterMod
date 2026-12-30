@@ -7,12 +7,13 @@
 #include <vector>
 #ifdef __wasm_simd128__
 #include <wasm_simd128.h>
+#include "WidenChains.h"
 #endif
 #ifdef _MSC_VER
 #include <intrin.h>
 #ifndef VMOD_SIMDE
 #include <immintrin.h>
-#include "SeparableFilter.h"
+#include "CpuAvx2.h"
 #endif
 #endif
 
@@ -288,6 +289,11 @@ public:
     {
         const size_t n = src.size();
         if(n < 16 || n > 65536 || ry < 1 || ry > 256 || !dst.empty()) return false;
+#if defined(__wasm_simd128__) && !defined(VSFM_DISABLE_WIDEN_CONNECTED)
+        // Pack both ends into one lane and update destination intervals
+        // in registers. Wider coordinates still use the 32-bit path.
+        if(n>=512 && ry>=4 && WidenChains::Scratch().Connected(dst,src,pen,ry)) return true;
+#endif
         const uint64_t top = src.front().first >> 32;
         if(top < unsigned(ry) || (src.back().first >> 32) - top + 1 != n) return false;
         const unsigned radius = pen[0];

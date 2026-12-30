@@ -116,6 +116,36 @@ try {
       }
     }
   }
+  // A literal font size has no effect on an explicitly placed, valid
+  // drawing. Keep a full-parser reference and mix in lines that need
+  // layout, clipping, animated sizes or more than a single drawing.
+  const motes = Array.from({length: 313}, (_,i) => {
+    const x=31+i*23%1812, y=40+i*79%972;
+    const at=[x,y,x+i%37-18,y+35-i%71,0,3000].join(',');
+    const rotation=i%7 ? '' : '\\org(920,530)\\frz-7\\t(0,3000,\\frz14)';
+    return '{\\an' + (1+i%9) + '\\fs' + [1,21.5,351][i%3] +
+      '\\p1\\motionblur(360)\\move(' + at + ')\\1a&H73&\\bord0\\shad0' + rotation +
+      '}m 0 0 l 2 0 2 2 0 2';
+  });
+  const special = [
+    '\\pos(515,625)\\clip(489,620,537,640)', '', '\\move(650,211,590,265)\\fs+4',
+    '\\pos(811,650)\\t(0,3000,\\fs80\\fscx173)', '\\pos(410,220)\\t(0,3000,\\fscy180)',
+  ].map(extra => '{\\fs72\\p1\\motionblur(180)' + extra + '}m 0 0 l 81 0 81 51 0 51');
+  special.push(special[0] + '{\\fs17\\p1}m 0 0 l 45 0 45 70 0 70');
+  for (const group of [motes, [...motes,...special]]) {
+    const alt = header.split('\n').find(line => line.startsWith('Style:'))
+      .replace('Default,Arial,60','Other,Arial,285');
+    const track = script(group).replace('[Events]',alt+'\n[Events]').split('\n')
+      .map((line,i) => i%2 ? line.replace(',Default,,',',Other,,') : line).join('\n');
+    engines[0].load(track.replaceAll('{','{\\q2'));
+    engines[1].load(track);
+    for (const [w,h] of [[1920,1080],[961,537]]) {
+      for (const ms of [0,740,1330,2770,3160,740]) {
+        const frame = compare('renderRegion',ms,w,h,{premultiplied:ms>1200});
+        frame.data.fill(137);
+      }
+    }
+  }
   for (const x of [0,222,1100,12]) {
     load(['{\\an7\\pos(' + x + ',11)\\bord0\\shad0\\p1}m 0 0 l 780 0 780 801 0 801']);
     for (const ms of times) {
@@ -156,6 +186,78 @@ try {
       assert.ok(canvas.equals(Buffer.from(full.data.buffer,full.data.byteOffset,full.data.length)),'premultiplied region at '+ms+' ms with '+n+' shapes');
       region.data.fill(127);
       comparisons++;
+    }
+  }
+  // The region painter may use a full opaque first piece as its base.
+  // Compare to the full-frame API, which never takes this shortcut.
+  // Vary subsequent reads and paint barriers on the same dirty surface.
+  const fullPath = 'm 0 0 l 1920 0 1920 1080 0 1080';
+  const base = (extra='', path=fullPath) =>
+    '{\\an7\\pos(0,0)\\bord0\\shad0\\p1\\1c&H6A3F2D&' + extra + '}' + path;
+  const back = base('\\t(0,2800,\\1c&H51BDF4&)');
+  const hole = fullPath + ' m 990 500 l 990 501 991 501 991 500';
+  const transparent = base('\\1a&H01&');
+  const scene = [
+    [back,...lines], [transparent,...lines], [base('',hole),...lines],
+    [lines[0]], [lines[3].replace('\\p1','\\glass(3,.5,4,2,16)\\p1')],
+    [lines[1].replace('\\p1','\\group(g)\\p1')], [back,...panels,...panels],
+    [lines[2].replace('\\p1','\\xshad1.375\\yshad-1.25\\p1')], [back,...panels], []
+  ];
+  for (const [w,h] of [[1024,576],[779,441]]) {
+    for (const premultiplied of [false,true]) {
+      const check = (ms) => {
+        const full = engines[0].render(ms,w,h,{premultiplied});
+        const region = engines[1].renderRegion(ms,w,h,{premultiplied});
+        assert.deepEqual(region.bounds,full.bounds);
+        assert.equal(region.readsVideo,full.readsVideo);
+        const {left,top,right,bottom} = full.bounds;
+        assert.equal(region.stride,(right-left)*4);
+        assert.equal(region.data.length,(bottom-top)*region.stride);
+        const got = Buffer.alloc(w*h*4);
+        for (let y=top; y<bottom; ++y) {
+          const offset=(y-top)*region.stride;
+          got.set(region.data.subarray(offset,offset+region.stride),4*(y*w+left));
+        }
+        assert.ok(got.equals(Buffer.from(full.data.buffer,full.data.byteOffset,full.data.length)),
+          'full base at ' + ms + ' ms and ' + w + 'x' + h + ' premultiplied=' + premultiplied);
+        region.data.fill(179);
+        comparisons++;
+        return region.data.length;
+      };
+      for (const group of scene) {
+        load(scene[0]);
+        check(200);
+        check(2880);
+        if (group.length) load(group);
+        check(group.length ? 1060 : 3500);
+      }
+      // Keep the same track and seek directly from the dirty full base
+      // to moving drawings, a video reader, and an empty frame. A track
+      // replacement could discard the surface before the next draw.
+      const event = (start, text) => 'Dialogue: 0,0:00:0' + start + '.00,0:00:0' +
+        (start+1) + '.00,Default,,0,0,0,,' + text + '\n';
+      const track = header + event(0,base()) + shapes.map(s => event(1,s)).join('') +
+        event(2,lines[3].replace('\\p1','\\glass(3,.5,4,2,16)\\p1'));
+      for (const r of engines) r.load(track);
+      for (const ms of [100,1500,500,2500,511,3500,1500,200,1250,3500,2500,600]) {
+        const bytes = check(ms);
+        if (ms < 1000) assert.equal(bytes,w*h*4);
+        else if (ms < 3000) assert.ok(bytes);
+        else assert.equal(bytes,0);
+      }
+    }
+  }
+  // A connected shape keeps its two endpoints per subrow. The
+  // disjoint variant must instead preserve both sides of the hole.
+  // The edge chains also exercise nested CPU work in a mixed batch.
+  const path = 'm 0 0 l 1714 0 1601 877 70 951';
+  const notch = ' m 310 221 l 310 670 1480 670 1480 221';
+  for (const [outline,extra] of [[path,''], [path+notch,''], [path,'\\be32'], [path,'\\be48.5']]) {
+    const shape = '{\\an7\\move(-9,61,210,109)\\p1\\bord6.5\\shad0\\1a&HFF&' + extra + '}' + outline;
+    load([panels[0],shape,panels[1]]);
+    for (const ms of [0,2800,1720,0,3310,1720]) {
+      const frame = compare('renderRegion',ms,1152,648,{premultiplied:true});
+      frame.data.fill(49);
     }
   }
   // Trigger memory growth with the helpers already running, then paint

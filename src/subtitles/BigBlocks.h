@@ -6,6 +6,7 @@
 #include <windows.h>
 #endif
 #include <stdlib.h>
+#include <memory>
 #include <vector>
 
 // Big working buffers (from 256 KB) are kept for a while when let go, up to 128 MB in all, and handed out again: a
@@ -45,11 +46,17 @@ namespace vsfm
         return kept;
     }
 
+    struct RimReplay;
     struct BigBlockPool
     {
         SRWLOCK lock;
         std::vector<char*> blocks; // idle, the oldest first
         size_t idle;
+        // Sparse masks compete with free surfaces for the same byte and
+        // idle-time budget. Drop the optional index first under pressure.
+        std::shared_ptr<RimReplay> rims;
+        size_t rimBytes=0;
+        ULONGLONG rimSince=0;
         BigBlockPool() : idle(0) { InitializeSRWLock(&lock); }
     };
 
@@ -66,19 +73,46 @@ namespace vsfm
     inline ULONGLONG& BigSince(char* b) { return *(ULONGLONG*)(b - kBigHead + 8); }
     inline size_t& SmallCap(char* b) { return *(size_t*)(b - kBigHead + 16); }
 
-    // (the pool's lock held) the blocks to free: the ones idle too long, then the oldest while there are too many
-    inline void BigTrim(BigBlockPool& P, std::vector<char*>& drop, ULONGLONG now)
+    // Also check expiry before an index lookup, before refreshing its clock.
+    inline void TrimRims(BigBlockPool& P, ULONGLONG now)
     {
-        size_t k = 0;
-        while(k < P.blocks.size() && (P.idle > kBigIdleMax || now - BigSince(P.blocks[k]) > kBigIdleMs))
+        if(P.rims && (P.idle+P.rimBytes>kBigIdleMax || (now>P.rimSince && now-P.rimSince>kBigIdleMs)))
         {
-            P.idle -= BigCap(P.blocks[k]);
-            drop.push_back(P.blocks[k++]);
+            P.rims.reset();
+            P.rimBytes=0;
         }
-        P.blocks.erase(P.blocks.begin(), P.blocks.begin() + k);
     }
 
-    inline void* BigAlloc(size_t n)
+    // Do not transfer any pointer or debit the idle bytes until the
+    // drop list has room for every expired block. BigFree swallows
+    // allocation failures and must not free a pointer still in the pool.
+    inline void BigTrim(BigBlockPool& P, std::vector<char*>& drop, ULONGLONG now)
+    {
+        TrimRims(P,now);
+        size_t k=0, remaining=P.idle;
+        while(k<P.blocks.size())
+        {
+            const auto stamp=BigSince(P.blocks[k]);
+            if(remaining<=kBigIdleMax && (stamp>=now || now-stamp<=kBigIdleMs)) break;
+            remaining-=BigCap(P.blocks[k++]);
+        }
+        if(!k) return;
+        try { drop.reserve(drop.size()+k); }
+        catch(...)
+        {
+            // No memory for the temporary list. Release under the
+            // lock rather than abandoning the idle-byte limit.
+            for(size_t j=0;j<k;++j) free(P.blocks[j]-kBigHead);
+            P.blocks.erase(P.blocks.begin(),P.blocks.begin()+k);
+            P.idle=remaining;
+            return;
+        }
+        for(size_t j=0;j<k;++j) drop.push_back(P.blocks[j]);
+        P.blocks.erase(P.blocks.begin(),P.blocks.begin()+k);
+        P.idle=remaining;
+    }
+
+    inline void* BigAlloc(size_t n, bool overlay = false)
     {
         if(n < kBigMin)
         {
@@ -103,6 +137,7 @@ namespace vsfm
         }
         BigBlockPool& P = BigBlocks();
         char* got = nullptr;
+        char* smaller = nullptr;
         std::vector<char*> drop;
         {
         Held held(P.lock);
@@ -121,7 +156,26 @@ namespace vsfm
             P.blocks.erase(P.blocks.begin() + bi);
             P.idle -= best;
         }
+        else if(overlay && n >= (size_t(2)<<20) && P.idle > (size_t(16)<<20))
+        {
+            // A growing overlay can leave an entire sequence of successively
+            // larger masks idle. On a miss replace at most one insufficient
+            // block. Same-sized hits and every in-use allocation are untouched.
+            size_t prior = 0;
+            for(int i = 0; i < (int)P.blocks.size(); ++i)
+            {
+                const size_t c = BigCap(P.blocks[i]);
+                if(c < n && c > prior) { bi = i; prior = c; }
+            }
+            if(bi >= 0)
+            {
+                smaller = P.blocks[bi];
+                P.blocks.erase(P.blocks.begin() + bi);
+                P.idle -= prior;
+            }
         }
+        }
+        if(smaller) free(smaller - kBigHead);
         for(char* b : drop) free(b - kBigHead);
         if(got) return got;
         if(n > ((size_t)-1) / 2) return nullptr; // rounded up, it would wrap round
@@ -186,9 +240,11 @@ namespace vsfm
         if(!TryAcquireSRWLockExclusive(&P.lock)) return false;
         std::vector<char*> drop;
         drop.swap(P.blocks);
+        auto rims=std::move(P.rims);
+        P.rimBytes=0;
         P.idle = 0;
         ReleaseSRWLockExclusive(&P.lock);
         for(char* b : drop) free(b - kBigHead);
-        return !drop.empty();
+        return !drop.empty() || bool(rims);
     }
 }

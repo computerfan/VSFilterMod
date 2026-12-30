@@ -3,16 +3,22 @@
     bool supportsParticles() const override { return particleSet!=VK_NULL_HANDLE; }
 
 private:
-    // The transfer source is host-coherent and preferably host-cached.
-    // Write the sorted jobs, tile indices and clipped frame directly into
-    // it. The device copies the completed frame back to that same slice.
-    struct Upload
+    // Keep the planning map stable when the clipped output changes.
+    // A coherent and cached output can be used directly for pure writes.
+    size_t binOffset=0;
+    bool mappedScreen=true, usingSurface=false;
+
+    void bindParticles(unsigned slot, const Buffer& b, size_t size)
     {
-        vsfm::particles::Job jobs[vsfm::particles::MaxJobs];
-        uint32_t atlas[vsfm::particles::MaxAtlas];
-        uint32_t bins[vsfm::particles::MaxBins];
-    };
-    static constexpr size_t screenOffset=(sizeof(Upload)+4095)&~size_t(4095);
+        VkDescriptorBufferInfo info{b.handle,0,size};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet=particleSet;
+        write.dstBinding=slot;
+        write.descriptorCount=1;
+        write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo=&info;
+        vkUpdateDescriptorSets(device,1,&write,0,nullptr);
+    }
 
     void particleBuffer(unsigned slot, size_t bytes)
     {
@@ -22,19 +28,20 @@ private:
         if(slot==Atlas) atlasBytes=0;
         release(b);
         sizes[slot]=0;
-        if(slot!=Staging) check(size<=properties.limits.maxStorageBufferRange);
-        createBuffer(b,size,slot==Staging);
-        if(slot!=Staging)
+        const bool hostVisible=slot==Staging || slot==Surface || slot==Upload;
+        if(!hostVisible) check(size<=properties.limits.maxStorageBufferRange);
+        if(slot==Surface && mappedScreen)
         {
-            VkDescriptorBufferInfo info{b.handle,0,size};
-            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            write.dstSet=particleSet;
-            write.dstBinding=slot;
-            write.descriptorCount=1;
-            write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            write.pBufferInfo=&info;
-            vkUpdateDescriptorSets(device,1,&write,0,nullptr);
+            try { createBuffer(b,size,true,true); }
+            catch(const Unavailable&)
+            {
+                release(b);
+                mappedScreen=false;
+                createBuffer(b,size,true);
+            }
         }
+        else createBuffer(b,size,hostVisible);
+        if(!hostVisible) bindParticles(slot,b,size);
         sizes[slot]=size;
     }
 
@@ -45,9 +52,15 @@ private:
             static const struct { const uint32_t* code; size_t bytes; } shaders[] = {
                 {vmodParticle0,sizeof(vmodParticle0)}, {vmodParticle1,sizeof(vmodParticle1)},
                 {vmodParticle2,sizeof(vmodParticle2)}, {vmodParticle3,sizeof(vmodParticle3)},
-                {vmodParticle4,sizeof(vmodParticle4)}, {vmodParticle5,sizeof(vmodParticle5)}
+                {vmodParticle4,sizeof(vmodParticle4)}, {vmodParticle5,sizeof(vmodParticle5)},
+                {vmodParticle6,sizeof(vmodParticle6)}
             };
-            kernels[key]=makePipeline(shaders[key].code,shaders[key].bytes);
+            // The 32-wide rotation kernel can exchange a barrier for 1936
+            // bytes less workgroup memory. Only build one pipeline per slot.
+            // The barrier costs more than it saves on discrete GPUs.
+            const bool compact=key==5 && integrated() && properties.vendorID==0x1002;
+            const auto& shader=shaders[compact ? 6 : key];
+            kernels[key]=makePipeline(shader.code,shader.bytes);
             check(kernels[key]!=VK_NULL_HANDLE);
         }
         return kernels[key];
@@ -69,13 +82,27 @@ public:
         else atlasBytes=0;
         if(!data.owner) data.owner=std::make_shared<Packet::Owner>();
         owner=data.owner;
-        check(bytes<=size_t(MaxPixels)*4);
-        particleBuffer(Staging,screenOffset+bytes);
+        check(bytes<=size_t(MaxPixels)*4 && data.jobCount && data.jobCount<=MaxJobs);
+        // A job covers at most 32x32 pixels, or nine tiles. The prefix
+        // also needs one offset and up to two compact words per tile.
+        data.binCapacity=std::min(MaxBins,3*MaxTiles+1+9*data.jobCount);
+        binOffset=size_t(data.jobCount)*sizeof(vsfm::particles::Job);
+        particleBuffer(Staging,binOffset+data.binCapacity*4);
         auto* base=static_cast<char*>(particleBuffers[Staging].map);
-        auto* upload=new (base) Upload;
-        data.jobs=upload->jobs;
-        data.bins=upload->bins;
-        data.pixels=reinterpret_cast<uint32_t*>(base+screenOffset);
+        data.jobs=new (base) vsfm::particles::Job[data.jobCount];
+        data.bins=new (base+binOffset) uint32_t[data.binCapacity];
+        data.pixels=nullptr;
+        data.screenBytes=0;
+        return true;
+    }
+
+    bool mapParticleSurface(const vsfm::particles::Config& p,vsfm::particles::Packet& data) override
+    {
+        check(data.owner && owner.lock()==data.owner && p.count==data.jobCount &&
+              p.bins<=data.binCapacity && data.jobs==particleBuffers[Staging].map);
+        const size_t bytes=(p.patches ? p.pixels : size_t(p.width)*p.height)*4;
+        particleBuffer(Surface,bytes);
+        data.pixels=static_cast<uint32_t*>(particleBuffers[Surface].map);
         data.screenBytes=bytes;
         return true;
     }
@@ -85,7 +112,8 @@ public:
     {
         using namespace vsfm::particles;
         check(Valid(p) && supportsParticles() && data.owner && owner.lock()==data.owner &&
-              data.atlas && data.persistent<=p.atlas && data.screenBytes>=size_t(p.width)*p.height*4);
+              data.atlas && data.persistent<=p.atlas && p.count==data.jobCount && p.bins<=data.binCapacity &&
+              data.jobs==particleBuffers[Staging].map && data.pixels==particleBuffers[Surface].map);
         const unsigned slot=p.maskRows ? ExposurePipeline(p) : 1;
         if(background && (!kernels[slot] || !kernels[1]))
         {
@@ -100,37 +128,66 @@ public:
         const auto expose=p.maskRows ? particleKernel(slot) : VK_NULL_HANDLE;
         const auto composite=particleKernel(1);
         const size_t jobs=size_t(p.count)*sizeof(vsfm::particles::Job);
-        const size_t atlas=p.atlas*4, bins=p.bins*4, pixels=size_t(p.width)*p.height*4;
+        const size_t atlas=p.atlas*4, bins=p.bins*4;
+        const size_t pixels=(p.patches ? p.pixels : size_t(p.width)*p.height)*4;
+        check(pixels==data.screenBytes && pixels<=sizes[Surface] && jobs==binOffset && binOffset+bins<=sizes[Staging]);
         particleBuffer(Jobs,jobs);
         particleBuffer(Atlas,atlas);
         particleBuffer(Bins,bins);
         particleBuffer(Masks,size_t(p.maskRows)*p.side*2);
-        particleBuffer(Screen,pixels);
         auto& staging=particleBuffers[Staging];
-        auto* input=static_cast<Upload*>(staging.map);
+        auto& surface=particleBuffers[Surface];
+        const bool direct=p.uniform && mappedScreen && pixels<=properties.limits.maxStorageBufferRange;
+        if(direct) bindParticles(Screen,surface,pixels);
+        else
+        {
+            particleBuffer(Screen,pixels);
+            if(usingSurface) bindParticles(Screen,particleBuffers[Screen],sizes[Screen]);
+        }
+        usingSurface=direct;
         // Sharp masks are immutable until the track clears its stamp
         // cache. Temporary CPU exceptions are replaced on every frame.
         const size_t cached=std::min(atlasBytes,size_t(data.persistent)*4);
-        if(cached<atlas) memcpy(input->atlas+cached/4,data.atlas.get()+cached/4,atlas-cached);
+        // Growing the small atlas must not replace a whole mapped frame.
+        // Bins are complete at this point. Use their unused staging tail,
+        // falling back to a separate upload only for a larger delta.
+        auto* source=&staging;
+        size_t offset=binOffset+bins;
+        if(cached<atlas)
+        {
+            if(atlas-cached>sizes[Staging]-offset)
+            {
+                particleBuffer(Upload,atlas-cached);
+                source=&particleBuffers[Upload];
+                offset=0;
+            }
+            memcpy(static_cast<char*>(source->map)+offset,data.atlas.get()+cached/4,atlas-cached);
+        }
 
         beginCommands();
         const auto upload=[&](unsigned slot, size_t offset, size_t n) {
             VkBufferCopy copy{offset,0,n};
             vkCmdCopyBuffer(cmd,staging.handle,particleBuffers[slot].handle,1,&copy);
         };
-        upload(Jobs,offsetof(Upload,jobs),jobs);
+        upload(Jobs,0,jobs);
         if(cached<atlas)
         {
-            VkBufferCopy copy{offsetof(Upload,atlas)+cached,cached,atlas-cached};
-            vkCmdCopyBuffer(cmd,staging.handle,particleBuffers[Atlas].handle,1,&copy);
+            VkBufferCopy copy{offset,cached,atlas-cached};
+            vkCmdCopyBuffer(cmd,source->handle,particleBuffers[Atlas].handle,1,&copy);
         }
-        upload(Bins,offsetof(Upload,bins),bins);
-        if(!p.uniform) upload(Screen,screenOffset,pixels);
+        upload(Bins,binOffset,bins);
+        if(!p.uniform)
+        {
+            VkBufferCopy copy{0,0,pixels};
+            vkCmdCopyBuffer(cmd,surface.handle,particleBuffers[Screen].handle,1,&copy);
+        }
         constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         constexpr auto transfer=VK_PIPELINE_STAGE_TRANSFER_BIT;
         barrier(transfer,VK_ACCESS_TRANSFER_WRITE_BIT,compute,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&particleSet,0,nullptr);
-        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        auto push=p;
+        if(data.output) { check(p.uniform && !p.patches); push.uniform=data.output; }
+        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);
         if(expose)
         {
             vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,expose);
@@ -141,11 +198,17 @@ public:
             barrier(compute,VK_ACCESS_SHADER_WRITE_BIT,compute,VK_ACCESS_SHADER_READ_BIT);
         }
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,composite);
-        vkCmdDispatch(cmd,(p.width+Tile-1)/Tile,(p.height+Tile-1)/Tile,1);
-        barrier(compute,VK_ACCESS_SHADER_WRITE_BIT,transfer,VK_ACCESS_TRANSFER_READ_BIT);
-        VkBufferCopy download{0,screenOffset,pixels};
-        vkCmdCopyBuffer(cmd,particleBuffers[Screen].handle,staging.handle,1,&download);
-        barrier(transfer,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
+        if(p.patches) vkCmdDispatch(cmd,p.patches,1,1);
+        else vkCmdDispatch(cmd,(p.width+Tile-1)/Tile,(p.height+Tile-1)/Tile,1);
+        if(direct)
+            barrier(compute,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
+        else
+        {
+            barrier(compute,VK_ACCESS_SHADER_WRITE_BIT,transfer,VK_ACCESS_TRANSFER_READ_BIT);
+            VkBufferCopy download{0,0,pixels};
+            vkCmdCopyBuffer(cmd,particleBuffers[Screen].handle,surface.handle,1,&download);
+            barrier(transfer,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
+        }
         submit(preserve);
         atlasBytes=size_t(data.persistent)*4;
         return true;

@@ -82,21 +82,21 @@ def prepare(args, dest):
         for file in args.web.glob(pattern):
             shutil.copy(file, web / file.name)
     if args.profile:
-        original = """frame = repeat ? previous : await renderer[method](time, width, height, { ...options, copy: !display });
-        if (display) {
-          if (!repeat) {
-            if (bitmap) bitmap.draw(frame);
-            else present(canvas, frame);
-          }"""
-        instrument(web / 'render-worker.mjs', original, """const start = performance.now();
-        frame = repeat ? previous : await renderer[method](time, width, height, { ...options, copy: !display });
-        const rendered = performance.now();
-        if (display && !repeat) {
-          if (bitmap) bitmap.draw(frame);
-          else present(canvas, frame);
-        }
-        timings.push([rendered-start, performance.now()-rendered, !repeat, renderer.info.gpu]);
+        # Instrument the actual draw, including any GPU pass accounting.
+        worker = web / 'render-worker.mjs'
+        source = worker.read_text('utf8')
+        begin = source.index('frame = repeat ?')
+        end = source.index('const { data, ...summary } = frame;', begin)
+        original = source[begin:end]
+        marker = 'if (display) {'
+        if original.count(marker) != 1:
+            raise ValueError('Unrecognized display path in ' + str(worker))
+        measured = original.replace(marker, """const rendered = performance.now();
+        const record = () => timings.push([rendered-start, performance.now()-rendered,
+          !repeat, renderer.info.gpu, bitmap?.packet, frame.data?.byteLength, frame.bounds]);
+        if (!display) record();
         if (display) {""")
+        instrument(worker, original, 'const start = performance.now(); ' + measured + 'record();\n          ')
     shutil.copy(args.font, dest / 'face.ttf')
     shutil.copy(HERE / 'compare_web.mjs', dest)
     (dest / 'index.html').write_text('<!doctype html><meta charset="utf-8"><body style="margin:0">', 'utf8')
@@ -118,7 +118,10 @@ def main():
     p.add_argument('--names', nargs='+')
     p.add_argument('--profile', action='store_true')
     p.add_argument('--offscreen', action='store_true', help='present directly on a transferred vmod canvas')
-    p.add_argument('--accelerated', action='store_true', help='request checked WebGL presentation on the worker')
+    display = p.add_mutually_exclusive_group()
+    display.add_argument('--accelerated', action='store_true', help='alias for --presentation webgl2')
+    display.add_argument('--presentation', choices=('2d', 'webgl2', 'webgpu'),
+                         help='require this backend on a transferred worker canvas')
     p.add_argument('--isolated', action='store_true', help='enable COOP/COEP and the JASSUB pthread pool')
     p.add_argument('--gpu', choices=('auto', 'off', 'webgpu'), default='auto')
     args = p.parse_args()
@@ -155,9 +158,12 @@ def main():
                     else log.append(msg.text) if 'fontselect' in msg.text else None)
             page.on('pageerror', lambda e: errors.append(str(e)))
             page.goto(root)
+            accelerated = 'webgpu' if args.presentation == 'webgpu' else (
+                args.accelerated or args.presentation == 'webgl2')
             config = dict(width=args.width, frames=args.frames, gpu=args.gpu, profile=args.profile,
                           language=args.language, family=family,
-                          offscreen=args.offscreen or args.accelerated, accelerated=args.accelerated)
+                          offscreen=args.offscreen or bool(args.presentation) or args.accelerated,
+                          accelerated=accelerated)
             info = page.evaluate("""async () => {
               window.bench = await import('./compare_web.mjs');
               return { isolated: crossOriginIsolated, cores: navigator.hardwareConcurrency,
@@ -172,6 +178,8 @@ def main():
             for rep in range(args.rounds):
                 for name in args.names or info['scenes']:
                     row = page.evaluate('args => bench.measure(args)', dict(**config, name=name, rep=rep))
+                    if args.presentation and row['presentation'] != args.presentation:
+                        raise RuntimeError('Unexpected canvas backend ' + str(row['presentation']))
                     data['results'].append(row)
                     print(rep+1, name, json.dumps(row['summary']), flush=True)
                     args.report.write_text(json.dumps(data, ensure_ascii=False, indent=2), 'utf8')

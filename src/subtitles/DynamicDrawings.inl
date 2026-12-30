@@ -612,6 +612,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
     // against its text. Collect invalidates it before reusing any hint.
     std::vector<LSub> fixedOrder;
     int fixedSegment = -1;
+    int candidateSegment = -1;
 
 #endif
     // The caller rechecks every entry in sorted order, including the
@@ -725,7 +726,41 @@ struct CRenderedTextSubtitle::DynamicDrawings
 
     bool SameRun(CRenderedTextSubtitle& owner, const LSub* order, int n, int t, int segment)
     {
-        if(!complete || work.size() != (size_t)n || images.size() != 2*size_t(n)) return false;
+        const int used = (int)work.size();
+#ifdef VMOD_NATIVE_REGION
+        // Across immutable SDK segments only the gaps may change. A compiled
+        // placement belongs to its writer, not to its absolute display slot.
+        if(owner.m_fixedEvents && segment>=0 && segment!=fixedSegment && fixedSegment>=0 &&
+           candidateSegment==fixedSegment && n<=maxHints && !placements.empty())
+        {
+            int j = 0;
+            for(int i = 0; i < n; ++i)
+            {
+                if(!order[i].drawing) continue;
+                if(j==used || order[i].drawingWriter!=j || order[i].idx!=work[j].entry) return false;
+                ++j;
+            }
+            if(j!=used) return false;
+            // A removed drawing slot may now hold an ordinary line. Drop
+            // all old image pointers before publishing the new slot map.
+            images.assign(2*n,ParticleImage{});
+            fixedOrder.assign(order,order+n);
+            for(int i = 0; i < n; ++i)
+                if(order[i].drawing) work[order[i].drawingWriter].index = i;
+            complete = used==n;
+            candidateSegment = fixedSegment = segment;
+        }
+#endif
+        if(images.size() != 2*size_t(n)) return false;
+        if(complete && used!=n) return false;
+#ifdef VMOD_NATIVE_REGION
+        // A fixed SDK segment keeps ordinary lines in exactly the same
+        // sorted slots. Validate each drawing writer by its original slot
+        // before reusing the partition. Gaps still go to the word walk.
+        if(!complete && !(owner.m_fixedEvents && candidateSegment>=0 && candidateSegment==segment && used>=128 && used<n)) return false;
+#else
+        if(!complete) return false;
+#endif
 #ifdef VMOD_PORTABLE
         if(owner.m_fixedEvents && fixedSegment == segment && fixedOrder.size() == (size_t)n)
         {
@@ -735,14 +770,15 @@ struct CRenderedTextSubtitle::DynamicDrawings
         }
 #endif
         volatile LONG changed = 0;
-        vsfm::ParallelRows(n,1,[&](int first,int last)
+        vsfm::ParallelRows(used,1,[&](int first,int last)
         {
             for(int i = first; i < last; ++i)
             {
                 const Work& item = work[i];
-                const STSEntry& e = owner.GetAt(order[i].idx);
+                const LSub& line = order[item.index];
+                const STSEntry& e = owner.GetAt(line.idx);
                 const DrawingProgram* p = placements.empty() ? nullptr : &programs[placements[i].program];
-                if(order[i].drawingWriter != i || item.entry != order[i].idx ||
+                if(line.drawingWriter != i || item.entry != line.idx ||
                    !e.fUnicode || e.start < 0 || t < e.start || t >= e.end ||
                    (p && (p->start != e.start || p->delay != e.end - e.start)) ||
                    (!e.effect.IsEmpty() && e.effect != _T("fx")) || e.style != sources[item.source]->style)
@@ -861,7 +897,13 @@ struct CRenderedTextSubtitle::DynamicDrawings
         if(groups.size() > maxShapes/2 || stamps.size() > maxStamps/2 || cache.bytes > maxBytes/2) Clear();
         const double frame = fps >= 1 && fps <= 1000 ? 1000./fps : 40.;
         const bool same = !mixed && SameRun(owner,order,n,t,segment);
-        if(!same) Collect(owner,order,n,t,mixed);
+        if(!same)
+        {
+            Collect(owner,order,n,t,mixed);
+#ifdef VMOD_NATIVE_REGION
+            candidateSegment=owner.m_fixedEvents && !mixed && n<=maxHints ? segment : -1;
+#endif
+        }
         else if(!attempted)
         {
             attempted = true;
@@ -949,7 +991,7 @@ struct CRenderedTextSubtitle::DynamicDrawings
         if(!hits) return false;
 #if defined(VMOD_PARTICLES) && VSFM_LINE_MOTION
         deviceEnd = 0;
-        try { Stage(spd,hits); }
+        try { Stage(spd,hits,t); }
         catch(const std::bad_alloc&)
         {
             records.clear();

@@ -20,6 +20,40 @@ function compare(a, b, name, background) {
   check(painted, name + ' empty particle output');
 }
 
+// Seek from a borrowed, edited full region to particle-only frames on
+// the same track. The GPU must see transparent input inside the crop.
+async function checkAfterCover(cpu, direct, scale, WebGPUCoverage) {
+  const script = scale + '\nDialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,' +
+    '{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H6A3F2D&\\p1}m 0 0 l 1920 0 1920 1080 0 1080\n';
+  const gpu = await WebGPUCoverage.create(direct.m);
+  const w = 960, h = 540;
+  try {
+    cpu.load(script);
+    direct.selectGPU(2, () => gpu).load(script);
+    let passes = 0;
+    for (const premultiplied of [false, true]) {
+      for (const t of [3500, 750, 3250, 1250, 3710, 4000, 980]) {
+        const a = cpu.renderRegion(t, w, h, { premultiplied });
+        const b = await direct.renderRegion(t, w, h, { premultiplied });
+        check(a.readsVideo === b.readsVideo, 'Particle video read at ' + t);
+        if (t === 4000) {
+          check(!a.data.length && !b.data.length && !b.stride &&
+            Object.keys(a.bounds).every(k => a.bounds[k] === b.bounds[k]), 'Missing empty frame');
+          continue;
+        }
+        compare(a, b, 'after cover ' + t);
+        if (t < 3000) {
+          check(b.activity.gpuPasses > 0, 'Missing particle dispatch at ' + t);
+          passes += b.activity.gpuPasses;
+        } else check(b.data.length === w*h*4, 'Incomplete particle cover');
+        b.data.fill(179);
+      }
+    }
+    check(!direct.info.fallbacks, 'GPU fallback after cover');
+    return passes;
+  } finally { direct.setGPU('off'); }
+}
+
 // Slanted edges can require more than eight distinct x and y coefficients.
 // Require a real spill so replacing the whole run with CPU work cannot pass.
 async function checkTall(cpu, direct, scale, WebGPUCoverage) {
@@ -199,6 +233,7 @@ export async function checkParticles(options, direct, WebGPUCoverage) {
   const layered = lines.join('\n') + '\n';
   const cases = [
     ['scale', scale, 2],
+    ['size', scale.replaceAll('{\\motionblur', '{\\fs1\\motionblur'), 2],
     ['flat', flat, 2],
     ['layers', layered, 2],
     ['still', scale.replaceAll('\\motionblur(180)', ''), 1],
@@ -212,7 +247,8 @@ export async function checkParticles(options, direct, WebGPUCoverage) {
       check(worker.info.gpuFeatures.includes('particles'), 'Missing WebGPU particles');
       for (const [name, script, expected] of cases) {
         await worker.load(script);
-        cpu.load(script);
+        // Explicit wrapping keeps this reference out of the batch parser.
+        cpu.load(name === 'size' ? script.replaceAll('{', '{\\q2') : script);
         let total = 0;
         for (const [i, t] of [0, 40, 750, 1250, 1809, 2958, 2999, 1250, 740, 2120].entries()) {
           const [w, h] = i < 5 ? [960, 540] : [1053, 591];
@@ -235,6 +271,7 @@ export async function checkParticles(options, direct, WebGPUCoverage) {
           name + ' particle dispatches ' + total + ' ' + JSON.stringify(info));
       }
     } finally { worker.destroy(); }
+    counts.afterCover = await checkAfterCover(cpu, direct, scale, WebGPUCoverage);
     counts.tallSpills = await checkTall(cpu, direct, scale, WebGPUCoverage);
     counts.stillUploads = await checkStill(cpu, direct, scale, layered, WebGPUCoverage);
     await checkLateRejection(cpu, direct, scale, WebGPUCoverage, true);

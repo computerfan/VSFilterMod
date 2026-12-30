@@ -6,6 +6,9 @@
 #include <windows.h>
 #endif
 #include <new>
+#if defined(_WIN32) && defined(_MSC_VER)
+#include <malloc.h>
+#endif
 
 // ParallelFor(n, f): runs f(i) for every i in [0, n) on a Windows thread pool and the calling thread, and
 // returns when all are done. Each f(i) must only write what no other i writes.
@@ -63,6 +66,31 @@ namespace vsfm
         return pool.use;
     }
 
+#ifdef _MSC_VER
+    __declspec(noinline) inline void TouchStack()
+    {
+        // (_alloca goes through the pages one by one, and each gets its memory)
+        volatile char* p = (volatile char*)_alloca(256 << 10);
+        p[0] = 0;
+    }
+
+    // The same for the thread that asks for the frame. It comes from the player, and its stack grows when a frame first
+    // needs more of it. So it grows at the thread's first frame, not at a later one, when there may be no memory left
+    inline void GrowStack()
+    {
+        static thread_local bool grown = false;
+        if (grown) return;
+        grown = true;
+        __try { TouchStack(); }
+        __except (GetExceptionCode() == EXCEPTION_STACK_OVERFLOW ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+        {
+            _resetstkoflw(); // a small stack, or no memory: it goes on with what there is
+        }
+    }
+#else
+    inline void GrowStack() {}
+#endif
+
     template<class F> struct ParallelJob
     {
         F* f;
@@ -115,6 +143,8 @@ namespace vsfm
     }
 
 #else
+    inline void GrowStack() {}
+
     template<class F> void ParallelFor(int n, F f)
     {
         for(int i = 0; i < n; ++i) f(i);

@@ -38,7 +38,7 @@
 
 // a font for a style, borrowed from a cache of the fonts made so far (it is never deleted through this object)
 struct RenderScene;
-namespace vsfm { struct Stagger; class LetterMotion; }
+namespace vsfm { struct Stagger; class LetterMotion; struct AssPath; }
 
 #ifndef VMOD_PORTABLE
 class CMyFont : public CFont
@@ -134,7 +134,8 @@ public:
     {
         return m_motionDirty || (m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7);
     }
-    void PaintApart(CPoint p, CPoint org, bool full);
+    bool NeedsPaint(CPoint p, const RECT* rows) const { return NeedsRasterize(p) || !CoversRows(p.y, rows); }
+    void PaintApart(CPoint p, CPoint org, bool full, const RECT* rows = nullptr, bool flatGroup = false, const RECT* viewport = nullptr);
 #ifdef _VSMOD
     // \3d: the frame's camera the word is seen through (-1: drawn flat), where its line puts the word's body and where
     // the word was first painted (1/8 pixels). The word is seen at its body's place; a shadow moves it on screen.
@@ -176,6 +177,20 @@ private:
 class CText : public CWord
 {
 #ifdef _VSMOD
+#ifdef VMOD_WEB_HELPERS
+    std::weak_ptr<const vsfm::AssPath> m_measuredPath;
+#endif
+#ifdef VMOD_WEB_HELPERS
+    struct Retired
+    {
+        void* p=nullptr;
+        Retired() = default;
+        Retired(const Retired&) {}
+        Retired& operator=(const Retired&) { Reset(); return *this; }
+        ~Retired() { Reset(); }
+        void Reset(void* block=nullptr);
+    } m_retired;
+#endif
     std::shared_ptr<vsfm::LetterMotion> m_motion;
     friend class CSubtitle;
     // the outline of the letters of \vert, in the font selected into the text's context
@@ -188,7 +203,15 @@ protected:
     virtual bool CreatePath();
 
 public:
-    CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley);
+    struct Measure { int width = 0, ascent = 0, descent = 0; };
+    CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley,
+          Measure* measure = nullptr);
+#ifdef _VSMOD
+    void LayoutAgain(const Measure& size);
+#ifdef VMOD_WEB_HELPERS
+    bool PaintMeasuredPath();
+#endif
+#endif
 
     virtual CWord* Copy();
     virtual bool Append(CWord* w);
@@ -202,7 +225,6 @@ class CPolygon : public CWord
     bool ParseStr();
 
 protected:
-    double m_unitx, m_unity; // how large a unit of the drawing is on the picture: a script pixel over the scale of \p
     int m_divide, m_baseline;
 
     CAtlArray<BYTE> m_pathTypesOrg;
@@ -216,6 +238,21 @@ public:
     CPolygon(STSStyle&& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, int baseline, int divide = 1)
         : CPolygon(style, str, ktype, kstart, kend, scalex, scaley, baseline, divide) {}
     virtual ~CPolygon();
+#ifdef _VSMOD
+    bool FixedPath() const { return !m_baseline && m_pathPointsOrg.GetCount()>=3; }
+    void LayoutDrawing();
+    // A small optional extension of the fixed path. The formula library
+    // owns all programs; eviction returns this drawing to ordinary replay.
+    struct DrawingPlan
+    {
+        struct Values { double x=0,y=0,pen=0; BYTE body=0,edge=0; };
+        Values src,dst;
+        int start=0,end=0;
+        BYTE fields[3]={};
+        std::weak_ptr<const vsfm::made::Tag> curve[3];
+    };
+    std::unique_ptr<DrawingPlan> m_drawingPlan;
+#endif
 
     virtual CWord* Copy();
     virtual bool Append(CWord* w);
@@ -372,6 +409,7 @@ public:
 #endif
     bool m_fAnimated;
 #ifdef _VSMOD
+    bool m_pathLayout = false; // a single positioned drawing, with a fixed source path
     bool m_fShaken; // a word shaken by \jitter and turned: made anew for every frame, though it keeps its place among the lines
     // Plain colours can change without changing any of the cached outlines.
     struct Repaint
@@ -383,6 +421,7 @@ public:
             CStringW tags;
             int channel; // -1: parse as usual, 0..3: colour, 4..7: alpha
             DWORD target;
+            bool curve; // evaluate the inline curve for this step at the current time
         };
         COLORREF colors[4];
         BYTE alpha[4];
@@ -390,11 +429,38 @@ public:
         std::vector<Step> steps;
         ClipEdges clip;
         bool updateClip = false, invert = false;
+        bool clipOnly = false; // retain the final static colours, even ones after the last transform
+        bool pulse = false; // one alpha transform over fixed coverage
+        bool primaryPulse = false; // \1a leaves layer, border and other channels untouched
+        std::shared_ptr<const vsfm::made::Tag> pulseCurve; // validated, parameter-free inline program
     };
     std::unique_ptr<Repaint> m_repaint;
-    // For simple vector drawings only: an interval in which no transform
-    // changes the layout or paint. Move and fade are still evaluated live.
+    // A positioned, single text run with a fixed font. No path, style,
+    // glyph, or bitmap is kept in this record.
+    struct TextLayout
+    {
+        struct Step
+        {
+            int start, end;
+            double accel;
+            std::shared_ptr<const vsfm::made::Tag> curve;
+            enum { ScaleX = 1, ScaleY = 2, Rotation = 4, Alpha = 8 };
+            unsigned fields = 0;
+            double x, y, z;
+            BYTE alpha;
+        } steps[2];
+        int count = 0;
+        CText::Measure size;
+        CRect margins;
+        double x, y, z;
+        BYTE alpha;
+    };
+    std::unique_ptr<TextLayout> m_textLayout;
+    // The interval where no transform changes layout or paint.
+    // A block outside the plain drawing set needs a separate check.
     int stableFrom = 0, stableUntil = INT_MAX;
+    bool checkLayout = false;
+    signed char centreSide = 0; // 0: no rounding check, +/-1: side of the last centred move
     void NoteTransform(int time, int start, int end)
     {
         if(stableUntil < 0) return;
@@ -475,6 +541,7 @@ public:
     void CreateClippers(CSize size);
 
     void MakeLines(CSize size, CRect marginRect);
+    void PlaceBox(CSize size, CRect marginRect, CSize spaceNeeded);
     int LeftOf(const CLine* l, CPoint org) const;
 };
 
@@ -535,6 +602,17 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     std::vector<std::unique_ptr<MatteDepth> > m_groupDepths; // beside those that a line reads by how far away they are
     std::vector<std::vector<DWORD> > m_groupBufs; // \group: one frame-sized buffer per group, left transparent between uses
 #endif
+#ifdef _VSMOD
+    // The preceding, parameter-free alpha transform. A weak owner keeps
+    // neither a subtitle nor a program alive across seeks or track edits.
+    struct LastPulse
+    {
+        std::weak_ptr<const vsfm::made::Tag> curve;
+        int start, end, time, absolute, delay;
+        DWORD target;
+        BYTE source, result;
+    } m_lastPulse{};
+#endif
     int m_animStart, m_animEnd;
     double m_animAccel;
     std::shared_ptr<const vsfm::made::Tag> m_animCurve;  // the curve the \t being read goes by; none: by m_animAccel
@@ -593,11 +671,13 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
 #endif
     // the curve among a \t's tags (the last of them), and how far it has brought the values
     void ReadCurve(const CStringW& tags);
+    void EvaluateCurve();
     bool Bent(const Effect* e, int t1, int t2, int part, double& out);
     // where a tag that goes from one place to another has the line, its \org or its clip at the frame's time
     CPoint PlaceOf(CSubtitle* s, int effect);
 #ifdef _VSMOD
     double AnimationRate(double src, double dst, double previous);
+    void ReplayTextLayout(CSubtitle* sub);
     void PrepareLineBlur(CSubtitle* s, double fps, REFERENCE_TIME rt);
 #endif
 

@@ -129,7 +129,7 @@ class WorkerRenderer {
   async setCanvas(canvas, { accelerated = false } = {}) {
     if (canvas !== null && (typeof OffscreenCanvas !== 'function' || !(canvas instanceof OffscreenCanvas)))
       throw new TypeError('Expected an OffscreenCanvas or null');
-    await this.request('canvas', [canvas, !!accelerated], canvas ? [canvas] : []);
+    await this.request('canvas', [canvas, accelerated === 'webgpu' ? accelerated : !!accelerated], canvas ? [canvas] : []);
     return this;
   }
 

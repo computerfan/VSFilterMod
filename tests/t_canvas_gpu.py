@@ -35,6 +35,7 @@ SCENES = {
     'corners': rows(CORNERS + r'\bord7\shad5'),
     'noise': rows(r'\1noise(80,0.4,3,1,0,1.6,&H8040FF&,&HFFC060&,&HF8F0FF&)\bord5') + rows(r'\1a&H50&\1noise(12,0,2,3,0.8,1.4,0,1,&H301008&,&HF0A040&,&HFFFFFF&)', 'fine', 220),
     'clip': rows(r'\clip(200,100,900,500)\bord6\shad6') + rows(r'\iclip(m 200 200 l 900 230 700 420 220 400)\bord6\shad6\1c&H00FFFF&', 'vector', 200) + rows(r'\clip(m 100 300 b 500 100 900 100 1200 600 l 300 700)' + CORNERS, 'both', 260),
+    'large borders without their fill': ''.join(line(r'\an7\move(%d,%d,%d,%d)\1a&HFF&\shad0\bord%d\p1' % (60 + 30 * k, 60 + 20 * k, 90 + 30 * k, 80 + 20 * k, 4 + 5 * k), p, k) for k, p in enumerate(('m 0 0 l 900 0 900 400 0 400', 'm 0 200 b 0 -60 900 -60 900 200 b 900 460 0 460 0 200'))),
     'soft clip': rows(r'\clip(200,100,900,500,40)\bord6\shad6'),
     'cards': line(r'\camera\cpos(640,360,-1100)\ctarget(640,360,0)') + rows(r'\3d\fry30\frx20\bord5\shad5' + CORNERS) + line(r'\light\lpos(300,60,-340)\lint130\1c&HA5E7FF&') + rows(r'\3d\mat(60,10,260,60,40,24)\fry18', 'lit', 220),
     'group': rows(r'\group(a)\bord5', 'group') + rows(r'\group(a)\1c&H00FFFF&\blend(add)', 'light', 200) + rows(r'\bord3', 'frame', 90),

@@ -21,6 +21,57 @@ layout(push_constant) uniform Pass {
 };
 uint at(ivec2 p) { return data[src+uint(p.y)*w+uint(p.x)]; }
 uint tap(int t) { return data[w*h+uint(t)]; }
+
+// Two 12-bit coverage values per word, with zero in the unused lane
+// at the end of an odd row. The maximum whole-pass sum in each lane
+// is 16 * 4080 = 65280, so the packed additions cannot carry across.
+uint across(uint i, uint prev, uint next)
+{
+    uint c=data[i];
+    uint a=(c<<16) | (data[i-prev]>>16);
+    uint b=(c>>16) | (data[i+next]<<16);
+    return 2u*c+a+b;
+}
+
+uvec2 lanes(uint v) { return uvec2(v & 65535u, v>>16); }
+
+uint whole(uint x, uint y, uint pitch, uint i, uint up, uint down)
+{
+    uint c=data[i];
+    if(y==0u || y+1u==h) return c;
+    bool first=x==0u, last=x+1u==pitch, odd=2u*x+1u==w;
+    uint prev=first ? 0u : 1u, next=last ? 0u : 1u;
+    uvec2 s=lanes(across(up,prev,next)+2u*across(i,prev,next)+across(down,prev,next));
+    uvec2 mid=lanes(c);
+    uvec2 v=(max(s,uvec2(loss))-loss)>>4;
+    if(first || odd || s.x==16u*mid.x) v.x=mid.x;
+    if(last || s.y==16u*mid.y) v.y=mid.y;
+    return v.x | (v.y<<16);
+}
+
+uint edgePair(uint x, uint y, uint pitch)
+{
+    uint i=src+y*pitch+x, c=data[i];
+    bool first=x==0u, last=x+1u==pitch, odd=2u*x+1u==w;
+    if(operation==2u) return whole(x,y,pitch,i,i-pitch,i+pitch);
+
+    // Fractional horizontal and vertical passes use zero outside.
+    uint a=0u, b=0u;
+    if(operation==4u)
+    {
+        if(!first) a=data[i-1u];
+        if(!last) b=data[i+1u];
+        a=(c<<16) | (a>>16);
+        b=(c>>16) | (b<<16);
+    }
+    else
+    {
+        if(y>0u) a=data[i-pitch];
+        if(y+1u<h) b=data[i+pitch];
+    }
+    uvec2 v=(lanes(a+b)*radius+lanes(c)*(256u-2u*radius)+128u)>>8;
+    return v.x | (odd ? 0u : (v.y<<16));
+}
 #endif
 
 uint edge(ivec2 p)
@@ -80,6 +131,24 @@ void main()
     ivec2 p=ivec2(gl_FragCoord.xy);
     result=filtered(p);
 #else
+    if(operation==6u) {
+        uint t=5u*gl_WorkGroupID.x, origin=data[t], step=data[t+2];
+        uint dx=gl_LocalInvocationID.x, dy=gl_LocalInvocationID.y;
+        uint x=(origin&65535u)+dx, y=(origin>>16)+dy;
+        uint pitch=(w+1u)/2u, stride=step&65535u, rows=step>>16;
+        if(x>=pitch || dy>=rows) return;
+        uint o=data[t+1]+dy*stride+dx;
+        uint up=dy==0u ? data[t+3]+dx : o-stride;
+        uint down=dy+1u==rows ? data[t+4]+dx : o+stride;
+        data[dst+o]=whole(x,y,pitch,src+o,src+up,src+down);
+        return;
+    }
+    if((fine & 2u)!=0u)
+    {
+        uint x=gl_GlobalInvocationID.x, y=gl_GlobalInvocationID.y, pitch=(w+1u)>>1;
+        if(x<pitch && y<h) data[dst+y*pitch+x]=edgePair(x,y,pitch);
+        return;
+    }
     ivec2 p=ivec2(gl_GlobalInvocationID.xy);
     if(p.x>=int(w) || p.y>=int(h)) return;
     data[dst+uint(p.y)*w+uint(p.x)]=filtered(p);
