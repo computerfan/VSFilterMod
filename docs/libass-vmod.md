@@ -48,7 +48,7 @@ Drawings (`\p1`) are the same in both to the byte, with every tag. Letters are t
 
 - **Most OpenType fonts (`.otf`),** such as Noto Sans CJK or Source Han Serif, and some variable fonts, such as Noto Serif JP. The letters stand in the same place with the same size. Only pixels along their edges are a little lighter or darker, mostly by 10 to 30 of 255 levels, and by 95 at most in the frames that were compared.
 - **Characters the font does not have,** as Japanese ones in Consolas. Both renderers take them from another font, but not always from the same one.
-- **Fonts that are not installed.** Another font stands in, and here as well it can be another one.
+- **Fonts that are not installed.** The font that Windows takes in its place stands in, as in the default renderer. A script that brings fonts of its own takes one of these first.
 - **Vertical text in `.otf` fonts,** as `@Noto Sans CJK SC Regular`. It has its full size here, also without [`\vert1`](tags.md#vertical-text-vert). The filter's own renderer draws it as small as Windows makes it. A script that makes up for that with a larger `\fs` comes out too large.
 
 A script that takes its shape from the letters can show more of a difference than its edges: in [`sand.ass`](samples/sand.ass) a slightly other edge gives other grains.

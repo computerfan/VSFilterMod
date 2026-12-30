@@ -48,7 +48,7 @@ reg add HKCU\Software\Gabest\VSFilterMod\Text /v Libass /t REG_DWORD /d 2 /f
 
 - **多数 OpenType 字体（`.otf`）**，如 Noto Sans CJK、思源宋体，以及部分可变字体，如 Noto Serif JP。位置和大小相同，只有字形边缘的像素略亮或略暗，多为 10 到 30 级（共 255 级），所比较的画面中最多为 95 级。
 - **字体中没有的字符**，例如 Consolas 里的日文。两个渲染器都会改用其他字体，但选中的不一定是同一款。
-- **没有安装的字体**。两者都会用别的字体代替，同样可能不同。
+- **没有安装的字体**。改用 Windows 选出的替代字体，与默认渲染器相同。脚本自带字体时，先从其中选取。
 - **`.otf` 字体的竖排文字**，例如 `@Noto Sans CJK SC Regular`。这里不加 [`\vert1`](tags.md#vertical-text-vert) 也是正常大小，滤镜自己的渲染器则按 Windows 给出的小字绘制。已经用更大的 `\fs` 弥补的脚本在这里会显得过大。
 
 由字形生成内容的脚本，差别可能不止在边缘：在 [`sand.ass`](samples/sand.ass) 中，边缘稍有不同，沙粒就会不同。

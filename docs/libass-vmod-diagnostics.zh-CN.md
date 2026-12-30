@@ -88,7 +88,7 @@ python src/libass-vmod/tests/particles.py build-native/libass-vmod.dll --upstrea
 
 ## 字体调查
 
-Windows 未提供字体附件且未设默认家族时，如果 DirectWrite 找不到请求的家族，libass-vmod 会查询本机 GDI 的替代家族。浏览器不读取系统字体。要在两端复现同一次选字，应传入相同的字体文件并指定默认家族。匹配的字体缺少某个字符时仍可能显示缺字符号。
+Windows 未提供字体附件且未设默认家族时，如果 GDI 没有请求的字体，libass-vmod 会改用 GDI 选出的替代家族。只有 DirectWrite 认识的名称也算作没有，例如每个字重各自成为一个 GDI 家族的 `Noto Sans CJK SC`。浏览器不读取系统字体。要在两端复现同一次选字，应传入相同的字体文件并指定默认家族。匹配的字体缺少某个字符时仍可能显示缺字符号。
 
 以下为 2026-12-29 在 Windows x64 上以提交 `490ea8c` 为参照的结果。每帧 640 × 270，在 2200 毫秒时渲染。CSRI 比较包括反向覆盖率，网页视频比较使用不透明 RGBA。字体调查独立于标签样例。
 

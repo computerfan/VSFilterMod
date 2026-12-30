@@ -529,10 +529,29 @@ template<class T> struct Interface
     T* operator->() const { return p; }
 };
 
+// Whether GDI has a font under this name, of a family or in full. libass
+// finds the fonts of the system the same way.
+static bool Listed(const wchar_t* family)
+{
+    const HDC dc = CreateCompatibleDC(NULL);
+    if(!dc) return true;
+    bool found = false;
+    EnumFontFamiliesW(dc,family,[](const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM seen) -> int
+    {
+        *reinterpret_cast<bool*>(seen) = true;
+        return 0;
+    },reinterpret_cast<LPARAM>(&found));
+    DeleteDC(dc);
+    return found;
+}
+
 // An editor may register a private font with AddFontMemResourceEx. Such a
 // font is invisible to the system DirectWrite collection. Import only an
 // exact private match. For a missing system family, ask the same mapper
-// as the original host and pass the resolved family to libass.
+// as the original host and pass the resolved family to libass. DirectWrite
+// also knows families by names that GDI does not have, such as "Noto Sans
+// CJK SC" where each weight is a family of its own to GDI. These are
+// missing too.
 void AssText::TryHostFont(const wchar_t* family, const STSStyle& style, std::string& name)
 {
     if(!*family || wcslen(family)>=LF_FACESIZE) return;
@@ -555,7 +574,7 @@ void AssText::TryHostFont(const wchar_t* family, const STSStyle& style, std::str
     if(!create || FAILED(create(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                               reinterpret_cast<IUnknown**>(&factory.p))) ||
        FAILED(factory->GetSystemFontCollection(&fonts.p)) ||
-       FAILED(fonts->FindFamilyName(family,&index,&exists)) || exists) return;
+       FAILED(fonts->FindFamilyName(family,&index,&exists)) || (exists && Listed(family))) return;
 
     struct Selected
     {
