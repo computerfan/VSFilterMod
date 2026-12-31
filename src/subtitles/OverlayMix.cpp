@@ -5682,8 +5682,9 @@ struct BloomBox
     bool empty() const { return x1 <= x0 || y1 <= y0; }
 };
 
-// bloomTone eight at a time (AVX2): the table read by gathers, past its end 1 - exp(-u) one by one
-static inline __m256 bloomTone8(const float* t, __m256 u)
+// bloomTone eight at a time (AVX2): the table read by gathers, past its end 1 - exp(-u) one by one. It has to be part of
+// the loops that use it: Visual C++ 14.44 makes a function of it otherwise, and frames of glows take up to 4.5 times as long
+static __forceinline __m256 bloomTone8(const float* t, __m256 u)
 {
     const __m256 pos = _mm256_cmp_ps(u, _mm256_setzero_ps(), _CMP_GT_OQ);
     const __m256 big = _mm256_cmp_ps(u, _mm256_set1_ps(BLOOM_TMAX), _CMP_GE_OQ);
