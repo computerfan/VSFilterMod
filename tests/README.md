@@ -140,6 +140,9 @@ The filter can write down the work of a frame and draw it at the end (`src/subti
 | `frame_choice.cpp` | [who draws the next frame](../docs/graphics-card.md#looking-closer), the CPU or the GPU, with times made up for it, a program of its own |
 | `plane_bits.cpp` | taking 10-bit and 16-bit rows apart and putting them together again, a program of its own |
 | `bench_avisynth.py`, `avs_frames.cpp` | frames as AviSynth+ gets them, in 4:2:0, 4:2:2 and 4:4:4 with 8, 10 and 16 bits: whether both builds give the same bytes, and with `--bench` the time of a frame |
+| `bench_motion.py` | the time of lines with [`\motionblur` and `\dblur`](../docs/tags.md#flat-line-motion-blur), on one build |
+| `bench_particles.py` | the time of thousands of small drawings that move, on two builds, and whether every byte is the same |
+| `bench_vapoursynth.py` | the time in VapourSynth's API 3 and API 4 beside two older builds, on videos made with FFmpeg |
 | `bench_pipeline.py` | the time of a whole encode: ffmpeg reads an AviSynth script with the subtitles and writes an H.264 file |
 
 ```cmd

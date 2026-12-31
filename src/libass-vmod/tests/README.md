@@ -84,6 +84,8 @@ python src/libass-vmod/tests/pen_widths.py "bin/x64/VSFilter/Release (MOD)/VSFil
 
 `web-coverage.mjs` checks blurred edges that WebGPU works out against those of Wasm. Copy it next to the modules of `dist/web`, serve the folder, and call `verifyCoverage()` in a browser with WebGPU.
 
+`web-frames.mjs` draws nine scenes with the CPU, with [single steps on the GPU and as whole frames](../../../docs/libass-vmod-web.md#whole-frames), and compares them. It also checks bitmaps, the three kinds of canvas, the choice between CPU and GPU, and a device that gets lost. `browser.py --webgpu` runs it for the player on one thread.
+
 ### Vulkan region output on Windows x64
 
 Use the same fonts and the same machine for both libraries. The second

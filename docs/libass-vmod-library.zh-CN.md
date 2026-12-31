@@ -36,11 +36,11 @@ C 调用者链接 `lib\ass-vmod.lib`，运行时把 DLL 放到播放器可加载
 1. 通过 `vmod_add_font` 和 `vmod_add_png` 提供附件，必要时用 `vmod_set_default_font` 指定字体内部家族名。缺少的字体由各系统自行替代：Windows 上与 VSFilterMod 的默认渲染器一样使用 GDI 选出的字体，Linux 上由 Fontconfig 选择，macOS 上由 CoreText 选择，Web 只能使用显式提供的字体。跨端比较应固定相同的字体文件。
 2. 完整文件可用 `vmod_load_auto`，UTF-8 字幕和 Matroska 头可用 `vmod_load`。加载失败时原轨道仍可使用。宿主提供的附件会保留到实例销毁。`vmod_track_info` 返回脚本尺寸、当前事件数和结束时间。
 3. 流式播放时，按 `ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text` 传入 UTF-8 字幕包，调用 `vmod_push` 并传入起止毫秒。`vmod_discard(ctx, t)` 删除结束时间不晚于 t 的事件。跳转后可调用 `vmod_discard(ctx, -1)` 清空事件，再由解复用器重送相关包。
-4. `vmod_set_video` 告知帧率（[`\motionblur`](tags.md#flat-line-motion-blur) 和 [`\shutter`](tags.md#motion-blur-shutter) 需要）以及 [HDR](hdr.md) 中白色的亮度。
+4. `vmod_set_video` 告知帧率（[`\motionblur`](tags.md#flat-line-motion-blur) 和 [`\shutter`](tags.md#motion-blur-shutter) 需要）。传入 0 时使用脚本的 `VideoFPS`，脚本没有写明则按 25 计算。第二个参数大于 1 时，绘制 [HDR 压制](hdr.md#burning-into-a-video)所需的额外亮度，数值为最高亮度与普通视频白色之比。
 5. `vmod_render` 使用宿主缓冲区。`VMOD_OVERLAY` 覆盖为透明字幕层。`VMOD_ON_VIDEO` 直接在不透明视频上合成，输出 alpha 为 255。玻璃折射及读取视频像素的脚本需要后者和真实视频帧。`vmod_reads_video` 报告最近一次绘制是否读取背景。在支持 AVX2 的 64 位 Windows 上，缓冲区行距等于宽度的四倍、起始地址按 4 字节对齐时，带有铺满画面的不透明纯色底的场景会直接画入该缓冲区，不再多一次复制。
 6. `vmod_render_region` 仅输出当前透明字幕的紧密矩形，右、下边界不包含在内，每行字节数为 `4 * (right - left)`。指针由渲染器持有，下一次绘制或销毁后失效。空帧返回空指针。每帧都应擦除上一个矩形，包括遇到空帧时。
 
-CSRI 用 `csri_renderer_byname("libass_vmod", NULL)` 选取渲染器，打开后先调用 `csri_request_fmt`。`CSRI_F_BGRA` 沿用 VSFilterMod 的预乘 BGR 和反向透明度，第四字节 255 表示全透明。`CSRI_F_BGR_`、`CSRI_F_RGB_` 用于视频合成。`CSRI_EXT_STREAM_ASS` 支持 `init_stream`、`push_packet` 和 `discard`。`discard(inst, 0)` 按已渲染的最晚时间释放过期事件，`discard(inst, 1)` 清空所有事件。关闭时调用 `csri_close`。
+CSRI 用 `csri_renderer_byname("libass_vmod", NULL)` 选取渲染器，`libass-vmod` 和 `libass-vmod_textsub` 两个名称同样有效。打开后先调用 `csri_request_fmt`。`CSRI_F_BGRA` 沿用 VSFilterMod 的预乘 BGR 和反向透明度，第四字节 255 表示全透明。`CSRI_F_BGR_`、`CSRI_F_RGB_` 用于视频合成。`CSRI_EXT_STREAM_ASS` 支持 `init_stream`、`push_packet` 和 `discard`。`discard(inst, 0)` 按已渲染的最晚时间释放过期事件，`discard(inst, 1)` 清空所有事件。关闭时调用 `csri_close`。
 
 正向 `CSRI_F_BGR_` 缓冲区在行距等于宽度的四倍、起始地址按 4 字节对齐时可以原地绘制。C 接口在支持 AVX2 的机器上也能对符合这些条件的全不透明 BGRA 视频使用这条路径。渲染器把最后一批普通文字留到字体和渲染状态检查通过后才写入。需要提前写入的部分会先备份原值，出错时恢复。带行尾填充、倒序行和需要颜色转换的输入仍可使用。
 

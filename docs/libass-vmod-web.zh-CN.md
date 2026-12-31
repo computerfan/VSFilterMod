@@ -70,11 +70,16 @@ console.log(subtitles.info);
 - 播放中优先使用视频帧的 `mediaTime`，暂停和跳转时读取 `currentTime`，两个时钟均与滤镜一样舍入到最接近的 100 纳秒，再叠加 `offsetMs`。`onFrame` 收到实际绘制时使用的时间。直接调用 `render` 时仍可传入小数毫秒。渲染跟不上时只保留最新待绘时间。暂停时换字幕、补字体、添加图片或更新流式对白会重绘。为避免循环，从 `onFrame` 同步发起的更新不会再次触发暂停重绘。
 - `script` 可传字符串或文件字节。`fonts` 和 `pictures` 是文件名到字节的映射。`defaultFont` 填写字体内部的家族名。找不到请求的家族且没有指定默认字体时，先用附件里第一个可用的家族。如果系统正好安装了请求的家族，仍可能与浏览器选到不同的字形。即使字体文件相同，字形边缘也可能与滤镜自己的渲染器略有不同，见[画面有什么不同](libass-vmod.zh-CN.md#画面有什么不同)。
 - 对于玻璃折射、混合模式和调用 `video(x,y)` 的自定义效果，透明帧的 `readsVideo` 会提示宿主需要背景。可用同一时间和 `{ background }` 重新调用 `render`，传入整帧不透明 RGBA。`attach` 默认不读取视频，预先知道脚本需要背景时请启用 `onVideo: true`。
-- `render(ms, width, height)` 输出整帧 RGBA。`renderRegion` 返回局部像素和边界，右、下边界不包含在区域内。手动显示时记得先擦除上一帧区域。传入 `{ bitmap: true }` 可以让画面留在显存里，见[整帧绘制](#整帧绘制)。同步版 `createRenderer` 来自 `web/libass-vmod.mjs`，保留像素时传 `{ copy: true }`。
+- [`\motionblur`](tags.md#flat-line-motion-blur) 和 [`\shutter`](tags.md#motion-blur-shutter) 的计算需要帧率，而浏览器不提供这一信息。渲染器使用脚本的 `VideoFPS`，脚本没有写明则按 25 计算。已知视频帧率时，请用 `setVideo(fps)` 告知。
+- 播放 Matroska 时，把编解码器私有数据交给 `load`，再用 `push(packet, startMs, endMs)` 逐条传入 UTF-8 字幕包，格式为 `ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text`。`discard(throughMs)` 删除已结束的字幕，跳转时用 `discard()` 清空。`load` 失败时保留原来的字幕，网页提供的附件会保留到销毁为止。`info.track` 给出脚本尺寸、现有的字幕条数和结束时间。
+- 加载之后，可用 `addFont`、`addPNG` 和 `setDefaultFont` 补充缺少的内容。
+- `render(ms, width, height)` 输出整帧 RGBA，设置 `premultiplied` 后为预乘颜色。`renderRegion` 返回局部像素和边界，右、下边界不包含在区域内。手动显示时记得先擦除上一帧区域。传入 `{ bitmap: true }` 可以让画面留在显存里，见[整帧绘制](#整帧绘制)。同步版 `createRenderer` 来自 `web/libass-vmod.mjs`，保留像素时传 `{ copy: true }`。
 - `gpu` 可选 `'off'`、`'auto'`、`'on'` 和 Worker 专用的 `'webgpu'`。SDK 默认关闭，预览页默认“自动”。Worker 在自动模式下优先选择 WebGPU，其次尝试 WebGL 2。主线程自动模式使用 WebGL 2。自动模式根据有效区域、模糊遍数、公式计算量和数据传输开销选择是否交给 GPU，内容很多的画面可以[整帧](#整帧绘制)交给 WebGPU。小任务留在 CPU，不计入回退。`'on'` 和 `'webgpu'` 分别优先用 WebGL 2 和 WebGPU 处理支持的任务。WebGPU 需要安全上下文、可用的设备和 WebAssembly JSPI，初始化失败时依次尝试 WebGL 2 和 CPU。
 - 两种 Web GPU 接口都能加速 `\blur`、`\xblur`、`\yblur` 和 `\be` 中符合条件的步骤。Worker 的 WebGPU 还可批量计算自定义标签的 `sim` 和 `pass` 网格，执行支持的单采样 `on shape` 和 `on layer` 公式，并合成符合条件的普通图层。用 `renderer.info.gpuFeatures.includes('grid')` 检查支持情况。文字排版、未支持的公式和亮度超过白色的光（HDR）使用 CPU。`gpuFeatures` 包含 `'light'` 时，即使画面由 CPU 绘制，[`\bloom`](tags.md#glow-bloom) 的光晕、[`\rays`](tags.md#light-rays-rays) 的光线和[镜头虚化](tags.md#depth-of-field-dof)也由 WebGPU 计算。包含 `'frames'` 时可以[整帧绘制](#整帧绘制)。
 - 浏览器支持取决于设备、驱动、编解码器和浏览器版本。Windows 下的 Playwright WebKit 可能无法解码本地 Blob 视频。该情况下可使用静态预览，或在播放器中加载 HTTP 视频。
 - `render` 和 `renderRegion` 返回的 `frame.activity` 记录本次调用的 GPU 遍数 `gpuPasses`、直接运行的粒子步数 `compiledSteps` 和解释器步数 `interpretedSteps`。跳转时包含补算的步数。
+
+加载后可用 `setGPU` 更换后端。`info.passes` 是 GPU 执行的次数，`info.fallbacks` 是改由 CPU 重算的次数，`info.gpuError` 是出错时的说明。更换后端时计数清零。
 
 在支持的 Worker 上，`renderer.info.gpuFeatures.includes('particles')` 表示 WebGPU 可处理符合条件的密集运动矢量绘制。字幕里的仿真程序仍由 CPU 推进，普通文字无需启用这个功能。可以同时检查 `frame.activity.gpuPasses` 和 `frame.activity.compiledSteps` 了解这一帧的执行情况。
 

@@ -14,7 +14,7 @@ A subtitle renderer for Windows, by Vmoe Fansub. It is VSFilter with extra overr
 | [All tags](docs/tags.md) | with pictures, since which version each one is there, and what draws differently in old scripts |
 | [Tags a script brings itself](docs/made-tags.md) | how to write one, as formulas or as a small program, with [samples](docs/samples/README.md): smoke, ink, sand, water, melting and dissolving letters |
 | [Packed lines](docs/packed-lines.md) | a large script made four to five times smaller, and still an ASS file that goes into Matroska |
-| [Drawing on the graphics card](docs/graphics-card.md) | particles and noise drawn faster by the graphics card, how to switch it on, and what it needs |
+| [Drawing on the GPU](docs/graphics-card.md) | heavy frames, particles, noise and the formulas of a script's own tags drawn faster by the GPU, how to switch it on, and what it needs |
 | [Moving from Lua](docs/lua-extension.md) | how to write a Lua effect as such a tag, and the page on the old Lua extension |
 | [Beside other renderers](docs/other-filters.md) | what Masaiki's VSFilterMod, xy-VSFilter, libass, MPC-HC and MPC-BE draw differently, and how to write one script for all of them |
 | [What is new](CHANGELOG.md) | the changes of each version |
@@ -26,7 +26,7 @@ The picture at the top is drawn by the filter itself, from the script [docs/samp
 
 **About softsubs:** only this filter draws all of these tags. Other players leave them out or misread them. Give a softsub with such tags only to people who play it with this filter, and offer everyone else a plain script or a hardsub. Heavy effects may also be too slow to play in real time.
 
-These pages describe r5.3.1-vmod. What came with it is marked, and is not in r5.2.7b.
+These pages describe r5.3.1-vmod.1, which is not released yet. They say since which version each thing is there. The pages of the released r5.3.1-vmod are in [its own branch](https://github.com/computerfan/VSFilterMod/tree/release/r5.3.1-vmod).
 
 ## Install
 
