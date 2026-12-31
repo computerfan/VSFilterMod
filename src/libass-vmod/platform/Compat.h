@@ -267,6 +267,9 @@ struct SubPicDesc
         void FinishUnderlay();
     };
     RegionPass* regionPass=nullptr;
+    // A full CPU overlay may borrow this queue until SDK validation.
+    // The caller's pixels are never exposed to the scene or its effects.
+    PlainBatch* overlayBatch=nullptr;
 #endif
     vmod::FrameBackup* backup=nullptr;
     void Preserve(const RECT& area) const

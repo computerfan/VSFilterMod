@@ -1150,6 +1150,7 @@ void PlainBatch::Start(const SubPicDesc& spd, bool enable)
     if(!enable || spd.bpp!=32 || spd.pitch!=4*spd.w) return;
 #ifdef VMOD_NATIVE_REGION
     region = spd.regionPass;
+    deferredOverlay = spd.overlayBatch==this;
 #endif
     backup = spd.backup;
     surface = spd.bits;
@@ -1330,7 +1331,9 @@ bool PlainBatch::Solids(const SubPicDesc& spd, CRect& box, const SolidBody* bodi
 #else
     constexpr int SolidLimit = 1024;
 #endif
-    if(!region || backup || surface!=spd.bits || n>SolidLimit || WaitingForGlow()) return false;
+    if(backup || surface!=spd.bits || WaitingForGlow()) return false;
+    // Keep a large run in bins if it could force a flush.
+    if(region ? n>SolidLimit : !deferredOverlay || !pristine || n>=size_t(capacity-count)) return false;
 #endif
     for(size_t i=0; i<n; ++i)
     {
@@ -1368,7 +1371,7 @@ bool PlainBatch::Solids(const SubPicDesc& spd, CRect& box, const SolidBody* bodi
         top=min(top,int(r.top));
         bottom=max(bottom,int(r.bottom));
         pixels+=int64_t(r.Width())*r.Height();
-        if(count==Limit) Flush();
+        if(count==capacity) Flush();
     }
     return true;
 }
@@ -1376,6 +1379,72 @@ bool PlainBatch::Solids(const SubPicDesc& spd, CRect& box, const SolidBody* bodi
 #endif
 
 #ifdef VMOD_NATIVE_REGION
+void PlainBatch::StartOverlay(const SubPicDesc& spd, size_t lines)
+{
+    Start(spd,true);
+    if(active!=this || !deferredOverlay || lines<Limit || lines>=Extended) return;
+    overflow.reset(new(std::nothrow) Piece[Extended]);
+    if(overflow)
+    {
+        pieces=overflow.get();
+        capacity=Extended;
+    }
+}
+
+// No destination is lent to the renderer. After all errors have been
+// checked, a pristine opaque batch can produce the final overlay directly.
+// An intervening flush or mask invalidation always consumes the batch on
+// the original private surface and revokes this path.
+bool PlainBatch::CommitOpaque(const SubPicDesc& spd, SubPicDesc::RegionPass& pass, void* output)
+{
+    if(active!=this || !deferredOverlay || !pristine || !count || region || backup ||
+       !output || spd.overlayBatch!=this || spd.regionPass || spd.backup ||
+       surface!=spd.bits || pass.frame!=surface || pass.width!=spd.w || pass.height!=spd.h)
+        return false;
+    const auto& first=pieces[0];
+    if(first.coverage || first.left || first.top || first.w!=spd.w || first.h!=spd.h ||
+       (first.first>>24)!=255) return false;
+    const auto* src=static_cast<const DWORD*>(surface);
+    int start=spd.h, end=0;
+    for(int i=0;i<count;++i)
+    {
+        const auto& p=pieces[i];
+        if(p.left<0 || p.top<0 || p.w<=0 || p.h<=0 || p.pitch!=spd.w ||
+           p.w>spd.w-p.left || p.h>spd.h-p.top ||
+           p.dst!=src+size_t(p.top)*spd.w+p.left) return false;
+        if(i)
+        {
+            start=min(start,p.top);
+            end=max(end,p.top+p.h);
+        }
+    }
+
+    // The same non-allocating row operations as the video commit. Only
+    // this point can redirect a piece. All masks are still borrowed.
+    active=nullptr;
+    pass.frame=static_cast<uint32_t*>(output);
+    pass.straight=false; // source-over on an opaque base stays opaque
+    for(int i=0;i<count;++i)
+    {
+        auto& p=pieces[i];
+        p.dst=static_cast<DWORD*>(output)+size_t(p.top)*spd.w+p.left;
+    }
+    // Bands outside every foreground piece only need the final base colour.
+    const DWORD c=first.first;
+    const DWORD base=pass.rgba ? (c&0xff00ff00u) | ((c&255)<<16) | ((c>>16)&255) : c;
+    vsfm::DrawingRows(spd.h,1,[&](int a,int b) {
+        if(b<=start || a>=end)
+        {
+            std::fill_n(pass.frame+size_t(a)*spd.w,size_t(b-a)*spd.w,base);
+            return;
+        }
+        Rows(a,b);
+        pass.Convert(a,b);
+    },16,0);
+    Clear();
+    return true;
+}
+
 // Only the last, complete private surface may be returned in caller
 // format. Each band finishes all ordered blends before in-place conversion.
 void PlainBatch::FinishRegion(const SubPicDesc& spd, const CRect& box)
@@ -1481,7 +1550,7 @@ bool PlainBatch::Add(const RasterizerNfo& info, bool body, DWORD first, DWORD se
     const int at = 2*(info.yo*info.overlayp+info.xo)+int(src-info.src);
     const int split=info.Sung();
 #ifdef VMOD_NATIVE_REGION
-    if(full && region && !backup && (split==0 || split==info.w || first==second))
+    if(full && (region || deferredOverlay) && !backup && (split==0 || split==info.w || first==second))
     {
         const DWORD c=split ? first : second;
         if((c>>24)==255) { src=nullptr; first=c; }
@@ -1503,7 +1572,7 @@ bool PlainBatch::Add(const RasterizerNfo& info, bool body, DWORD first, DWORD se
     if(count == CacheLimit && !(pristine && packedTarget && BlendShare() &&
        size_t(info.fw)*info.fh>=128*1024 && (packedTarget->atlas || SolidBase(info.fw,info.fh)))) Flush();
 #endif
-    if(count == Limit) Flush();
+    if(count == capacity) Flush();
     return true;
 }
 

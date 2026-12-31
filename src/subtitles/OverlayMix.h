@@ -114,7 +114,18 @@ class PlainBatch
 #else
     static constexpr int Limit = 768;
 #endif
+#ifdef VMOD_NATIVE_REGION
+    // Keep the existing stack bound. Only a dense overlay may opt into
+    // a longer queue, leaving space for an opaque base and a flush slot.
+    static constexpr int Extended = 2048 + 2;
+    Piece local[Limit];
+    std::unique_ptr<Piece[]> overflow;
+    Piece* pieces = local;
+    int capacity = Limit;
+#else
     Piece pieces[Limit];
+    static constexpr int capacity = Limit;
+#endif
     int count = 0, top = INT_MAX, bottom = 0;
     int64_t pixels = 0;
     inline static thread_local PlainBatch* active = nullptr;
@@ -145,6 +156,7 @@ class PlainBatch
 #ifdef VMOD_NATIVE_REGION
     SubPicDesc::RegionPass* region = nullptr;
     bool pristine = true;
+    bool deferredOverlay = false;
 #endif
     vmod::FrameBackup* backup = nullptr;
     const void* surface = nullptr;
@@ -171,6 +183,8 @@ public:
 #endif
 #ifdef VMOD_NATIVE_REGION
     void FinishRegion(const SubPicDesc& spd, const CRect& box);
+    void StartOverlay(const SubPicDesc& spd, size_t lines);
+    bool CommitOpaque(const SubPicDesc& spd, SubPicDesc::RegionPass& pass, void* output);
 #endif
     bool Add(const RasterizerNfo& info, bool body, DWORD first, DWORD second, uint64_t* id, bool full,
              const vsfm::RimRow* rim);
