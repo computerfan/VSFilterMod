@@ -1,12 +1,14 @@
 # libass-vmod 画面差异排查
 
+[English](libass-vmod-diagnostics.md)
+
 > r5.3.1-vmod.1 新增，作者 qwe7989199（[#13](https://github.com/computerfan/VSFilterMod/pull/13)）。
 
 本页说明如何把 [libass-vmod](libass-vmod.zh-CN.md) 的画面与滤镜自己的渲染器对照，以及发现差异后从哪里查起。面向修改源码的人。测试程序的英文说明见 [tests/README.md](../src/libass-vmod/tests/README.md)。
 
 **本页用词：** “参照”指从对照提交构建的 `VSFilterMod.dll`，用它自己的渲染器绘制，字形来自 Windows（GDI）。“插件”指使用 libass-vmod 绘制的 `VSFilterMod.dll`。“独立库”指 `libass-vmod.dll`。
 
-下文结果来自 2026-12-29 的一台 Windows x64 测试机，参照为提交 [490ea8c](https://github.com/computerfan/VSFilterMod/tree/490ea8cb6e817417f3bc624d6526b0d2aa94b366)。字体和系统不同，结果也会不同：在另一台电脑上，多数 `.otf` 字体的字形边缘在两个渲染器中[略有差别](libass-vmod.zh-CN.md#画面有什么不同)。各接口共享一份字幕解析和特效代码。最终像素还取决于实际字形、作业顺序、编译器和数学库。
+下文结果来自 2026-12-29 的一台 Windows x64 测试机，参照为提交 [490ea8c](https://github.com/computerfan/VSFilterMod/tree/490ea8cb6e817417f3bc624d6526b0d2aa94b366)。字体和系统不同，结果也会不同：在另一台电脑上，多数 `.otf` 字体的字形边缘在两个渲染器中[略有差别](libass-vmod.zh-CN.md#画面有什么不同)。各接口共享一份字幕解析和特效代码。最终像素还取决于实际字形、作业顺序、编译器、数学库和处理器。
 
 ## 区分字体选择和数值舍入
 
@@ -16,11 +18,13 @@
 
 **投影、遮罩和运动模糊。** 一次跟踪中，同一角度的余弦分别为 `0.98908113037461864` 和 `0.98908113037461876`。插值后遮罩覆盖率分别落在 1 之前的一个浮点数和 1。通道截断会放大这个差别。先核对 `WasmLens.h` 的三角函数、`MatteDepth.cpp` 的畸变计算和 `Rasterizer.cpp` 的光圈缩放。检查密集粒子时还要核对 `gpu/exposure.glsl` 与 `ParticleExposure` 的乘法顺序。两者先取采样步数的双精度倒数，再乘采样位置。直接相除会在部分三步快门的最后一次采样改变覆盖率的舍入。
 
-出现字幕消失、整层位移、背景读错、跳转后画面改变或 GPU 改变像素时，应单独排查。
+**处理器。** `\distort` 使用处理器自带的 1/x 快速估值（`_mm_rcp_ps`），误差不超过 0.03 %，但不同处理器的结果并不相同。滤镜和独立库使用所在电脑的估值，Wasm 模拟的是下文测试机的估值。在一台使用 AMD 处理器（Zen 4）的电脑上，`parity.py` 和 `timeline.py` 只报告 `\distort` 在独立库与 Wasm 之间有差异：字形边缘的 767 个像素，最多相差 28 级（共 255 级）。两边使用相同的估值时，没有像素不同。
+
+出现字幕消失、整层位移、背景读错、跳转后画面改变或 GPU 改变像素时，应单独排查。唯一的例外是 GPU 整帧绘制时的光：[滤镜](graphics-card.zh-CN.md#使用前须知)中可能相差 1 级（共 255 级），[浏览器](libass-vmod-web.zh-CN.md#整帧绘制)中最多相差 3 级。
 
 ## 先找出从哪一步开始不同
 
-源码路径相对于 `source.zip` 的根目录。先固定输入视频帧、像素格式、有效画面、字幕源文件、附件、解码方式、实际播放时间和帧率。
+源码路径相对于源码根目录。先固定输入视频帧、像素格式、有效画面、字幕源文件、附件、解码方式、实际播放时间和帧率。
 
 | 顺序 | 先比较什么 | 源码入口或验证工具 |
 | --- | --- | --- |
@@ -32,10 +36,10 @@
 | 6 | 运动采样数、快门累积、景深和模糊的中间结果 | `Rasterizer.cpp` 的 `MotionPlan`、`SpreadPlane`、`Iris` 和 `LensBlur`。在同一入口先关 GPU 再开，核实执行和回退次数 |
 | 7 | 输出边界、透明度、视频采样标记、主线程与 Worker 的同一帧 | `vmod_render`、`vmod_render_region`、`web/worker.mjs` 和 `web/render-worker.mjs`。视频比较用不透明 RGBA，CSRI 完整字节另计 |
 
-在 Git 工作树中，可对实际拉取的提交运行下列命令。工具会比较标签表、预设分派和解析段源码，为每个启用标签列出参照行号、本地行号和测试参数。当前基准为 134 个标签、6 个预设入口、2,436 行相同的解析代码。默认要求预设源码也一致。`--preset-reciprocal` 只允许并报告颜色换算中两处显式乘以 `1.f / 255` 的改动，其余差异仍然会报错。这个检查不包含后续字形和效果绘制。
+要确认修改没有影响标签的读取方式，可在 Git 工作树中运行下列命令。工具将标签表、预设和解析段源码与指定的提交比较，有任何不同就会报错。一致时为全部 134 个标签列出参照行号、本地行号和测试参数。这个检查不包含后续字形和效果绘制。
 
 ```sh
-python src/libass-vmod/tests/tag_map.py 490ea8cb6e817417f3bc624d6526b0d2aa94b366 --preset-reciprocal --output tag-map.md
+python src/libass-vmod/tests/tag_map.py origin/master --output tag-map.md
 ```
 
 ## 如何复测混合特效
@@ -76,11 +80,11 @@ python src/libass-vmod/tests/particles.py build-native/libass-vmod.dll --upstrea
 
 `timeline.py` 在每组字幕上连续采样 19 次，包含起止边界、非整数毫秒、重复时间点和倒序跳转。滤镜将秒数舍入到最接近的 100 纳秒，测试会将相同时间点传给以毫秒为单位的 Web API。`browser.py --timeline` 用同一组输入复测主线程和 Worker。
 
-在本机134 个样例共采样 2,546 次，含 421 次空白画面和 274 种不同的 RGBA 帧哈希。两种 libass-vmod CSRI 入口均与参照逐字节一致。Node/Wasm 与独立库的可见像素也全部一致。
+在本机 134 个样例共采样 2,546 次，含 421 次空白画面和 274 种不同的 RGBA 帧哈希。两种 libass-vmod CSRI 入口均与参照逐字节一致。Node/Wasm 与独立库的可见像素也全部一致。
 
 ### 文档中的示例脚本
 
-`samples.py` 按原始内容回放 `docs/samples` 下的 11 份 ASS，包括运动示例、玻璃、灯光、景深、烟雾和粒子程序。每份字幕连续采样 10 次，含两次回看。`browser.py --samples` 可用相同的脚本、时间点和字体文件回放。
+`samples.py` 按原始内容回放 `docs/samples` 下的全部 ASS（测试当天为 11 份），包括运动示例、玻璃、灯光、景深、烟雾和粒子程序。每份字幕连续采样 10 次，含两次回看。`browser.py --samples` 可用相同的脚本、时间点和字体文件回放。
 
 本机 512 × 288 的 110 次采样全部通过 `--exact`。Windows 插件和独立库的 CSRI 与参照逐字节一致。指定同一批字体的 C 与 Wasm 输出一致，原生 CPU 与 Vulkan 输出也一致。
 
@@ -115,7 +119,7 @@ Windows 未提供字体附件且未设默认家族时，如果 GDI 没有请求�
 
 ## 标签组合与随机脚本（Windows）
 
-在解压的源码根目录中，用 64 位 Python 3.10 或更新版本及 NumPy 复测。从同一个对照提交构建两份参照 DLL。纯 CPU 版用 `/p:VSFMEnableGPU=false`，另一份用默认的 x64 构建。以下示例假设它们分别在 `mainline\cpu-x64\VSFilterMod.dll` 和 `mainline\x64\VSFilterMod.dll`，待测版在 `sdk\bin\libass-vmod.dll`。每次测量使用新的输出文件名。
+在源码根目录中，用 64 位 Python 3.10 或更新版本及 NumPy 复测。从同一个对照提交构建两份参照 DLL。纯 CPU 版用 `/p:VSFMEnableGPU=false`，另一份用默认的 x64 构建。以下示例假设它们分别在 `mainline\cpu-x64\VSFilterMod.dll` 和 `mainline\x64\VSFilterMod.dll`，待测版在 `sdk\bin\libass-vmod.dll`。每次测量使用新的输出文件名。
 
 ```bat
 python src\libass-vmod\tests\compare_win64.py --set tags --mainline mainline --sdk sdk\bin\libass-vmod.dll --mode off --engines cpu sdk --high-qos --rounds 7 --positive --check-effect --out cpu.jsonl

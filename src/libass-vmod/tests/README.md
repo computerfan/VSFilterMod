@@ -58,10 +58,10 @@ python src/libass-vmod/tests/random_win64.py --mainline mainline --sdk build-nat
 
 ## Mixed effects and particles
 
-Inside a Git checkout, `tag_map.py` compares the tag table, preset dispatch and override parser with a commit you name and writes a source index. It also checks the fixed scene list. By default this requires identical preset source. `--preset-reciprocal` allows and reports the two explicit multiplications by `1.f / 255` in preset colour conversion. Any other source difference still fails. Run the other tests with the same DLLs, Web build and fonts as above, plus SimSun for mixed text.
+Inside a Git checkout, `tag_map.py` compares the tag table, preset dispatch and override parser with a commit you name and writes a source index. It also checks the fixed scene list. Any difference in these fails, so name the commit that your branch starts from. Run the other tests with the same DLLs, Web build and fonts as above, plus SimSun for mixed text.
 
 ```sh
-python src/libass-vmod/tests/tag_map.py 490ea8cb6e817417f3bc624d6526b0d2aa94b366 --preset-reciprocal --output tag-map.md
+python src/libass-vmod/tests/tag_map.py origin/master --output tag-map.md
 python src/libass-vmod/tests/mixed.py build-native/libass-vmod.dll --upstream path/to/original/VSFilterMod.dll --web dist/web --controls --seed 613207 --cases 128 --current-formulas --vulkan --exact --report mixed.json
 python src/libass-vmod/tests/mixed.py build-native/libass-vmod.dll --upstream path/to/original/VSFilterMod.dll --web dist/web --controls --cards --seed 132771 --cases 36 --current-formulas --vulkan --exact --report mixed-current.json
 python src/libass-vmod/tests/browser.py build-native/libass-vmod.dll dist/web --upstream path/to/original/VSFilterMod.dll --mixed mixed-current.json
@@ -72,7 +72,7 @@ The mixed test keeps the four modes of [`check_random.py`](../../../tests/README
 
 The report separates full CSRI and visible GDI differences from system vs attached fonts, native vs Wasm with identical files, and CPU vs Vulkan. It records the first differing pixel in each comparison. The default rejects any C vs Wasm pixel difference. `--survey` reports those differences and still checks warnings, background reads, repeated timestamps and GPU results. `--exact` also requires the GDI and font comparisons to match. Browser replay verifies the input hashes and compares with Node using the same Wasm. The particle test checks 127, 128, 511 and 512 drawings with and without motion blur at 1920 × 1080.
 
-The Windows and Wasm lens calculations use the same rounding order at projection boundaries and preserve coverage truncation. With `--cards --controls --current-formulas`, the 36-case test above matched all 3,276 samples against the reference with the test fonts. See the [diagnostic guide in Chinese](../../../docs/libass-vmod-diagnostics.zh-CN.md) for additional seeds and source locations.
+The Windows and Wasm lens calculations use the same rounding order at projection boundaries and preserve coverage truncation. With `--cards --controls --current-formulas`, the 36-case test above matched all 3,276 samples against the reference with the test fonts. See [Finding picture differences](../../../docs/libass-vmod-diagnostics.md#many-effects-at-once) for more seeds.
 
 ### Pens and edges against another build
 
@@ -191,4 +191,4 @@ First find out which kind it is. When a line or a whole layer is missing or in a
 3. **One tag at a time.** Take tags out until the difference goes. The tests above write down the first pixel that differs.
 4. **The GPU.** Switch it off and compare again.
 
-The table with the places in the source for every step is on [a page in Chinese](../../../docs/libass-vmod-diagnostics.zh-CN.md), with the results of the longer runs.
+The places in the source for every step, and the results of the longer runs, are in [Finding picture differences](../../../docs/libass-vmod-diagnostics.md#finding-the-first-step-that-differs).

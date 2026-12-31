@@ -82,4 +82,4 @@ To pack it for others, from a clean Git checkout, leave CSRI enabled and run the
 python src/libass-vmod/tools/package_win64.py build-native bin/libass-vmod-win64
 ```
 
-The filter is distributed under the [GPL version 3](../LICENSE), and so is this library. See [the licences of the libraries](building.md#libraries) in it. How it is held against the filter's own renderer is in [the tests of libass-vmod](../src/libass-vmod/tests/README.md).
+The filter is distributed under the [GPL version 3](../LICENSE), and so is this library. See [the licences of the libraries](building.md#libraries) in it. How it is held against the filter's own renderer, and with what result, is in [Finding picture differences](libass-vmod-diagnostics.md).

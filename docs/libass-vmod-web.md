@@ -16,6 +16,35 @@ The [build](#building) makes one file, `libass-vmod.html`, that works by itself.
 
 The texts of the preview are in Chinese. To use the fonts of your computer, click **使用系统字体** (*use system fonts*) under **本地资源** (*local files*) or in the message about a missing font. The browser then asks for [Local Font Access](https://developer.mozilla.org/docs/Web/API/Window/queryLocalFonts). Nothing asks for the fonts before that click. The [demo helper](../src/libass-vmod/web/demo/local-fonts.mjs) preloads faces referenced by dialogue styles, common overrides and SRT tags. Script attachments and manually supplied files are registered first. Each track can preload up to 32 local faces and 128 MiB. The page keeps the selection in memory, matches again on edits or track changes and redraws at the same time when a font is added. Click **停用系统字体** (*stop using system fonts*) to unload the local faces. Browser permissions are managed in site settings. Use manual TTF, OTF or TTC files if the browser, origin or permissions block access, or the preview cannot identify the requested names in legacy encodings, packed events or complex effects.
 
+### Trying a simulation
+
+Smoke, sand and water made by [a script's own tags](made-tags.md#simulations) are simulations: each step is worked out from the one before. The preview shows whether a browser keeps up with that, and what does the work.
+
+1. Open [smoke.ass](samples/smoke.ass). It needs the font Segoe UI Black. Take it from your computer as described above, or click **打开文件** (*open files*) and paste `C:\Windows\Fonts\seguibl.ttf` as the file name.
+2. Leave **GPU 加速** (*GPU acceleration*) on **自动** (*automatic*), and play from the beginning. The smoke starts after one second.
+3. Look at the panel on the right:
+
+![The preview with smoking letters. In the panel beside them, the GPU is set to automatic, and the back end is WebGPU](img/web-preview.webp)
+
+| In the panel | Means | What it can say |
+|---|---|---|
+| **已选后端** | the back end chosen | `WebGPU`, `WebGL 2` or `CPU` |
+| **渲染线程** | the thread that draws | `Worker`, or `主线程`, the main thread |
+| **实测帧率** | the frames really shown in a second | a rate, as `30.0 fps`. Without a video the preview plays 30 a second, and slows down if it cannot keep up |
+| **本帧 GPU 处理** | the work of the GPU for this frame | the number of passes (`次`). One frame can take many |
+| **本帧粒子模拟** | the steps of a particle program for this frame | `Wasm 编译`: the browser has compiled the program. `解释器`: an interpreter runs it, which is slower. `—`: nothing had to move, as when a frame is shown again |
+| **CPU 回退** | how often the CPU had to take over | a number |
+
+A browser with WebGPU and WebAssembly JSPI shows `WebGPU` and `Worker`. The first frames may still come from the CPU, since the formulas are compiled in the background.
+
+**Sand and water have a program for their grains and drops.** Try [sand.ass](samples/sand.ass) with Georgia Bold (`georgiab.ttf`) and [splash.ass](samples/splash.ass) with Segoe UI Black. The program always runs on the CPU, so its steps are counted apart from the passes of the GPU.
+
+**`自动` is the best choice for playing.** The CPU works out where the particles are. The formulas for their shapes and colours can go to the GPU, which can also blend an ordinary layer into the picture in the same pass. If only small parts of the picture have to be coloured, sending the data there and back takes longer than the work, and the CPU does it. Then there are 0 passes although the back end is `WebGPU`, as with `sand.ass`. To compare the two, choose **WebGPU** and look at the passes and the frame rate.
+
+**A jump takes longer than playing.** The script says how long a step is and how often it is repeated. After a jump the renderer has to go through all the steps since the last state that it has kept.
+
+**Without WebGPU** the same formulas are drawn with WebGL 2 or by the CPU, and how fast depends on the processor. Some browsers have workers but no `OffscreenCanvas`. There `自动` draws in the worker and shows the frames on the main thread, and choosing **WebGL 2** tries the GPU on the main thread. Your place in the script, the fonts and what you have typed are kept when you switch.
+
 ## On your own page
 
 Serve the whole `web/` directory at the same origin as the page. Use HTTPS or localhost for WebGPU. Serve `.mjs` as `text/javascript` and `.wasm` as `application/wasm`. For a quick local test run `python -m http.server 8000 --bind 127.0.0.1` from the unpacked SDK and open [the demo](http://127.0.0.1:8000/web/demo/).
@@ -247,4 +276,4 @@ ctest --test-dir build-parallel --output-on-failure
 
 The filter is distributed under the [GPL version 3](../LICENSE). See [library licences](building.md#libraries), the bundled licence files and SIMDe's COPYING file. The Web projection code adapts polynomial coefficients from [AMD AOCL-LibM](https://github.com/amd/aocl-libm-ose/tree/155b5ab00879dd0d4fcf89aa602415ced5546218/src/optimized). The original notice is in `src/subtitles/WasmLens.h` and the Web package includes it in `licenses/AOCL-LibM.txt`.
 
-How the player is held against the filter's own renderer is in [the tests of libass-vmod](../src/libass-vmod/tests/README.md).
+How the player is held against the filter's own renderer, and with what result, is in [Finding picture differences](libass-vmod-diagnostics.md).

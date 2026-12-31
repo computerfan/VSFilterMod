@@ -63,4 +63,4 @@ The library and the web player have [settings](libass-vmod-library.md#the-gpu) [
 
 ## When something looks wrong
 
-Draw the line with `vsfiltermod` first. If it is wrong there as well, the letters are not to blame. If only libass-vmod is off, look at the font: is it installed, under exactly the name in the script, and does it have the characters? A list of what to look at next, down to the places in the source, is in the [tests of libass-vmod](../src/libass-vmod/tests/README.md#where-a-difference-comes-from).
+Draw the line with `vsfiltermod` first. If it is wrong there as well, the letters are not to blame. If only libass-vmod is off, look at the font: is it installed, under exactly the name in the script, and does it have the characters? What to look at next, down to the places in the source, is in [Finding picture differences](libass-vmod-diagnostics.md).
