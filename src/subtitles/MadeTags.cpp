@@ -5,6 +5,7 @@
 #include "MadeKernels.h"
 #include "Limits.h"
 #include "Parallel.h"
+#include "BigBlocks.h"
 #ifdef VMOD_WEB_GRID
 #include "../libass-vmod/gpu/WebGrid.h"
 #endif
@@ -104,6 +105,16 @@ public:
     Floats() : was(_mm_getcsr()) { _mm_setcsr(0x9fc0); }
     ~Floats() { _mm_setcsr(was); }
 };
+
+// The values of a pass or a picture. They come and go with each frame, so their memory is kept for the next one
+struct FreePlane { void operator()(float* p) const { vsfm::BigFree(p); } };
+typedef std::unique_ptr<float[], FreePlane> Plane;
+static float* NewPlane(size_t n)
+{
+    float* const p = n > ((size_t)-1 >> 3) ? NULL : (float*)vsfm::BigAlloc(n * sizeof(float));
+    if(!p) throw std::bad_alloc();
+    return p;
+}
 
 struct Bad
 {
@@ -2504,7 +2515,7 @@ class SimRun
 public:
     SimRun(const Use& u, const Scene& s, const Word& word, const Piece* pieces, int npieces);
     // the picture of the frame's time, between the last whole step and the next: each sim's channels that are shown
-    void Show(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics);
+    void Show(const Use& u, const Scene& s, const Word& word, const int* shown, Plane* stores, Picture* pics);
     size_t Bytes() const { return bytes; }
 
     SRWLOCK lock;
@@ -3110,7 +3121,7 @@ SimRun::Floats1& SimRun::Remember(int number)
     return seen.back().second;
 }
 
-void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics)
+void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* shown, Plane* stores, Picture* pics)
 {
     const double at = std::max(0.0, std::min((double)s.t / every, (double)kMostTimes));
     const int k = std::min((int)at + 1, kMostTimes);
@@ -3217,7 +3228,7 @@ void SimRun::Show(const Use& u, const Scene& s, const Word& word, const int* sho
         const size_t all = o.size * Count(o.shown), from = n;
         n += all;
         if(!all || !shown[pPasses + i]) continue;
-        stores[i].reset(new float[all]);
+        stores[i].reset(NewPlane(all));
         float* const d = stores[i].get();
         ParallelRows((int)((all + 4095) / 4096), 4096, [&](int r0, int r1)
         {
@@ -3234,8 +3245,9 @@ class PointRun
 {
 public:
     PointRun(const Use& u, const Scene& s, const Word& word, const Piece* pieces, int npieces);
-    // the points of the frame's time, on their way from the last whole step to the next. False: the code has failed by then
-    bool Show(const Use& u, const Scene& s, const Word& word, std::vector<float>& points);
+    typedef std::shared_ptr<const std::vector<float> > Points; // kPoint floats each, those that are drawn
+    // the points of the frame's time, on their way from the last whole step to the next. NULL: the code has failed by then
+    Points Show(const Use& u, const Scene& s, const Word& word);
     size_t Bytes() const { return bytes; }
     // the first step it cannot make; beyond kMostTimes: none yet
     int Failed() const { return failed; }
@@ -3358,13 +3370,26 @@ void PointRun::Begin(const Use& u, const Scene& s, const Word& word)
     memcpy(told + tCount + glyphs.body.size(), &glyphs.edge[0], glyphs.edge.size() * sizeof(float));
 }
 
-bool PointRun::Show(const Use& u, const Scene& s, const Word& word, std::vector<float>& points)
+// a point as it is drawn goes to "to", and the next one's place comes back. One without light adds nothing to the picture
+static inline float* AddPoint(float* to, const float* v)
+{
+    static_assert(kPoint == 8, "a point");
+    if(!(v[2] > 0)) return to;
+    const __m128 a = _mm_loadu_ps(v), b = _mm_loadu_ps(v + 4), most = _mm_set1_ps(1e6f), sign = _mm_set1_ps(-0.0f);
+    // (a value that is no number is not less than anything)
+    if(_mm_movemask_ps(_mm_and_ps(_mm_cmple_ps(_mm_andnot_ps(sign, a), most), _mm_cmple_ps(_mm_andnot_ps(sign, b), most))) != 15 ||
+       !_mm_movemask_ps(_mm_cmpneq_ps(b, _mm_setzero_ps()))) return to;
+    _mm_storeu_ps(to, a);
+    _mm_storeu_ps(to + 4, b);
+    return to + kPoint;
+}
+
+PointRun::Points PointRun::Show(const Use& u, const Scene& s, const Word& word)
 {
     const int kLast = 8; // how many of the last steps are at hand
     const double at = std::max(0.0, std::min((double)s.t / every, (double)kMostTimes));
     const int k = std::min((int)at + 1, kMostTimes);
     const float share = (float)(at - (k - 1));
-    points.clear();
     if(k < failed && (broken || !Seen(k) || !Seen(k - 1)))
     {
         if(broken || step < 0) Begin(u, s, word);
@@ -3438,11 +3463,11 @@ bool PointRun::Show(const Use& u, const Scene& s, const Word& word, std::vector<
         for(size_t i = 0; i < marks.size(); i++) bytes += marks[i].second.Bytes();
         for(size_t i = 0; i < seen.size(); i++) bytes += seen[i].second.capacity() * sizeof(float);
     }
-    if(k >= failed) return false;
+    if(k >= failed) return Points();
     const Floats1& a = *Seen(k - 1);
     const Floats1& b = *Seen(k);
-    const float most = 1e6f;
-    points.reserve(std::max(a.size(), b.size()));
+    const std::shared_ptr<Floats1> points = std::make_shared<Floats1>(std::max(a.size(), b.size()));
+    float* to = points->data();
     for(size_t i = 0; i < std::max(a.size(), b.size()); i += kPoint)
     {
         const float* const p = i < a.size() && a[i + 2] > 0 ? &a[i] : NULL;
@@ -3450,15 +3475,12 @@ bool PointRun::Show(const Use& u, const Scene& s, const Word& word, std::vector<
         if(!p && !q) continue;
         // one that comes or goes does so where it is, and grows or shrinks
         float v[kPoint];
-        bool good = true;
         for(int c = 0; c < kPoint; c++)
-        {
             v[c] = !p ? c == 2 ? q[c] * share : q[c] : !q ? c == 2 ? p[c] * (1 - share) : p[c] : p[c] + (q[c] - p[c]) * share;
-            good = good && vsfm::IsNumber(v[c]) && v[c] >= -most && v[c] <= most;
-        }
-        if(good && v[2] > 0) points.insert(points.end(), v, v + kPoint);
+        to = AddPoint(to, v);
     }
-    return true;
+    points->resize(to - points->data());
+    return points;
 }
 
 // the runs that are kept, by what makes them
@@ -3608,7 +3630,7 @@ static vsfm::Key128 RunOf(const Use& u, const Scene& s, const Word& word, Piece&
     return h.Done();
 }
 
-static void ShowSims(const Use& u, const Scene& s, const Word& word, const int* shown, std::unique_ptr<float[]>* stores, Picture* pics)
+static void ShowSims(const Use& u, const Scene& s, const Word& word, const int* shown, Plane* stores, Picture* pics)
 {
     Piece whole;
     const Piece* pieces;
@@ -3622,7 +3644,7 @@ static void ShowSims(const Use& u, const Scene& s, const Word& word, const int* 
     s_sims.Trim(run);
 }
 
-static bool ShowPoints(const Use& u, const Scene& s, const Word& word, std::vector<float>& points)
+static PointRun::Points ShowPoints(const Use& u, const Scene& s, const Word& word)
 {
     Piece whole;
     const Piece* pieces;
@@ -3634,12 +3656,12 @@ static bool ShowPoints(const Use& u, const Scene& s, const Word& word, std::vect
         Lock hold(s_failedLock);
         known = s_failed.count(h) > 0;
     }
-    bool good;
+    PointRun::Points points;
     int failed;
     {
         Lock hold(run->lock);
         if(known) run->Off();
-        good = run->Show(u, s, word, points);
+        points = run->Show(u, s, word);
         failed = run->Failed();
     }
     if(failed <= kMostTimes && !known)
@@ -3649,7 +3671,7 @@ static bool ShowPoints(const Use& u, const Scene& s, const Word& word, std::vect
         s_failed[h] = failed;
     }
     s_points.Trim(run);
-    return good;
+    return points;
 }
 
 
@@ -3680,7 +3702,7 @@ private:
 #endif
     float given[gCount];
     std::vector<Picture> pics;
-    std::unique_ptr<float[]> glyphs[2], far_, stores[kMostPasses];
+    Plane glyphs[2], far_, stores[kMostPasses];
     std::unique_ptr<Memory> still;
 #ifdef MADE_NATIVE_GRID
 public:
@@ -3804,7 +3826,7 @@ void Made::Distances(const Scene& s, const Word& word, const int area[4])
     const int x0 = std::min(area[0], word.x) - 1, y0 = std::min(area[1], word.y) - 1;
     const int w = std::max(area[2], word.x + word.w) + 1 - x0, h = std::max(area[3], word.y + word.h) + 1 - y0;
     if(!word.cover || w <= 0 || h <= 0 || (double)w * h > kMostPixels) return;
-    far_.reset(new float[(size_t)w * h]);
+    far_.reset(NewPlane((size_t)w * h));
     if(!DistanceField::Make(word.cover, word.pitch, 2, word.w, word.h, word.x - x0, word.y - y0, w, h, ix, iy, far_.get())) return;
     p.plane[0] = far_.get();
     p.pitch = w;
@@ -3820,7 +3842,7 @@ void Made::Distances(const Scene& s, const Word& word, const int area[4])
 void Made::Glyphs(int q, const Scene& s, const Word& word)
 {
     const ptrdiff_t gp = word.w + 2;
-    glyphs[q].reset(new float[(size_t)gp * (word.h + 2)]);
+    glyphs[q].reset(NewPlane((size_t)gp * (word.h + 2)));
     float* const g = glyphs[q].get();
     ParallelRows(word.h + 2, word.w, [&](int r0, int r1)
     {
@@ -3922,7 +3944,7 @@ void Made::Make(int i, const Use& u, const Scene& s, const int area[4], int marg
     const size_t pitch = (size_t)w + 2, size = pitch * (h + 2);
     int planes = 0;
     for(int c = 0; c < 4; c++) planes += wanted >> c & 1;
-    std::unique_ptr<float[]> store(new float[size * planes]);
+    Plane store(NewPlane(size * planes));
     float* to[4] = {};
     for(int c = 0, k = 0; c < 4; c++)
         if(wanted >> c & 1) to[c] = store.get() + size * k++;
@@ -4036,12 +4058,14 @@ void Made::Materialize(const Use& u, const Scene& s, const Word& word, const int
 // radius, times its values; dots add up. One that is smaller than the pixels is drawn wider and as much fainter
 bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, int wanted)
 {
-    std::vector<float> points;
-    if(!ShowPoints(u, s, word, points)) return false;
+    const PointRun::Points all = ShowPoints(u, s, word);
+    if(!all) return false;
+    const std::vector<float>& points = *all;
     const float kLeast = 1.5f;
     struct Dot { float x, y, ix, iy, amount; int x0, x1, y0, y1; };
     std::vector<Dot> dots;
     const size_t n = points.size() / kPoint;
+    dots.reserve(n);
 #ifdef VMOD_WEB_GRID
     if(!n) return true;
 #endif
@@ -4099,7 +4123,7 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
     const size_t pitch = (size_t)width + 2, size = pitch * (height + 2);
     int planes = 0;
     for(int c = 0; c < 4; c++) planes += wanted >> c & 1;
-    std::unique_ptr<float[]> store(new float[size * planes]);
+    Plane store(NewPlane(size * planes));
     float* to[4] = {};
     int from[4] = {}, many = 0;
     for(int c = 0; c < 4; c++)
