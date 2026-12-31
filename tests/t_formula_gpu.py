@@ -4,7 +4,7 @@ particles, the samples of the docs, and formulas made at random out of all that 
 
     python tests/t_formula_gpu.py [how many of the random ones, times 12]
 
-Without a GPU that can do it (as on GitHub) the processor draws all of this, and only the pictures are compared."""
+Without a GPU that can do it (as on GitHub) the processor draws all of this once more, at fewer moments."""
 import os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -134,8 +134,11 @@ def child(part, log):
     if part == 'scenes': todo = {k: body(k) for k in SCENES}
     elif part == 'samples': todo = {p.name: p.read_bytes() for p in sorted(SAMPLES.glob('*.ass')) if b'vmoe tag' in p.read_bytes()}
     else: todo = {'random %d' % i: wild(i) for i in range(int(part), int(part) + 12)}
-    times = [1.3 + k * .21 for k in range(5)]
+    times = [1.3 + k * .21 for k in range(5)]; none = False
     for name, data in todo.items():
+        # (known after the first one)
+        if none and os.environ.get('VSFILTERMOD_GPU_STAGING'): break
+        if none: times = [1.72, 2.14]
         os.environ['VSFILTERMOD_FORMULA_BACKEND'] = 'cpu'
         s = dll.open(data, w=W, h=H); want = [draw(s, t) for t in times]; s.close()
         # whether its tags draw anything: a formula with a mistake in it leaves the line as it is
@@ -151,7 +154,8 @@ def child(part, log):
             if words.count('preparing') > words.count('prepared') or words.count('launch') > words.count('ready'): quiet = 0
             if 'launch' not in words or re.search('fallback|unavailable|mismatch', words): quiet += 1
             elif not quiet: time.sleep(.05)
-        s.close(); words = said()
+            if none: break
+        s.close(); words = said(); none = none or 'unavailable' in words
         print('%s: %s, worst %d, %d pixels, GPU %d (%s)' % (name, 'shown' if shown else 'NOTHING', worst, pixels, len(re.findall(r'formula render', words)), ' '.join(re.findall(r'fallback|mismatch|error|unavailable|refused', words))), flush=True)
 
 
@@ -160,11 +164,10 @@ def run(part, **more):
     n, log = tempfile.mkstemp(prefix='vsfm_t_formula_gpu_', suffix='.txt')
     try:
         r = subprocess.run([sys.executable, '-X', 'utf8', os.path.abspath(__file__), part, log], env=env, stdout=subprocess.PIPE, stderr=n, encoding='utf-8', errors='replace', timeout=600)
-        os.close(n)
         with open(log, encoding='utf-8', errors='replace') as f: words = f.read()
         return r.returncode, r.stdout, words
     finally:
-        os.remove(log)
+        os.close(n); os.remove(log)
 
 
 if __name__ == '__main__':

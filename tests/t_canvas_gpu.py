@@ -3,7 +3,7 @@ blend mode over every other, clips, gradients, patterns, mattes, groups and card
 processor still draws. Glows and rays are worked out in floats, and may be 1 level apart. And what the filter does when the frame grows, when the
 session ends, and when the GPU cannot be had.
 
-Without a GPU that can do it (as on GitHub) the processor draws all of this, and only the pictures are compared."""
+Without a GPU that can do it (as on GitHub) the processor draws all of this once more, at fewer moments."""
 import os, re, subprocess, sys, tempfile, time
 import ctypes as C
 import numpy as np
@@ -168,22 +168,26 @@ def child(log):
         with open(log, encoding='utf-8', errors='replace') as f: return f.read().rpartition('--- ')[2]
     # (a large frame after small ones, and small ones again: the room is made anew)
     todo = [(k, W, H) for k in SCENES] + [('many', 1920, 1088), ('plain', 640, 360), ('group', 1001, 531)]
+    times, none = TIMES, False
     for name, w, h in todo:
+        # (known after the first one)
+        if none and os.environ.get('VSFILTERMOD_GPU_STAGING'): break
+        if none: times = TIMES[2::2]
         data, back = (head(W, H, '') + BARS + SCENES[name]).encode('utf-8-sig'), film(w, h)
         os.environ['VSFILTERMOD_CANVAS_BACKEND'] = 'cpu'
-        s = dll.open(data, w=w, h=h); want = [draw(s, t, back) for t in TIMES]; s.close()
+        s = dll.open(data, w=w, h=h); want = [draw(s, t, back) for t in times]; s.close()
         os.environ['VSFILTERMOD_CANVAS_BACKEND'] = 'vulkan'
         print('--- ' + name, file=sys.stderr, flush=True)
         s = dll.open(data, w=w, h=h); worst = pixels = over = 0; end = time.time() + 6; k = 3 if floats(name) else 4
 
         def both():
             nonlocal worst, pixels, over
-            for t, a in zip(TIMES, want):
+            for t, a in zip(times, want):
                 d = np.abs(draw(s, t, back).astype(int) - a.astype(int))[..., :k].max(axis=2); worst = max(worst, int(d.max())); pixels += int((d > 0).sum()); over += int((d > 1).sum())
         both()
-        while re.search('launch|busy', said()) and not re.search('ready|fallback|unavailable', said()) and time.time() < end: time.sleep(.02); draw(s, TIMES[0], back)
-        both(); both()
-        s.close(); words = said()
+        while re.search('launch|busy', said()) and not re.search('ready|fallback|unavailable', said()) and time.time() < end: time.sleep(.02); draw(s, times[0], back)
+        if not none: both(); both()
+        s.close(); words = said(); none = none or 'unavailable' in words
         shown = any((a != back).any() for a in want)
         print('%s, %d x %d: %s, worst %d, %d pixels, %d by more than 1, GPU %d, left %d (%s)' % (name, w, h, 'shown' if shown else 'NOTHING', worst, pixels, over, len(re.findall('canvas (?:render|checked)', words)), len(re.findall('left to the processor', words)), ' '.join(re.findall('fallback|mismatch|error|unavailable', words))), flush=True)
 
@@ -194,11 +198,10 @@ def run(**more):
     n, log = tempfile.mkstemp(prefix='vsfm_t_canvas_gpu_', suffix='.txt')
     try:
         r = subprocess.run([sys.executable, '-X', 'utf8', os.path.abspath(__file__), log], env=env, stdout=subprocess.PIPE, stderr=n, encoding='utf-8', errors='replace', timeout=300)
-        os.close(n)
         with open(log, encoding='utf-8', errors='replace') as f: words = f.read()
         return r.returncode, r.stdout, words
     finally:
-        os.remove(log)
+        os.close(n); os.remove(log)
 
 
 if __name__ == '__main__':
