@@ -1,7 +1,8 @@
 #![allow(dead_code)]
 // What the filter and a program of particles say to each other. A program has three functions:
 //   vmoe_cells(cols, rows)  where the filter may write TOLD: 96 numbers, then the letters. 0: too many cells
-//   vmoe_step(n)            makes step n, from 0 at the line's start on, and gives how many particles there are
+//   vmoe_step(n)            makes step n, from 0 at the line's start on, and gives how many particles there are. A program that
+//                           is "stateless" gets step 0 for the line's start, and then step 1 for each frame, with that frame's t
 //   vmoe_particles()        where the particles are
 // It has no other way out: no files, no clock, no chance. The same letters and values always give the same particles.
 
@@ -13,7 +14,7 @@ pub struct Told {
     pub x0: f32, pub y0: f32,                         // the middle of the first cell where the line starts
     pub width: f32, pub height: f32,                  // PlayResX and PlayResY
     pub w: f32, pub h: f32,                           // the word's size
-    pub dt: f32,                                      // seconds from step to step
+    pub dt: f32,                                      // seconds from step to step; 0 for a stateless one
     pub dur: f32,                                     // the line's length, ms
     pub left: f32, pub top: f32, pub right: f32, pub bottom: f32, // where particles are drawn
     pub t: f32, pub now: f32,                         // this step in the line and in the script, ms

@@ -171,8 +171,9 @@ namespace made
         int part;            // 1 to 16: its pixels are this many of the frame's wide, a sim's cells this many script pixels
         bool sim;
         bool points;         // drawn from what the tag's code gives; its cells are this many script pixels
+        bool stateless;      // ... which is asked for each frame's time alone, and goes in no steps
         int every, repeat;
-        Pass() : part(1), sim(false), points(false), every(0), repeat(1) {}
+        Pass() : part(1), sim(false), points(false), stateless(false), every(0), repeat(1) {}
     };
 
     struct Ast;

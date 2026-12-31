@@ -87,6 +87,15 @@ namespace made
         bool Step(int n);
         // the points after the last step, kPoint floats each
         void Points(std::vector<float>& to) const;
+        // how many, and where they are, until the next step. NULL: ask for them with Points()
+        size_t Count() const { return (size_t)count; }
+        const float* Here() const
+        {
+#ifdef __EMSCRIPTEN__
+            if(browser) return NULL;
+#endif
+            return (const float*)(memory + at);
+        }
         const unsigned char* Memory() const { return memory; } // for the tests
         void Save(State& to) const;
         void Load(const State& from);

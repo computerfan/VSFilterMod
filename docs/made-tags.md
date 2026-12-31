@@ -359,7 +359,7 @@ The code can be spread over any number of lines. The program has three functions
 | Function | What it does |
 |---|---|
 | `vmoe_cells(cols, rows)` | gives the place where the filter writes what it tells the program, and the letters. 0: too many cells; the filter tries again with larger ones |
-| `vmoe_step(n)` | makes step `n`, and gives how many particles there are. Step 0 is the line's start |
+| `vmoe_step(n)` | makes step `n`, and gives how many particles there are. Step 0 is the line's start. With [`stateless`](#particles-that-need-only-the-time-stateless) there is a step 1 for each frame, and no other |
 | `vmoe_particles()` | gives the place where the particles are |
 
 Before each step the filter writes 96 numbers: the word's place and size, the time, how far `\move` has gone, and the values of the tag. [vmoe.rs](samples/code/vmoe.rs) names them all, and [sand.rs](samples/code/sand.rs) and [splash.rs](samples/code/splash.rs) are the programs of the samples. After the numbers come the letters, once before step 0: how much of each cell they cover, then the same with their border.
@@ -376,9 +376,32 @@ rustc --edition 2021 --target wasm32-unknown-unknown --crate-type cdylib -C opt-
 - The program reaches nothing but its own memory. The filter refuses one that asks for anything from outside, and stops one that runs too long.
 - It has no clock and no chance, so the same letters and values always give the same picture, in every player.
 - The 64-bit filter turns the program into machine code when the script is opened, which takes some 10 milliseconds. The 32-bit filter reads it instruction by instruction, which is ten times slower or more.
-- If the program fails, its tag is off from that step on. [DebugView](https://learn.microsoft.com/sysinternals/downloads/debugview) shows the reason.
+- If the program fails, its tag is off from that step on, and a `stateless` one for good. [DebugView](https://learn.microsoft.com/sysinternals/downloads/debugview) shows the reason.
 
 How many particles there may be, and how much work and memory, is in the [limits](#limits-and-mistakes).
+
+### Particles that need only the time: `stateless`
+
+> New in r5.3.1-vmod.1.
+
+A grain of sand has to be moved step by step, since where it lies now depends on what it hit before. A spark that flies off in an arc is simpler: the time alone says where it is. The program of such particles can work out any frame at once. Say so with `stateless` in the place of `every` and its time:
+
+```ass
+vmoe tag my~sparks: on layer over; reach = 500; particles spark 1 stateless
+```
+
+![Sparks that fly off glowing letters in arcs](img/sparks.webp)
+
+This is the sample [sparks.ass](samples/sparks.ass), and its program is [sparks.rs](samples/code/sparks.rs).
+
+The filter calls `vmoe_step(0)` for the line's start. There the program can prepare what it needs. Then it calls `vmoe_step(1)` for each frame, and all the numbers it gives the program are those of that frame's time. The particles are drawn right where they are then.
+
+- **It is faster.** With `every 17`, a video of 24 frames a second needs two or three steps for each frame, and a jump to a late frame needs all the steps before it. With `stateless` it is one step in each case.
+- **It is exact.** Between two steps a particle goes in a straight line. With `stateless` it is on its curve in every frame.
+- **Nothing is kept from frame to frame.** Before each step 1, the program's memory is as step 0 left it. So a frame looks the same however you came to it, and a program that adds to its last place would stand still.
+- **Set every particle in step 1,** also those that have gone out: their radius is 0 then. One that step 1 leaves alone is as step 0 left it, so what step 0 draws would stay on the screen. It is simplest when step 0 draws nothing. A program that can be used both ways knows by `dt`, which is 0 with `stateless`.
+
+Use `every` where a particle needs to know its last place: when things fall on each other, bounce, or follow one another. Unreal Engine makes the same difference between its usual emitters and [the lightweight ones](https://dev.epicgames.com/documentation/unreal-engine/niagara-lightweight-emitters-overview), which are called stateless too.
 
 ## Curves
 
@@ -457,7 +480,7 @@ To see what a script does, set `VSFILTERMOD_FORMULA_TRACE` to 1 ([Looking closer
 | tags of its own on a word | 8 |
 | values of a tag | 16 |
 | passes, sims and particles of a tag | 12, and particles once |
-| steps of a sim or of particles | 1800; then it stays as it is |
+| steps of a sim or of particles | 1800; then it stays as it is. `stateless` has no such end |
 | formulas in a script | 256 KB, each line counting 2 more |
 | a formula written in a line, [`\~vmoe~curve(...)`](tags.md#the-way-a-t-goes-vmoecurve) | 2000 characters |
 | programs in a script | 1 MB as base64 |

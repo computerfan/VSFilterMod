@@ -1,5 +1,6 @@
 r"""t_particles.py: tags whose own program moves particles (docs/made-tags.md). The samples sand and splash with the names of r5.3.1-vmod, points
-and vmoe_points, against the same scripts with those of today, particles and vmoe_particles; and a tag that has both, which is a mistake."""
+and vmoe_points, against the same scripts with those of today, particles and vmoe_particles; and a tag that has both, which is a mistake. Then programs
+that need only the time (stateless): the sample sparks, and small ones that are put together here."""
 import base64, os, re
 import numpy as np
 from csri import Dll
@@ -48,5 +49,41 @@ for name in ('sand', 'splash'):
     assert both != text
     other = [int((a != b).any(-1).sum()) for a, b in zip(draw(both, times), off)]
     say(not any(other), '%s, a tag with particles twice is off: %s pixels differ from the picture without it' % (name, other))
+
+# ---- stateless
+with open(os.path.join(SAMPLES, 'sparks.ass'), encoding='utf-8-sig', newline='') as f: text = f.read()
+off = re.sub(r'(?m)^vmoe (code|tag|formula) .*\r?\n', '', text); times = [2 + k / 24 for k in range(12)] + [9.25, 11.4]
+none, played = draw(off, times), draw(text, times); back = draw(text, times[::-1])[::-1]; alone = [draw(text, [t])[0] for t in times[-4:]]
+say(min(int((a != b).any(-1).sum()) for a, b in zip(played, none)) > 1000, 'sparks: they are there in every frame')
+say(all((a == b).all() for a, b in zip(played, back)) and all((a == b).all() for a, b in zip(played[-4:], alone)), 'sparks: a frame is the same, played, backwards and alone')
+say(all((a != b).any() for a, b in zip(played, played[1:])), 'sparks: each frame is another one')
+for wrong in ('particles spark 1 stateless every 33', 'particles spark 1 every 33 stateless', 'particles spark 1 stateless 2', 'particles spark 1', 'sim spark 1 stateless', 'pass spark 1 stateless'):
+    other = text.replace('particles spark 1 stateless', wrong); assert other != text
+    say(all((a == b).all() for a, b in zip(draw(other, times[:2]), none)), '"%s" is a mistake: the tag is off' % wrong)
+
+def module(step):
+    """vmoe_cells gives a place, vmoe_step does what it is given and returns 1, vmoe_particles gives the place 16. Memory: 32 pages"""
+    part = lambda n, b: bytes([n]) + leb(len(b)) + b
+    many = lambda *q: leb(len(q)) + b''.join(q)
+    text = lambda s: leb(len(s)) + s
+    code = lambda b: leb(len(b) + 2) + b'\0' + b + b'\x0b'
+    return (b'\0asm\1\0\0\0' + part(1, many(b'\x60\2\x7f\x7f\1\x7f', b'\x60\1\x7f\1\x7f', b'\x60\0\1\x7f')) + part(3, many(b'\0', b'\1', b'\2')) + part(5, many(b'\0' + leb(32)))
+            + part(7, many(text(b'memory') + b'\2\0', *(text(n) + b'\0' + bytes([k]) for k, n in enumerate((b'vmoe_cells', b'vmoe_step', b'vmoe_particles')))))
+            + part(10, many(code(b'\x41\x80\x08'), code(step + b'\x41\1'), code(b'\x41\x10'))))
+def number(at, v): return b'\x41' + leb(at) + b'\x43' + np.float32(v).tobytes() + b'\x38\2\0' # f32.store
+# how often it was called stands at 0, and is the place of its particle: 60 script pixels for each call
+count = b'\x41\0\x41\0\x28\2\0\x41\1\x6a\x36\2\0'
+place = b'\x41\x10\x41\0\x28\2\0\xb2\x43' + np.float32(60).tobytes() + b'\x94\x38\2\0' + number(20, 100) + number(24, 40) + number(32, 1) + number(36, 1) + number(40, 1) + number(44, 1)
+late = lambda ms: b'\x41\0\x2a\2' + leb(1024 + 16 * 4) + b'\x43' + np.float32(ms).tobytes() + b'\x5e\x04\x40\0\x0b' # after so many ms of the line it breaks down
+HEAD = '[Script Info]\nScriptType: v4.00+\nPlayResX: 480\nPlayResY: 270\nvmoe tag my~a: on layer over; reach = 600; particles dot 1 %s\nvmoe code my~a: %s\nvmoe formula my~a: g = dot(x, y); out = rgba(1, 1, 1, g.r)\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,40,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:01:09.00,Default,,0,0,0,,{\\pos(240,220)\\~my~a()}o\n'
+def where(step, how, times):
+    r = []
+    for p in draw(HEAD % (how, base64.b64encode(module(step)).decode()), times):
+        x = np.nonzero((p[60:140] != BACK).any((0, 2)))[0]; r.append(int(round((x.mean() + .5) / 5) * 5) if len(x) else None) # its middle, to 5 pixels
+    return r
+say(where(count + place, 'stateless', (1.5, 3, 2, 1, 65)) == [120] * 5, 'a program finds its memory as step 0 left it: %s' % where(count + place, 'stateless', (1.5, 3, 2, 1, 65)))
+say(where(count + place, 'every 1000', (1.001, 3.001)) == [60, 180], 'with steps it goes on from the last one: %s' % where(count + place, 'every 1000', (1.001, 3.001)))
+got = where(late(1500) + count + place, 'stateless', (2, 2.4, 3, 2))
+say(got[:3] == [120, 120, None], 'a program that breaks down is off: %s' % got)
 print('%d wrong' % bad)
 raise SystemExit(bad > 0)

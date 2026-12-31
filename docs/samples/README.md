@@ -23,6 +23,7 @@ Copy the lines that begin with `vmoe` from a sample into the header of your scri
 | [dissolve.ass](dissolve.ass) | `\~my~dissolve(amount,size,soft,glow,colour)` `\~my~dissolve3(...)` | the letters and their border dissolve in patches; the edge can glow, as paper burns |
 | [sand.ass](sand.ass) | `\~my~crumble(begin,sweep)` `\~my~sand(begin,sweep,wind,rise,swirl,life,colour)` | the letters crumble, and the wind carries the grains off |
 | [splash.ass](splash.ass) | `\~my~splash(begin,sweep,gravity,thick,ground)` | the letters turn to water, fall and splash |
+| [sparks.ass](sparks.ass) | `\~my~sparks(many,speed,gravity,life)` | *(r5.3.1-vmod.1)* sparks fly off the letters in arcs |
 | [curves.ass](curves.ass) | `\~my~out(power)` `\~my~inout(power)` `\~my~back(pull)` `\~my~spring(swings,damp)` `\~my~bounce(times)` `\~my~steps(count)` `\~my~pulse(times)` | [ways for a `\t` to go](../made-tags.md#curves): slower at the end or at both ends, too far and back, a spring, bouncing, in steps, there and back |
 
 ![Smoke rising from letters](../img/smoke.webp)
@@ -39,9 +40,11 @@ Copy the lines that begin with `vmoe` from a sample into the header of your scri
 
 ![Letters that fall as water](../img/splash.webp)
 
+![Sparks that fly off glowing letters](../img/sparks.webp)
+
 ![Eight words that grow, each in another way](../img/curves.webp)
 
-All values can be left out, and all of them animate in `\t` except `far`, `ground`, and `begin`, `sweep` and `life` of sand and splash:
+All values can be left out, and all of them animate in `\t` except `far`, `ground`, `begin`, `sweep`, and `life` of sand, splash and sparks:
 
 ```ass
 {\~my~smoke(0,74,650)\t(0,80,\~my~smoke(230))}Letters that smoke
@@ -50,8 +53,9 @@ All values can be left out, and all of them animate in `\t` except `far`, `groun
 | Value | Meaning |
 |---|---|
 | amount, melt | percent; 0 stops it. For dissolve, how much is gone |
+| many | how many sparks, percent of 2400 |
 | rise, speed, sink, wind | script pixels a second |
-| life | milliseconds until half of it is gone |
+| life | milliseconds until half of it is gone. For sparks, how long one glows at most |
 | swirl, spread, glow, thick, soft | percent. For dissolve, `glow` is how wide the edge glows, and `soft` how soft it is |
 | size | size of the swirls, or of the patches, script pixels |
 | gravity | script pixels a second squared |
@@ -61,9 +65,9 @@ All values can be left out, and all of them animate in `\t` except `far`, `groun
 | ground | how far below the word the water lands, script pixels |
 | opacity | 0 to 1 |
 
-Dissolve takes about 2 milliseconds more for a frame at 1080, and melt about 5. Sand and splash take about 10 to 15 milliseconds for a frame at 1080 in the 64-bit filter. Smoke, ink and liquid are simulations: the samples are made for `PlayResY: 1080`, and take roughly 5 to 25 milliseconds more for a frame of that size. For smaller scripts, write larger parts, such as `1/2` in place of `1/3` at 720.
+Dissolve takes about 2 milliseconds more for a frame at 1080, and melt about 5. Sparks take about 5 milliseconds for a frame at 1080 in the 64-bit filter, sand about 8 and splash about 12. Smoke, ink and liquid are simulations: the samples are made for `PlayResY: 1080`, and take roughly 5 to 25 milliseconds more for a frame of that size. For smaller scripts, write larger parts, such as `1/2` in place of `1/3` at 720.
 
-How to write a tag is in [Tags a script brings itself](../made-tags.md). The programs of sand and splash are in [code](code), and [Particles](../made-tags.md#particles-tags-with-a-program) says how they work.
+How to write a tag is in [Tags a script brings itself](../made-tags.md). The programs of sand, splash and sparks are in [code](code), and [Particles](../made-tags.md#particles-tags-with-a-program) says how they work.
 
 ## A whole scene
 

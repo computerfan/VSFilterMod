@@ -1733,7 +1733,8 @@ void Tag::Declare(const std::string& s)
             if(t[2] != "1" && (t[2].compare(0, 2, "1/") || !Whole(t[2].substr(2), part) || part != floor(part) || part < 2 || part > 16))
                 throw unread;
             p.part = (int)part;
-            for(size_t k = 3; k < t.size(); k += 2)
+            if(p.points && t.size() == 4 && t[3] == "stateless") p.stateless = true;
+            for(size_t k = 3; k < t.size() && !p.stateless; k += 2)
             {
                 double v = 0;
                 if((!p.sim && !p.points) || k + 1 >= t.size() || !Whole(t[k + 1], v) || v != floor(v)) throw unread;
@@ -1741,7 +1742,8 @@ void Tag::Declare(const std::string& s)
                 else if(t[k] == "repeat" && v >= 1 && v <= 100 && p.sim) p.repeat = (int)v;
                 else throw unread;
             }
-            if((p.sim || p.points) && !p.every) throw Bad(t[0] + " needs \"every\" and a time of 16 ms or more");
+            if((p.sim || p.points) && !p.every && !p.stateless)
+                throw Bad(t[0] + " needs \"every\" and a time of 16 ms or more" + (p.points ? ", or \"stateless\"" : ""));
             for(size_t k = 0; k < passes.size(); k++)
             {
                 if(p.sim && passes[k].sim && passes[k].every != p.every) throw Bad("all sims of a tag go by the same time");
@@ -3261,7 +3263,9 @@ private:
     typedef std::vector<float> Floats1;
     void Tell(const Use& u, int n) const;
     bool Within(int n);
-    bool Step(const Use& u, const Scene& s, const Word& word, int n);
+    bool Step(const Use& u, const Scene& s, const Word& word, int n) { return Step(u, s, word, n, (double)n * every); }
+    bool Step(const Use& u, const Scene& s, const Word& word, int n, double time);
+    Points ShowFree(const Use& u, const Scene& s, const Word& word);
     void Begin(const Use& u, const Scene& s, const Word& word);
     const Floats1* Seen(int k) const
     {
@@ -3275,6 +3279,8 @@ private:
     int failed;                  // the first step that it cannot make
     int between;                 // steps from mark to mark
     bool broken;
+    bool stateless;              // no steps: the state after step 0, and from there right to a frame
+    std::vector<std::pair<float, std::shared_ptr<Floats1> > > frames; // of a stateless one, by their time
     std::vector<std::pair<int, Mover::State> > marks;
     std::vector<std::pair<int, Floats1> > seen;
     std::vector<long long> work; // up to each step
@@ -3282,11 +3288,12 @@ private:
 };
 
 PointRun::PointRun(const Use& u, const Scene& s, const Word& word, const Piece* pieces, int npieces)
-    : used(0), told(NULL), pass(0), every(16), step(-1), failed(kMostTimes + 1), between(60), broken(false), bytes(0)
+    : used(0), told(NULL), pass(0), every(16), step(-1), failed(kMostTimes + 1), between(60), broken(false), stateless(false), bytes(0)
 {
     InitializeSRWLock(&lock);
     while(!u.tag->passes[pass].points) pass++;
     every = u.tag->passes[pass].every;
+    stateless = u.tag->passes[pass].stateless;
     // where the code has no room for so many cells, they are made twice as wide; all the sizes tried have one step's
     // work between them
     long long allowance = kMostWork;
@@ -3322,9 +3329,8 @@ void PointRun::Tell(const Use& u, int n) const
 }
 
 // makes a step; what the code is told of it stands in its memory
-bool PointRun::Step(const Use& u, const Scene& s, const Word& word, int n)
+bool PointRun::Step(const Use& u, const Scene& s, const Word& word, int n, double time)
 {
-    const double time = (double)n * every;
     double x, y, nx, ny, box[4];
     Gone(s, time, x, y);
     Gone(s, s.t, nx, ny);
@@ -3384,8 +3390,70 @@ static inline float* AddPoint(float* to, const float* v)
     return to + kPoint;
 }
 
+// A frame of a code that needs only the time. Its memory is as step 0 has left it each time, so that a frame is the same
+// however it was come to
+PointRun::Points PointRun::ShowFree(const Use& u, const Scene& s, const Word& word)
+{
+    const size_t kLast = 4; // frames at hand: a line with \shutter draws several
+    const float time = std::max(0.0f, s.t);
+    size_t k = 0;
+    while(k < frames.size() && frames[k].first != time) k++;
+    if(k < frames.size()) return frames[k].second;
+    if(!failed) return Points();
+    bool good;
+    if(broken || marks.empty())
+    {
+        broken = true; // should memory run out on the way
+        Begin(u, s, word);
+        good = told && Step(u, s, word, 0);
+        if(good)
+        {
+            marks.push_back(std::make_pair(0, Mover::State()));
+            mover->Save(marks.back().second);
+            broken = false;
+        }
+    }
+    else
+    {
+        mover->Load(marks[0].second);
+        good = true;
+    }
+    good = good && Step(u, s, word, 1, time);
+    if(!good)
+    {
+        Tell(u, marks.empty() ? 0 : 1);
+        failed = 0;
+        return Points();
+    }
+    Floats1 all;
+    const float* from = mover->Here();
+    if(!from)
+    {
+        mover->Points(all);
+        from = all.data();
+    }
+    const size_t n = mover->Count();
+    const Plane lit(NewPlane(n * kPoint + 1));
+    float* to = lit.get();
+    for(size_t i = 0; i < n; i++) to = AddPoint(to, from + i * kPoint);
+    std::shared_ptr<Floats1> shown;
+    if(frames.size() == kLast)
+    {
+        // (the oldest one's memory, unless somebody still draws it)
+        if(frames[0].second.use_count() == 1) shown.swap(frames[0].second);
+        frames.erase(frames.begin());
+    }
+    if(!shown) shown = std::make_shared<Floats1>();
+    shown->assign(lit.get(), to);
+    frames.push_back(std::make_pair(time, shown));
+    bytes = mover->Bytes() + (glyphs.body.size() + glyphs.edge.size()) * sizeof(float) + marks[0].second.Bytes();
+    for(size_t i = 0; i < frames.size(); i++) bytes += frames[i].second->capacity() * sizeof(float);
+    return shown;
+}
+
 PointRun::Points PointRun::Show(const Use& u, const Scene& s, const Word& word)
 {
+    if(stateless) return ShowFree(u, s, word);
     const int kLast = 8; // how many of the last steps are at hand
     const double at = std::max(0.0, std::min((double)s.t / every, (double)kMostTimes));
     const int k = std::min((int)at + 1, kMostTimes);
