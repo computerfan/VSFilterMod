@@ -109,9 +109,12 @@ def deep(tags, text, y=150, layer=0):
     return ''.join(rows(LIT + r'\fry%d\z%d' % (12 - 8 * k, z) + tags, text, y + 140 * k, n=1, layer=layer) for k, z in enumerate((-160, 40, 260, 620)))
 
 
-for name, dof in {'a soft lens': '1100,26,0,0,1.6', 'an even lens': '1100,40', 'a lens of six blades': '1100,70,6,20', 'a wide soft lens': '1100,220,5,0,1.2', 'a very wide lens': '1100,420'}.items():
+for name, dof in {'a soft lens': '1100,26,0,0,1.6,1', 'an even lens': '1100,40', 'a lens of six blades': '1100,70,6,20', 'a wide soft lens': '1100,220,5,0,1.2,.6', 'a very wide lens': '1100,420'}.items():
     SCENES['rays through ' + name] = line(CAMERA + r'\dof(%s)' % dof) + LAMPS + deep(r'\rays(0.9,0.4,2)\1c&HFFF0E8&', 'letters') + deep(GLASS % '5,50,1.5,90,25' + r'\rays(0.5,0.22,2)', 'glass', 215, 1)
-LENS = line(CAMERA + r'\dof(1100,90,0,0,0.8)')
+# a soft lens is two irises. Up to some width the even one is worked out at full size, while the other is made smaller
+for strength in (45, 60, 80, 105, 140, 180):
+    SCENES['rays through a soft lens, %d' % strength] = line(CAMERA + r'\dof(1100,%d,0,0,1,1)' % strength) + deep(r'\rays(0.9,2,3)' + CORNERS, 'letters')
+LENS = line(CAMERA + r'\dof(1100,90,0,0,0.8,.3)')
 SCENES.update({
     'rays through a lens, no lamps': LENS + deep(r'\rays(0.9,2,3)' + CORNERS, 'colours') + deep(r'\bord4\rays(0.6,2,2,300,-60)\1c&H60C0FF&\3c&H802010&', 'pointed', 210, 1),
     'rays through a lens, in a clip': LENS + LAMPS + deep(r'\rays(0.9,0.5,3)\clip(200,100,900,500)', 'clip') + deep(r'\rays(0.9,0.5,3)\iclip(m 200 200 l 900 230 700 420 220 400)', 'vector', 215, 1),

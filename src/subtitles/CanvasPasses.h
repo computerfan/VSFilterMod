@@ -184,7 +184,6 @@ struct LensPlan
         if(parts.empty()) return light;
         const auto some = [&](int n) { const uint32_t at = field; field += (uint32_t)n; return at; };
         const uint32_t out = some(3 * width * height);
-        const bool whole = parts.size() == 1 && !parts[0].scaled; // what the iris makes are the pixels themselves
         for(size_t k = 0; k < parts.size(); ++k)
         {
             const Part& p = parts[k];
@@ -199,9 +198,11 @@ struct LensPlan
                 sums = some(3 * (p.w + 1) * p.h);
                 stages.Put(stage + 1, LensRun, (p.h + 63) / 64, 1) << from << p.w << p.h << sums;
             }
-            const uint32_t to = whole ? out : some(3 * p.w * p.h);
+            // What the iris makes of a part that is not scaled are the pixels themselves. Only the first one can be such a part:
+            // the second falls off, and is made smaller sooner (Iris::Shrink)
+            const uint32_t to = p.scaled ? some(3 * p.w * p.h) : out;
             stages.Over(stage + 2, p.even ? LensEven : LensFall, p.w, p.h) << from << p.w << p.h << to << p.reach << p.table << p.share << sums;
-            if(whole) continue;
+            if(!p.scaled) continue;
             stages.Over(stage + 3 + k, LensScale, width, height) << to << p.w << p.h << out << width << height << p.taps[2] << p.taps[3] << p.lists[2] << p.lists[3]
                 << (k ? 1 : 0);
         }
