@@ -37,7 +37,7 @@ C 调用者链接 `lib\ass-vmod.lib`，运行时把 DLL 放到播放器可加载
 2. 完整文件可用 `vmod_load_auto`，UTF-8 字幕和 Matroska 头可用 `vmod_load`。加载失败时原轨道仍可使用。宿主提供的附件会保留到实例销毁。`vmod_track_info` 返回脚本尺寸、当前事件数和结束时间。
 3. 流式播放时，按 `ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text` 传入 UTF-8 字幕包，调用 `vmod_push` 并传入起止毫秒。`vmod_discard(ctx, t)` 删除结束时间不晚于 t 的事件。跳转后可调用 `vmod_discard(ctx, -1)` 清空事件，再由解复用器重送相关包。
 4. `vmod_set_video` 告知帧率（[`\motionblur`](tags.md#flat-line-motion-blur) 和 [`\shutter`](tags.md#motion-blur-shutter) 需要）以及 [HDR](hdr.md) 中白色的亮度。
-5. `vmod_render` 使用宿主缓冲区。`VMOD_OVERLAY` 覆盖为透明字幕层。`VMOD_ON_VIDEO` 直接在不透明视频上合成，输出 alpha 为 255。玻璃折射及读取视频像素的脚本需要后者和真实视频帧。`vmod_reads_video` 报告最近一次绘制是否读取背景。
+5. `vmod_render` 使用宿主缓冲区。`VMOD_OVERLAY` 覆盖为透明字幕层。`VMOD_ON_VIDEO` 直接在不透明视频上合成，输出 alpha 为 255。玻璃折射及读取视频像素的脚本需要后者和真实视频帧。`vmod_reads_video` 报告最近一次绘制是否读取背景。在支持 AVX2 的 64 位 Windows 上，缓冲区行距等于宽度的四倍、起始地址按 4 字节对齐时，带有铺满画面的不透明纯色底的场景会直接画入该缓冲区，不再多一次复制。
 6. `vmod_render_region` 仅输出当前透明字幕的紧密矩形，右、下边界不包含在内，每行字节数为 `4 * (right - left)`。指针由渲染器持有，下一次绘制或销毁后失效。空帧返回空指针。每帧都应擦除上一个矩形，包括遇到空帧时。
 
 CSRI 用 `csri_renderer_byname("libass_vmod", NULL)` 选取渲染器，打开后先调用 `csri_request_fmt`。`CSRI_F_BGRA` 沿用 VSFilterMod 的预乘 BGR 和反向透明度，第四字节 255 表示全透明。`CSRI_F_BGR_`、`CSRI_F_RGB_` 用于视频合成。`CSRI_EXT_STREAM_ASS` 支持 `init_stream`、`push_packet` 和 `discard`。`discard(inst, 0)` 按已渲染的最晚时间释放过期事件，`discard(inst, 1)` 清空所有事件。关闭时调用 `csri_close`。

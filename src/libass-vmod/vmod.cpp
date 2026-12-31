@@ -447,7 +447,10 @@ void writeOverlay(BYTE* pixels, int stride, const uint32_t* frame, int width, in
                      rgba,false,straight,false);
         }
     };
-#ifdef VMOD_FRAME_ROWS
+#ifdef VMOD_FRAME_AVX2
+    // Share the rows with actual glyph coverage between more helpers.
+    vsfm::DrawingRows(height,width,output,32,512*1024);
+#elif defined(VMOD_FRAME_ROWS)
     vsfm::DrawingRows(height,width,output,64,512*1024);
 #else
     output(0,height);
@@ -885,6 +888,19 @@ static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, in
         if(!pic.bits) pic.bits=ctx->frame.data();
 #if defined(VMOD_NATIVE_REGION) && defined(VMOD_FRAME_ROWS)
         pass.frame=ctx->frame.data();
+        if(overlay && !region && !still && !ctx->gpu && !ctx->hdr && area>=128*1024 &&
+           stride==width*4 && !(reinterpret_cast<uintptr_t>(pixels)&3))
+        {
+            // Only lend the queue when the output is independent of
+            // both the working surface and any previous borrowed region.
+            const auto out=reinterpret_cast<uintptr_t>(pixels);
+            auto overlaps=[&](const uint32_t* buffer, size_t count) {
+                const auto ptr=reinterpret_cast<uintptr_t>(buffer);
+                return count && (out<=ptr ? ptr-out<area*4 : out-ptr<count*4);
+            };
+            if(!overlaps(pass.frame,area) && !overlaps(ctx->output.get(),ctx->outputCapacity))
+                pic.overlayBatch=&plain;
+        }
 #endif
         pic.vidrect=CRect(0,0,width,height);
 #ifdef __EMSCRIPTEN__
@@ -910,6 +926,22 @@ static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, in
             return VMOD_NO_FONT;
         }
         const CRect r=CRect(box)&CRect(pic.vidrect);
+#if defined(VMOD_NATIVE_REGION) && defined(VMOD_FRAME_ROWS)
+        if(pic.overlayBatch && PlainBatch::Current()==&plain)
+        {
+            if(r==CRect(0,0,width,height) && plain.CommitOpaque(pic,pass,pixels))
+            {
+                // No piece touched the already-cleared private surface.
+                // Reuse it as an empty overlay, including on a later seek.
+                ctx->packedBounds.SetRectEmpty();
+                ctx->packedWidth=width;
+                ctx->separate=true;
+                if(rect) *rect={0,0,width,height};
+                return VMOD_OK;
+            }
+            plain.Finish();
+        }
+#endif
         if(region)
         {
             // Pack the visible rows towards the start of the scratch surface.

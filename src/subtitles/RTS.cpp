@@ -10417,15 +10417,22 @@ void FrameDraw::Draw()
     if(PlainBatch::Current()!=&batch) Rasterizer::WebBlurRun::Replay();
 #endif
 #else
-    // Video keeps its batch until the frame has been validated. A
-    // private surface instead consumes its masks before leaving Draw.
+    // Video and eligible SDK overlays can keep their queue through the
+    // final error checks. A local batch must finish before leaving Draw.
     std::unique_ptr<PlainBatch> overlay;
     if(spd.backup && spd.backup->plain) spd.backup->plain->Start(spd,plain);
 #ifndef VMOD_DISABLE_OVERLAY_BATCH
     if(!spd.backup && plain && nativeBatch && subs.size()>=2)
     {
-        overlay.reset(new(std::nothrow) PlainBatch);
-        if(overlay) overlay->Start(spd,true);
+#ifdef VMOD_NATIVE_REGION
+        if(spd.overlayBatch && !spd.regionPass && !DrawList::Wanted() && box.IsRectEmpty())
+            spd.overlayBatch->StartOverlay(spd,subs.size());
+        else
+#endif
+        {
+            overlay.reset(new(std::nothrow) PlainBatch);
+            if(overlay) overlay->Start(spd,true);
+        }
     }
 #endif
 #ifdef VMOD_NATIVE_REGION
