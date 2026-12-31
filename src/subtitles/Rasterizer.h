@@ -698,6 +698,14 @@ public:
     void SoftReach(int w, int h, int x0, int y0, int& across, int& down) const;
     // What Soften does, for the GPU. False: the word moves too, which is not told
     bool SoftSteps(int w, int h, int x0, int y0, LensSteps& steps) const;
+#ifdef __EMSCRIPTEN__
+private:
+    void LensOnly(int w, int h, int x0, int y0, LensSteps& steps) const; // without the moves
+    // The lens on the browser's GPU. in, out: numbers of 16 bits, two to a word and `pairs` words to a pixel; no more than cap comes out
+    bool WebLens(const uint32_t* in, int pairs, int w, int h, int x0, int y0, float gain, float cap, uint32_t* out) const;
+    static bool WebLensWorth(float R, float soft, double pixels, int planes);
+public:
+#endif
     // the box around its outline (no border, shadow or blur) there: left, top, right, bottom, pixels of the frame
     void OutlineBox(int ax, int ay, double box[4]) const;
     bool PathChanged() const { return mPathChanged; }

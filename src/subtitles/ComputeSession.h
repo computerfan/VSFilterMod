@@ -36,6 +36,12 @@ inline int64_t Now()
     QueryPerformanceCounter(&t);
     return t.QuadPart;
 }
+inline int64_t PerSecond()
+{
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart;
+}
 
 enum class Effect { Drawings, Noise, Glass, Canvas, Formulas };
 constexpr unsigned Effects = 5;

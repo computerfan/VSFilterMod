@@ -91,7 +91,7 @@ try {
 }
 ```
 
-Timestamps are in milliseconds. Pixels are straight RGBA unless `premultiplied` is set. `render` accepts an optional opaque, tightly packed RGBA `background`. `renderRegion` returns a packed transparent rectangle with exclusive right and bottom edges. Its width and height describe the full video. Erase the last bounds even if the new frame has zero bytes. `drawRegion` and the Worker’s default overlay attachment handle this for you. Pass `region: false` to a Worker attachment to receive full overlay frames.
+Timestamps are in milliseconds. Pixels are straight RGBA unless `premultiplied` is set. `render` accepts an optional opaque, tightly packed RGBA `background`. `renderRegion` returns a packed transparent rectangle with exclusive right and bottom edges. Its width and height describe the full video. For a picture that stays in the GPU's memory pass `{ bitmap: true }`, see [Whole frames](#whole-frames). Erase the last bounds even if the new frame has zero bytes. `drawRegion` and the Worker’s default overlay attachment handle this for you. Pass `region: false` to a Worker attachment to receive full overlay frames.
 
 For Matroska, pass the codec private header to `load` and UTF-8 ASS packets to `push(packet, startMs, endMs)`. An ASS packet has `ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text`. Call `discard(throughMs)` to drop expired lines or `discard()` to flush the stream on seek. A failed `load` preserves the previous track. Host attachments persist until destruction. `info.track` contains the parsed script dimensions, retained event count and last segment end in milliseconds.
 
@@ -120,6 +120,8 @@ console.log(subtitles.presentation, result.bounds, result.activity);
 
 For direct presentation on a fresh OffscreenCanvas, use `{ accelerated: 'webgpu' }`. This opt-in mode requires WebGPU in a secure context. Check `worker.presentation === 'webgpu'`. Setup rejects if unavailable. Use a fresh canvas to retry another backend and recreate the renderer after device loss. The same goes for any other error of the device: from then on `present` rejects. A canvas wider or higher than the largest texture of the device, usually 8192 pixels, is refused. Completion indicates submission, not scanout.
 
+A frame that [the GPU has drawn as a whole](#whole-frames) goes from there to the canvas, whichever of the three ways the canvas uses. The rest of this section is about frames that the CPU draws.
+
 The worker uploads premultiplied pixels, packed tiles or mask records to a WebGPU render pass without sending the output pixels to the main thread. Set `gpu: 'off'` for CPU effects with WebGPU presentation. Forced WebGPU effect passes can still read intermediate results back into Wasm.
 
 With an opaque first layer covering the canvas, the worker can upload one-byte coverage masks and ordered paint lists. The fragment shader applies the same opacity, colour and karaoke split rules as the software painter. Large masks are divided into 16 × 8 blocks so empty and fully covered blocks need only an index. Partial outlines retain their explicitly sampled strips. Dense, oversized or incompatible batches use the previous pixel or tile path. No script names or font identities enter this choice.
@@ -139,21 +141,75 @@ It is a choice of the page, given as `gpu` to `createWorkerRenderer` or later wi
 | `gpu` | What the browser does |
 |---|---|
 | `'off'` | the CPU draws. This is the default |
-| `'auto'` | The GPU takes blurs, formulas of made tags and dense moving drawings where that is likely faster. A worker takes WebGPU, or else WebGL 2. The direct interface has WebGL 2 alone. The preview starts with this |
+| `'auto'` | The GPU takes [whole frames](#whole-frames), or else blurs, light, formulas of made tags and dense moving drawings, where that is likely faster. A worker takes WebGPU, or else WebGL 2. The direct interface has WebGL 2 alone. The preview starts with this |
 | `'on'` | WebGL 2 for everything it can do, also where the CPU is faster |
 | `'webgpu'` | In a worker only: WebGPU for everything it can do, or else WebGL 2, or else the CPU |
 
 WebGPU requires an available device, a secure context and WebAssembly JSPI. WebGL 2 in a Worker needs OffscreenCanvas. The preview can still run Wasm in a Worker without OffscreenCanvas and capture video on the main thread. On these browsers explicitly selecting WebGL 2 moves rendering to the main thread. Both paths accelerate eligible coverage passes for `\blur`, `\xblur`, `\yblur` and `\be`. The WebGPU edge filter stores two coverage samples per 32-bit word, padding the last sample of odd rows.
 
-When `info.gpuFeatures` includes `'grid'`, WebGPU can run supported `sim` and `pass` formulas as well as single-sample shape and layer formulas. It can also blend a normal layer into the destination in the same dispatch. Text layout, unsupported expressions and complex compositing such as mattes and HDR remain on the CPU. The Worker batches simulation steps up to a checkpoint, keeps intermediate planes on the device and commits history only after a successful readback.
+When `info.gpuFeatures` includes `'grid'`, WebGPU can run supported `sim` and `pass` formulas as well as single-sample shape and layer formulas. It can also blend a normal layer into the destination in the same dispatch. Text layout, unsupported expressions and light brighter than white (HDR) remain on the CPU. The Worker batches simulation steps up to a checkpoint, keeps intermediate planes on the device and commits history only after a successful readback.
 
 Auto mode considers the size of the affected area, the number of operations and how much data needs to cross the device boundary. A sparse particle layer can be faster on the CPU even with WebGPU selected. Short jobs run on the CPU while shaders compile. Long seeks and explicit WebGPU jobs wait for compilation. A seek may require stepping forward from a checkpoint.
+
+With `'light'` in `info.gpuFeatures`, WebGPU works out the glow of [`\bloom`](tags.md#glow-bloom), the light of [`\rays`](tags.md#light-rays-rays) and [the blur of the lens](tags.md#depth-of-field-dof) for a frame that the CPU draws. With `'frames'` it can draw [the whole frame](#whole-frames).
 
 Use `info.gpu`, `gpuFeatures`, `passes`, `fallbacks` and `gpuError` to see what ran. The `'particles'` feature supports dense moving vector drawings. A frame can include several filter and simulation passes. Selecting a mode resets the counters. Work intentionally kept on the CPU does not count as a failure. A failed dispatch is recomputed on the CPU. Call `setGPU` to try a new device.
 
 The `particles` stage in effects such as `sand.ass` and `splash.ass` runs on the CPU. After validation, the host WebAssembly engine can compile the metered point program directly. It has no imports, a private fixed-size memory of at most 16 MiB, and the same step and line budgets as the interpreter. WAMR handles programs the host cannot compile or instantiate. A trap stops the step. Seeking restores the saved memory and mutable globals before replaying steps.
 
 Both render methods return `frame.activity` with the GPU pass count (`gpuPasses`) and completed point steps (`compiledSteps` and `interpretedSteps`) for this request. A seek can include many steps. Cached images can require none.
+
+### Whole frames
+
+The GPU can help the CPU with single steps: a blur, a glow, a layer. Each is a trip there and back. When a frame has many of them, the copying takes longer than the work. So a worker with WebGPU can let the GPU draw the frame as a whole, as [the filter does](graphics-card.md#what-the-gpu-draws):
+
+1. The CPU reads the script. It makes the shape of each word, its colours and its place.
+2. All of that goes to the GPU in one trip. The GPU lays the pieces over one another in their order, and works out glows, rays, glass and the blur of the lens.
+3. The finished picture stays there. It goes to the screen without passing through the memory of the page.
+
+A browser draws its own pages in this way too. In Chrome one process [turns lists of what is to be drawn, and the frames of videos, into tiles in the GPU's memory](https://developer.chrome.com/docs/chromium/renderingng-architecture), and puts the page together from them there.
+
+The renderer finds out by itself where this is faster, [by the same rule as the filter](graphics-card.md#looking-closer): when 3 of the last 8 frames took the CPU more than 4 ms, both draw by turns, and the faster one goes on. The browser needs about a second to make the shaders, and until then the CPU draws. The option `wholeFrames` of `createWorkerRenderer` takes the choice from it: `true` draws every frame on the GPU, `false` none.
+
+**How much it gains** depends on what is on the screen. These are the times of a frame on a PC with a GeForce RTX 5070, the scene at 960 × 540 and the samples at 1920 × 1080:
+
+| Script | CPU | Single steps on the GPU | Whole frames |
+|---|---|---|---|
+| three glows, rays, glass and a dithered blur | 232 ms | 24 ms | 5 ms |
+| [banner.ass](samples/banner.ass) | 570 ms | 523 ms | 478 ms |
+| [sparks.ass](samples/sparks.ass) | 44 ms | 32 ms | 36 ms |
+| [lettering.ass](samples/lettering.ass) | 14 ms | 10 ms | 13 ms |
+
+Light gains the most. Where the time goes into a script's own tags or into many small pieces, whole frames change little, and the renderer goes back to the single steps if those are faster.
+
+`info.gpuFeatures` includes `'frames'` where the browser can do it, and `frame.activity.gpuFrame` is `true` for each frame that stayed on the GPU.
+
+`attach`, `drawRegion` and `present` need nothing from the page. The frame that `attach` gives to `onFrame` has no `data` when it stayed on the GPU.
+
+**A page that shows the frames itself** asks for an [`ImageBitmap`](https://developer.mozilla.org/docs/Web/API/ImageBitmap) in place of the pixels. That is a handle to a picture in the GPU's memory, and a worker can pass it on without a copy:
+
+```js
+const { bitmap, bounds } = await subtitles.renderRegion(timeMs, width, height, { bitmap: true });
+context.clearRect(0, 0, width, height);
+if (bitmap) {
+  context.drawImage(bitmap, bounds.left, bounds.top);
+  bitmap.close();
+}
+```
+
+- The bitmap is as large as `bounds`. It is `null` when nothing is on the screen.
+- A frame that the CPU has drawn comes as a bitmap too, so the page needs only one way.
+- **Call `close()` when you are done with it.** A Full HD picture takes 8 MB. Without `close()` they stay [until the browser next collects its garbage](https://developer.mozilla.org/docs/Web/API/OffscreenCanvas/transferToImageBitmap).
+- With a `background` there is no bitmap. The GPU draws such a frame as well, but the finished picture comes back as `data`.
+
+**A script that is too heavy for real time** can be drawn ahead: several renderers, each with a worker of its own, take a few frames each, and the bitmaps wait until it is their turn. Every renderer has its own memory: 90 to 190 MB for the [samples](samples/README.md) at 1920 × 1080, and on the GPU 3 MB for plain words up to some tens of MB for wide glows. A page [cannot find out](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits) how much memory a GPU has. So set a limit to the bitmaps that wait: 120 of 1920 × 1080 take 1 GB.
+
+**What to know:**
+
+- **The last digit can differ.** WebGPU's shaders [have no 64-bit numbers](https://www.w3.org/TR/WGSL/#floating-point-types), which the CPU uses in some places. Under soft light a pixel can be up to 3 levels of 255 off. Light that the GPU works out for a frame of the CPU is as bright as the CPU's. Where many glows lie on one another, though, single pixels of its [rounding pattern](tags.md#fine-noise-instead-of-steps-dither) can differ by more. For comparisons use `gpu: 'off'`.
+- **Some things bring the picture back in the middle of a frame,** which costs an extra trip each: layers and fills of a script's own tags that read the picture with `video(x,y)`, a [matte](tags.md#a-matte-on-the-card-card) on a card, glass with a shadow on it, `\rays` on letters that [`\shutter`](tags.md#motion-blur-shutter) moves, and light brighter than white. [Dithered](tags.md#fine-noise-instead-of-steps-dither) lines, `\mask`, and all other layers of a script's own tags do not.
+- **Very wide glows take an extra trip each.** What the GPU does in one go is limited, as a slower one would stop responding. There is room for a glow over the whole frame with a radius of 81 pixels at 1280 × 720, or 36 at 1920 × 1080. A glow with a larger one is left to the single steps.
+- **The player for [more than one thread](#more-than-one-thread)** has no whole frames. There the GPU takes the single steps.
 
 The demo reports the rate of presented frames. Without a video it advances one 30 fps frame at a time, slowing playback under load. Video playback continues to follow the media clock. 
 

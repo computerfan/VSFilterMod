@@ -24,7 +24,7 @@ export async function benchmark({ frames = 15, webgpu = false } = {}) {
   try {
     const modes = webgpu ? ['off', 'on', 'webgpu'] : ['off', 'on'];
     for (const gpu of modes) {
-      const r = await createWorkerRenderer({ ...options, gpu });
+      const r = await createWorkerRenderer({ ...options, gpu, wholeFrames: false });
       workers.push(r);
       const expected = { off: 'CPU', on: 'WebGL 2', webgpu: 'WebGPU' }[gpu];
       if (r.info.gpu !== expected) throw new Error(expected + ' unavailable. ' + r.info.gpuError);

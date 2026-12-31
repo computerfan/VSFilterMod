@@ -26,6 +26,7 @@ function frameActivity(m, ctx) {
   m.vmodPointSteps = m.vmodInterpretedSteps = 0;
   return () => ({
     gpuPasses: (m._vmod_gpu_passes(ctx) - passes) >>> 0,
+    gpuFrame: !!m.vmodGpu?.frame?.kept,
     compiledSteps: m.vmodPointSteps,
     interpretedSteps: m.vmodInterpretedSteps,
   });
@@ -184,11 +185,25 @@ class Renderer {
       track: this.trackInfo,
       warning: m.UTF8ToString(m._vmod_warning(h)),
       gpu: m.UTF8ToString(m._vmod_gpu_name(h)),
-      gpuFeatures: ['blur', 'be', 'noise', 'grid', 'particles'].filter((_, i) => features & (1 << i)),
+      gpuFeatures: ['blur', 'be', 'noise', 'grid', 'particles'].filter((_, i) => features & (1 << i))
+        .concat(features & 8 ? ['light', 'frames'].filter(k => this.draws(k)) : []),
       passes: (m._vmod_gpu_passes(h)+(m.vmodGpu?.canvasPasses || 0)) >>> 0,
       fallbacks: m._vmod_gpu_fallbacks(h) >>> 0,
-      gpuError: m.vmodGpu?.error || m.vmodGpu?.grid?.error || m.vmodGpu?.particles?.error || this.gpuError || '',
+      gpuError: m.vmodGpu?.error || m.vmodGpu?.grid?.error || m.vmodGpu?.particles?.error || m.vmodGpu?.light?.error ||
+        m.vmodGpu?.frame?.error || this.gpuError || '',
     };
+  }
+
+  // WebGPU can work out the light of a frame, or draw it as a whole
+  draws(what) {
+    const m = this.m, part = m.vmodGpu?.[what === 'frames' ? 'frame' : what];
+    return !!part && !part.error && (what !== 'frames' || !m.PThread && part.use !== false);
+  }
+
+  // The picture of the next call may stay on the GPU if it is one that a canvas there can hold
+  stays(allowed, width, height) {
+    const frames = this.m.vmodGpu?.frame;
+    if (frames) frames.direct = allowed && Math.max(width, height) <= frames.device.limits.maxTextureDimension2D;
   }
 
   // An RGBA view is borrowed until the next call. Use copy:true for frames
@@ -214,6 +229,7 @@ class Renderer {
     }
     if (src) m.HEAPU8.set(src, this.frame);
     if (m.vmodGpu?.particles) m.vmodGpu.particles.still = cached ? this.still : null;
+    this.stays(false, width, height);
     const activity = frameActivity(m, ctx);
     const run = cached ? (m.vmodGpu?.renderStill ?? m._vmod_render_still) : (m.vmodGpu?.render ?? m._vmod_render);
     const code = cached
@@ -231,9 +247,11 @@ class Renderer {
     return typeof code === 'number' ? finish(code) : code.then(finish);
   }
 
-  renderRegion(timeMs, width, height, { copy = false, premultiplied = false } = {}) {
+  // stay: only for the worker, which fetches a picture that has stayed on the GPU (activity.gpuFrame). It has no data
+  renderRegion(timeMs, width, height, { copy = false, premultiplied = false, stay = false } = {}) {
     const m = this.m, ctx = this.ctx;
     validateFrame(timeMs, width, height);
+    this.stays(stay, width, height);
     const activity = frameActivity(m, ctx);
     // Only the dedicated display worker supplies a private presenter.
     // A transferable or publicly borrowed region always contains pixels.

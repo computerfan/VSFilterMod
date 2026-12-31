@@ -22,6 +22,11 @@ enum Flags : uint32_t { Fill = 0, Outer = 1, Rim = 2, Share = 4, Colours = 8, Ma
 // Layer: what a group holds, in the same place of another picture. cover: where the list of that one's squares is in data[], by
 // which each square of a frame is found, pitch: squares in a row of the frame. colours: the mode, 0 to lie over what is there
 constexpr uint32_t Glow = 101, Rays = 102, Soft = 103, Layer = 104;
+// Fine: \dither, mixed in floats. The mode has 8 bits; above it are three for where across in the pattern the picture begins
+// and three for how far down. Its colours are four numbers of 16 bits: one such for each pixel, or the first and the second.
+// Deep: its coverage is one number of 16 bits, of which the clip is taken already. Painted: a layer's own pixels, four numbers
+// of 16 bits, red first, times the opacity, which strength changes; it has no coverage
+constexpr uint32_t Fine = 128, FineAt = 16, Deep = 1u << 22, Painted = 1u << 23;
 
 struct Piece
 {
@@ -66,7 +71,11 @@ static_assert(sizeof(Pass) == 96, "canvas pass");
 
 // Of light that is worked on at once, floats, and of products in all blurs of a frame. More goes to the processor. A glow with
 // light all over the frame has room up to a radius of 81 at 1280 x 720, and of 36 at 1920 x 1080
+#ifdef __EMSCRIPTEN__
+constexpr uint32_t MostField = 32u << 20; // (WebGPU: 128 MB to a buffer)
+#else
 constexpr uint32_t MostField = 64u << 20;
+#endif
 constexpr double MostWork = 4.2e9;
 
 // The modes that are worked out by a table: for each of them a byte for every light below and every colour
@@ -81,6 +90,7 @@ struct Header
     uint32_t words, squares;         // squares: of the picture
     uint32_t passes, passesAt;       // in data[] too, though no shader reads them
     uint32_t field;                  // floats
+    uint32_t shown, shownAt;         // the squares of the frame itself, in data[], for a picture that stays on the GPU (a browser)
 };
 static_assert(sizeof(Header) <= 4096, "canvas header");
 

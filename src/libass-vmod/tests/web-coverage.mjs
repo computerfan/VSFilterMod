@@ -102,7 +102,7 @@ export async function verifyCoverage({ base = import.meta.url, webgpu = false } 
   let worker, cpu;
   try {
     cpu = await createRenderer();
-    worker = await createWorkerRenderer();
+    worker = await createWorkerRenderer({ wholeFrames: false });
     const gl = direct.m.vmodGpu?.gl;
     check(gl, 'WebGL 2 required');
     const calls = { texImage2D: 0, checkFramebufferStatus: 0 };

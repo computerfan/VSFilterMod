@@ -1,5 +1,6 @@
 // Tile compositor adapted from VSFilterMod PR #11 (608d2d9), GPL-2.0-or-later.
 // Job layout and coefficient generation live in ParticleData.h and ParticleCompute.inl.
+import { send } from './light.mjs';
 const shader = `
 // Small two-sample shutter, up to 8x8 input, 16x16 result.
 struct Config {
@@ -334,8 +335,8 @@ export class WebParticles {
       try {
         this.reserve(sizes);
         for (let i = 0; i < addresses.length; ++i)
-          queue.writeBuffer(buffers[i], 0, heap.buffer, addresses[i], sizes[i]);
-        if (!still && !solid) queue.writeBuffer(buffers[5], 0, heap.buffer, pixels, bytes);
+          send(queue, buffers[i], 0, heap.buffer, addresses[i], sizes[i]);
+        if (!still && !solid) send(queue, buffers[5], 0, heap.buffer, pixels, bytes);
         if (still && this.uploaded !== still) {
           queue.writeBuffer(buffers[6], 0, heap.buffer, still.ptr, still.size);
           this.uploaded = still;

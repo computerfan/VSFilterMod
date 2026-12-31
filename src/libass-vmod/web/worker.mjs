@@ -162,9 +162,13 @@ class WorkerRenderer {
         source.close();
       }
     } else {
-      frame = await (region ? this.renderRegion(time, width, height) : this.render(time, width, height));
+      frame = await (region ? this.renderRegion(time, width, height, { bitmap: 'kept' }) : this.render(time, width, height));
     }
     if (current()) present(canvas, frame);
+    if (frame.bitmap !== undefined) {
+      frame.bitmap?.close();
+      delete frame.bitmap;
+    }
     return frame;
   }
 

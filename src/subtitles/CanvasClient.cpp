@@ -1,11 +1,15 @@
 #include "stdafx.h"
 #include "CanvasClient.h"
-#if VSFM_NATIVE_GPU
+#if VSFM_CANVAS
 #include "CanvasPasses.h"
 #include "GlassProtocol.h"
 #include "LensSteps.h"
 #include "Rasterizer.h"
+#if VSFM_WEB_CANVAS
+#include "WebSession.h"
+#else
 #include "ComputeSession.h"
+#endif
 #include "Parallel.h"
 #include <bitset>
 #include <cstdarg>
@@ -132,6 +136,25 @@ struct CanvasClient : Channel<canvas::Header>
     std::vector<size_t> own; // the squares of a round
     std::vector<canvas::Pass> order;
 
+#if VSFM_WEB_CANVAS
+    CanvasClient()
+    {
+        freq = 1000000;
+        samples = 2; // (nothing is drawn twice)
+        proven.set();
+        trace = vmod::webFrameLog(nullptr);
+    }
+    void Log(const char* format, ...) const
+    {
+        if(!trace) return;
+        char msg[320];
+        va_list args;
+        va_start(args, format);
+        vsnprintf(msg, sizeof msg, format, args);
+        va_end(args);
+        vmod::webFrameLog(msg);
+    }
+#else
     CanvasClient()
     {
         wchar_t flag[8];
@@ -139,9 +162,7 @@ struct CanvasClient : Channel<canvas::Header>
         check = n && n < _countof(flag) && !wcscmp(flag, L"check");
         patient = check || (n && n < _countof(flag) && !wcscmp(flag, L"wait")); // for tests: the first frame waits for the GPU
         trace = patient || (n == 1 && flag[0] == L'1');
-        LARGE_INTEGER f;
-        QueryPerformanceFrequency(&f);
-        freq = f.QuadPart;
+        freq = PerSecond();
         patience = patient ? freq / 4 : 0;
     }
 
@@ -159,6 +180,7 @@ struct CanvasClient : Channel<canvas::Header>
         DWORD written;
         if(n && err && err != INVALID_HANDLE_VALUE) WriteFile(err, msg, (DWORD)strlen(msg), &written, nullptr);
     }
+#endif
     double Ms(int64_t t) const { return t * 1000. / freq; }
 
     static uint32_t SquaresOf(const SubPicDesc& d)
@@ -170,7 +192,7 @@ struct CanvasClient : Channel<canvas::Header>
     {
         // The picture, some layers of groups, and for the pieces twice as much as the picture again
         frame = SquaresOf(d);
-        const uint32_t most = min(canvas::MostSquares, frame + min(2 * frame, 8192u)), words = (uint32_t)d.w * d.h * 2 + (1u << 20);
+        const uint32_t most = min(canvas::MostSquares, frame + min(2 * frame, 8192u)), words = (uint32_t)d.w * d.h * (VSFM_WEB_CANVAS ? 4 : 2) + (1u << 20) + (VSFM_WEB_CANVAS ? 2 * frame : 0);
         const bool opened = Open(Effect::Canvas, 1, words, most);
         if(opened) Log("launch");
         else if(busy && !waiting) Log("busy");
@@ -183,8 +205,10 @@ struct CanvasClient : Channel<canvas::Header>
         Log(why);
         Close();
         ready = tables = false;
+#if !VSFM_WEB_CANVAS
         samples = 0;
         proven.reset();
+#endif
     }
 
     // The session ended for want of work: the next one is checked anew
@@ -306,7 +330,9 @@ struct CanvasClient : Channel<canvas::Header>
         RECT covered;
         if(!PieceBox(info, clip, body, covered)) return true;
         const int rim = vsfm::ToInt(m.raysEdge + 0.5f);
+        refused = "rays from so wide an edge";
         if(rim > 12) return false;
+        refused = nullptr;
         auto from = [&](double u, double v, const float* lamp) -> bool
         {
             const double Z = 1 + (double)m.raysL;
@@ -584,6 +610,8 @@ struct CanvasClient : Channel<canvas::Header>
         using namespace canvas;
         const size_t area = (size_t)info.w * info.h, bytes = (area + 3) / 4;
         DWORD two[2] = {};
+        if(info.dither && colour && info.mod_blendMode != BLEND_GLASS && info.mod_blendMode != BLEND_BLOOM)
+            return AddFine(info, bits, *colour, clip, body, list, besides);
         // (the processor asks for each colour of glass on its own, as it does for those in a clip)
         const bool each = clip || info.mod_blendMode == BLEND_GLASS, plain = !colour || PlainColours(info, *colour, each, two);
         const auto found = known.find(bits);
@@ -633,6 +661,133 @@ struct CanvasClient : Channel<canvas::Header>
         w.from = part.TopLeft();
         w.picture = picture;
         list.push_back(w);
+        return true;
+    }
+
+    // a piece with \dither
+    bool AddFine(const RasterizerNfo& info, const BYTE* bits, COverlayGetter& colour, COverlayGetter* clip, bool body, std::vector<Waiting>& list, const Need& besides)
+    {
+        using namespace canvas;
+        const int w = info.w, h = info.h, gran = info.Sung(), own = info.s != info.src ? 1 : 0;
+        const size_t area = (size_t)w * h;
+        const bool deep = clip || info.fine[0] || info.fine[1], plain = colour.plain();
+        const size_t reaches = (size_t)((info.fx + w - 1) / Side - info.fx / Side + 1) * ((info.fy + h - 1) / Side - info.fy / Side + 1);
+        const size_t now = plain ? 4 : 2 * area, least = (area + 1) / 2 + sizeof(Piece) / 4 + reaches * (2 + sizeof(Square) / 4);
+        if(used + now + later + least + besides.words + sizeof(Pass) / 4 > hdr->mostWords) return false;
+        RasterizerNfo as(info);
+        as.dither = false;
+        if(deep)
+        {
+            copies.emplace_back(new BYTE[2 * area]);
+            unsigned short* const to = (unsigned short*)copies.back().get();
+            vsfm::ParallelRows(h, w, [&](int r0, int r1)
+            {
+                for(int r = r0; r < r1; ++r)
+                    for(int x = 0; x < w; ++x)
+                    {
+                        int cover = body ? info.cover(own, x, r) : info.cover(1, x, r) - info.cover(0, x, r);
+                        if(cover > 0 && clip) cover = (int)(cover * (x < gran ? clip->getcolor1(x, h - 1 - r) : clip->getcolor2(x, h - 1 - r)) * (1 / 255.0f) + 0.5f);
+                        to[(size_t)w * r + x] = (unsigned short)max(cover, 0);
+                    }
+            }, 4, 8192);
+            bits = copies.back().get();
+            as.src = as.s = copies.back().get();
+            as.overlayp = w;
+            as.xo = as.yo = 0;
+        }
+        // (no colours of its own yet)
+        if(!AddPiece(as, bits, nullptr, nullptr, body, list, besides)) return false;
+        Piece& p = list.back().piece;
+        p.flags |= Fine | (deep ? Deep : 0) | (uint32_t)((info.ditherX - info.fx) & 7) << FineAt | (uint32_t)((info.ditherY - info.fy) & 7) << (FineAt + 3) |
+                   (plain ? 0 : Colours);
+        p.colours = (uint32_t)used;
+        used += now;
+        unsigned short* const to = (unsigned short*)(DataOf(hdr) + p.colours);
+        auto put = [](unsigned short* at, const float* c) { for(int k = 0; k < 4; ++k) at[k] = (unsigned short)(min(max(c[k], 0.0f), 255.0f) * 257 + 0.5f); };
+        if(plain)
+        {
+            float c[4];
+            colour.fine1(0, 0, c);
+            put(to, c);
+            colour.fine2(0, 0, c);
+            put(to + 4, c);
+            return true;
+        }
+        vsfm::ParallelRows(h, w, [&](int r0, int r1)
+        {
+            float c[4];
+            for(int r = r0; r < r1; ++r)
+                for(int x = 0; x < w; ++x)
+                {
+                    unsigned short* const at = to + 4 * ((size_t)w * r + x);
+                    if((body ? info.cover(own, x, r) : info.cover(1, x, r) - info.cover(0, x, r)) <= 0)
+                    {
+                        at[0] = at[1] = at[2] = at[3] = 0;
+                        continue;
+                    }
+                    if(x < gran) colour.fine1(x, h - 1 - r, c);
+                    else colour.fine2(x, h - 1 - r, c);
+                    put(at, c);
+                }
+        }, 4, 2048);
+        return true;
+    }
+
+    // A layer's pixels: of each square of the frame only what is not empty, and squares beside each other as one piece
+    bool AddPainted(const CRect& r, const unsigned short* px, MOD_BLEND mode, float opacity, bool share)
+    {
+        using namespace canvas;
+        CloseGlows();
+        const int side = (int)Side, x0 = r.left / side, x1 = (r.right - 1) / side + 1, y0 = r.top / side, y1 = (r.bottom - 1) / side + 1;
+        std::vector<char> has((size_t)(x1 - x0) * (y1 - y0), 0);
+        vsfm::ParallelRows(y1 - y0, r.Width() * side, [&](int a, int b)
+        {
+            for(int c = a; c < b; ++c)
+                for(int y = max(r.top, (y0 + c) * side); y < min(r.bottom, (y0 + c + 1) * side); ++y)
+                {
+                    const unsigned short* const row = px + 4 * (size_t)r.Width() * (y - r.top);
+                    for(int k = x0; k < x1; ++k)
+                    {
+                        char& on = has[(size_t)(x1 - x0) * c + k - x0];
+                        for(int x = max(r.left, k * side); !on && x < min(r.right, (k + 1) * side); ++x) on = row[4 * (x - r.left) + 3] != 0;
+                    }
+                }
+        }, 1, 65536);
+        std::vector<CRect> runs;
+        size_t words = 0;
+        for(int c = y0; c < y1; ++c)
+            for(int k = x0; k < x1; ++k)
+            {
+                const char* const row = &has[(size_t)(x1 - x0) * (c - y0)] - x0;
+                if(!row[k]) continue;
+                const int from = k;
+                while(k < x1 && row[k]) ++k;
+                const CRect part = CRect(from * side, c * side, k * side, (c + 1) * side) & r;
+                runs.push_back(part);
+                words += 2 * (size_t)part.Width() * part.Height();
+            }
+        Need all = needs;
+        all.words += runs.size() * sizeof(Piece) / 4 + sizeof(Pass) / 4;
+        for(const CRect& part : runs) all.words += Squares(part) * (2 + sizeof(Square) / 4);
+        if(used + words + later + all.words > hdr->mostWords) return false;
+        needs = all;
+        uint32_t* const data = DataOf(hdr);
+        for(const CRect& part : runs)
+        {
+            Waiting w = {};
+            w.sheet = -5;
+            w.picture = picture;
+            w.piece.x = part.left;
+            w.piece.y = part.top;
+            w.piece.w = part.Width();
+            w.piece.h = part.Height();
+            w.piece.flags = Painted | (uint32_t)mode << ModeAt | (share && mode != BLEND_NORMAL ? Share : 0) | (mode != BLEND_NORMAL && BlendIsolated() ? Atop : 0);
+            w.piece.colours = (uint32_t)used;
+            w.piece.strength = opacity;
+            for(int y = part.top; y < part.bottom; ++y, used += 2 * part.Width())
+                memcpy(data + used, px + 4 * ((size_t)r.Width() * (y - r.top) + part.left - r.left), 8 * (size_t)part.Width());
+            pieces.push_back(w);
+        }
         return true;
     }
 
@@ -1021,6 +1176,18 @@ struct CanvasClient : Channel<canvas::Header>
         hdr->passes = (uint32_t)order.size();
         memcpy(data + at, order.data(), order.size() * sizeof(Pass));
         at += order.size() * (sizeof(Pass) / 4);
+#if VSFM_WEB_CANVAS
+        // the squares of the frame itself, for one that stays there
+        hdr->shown = 0;
+        hdr->shownAt = (uint32_t)at;
+        for(size_t k = 0; k < squares.size(); ++k)
+        {
+            if(owner[k]) continue;
+            data[at++] = squares[k];
+            data[at++] = (uint32_t)k;
+            ++hdr->shown;
+        }
+#endif
         hdr->words = (uint32_t)at;
         hdr->tables = !tables;
         if(!tables) ModeTables(TablesOf(hdr));
@@ -1053,7 +1220,7 @@ struct CanvasClient : Channel<canvas::Header>
         for(const std::vector<Waiting>* list : { &pieces, &lights })
             for(const Waiting& w : *list)
             {
-                const uint32_t mode = w.piece.flags >> ModeAt;
+                const uint32_t mode = w.piece.flags >> ModeAt & 255;
                 k.set(min(mode, 127u));
                 for(int i = 0; i < (int)ModeAt; ++i)
                     if(w.piece.flags >> i & 1) k.set(128 + i);
@@ -1114,6 +1281,14 @@ struct CanvasClient : Channel<canvas::Header>
         }
         tables = true;
         ++trips;
+#if VSFM_WEB_CANVAS
+        if(result == 2)
+        {
+            Log("kept %zu pieces, %zu sheets, %zu squares, %u KB, pack %.3f ms, GPU %.3f ms, %zu glows of %zu, %zu rays, %zu through a lens, %zu of glass, %u passes, %u MB, %zu pictures", pieces.size(),
+                sheets.size(), squares.size(), hdr->words / 256, Ms(t1 - t0), Ms(Now() - t1), glows.size(), lights.size(), rays.size(), smeared.size(), panes.size(), hdr->passes, hdr->field >> 18, pictures.size());
+            return true;
+        }
+#endif
         const int64_t t2 = Now();
         const Kinds asked = Asked();
         if(check || samples < 2 || (asked & ~proven).any())
@@ -1190,12 +1365,22 @@ void CanvasHost::Frame(const SubPicDesc& to)
 {
     if(client) client->Tidy();
     turn = false;
+#if VSFM_WEB_CANVAS
+    const vmod::WebFrames there = vmod::webFrames();
+    if(there.device != device)
+    {
+        Allow(there.device != 0);
+        device = there.device;
+    }
+    mode = !device ? Processor : there.always ? Always : Auto;
+#else
     if(mode == Unknown)
     {
         wchar_t s[16];
         const DWORD n = Preference(L"VSFILTERMOD_CANVAS_BACKEND", allowed, s);
         mode = !n || n >= _countof(s) ? Processor : !_wcsicmp(s, L"auto") ? Auto : !_wcsicmp(s, L"vulkan") ? Always : Processor;
     }
+#endif
     if(mode == Processor || disabled) return;
     if(mode == Always)
     {
@@ -1204,6 +1389,14 @@ void CanvasHost::Frame(const SubPicDesc& to)
     }
     const bool ready = choice.Wanted() && Ready(to);
     if(disabled) return;
+#if VSFM_WEB_CANVAS
+    // (no session ends here by itself)
+    if(client && !choice.Wanted())
+    {
+        client.reset();
+        vmod::restWebFrames();
+    }
+#endif
     turn = choice.Next(ready);
     if(client) client->trips = client->tests = 0;
     begun = Now();
@@ -1212,9 +1405,7 @@ void CanvasHost::Frame(const SubPicDesc& to)
 void CanvasHost::Done()
 {
     if(mode != Auto || disabled) return;
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
-    const double ms = (Now() - begun) * 1000. / f.QuadPart;
+    const double ms = (Now() - begun) * 1000. / PerSecond();
     const bool racing = choice.Racing();
     choice.Done(ms, !turn || (client && client->trips && !client->tests));
     if(racing && !choice.Racing() && client) client->Log(choice.Gpu() ? "selected" : "cpu");
@@ -1233,17 +1424,19 @@ bool CanvasHost::Ready(const SubPicDesc& to)
         bool started = client->Start(to);
         while(!started && client->waiting && client->patience > 0)
         {
+#if !VSFM_WEB_CANVAS
             const int64_t t = Now();
             Sleep(5);
             started = client->Start(to);
             client->patience -= Now() - t;
+#endif
         }
         if(!started && !client->waiting)
         {
             client->Log("unavailable");
             disabled = true;
         }
-        if(!started || !client->patient)
+        if(!started || !(client->patient || VSFM_WEB_CANVAS))
         {
             if(disabled) client.reset();
             return false;
@@ -1293,6 +1486,19 @@ bool CanvasHost::Add(const SubPicDesc& to, const RasterizerNfo& info, const BYTE
     return taken;
 }
 
+bool CanvasHost::AddPainted(const SubPicDesc& to, const CRect& r, const unsigned short* pixels, MOD_BLEND mode, float opacity, bool share)
+{
+    if(!client || !client->hdr) return false;
+    if(Empty())
+    {
+        if(!client->next) client->Clear();
+        if(to.bpp != 32 || CanvasClient::SquaresOf(to) > client->hdr->mostSquares) return false;
+        client->to = to;
+    }
+    refused = nullptr;
+    return client->Goes(to) && client->AddPainted(r, pixels, mode, opacity, share);
+}
+
 bool CanvasHost::AddLayer(const SubPicDesc& to, const SubPicDesc& layer, const CRect& r, MOD_BLEND mode, bool over, bool share)
 {
     // (alone it is not worth the way there and back)
@@ -1317,11 +1523,18 @@ bool CanvasHost::Smear(const RasterizerNfo& info, COverlayGetter& colour, COverl
     return taken;
 }
 
-void CanvasHost::Draw(const std::function<void()>& processor)
+void CanvasHost::Draw(const std::function<void()>& processor, bool whole)
 {
     // what was drawn before these, and waits
     DrawGlowsAlone();
     DrawGlass();
+#if VSFM_WEB_CANVAS
+    if(client)
+    {
+        client->whole = whole;
+        client->film = !BlendShare();
+    }
+#endif
     if(!client || !client->hdr || !client->Draw(processor)) processor();
     if(!client) return;
     client->Clear();

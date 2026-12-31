@@ -133,7 +133,35 @@ int webGaussianCanvas();
 bool webGaussianAuto();
 bool packCanvasGaussian(const Job& job, uint32_t* dst);
 bool runWebGaussians(const Job* jobs, int count);
+// The light of glows and rays (web/light.mjs). Words of 32 bits; `field` is how many the device works in.
+struct LightPass { uint32_t shader, x, y, spare, values[20]; };
+struct LightJob
+{
+    const void* parts[2];         // what goes up, how many words, and where to
+    uint32_t words[2], at[2];
+    uint32_t field;
+    const LightPass* passes;
+    uint32_t count;
+    uint32_t from, out;           // what comes back, and
+    void* to;                     // where to
+};
+static_assert(sizeof(LightPass)==96 && sizeof(LightJob)==48,"layout of light.mjs");
+// (the steps of a lens, for two and for four numbers to a pixel)
+enum LensStep : uint32_t { LensPairs = 7, LensFours = 12 };
+// cost: microseconds that the CPU would take, about
+bool webLightAvailable(double cost);
+bool runWebLight(const LightJob& job);
 bool webGridAvailable(uint64_t work);
+// Whole frames (web/frame.mjs). device: its number, another for each that is chosen, and 0 for none. always: every frame goes there
+struct WebFrames { uint32_t device; bool always; };
+WebFrames webFrames();
+bool webFramesReady();            // with its shaders, which it begins to make when this is first asked
+void restWebFrames();             // it gives its memory back until the next frame
+// packet: a canvas::Header with so many passes. whole: it is all of the frame, which may stay there. film: over one of a film.
+// 2: it stayed, and the CPU has no picture of it. 1: it is back. 0: not there
+int runWebFrame(void* packet, uint32_t passes, bool whole, bool film);
+bool webFrameKept();              // the last one stayed
+bool webFrameLog(const char* text); // for a page that has set Module.vmodFrameLog. nullptr: is there one?
 bool runWebGrid(const void* batch, int count, bool shortJob);
 #endif
 #ifdef VMOD_VULKAN

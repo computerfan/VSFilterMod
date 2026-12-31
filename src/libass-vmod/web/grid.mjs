@@ -1,6 +1,7 @@
 // WebGPU execution of the numeric DAG produced by Compiler::Grid in
 // MadeTags.cpp. The script parser, constant folding, parameter animation,
 // row origins, glyph masks, and checkpoints are shared with the CPU.
+import { send } from './light.mjs';
 const common = /* wgsl */ `
 @group(0) @binding(0) var<storage, read_write> plane: array<u32>;
 @group(0) @binding(1) var<storage, read> p: array<u32>;
@@ -475,7 +476,7 @@ export class WebGrid {
         const offset = base + 4*copy[i+1], n = 4*copy[i+3];
         const plane = reuse?.planes.get(copy[i+2]);
         if (plane && plane.offset === offset && plane.size === n) continue;
-        if (copy[i+2]) queue.writeBuffer(this.storage,offset,heap.buffer,copy[i+2],n);
+        if (copy[i+2]) send(queue,this.storage,offset,heap.buffer,copy[i+2],n);
         else encoder.clearBuffer(this.storage,offset,n);
       }
       let pass, cursor = 0, pos = 0;

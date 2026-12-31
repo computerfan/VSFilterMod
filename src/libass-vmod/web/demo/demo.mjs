@@ -152,7 +152,7 @@ function report(frame, ms) {
   if (info.threaded) $('thread').dataset.helpers = info.helpers;
   else delete $('thread').dataset.helpers;
   $('thread').title = info.threaded ? '渲染 Worker 另有 ' + info.helpers + ' 个辅助线程' : '';
-  const bytes = frame.data.byteLength;
+  const bytes = frame.data?.byteLength ?? 0; // (a picture that has stayed on the GPU has none)
   $('bytes').textContent = bytes >= 1048576 ? (bytes / 1048576).toFixed(2) + ' MiB'
     : bytes >= 1024 ? (bytes / 1024).toFixed(1) + ' KiB' : bytes + ' B';
   $('bytes').title = bytes + ' B';

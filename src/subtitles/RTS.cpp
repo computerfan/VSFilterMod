@@ -251,6 +251,8 @@ struct RenderScene
     vsfm::gpu::Host nativeGpu;
     vsfm::gpu::GlassHost glass;
     vsfm::gpu::FormulaHost formulas;
+#endif
+#if VSFM_CANVAS
     vsfm::gpu::CanvasHost canvas;
 #endif
 };
@@ -273,6 +275,8 @@ vsfm::gpu::FormulaHost* vsfm::gpu::CurrentFormulaHost()
     RenderScene* s = (RenderScene*)vsfm::CurrentScene();
     return s ? &s->formulas : nullptr;
 }
+#endif
+#if VSFM_CANVAS
 
 vsfm::gpu::CanvasHost* vsfm::gpu::CurrentCanvasHost()
 {
@@ -8252,6 +8256,15 @@ CRect CRenderedTextSubtitle::DrawLayers(CSubtitle* s, bool over, SubPicDesc& spd
 
     vsfm::made::Scene scene = SceneOf(s, spd);
     const float light = Rasterizer::s_hdrPass > 1 || Rasterizer::s_hdrPass < 0 ? Rasterizer::HdrFactor(first->mod_grad.hdr[0]) : -1.0f;
+#if VSFM_WEB_CANVAS
+    if(DrawList* const list = DrawList::Current())
+    {
+        if(first->mod_grad.maskOn == 2) list->Early(Rasterizer::LayerOf(first->mod_grad.matteName));
+        bool early = first->mod_grad.maskOn == 2 && first->mod_grad.matteChan >= MOD_GRADIENT::Front;
+        for(const Use& u : s->m_layers->uses) early = early || u.tag->on == on && u.tag->Reads(pVideo);
+        if(early) list->WorkOff(DrawList::Layers);
+    }
+#endif
     // a \mask(name) covers the layers as well: that of the line's first word
     MOD_GRADIENT matte = first->mod_grad;
     Rasterizer::FindMatte(matte, spd.bits);
@@ -10104,7 +10117,7 @@ bool FrameDraw::GroupOnto(size_t g, vsfm::gpu::CanvasHost* canvas)
     spd.Preserve(rc);
 #endif
     const bool hdrPass = rts.m_hdrPass > 1 || rts.m_hdrPass < 0;
-#if VSFM_NATIVE_GPU
+#if VSFM_CANVAS
     if(canvas)
     {
         SubPicDesc layer = spd;
@@ -10690,7 +10703,9 @@ void FrameDraw::DrawLine(size_t i, std::vector<WordPaint>* notes)
     // the words' outlines as the script's own tags have them in this frame
     if(s->m_fMadeShape) rts.ShapeMade(s, d.to, d.top, d.org, d.turn);
     DrawList* const list = DrawList::Current();
+#if !VSFM_WEB_CANVAS
     if(list && s->m_layers) list->WorkOff(DrawList::Layers);
+#endif
     std::unique_ptr<FeatherLine> feather;
     if(d.maskAt.feather && !Rasterizer::DepthOf(d.to.bits) && FeatherLine::Needed(s, d.to, rts.m_late))
     {
@@ -10711,7 +10726,9 @@ void FrameDraw::DrawLine(size_t i, std::vector<WordPaint>* notes)
     const MadeHere here(s->m_fMade ? &scene : NULL);
     Rasterizer::s_ditherAt = (unsigned)subs[i].idx * 5;
     PaintWords(d);
+#if !VSFM_WEB_CANVAS
     if(list && s->m_layers) list->WorkOff(DrawList::Layers);
+#endif
     if(s->m_layers) *d.got |= rts.DrawLayers(s, true, d.to, spd, d.top, d.org, d.turn, d.alpha, d.clips, d.nclips, d.mask, d.maskAt);
     if(feather) feather->Finish();
 }
@@ -11038,6 +11055,8 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     m_scene->glass.Tidy();
     m_scene->formulas.Tidy();
     if(m_dynamic) m_dynamic->Tidy();
+#endif
+#if VSFM_CANVAS
     // from here to the end its time counts
     struct Timed
     {

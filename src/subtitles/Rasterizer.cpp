@@ -75,6 +75,9 @@
 #endif
 #include "Blur.h"
 #include "OverlayMix.h"
+#ifdef __EMSCRIPTEN__
+#include "../libass-vmod/gpu/Device.h"
+#endif
 #include "WebStroke.h"
 #include "LensSteps.h"
 #include "MatteDepth.h"
@@ -2952,6 +2955,32 @@ void Rasterizer::LensBlur(byte* pixels, unsigned short* const precision[2])
     if(w <= 0 || h <= 0 || mLensR < 0.5f) return;
     const Iris iris(mLensR, mLensBlades, mLensAngle, mLensSoft, mLensGain);
     if(!iris.parts) return;
+#ifdef __EMSCRIPTEN__
+    const bool both = !mWideOutline.empty();
+    if(WebLensWorth(mLensR, mLensSoft, (double)w * h, both ? 2 : 1))
+    {
+        const size_t n = (size_t)w * h;
+        std::vector<uint32_t> light(n);
+        for(size_t q = 0; q < n; q++)
+        {
+            const uint32_t a = precision[0] ? precision[0][q] : pixels[2 * q] * 256u, b = !both ? 0 : precision[1] ? precision[1][q] : pixels[2 * q + 1] * 256u;
+            light[q] = a | b << 16;
+        }
+        if(WebLens(light.data(), 1, w, h, 0, 0, mLensGain, kCovered * 256.0f / 65535, light.data()))
+        {
+            for(size_t q = 0; q < n; q++)
+            {
+                const uint32_t a = light[q] & 65535, b = light[q] >> 16;
+                pixels[2 * q] = (byte)((a + 128) >> 8);
+                if(precision[0]) precision[0][q] = (unsigned short)a;
+                if(!both) continue;
+                pixels[2 * q + 1] = (byte)((b + 128) >> 8);
+                if(precision[1]) precision[1][q] = (unsigned short)b;
+            }
+            return;
+        }
+    }
+#endif
     LensKept& kept = s_lens;
     struct Trim { LensKept& k; ~Trim() { k.trim(); } } trimAtEnd = { kept };
     const auto atLeast = [](std::vector<float>& v, size_t n) { if(v.size() < n) v.resize(n); return v.data(); };
@@ -3079,6 +3108,155 @@ void Rasterizer::SoftReach(int w, int h, int x0, int y0, int& across, int& down)
     down += (int)ceil(min(most[1], 2000.0)) + 2;
 }
 
+#ifdef __EMSCRIPTEN__
+bool Rasterizer::SoftSteps(int w, int h, int x0, int y0, LensSteps& steps) const
+{
+    steps.parts.clear();
+    MotionSteps s;
+    if(mKeepSharp == 2 && MotionPlan(w, h, x0, y0, s, false)) return false;
+    if(mLensR >= 0.5f) LensOnly(w, h, x0, y0, steps);
+    return true;
+}
+
+void Rasterizer::LensOnly(int w, int h, int x0, int y0, LensSteps& steps) const
+{
+    const Iris iris(mLensR, mLensBlades, mLensAngle, mLensSoft, 1);
+    for(int k = 0; k < iris.parts; k++)
+    {
+        const Iris::Part& p = iris.part[k];
+        const Iris::Side side[2] = { { x0, w, p.f, p.peak }, { y0, h, p.f, p.peak } };
+        steps.parts.emplace_back();
+        LensSteps::Part& to = steps.parts.back();
+        to.w = side[0].count;
+        to.h = side[1].count;
+        to.reach = p.rr;
+        to.even = !p.peak;
+        to.scaled = side[0].taps > 0;
+        to.share = p.k;
+        if(p.peak) to.weights = p.weights;
+        else for(const Iris::Span& q : p.spans)
+        {
+            to.first.push_back(q.on ? q.a : 1);
+            to.last.push_back(q.on ? q.b : 0);
+            to.weights.push_back(q.wa);
+            to.weights.push_back(q.wb);
+        }
+        for(int a = 0; a < 2 && to.scaled; a++)
+        {
+            const Iris::Side& q = side[a];
+            const int n = (int)q.cell.size();
+            // a cell takes all of a pixel or a part of it, and the rest of the last pixel of the cell before
+            LensSteps::Scale& down = to.smaller[a];
+            down.taps = (int)ceil(p.f) + 2;
+            down.from.assign(q.count, 0);
+            down.weights.assign((size_t)down.taps * q.count, 0.0f);
+            std::vector<bool> begun(q.count);
+            for(int i = 0; i < n; i++)
+                for(int e = 0; e < 2; e++)
+                {
+                    const int c = q.cell[i] + e;
+                    const float v = e ? q.next[i] : q.here[i];
+                    if(c >= q.count || !(v > 0)) continue;
+                    if(!begun[c]) down.from[c] = i;
+                    begun[c] = true;
+                    down.weights[(size_t)down.taps * c + i - down.from[c]] += v;
+                }
+            LensSteps::Scale& up = to.larger[a];
+            up.taps = q.taps;
+            up.weights = q.w;
+            up.from.resize(n);
+            for(int i = 0; i < n; i++) up.from[i] = (int)floor((a ? y0 + i + 0.5 : x0 + i + 0.5) / p.f - 0.5) - q.first - (p.peak ? 1 : 0);
+        }
+    }
+}
+
+bool Rasterizer::WebLensWorth(float R, float soft, double pixels, int planes)
+{
+    // (microseconds that the CPU takes, about: a span of each row for the even part, a weight for each pixel of the iris for the other)
+    const double even = Iris::Shrink(R, false), peak = Iris::Shrink(R, true), a = 2 * R / even + 1, b = 2 * R / peak + 1;
+    double cost = 0.002 * pixels;
+    if(!(soft > 0) || peak > 1) cost += pixels / (even * even) * a * 0.0012;
+    if(soft > 0) cost += pixels / (peak * peak) * b * b * 0.0003;
+    return vmod::webLightAvailable(cost * planes);
+}
+
+bool Rasterizer::WebLens(const uint32_t* in, int pairs, int w, int h, int x0, int y0, float gain, float cap, uint32_t* out) const
+{
+    LensSteps steps;
+    LensOnly(w, h, x0, y0, steps);
+    if(steps.parts.empty()) return false;
+    const int C = 2 * pairs, first = pairs == 1 ? vmod::LensPairs : vmod::LensFours;
+    std::vector<uint32_t> lists;
+    const uint32_t area = (uint32_t)w * h, base = area * pairs;
+    auto put = [&](const void* p, size_t n) { const uint32_t* const q = (const uint32_t*)p; lists.insert(lists.end(), q, q + n); };
+    struct Place { uint32_t table, list[4]; };
+    std::vector<Place> places;
+    for(const LensSteps::Part& p : steps.parts)
+    {
+        Place q = {};
+        q.table = base + (uint32_t)lists.size();
+        if(!p.even) put(p.weights.data(), p.weights.size());
+        else for(size_t i = 0; i < p.first.size(); ++i)
+        {
+            put(&p.first[i], 1);
+            put(&p.last[i], 1);
+            put(&p.weights[2 * i], 2);
+        }
+        const LensSteps::Scale* const all[4] = { &p.smaller[0], &p.smaller[1], &p.larger[0], &p.larger[1] };
+        for(int a = 0; a < 4 && p.scaled; ++a)
+        {
+            q.list[a] = base + (uint32_t)lists.size();
+            for(size_t i = 0; i < all[a]->from.size(); ++i)
+            {
+                put(&all[a]->from[i], 1);
+                put(&all[a]->weights[i * all[a]->taps], all[a]->taps);
+            }
+        }
+        places.push_back(q);
+    }
+    double most = base + (double)lists.size() + (double)area * (C + pairs);
+    for(const LensSteps::Part& p : steps.parts) most += C * ((double)p.w * p.h * (p.scaled ? 2 : 0) + (p.even ? (p.w + 1.) * p.h : 0));
+    if(most > (1 << 28)) return false;
+    uint32_t at = base + (uint32_t)lists.size();
+    const auto some = [&](uint32_t n) { const uint32_t was = at; at += n; return was; };
+    std::vector<vmod::LightPass> passes;
+    const auto pass = [&](int step, int x, int y, std::initializer_list<int> ints) -> vmod::LightPass&
+    {
+        passes.push_back(vmod::LightPass{ (uint32_t)(first + step), (uint32_t)x, (uint32_t)y, 0, {} });
+        int n = 0;
+        for(int v : ints) passes.back().values[n++] = (uint32_t)v;
+        return passes.back();
+    };
+    const uint32_t light = some(C * area);
+    for(size_t k = 0; k < steps.parts.size(); ++k)
+    {
+        const LensSteps::Part& p = steps.parts[k];
+        const Place& q = places[k];
+        const int gw = (p.w + 7) / 8, gh = (p.h + 7) / 8, open = p.scaled ? 0 : 1; // (the picture itself is packed)
+        uint32_t from = 0, sums = 0;
+        if(p.scaled)
+        {
+            from = some(C * p.w * p.h);
+            pass(0, gw, gh, { 0, w, h, (int)from, p.w, p.h, p.smaller[0].taps, p.smaller[1].taps, (int)q.list[0], (int)q.list[1], 0, 1 });
+        }
+        if(p.even)
+        {
+            sums = some(C * (p.w + 1) * p.h);
+            pass(1, (p.h + 63) / 64, 1, { (int)from, p.w, p.h, (int)sums, open });
+        }
+        // (a second part is always scaled, see LensPlan::Plan)
+        const uint32_t to = p.scaled ? some(C * p.w * p.h) : light;
+        const float share = p.share * gain;
+        memcpy(&pass(p.even ? 2 : 3, gw, gh, { (int)from, p.w, p.h, (int)to, p.reach, (int)q.table, 0, (int)sums, open }).values[6], &share, 4);
+        if(p.scaled)
+            pass(0, (w + 7) / 8, (h + 7) / 8, { (int)to, p.w, p.h, (int)light, w, h, p.larger[0].taps, p.larger[1].taps, (int)q.list[2], (int)q.list[3], k ? 1 : 0, 0 });
+    }
+    const uint32_t back = some(pairs * area);
+    memcpy(&pass(4, (w + 7) / 8, (h + 7) / 8, { (int)light, w, h, (int)back, 0 }).values[4], &cap, 4);
+    const vmod::LightJob job = { { in, lists.data() }, { base, (uint32_t)lists.size() }, { 0, base }, at, passes.data(), (uint32_t)passes.size(), back, pairs * area, out };
+    return vmod::runWebLight(job);
+}
+#else
 bool Rasterizer::SoftSteps(int w, int h, int x0, int y0, LensSteps& steps) const
 {
     steps.parts.clear();
@@ -3135,6 +3313,7 @@ bool Rasterizer::SoftSteps(int w, int h, int x0, int y0, LensSteps& steps) const
     }
     return true;
 }
+#endif
 bool Rasterizer::Soften(float* const* planes, int n, int w, int h, int x0, int y0) const
 {
     if(w <= 0 || h <= 0) return true;
@@ -3169,6 +3348,28 @@ bool Rasterizer::Soften(float* const* planes, int n, int w, int h, int x0, int y
         }
     }
     if(mLensR < 0.5f) return true;
+#ifdef __EMSCRIPTEN__
+    if(n <= 4 && WebLensWorth(mLensR, mLensSoft, (double)w * h, n))
+    {
+        const size_t m = (size_t)w * h;
+        const int pairs = n > 2 ? 2 : 1;
+        float most = 0, least = 0;
+        for(int k = 0; k < n; k++) for(size_t q = 0; q < m; q++) { most = max(most, planes[k][q]); least = min(least, planes[k][q]); }
+        if(most == 0 && least == 0) return true;
+        if(least >= 0 && most < 1e6f)
+        {
+            std::vector<uint32_t> light(m * pairs, 0);
+            unsigned short* const to = (unsigned short*)light.data();
+            const float in = 65535 / most, out = most / 65535;
+            for(int k = 0; k < n; k++) for(size_t q = 0; q < m; q++) to[2 * pairs * q + k] = (unsigned short)(planes[k][q] * in + 0.5f);
+            if(WebLens(light.data(), pairs, w, h, x0, y0, 1, 1, light.data()))
+            {
+                for(int k = 0; k < n; k++) for(size_t q = 0; q < m; q++) planes[k][q] = to[2 * pairs * q + k] * out;
+                return true;
+            }
+        }
+    }
+#endif
     const Iris iris(mLensR, mLensBlades, mLensAngle, mLensSoft, 1);
     for(int k = 0; k < n && iris.parts; k++) if(!LensPlane(iris, planes[k], w, h, x0, y0)) return false;
     return true;
@@ -4961,7 +5162,7 @@ void PieceDraw::Rays(const CRect& limit, vsfm::gpu::CanvasHost* canvas)
         if(paint.maskOn == 2 && !clipMatte && !onCard) seen.reset(new COverlayMasked(std::move(seen), info.mod_grad));
     }
     const SharpCard card = { word.mpSharp + (border ? 1 : 0), CRect(CPoint(word.mSharpX, word.mSharpY), CSize(word.mSharpW, word.mSharpH)), &word };
-#if VSFM_NATIVE_GPU
+#if VSFM_CANVAS
     if(canvas)
     {
         handed = true;
@@ -5023,9 +5224,9 @@ bool PieceDraw::Scale()
 // In place of Mix: to the canvas. False: it cannot go there. got: what of the frame will have changed
 bool PieceDraw::Send(vsfm::gpu::CanvasHost& canvas, const CRect& limit, CRect& got)
 {
-#if VSFM_NATIVE_GPU
+#if VSFM_CANVAS
     if(offCanvas && !hdr.on) return false; // (it has said why)
-    canvas.refused = rays && hdr.on ? "rays above white" : held ? "between the cards of a matte" : info.dither ? "dither" :
+    canvas.refused = rays && hdr.on ? "rays above white" : held ? "between the cards of a matte" : info.dither && !VSFM_WEB_CANVAS ? "dither" :
         info.film || colour->late() ? "colours that need the picture" : info.hdrK >= 0 ? "a mode above white" : Rasterizer::DepthOf(spd.bits) ? "a layer read by its depth" : NULL;
     if(canvas.refused) return false;
     COverlayAlpha clip(info, underBody, clipMatte);

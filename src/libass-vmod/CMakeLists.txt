@@ -31,7 +31,7 @@ endif()
 include(dependencies.cmake)
 include(interpreter.cmake)
 
-set(effects Encoding.cpp gpu/Device.cpp ${SUB}/RTS.cpp ${SUB}/Rasterizer.cpp ${SUB}/DrawList.cpp ${SUB}/OverlayMix.cpp ${SUB}/MatteDepth.cpp
+set(effects Encoding.cpp gpu/Device.cpp ${SUB}/RTS.cpp ${SUB}/Rasterizer.cpp ${SUB}/DrawList.cpp ${SUB}/CanvasClient.cpp ${SUB}/OverlayMix.cpp ${SUB}/MatteDepth.cpp
     ${SUB}/MadeCode.cpp ${SUB}/MadeTags.cpp ${SUB}/PackedLines.cpp
     ${SUB}/NoiseRow.cpp ${SUB}/STS.cpp ${SUB}/Refused.cpp)
 if(EMSCRIPTEN)
@@ -42,7 +42,7 @@ if(EMSCRIPTEN)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/gpu/blur.comp" VMOD_BLUR_SHADER)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gpu/blur.comp")
   configure_file(web/gpu.mjs.in gpu.mjs @ONLY)
-  foreach(file player.mjs libass-vmod.mjs libass-vmod.d.mts worker.mjs worker.d.mts render-worker.mjs bitmap.mjs canvas-gpu.mjs webgpu.mjs grid.mjs particles.mjs)
+  foreach(file player.mjs libass-vmod.mjs libass-vmod.d.mts worker.mjs worker.d.mts render-worker.mjs bitmap.mjs canvas-gpu.mjs webgpu.mjs grid.mjs light.mjs frame.mjs particles.mjs)
     configure_file("web/${file}" "${file}" COPYONLY)
     if(NOT VMOD_WEB_THREADS OR NOT file MATCHES "(^worker\\.mjs$|\\.d\\.mts$)")
       install(FILES "web/${file}" DESTINATION ${web_dest})
@@ -108,7 +108,7 @@ if(EMSCRIPTEN)
   target_link_options(ass-vmod PRIVATE --no-entry -fwasm-exceptions -msimd128
     "--js-library=${CMAKE_CURRENT_SOURCE_DIR}/web/points-library.js"
     "--js-library=${CMAKE_CURRENT_SOURCE_DIR}/web/webgpu-library.js"
-    -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=4194304 -sMODULARIZE -sEXPORT_ES6
+    -sALLOW_MEMORY_GROWTH -sMEMORY_GROWTH_GEOMETRIC_STEP=0.03 -sSTACK_SIZE=4194304 -sMODULARIZE -sEXPORT_ES6
     -sENVIRONMENT=web,worker,node -sEXPORTED_FUNCTIONS=_malloc,_free
     "-sINCOMING_MODULE_JS_API=${vmod_module_options}"
     "-sEXPORTED_RUNTIME_METHODS=${vmod_runtime}")

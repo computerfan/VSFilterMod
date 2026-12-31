@@ -366,7 +366,7 @@ def main():
             (root / 'parallel').mkdir()
             worker_url = './parallel/render-worker.mjs'
         for name in ["ass-vmod.wasm", "ass-vmod.mjs", "gpu.mjs", "player.mjs", "libass-vmod.mjs",
-                     "worker.mjs", "render-worker.mjs", "bitmap.mjs", "canvas-gpu.mjs", "webgpu.mjs", "grid.mjs", "particles.mjs"]:
+                     "worker.mjs", "render-worker.mjs", "bitmap.mjs", "canvas-gpu.mjs", "webgpu.mjs", "grid.mjs", "light.mjs", "frame.mjs", "particles.mjs"]:
             copy(args.web/name, root)
             if args.parallel and name != 'worker.mjs':
                 copy(args.parallel/name, root / 'parallel')
@@ -376,6 +376,7 @@ def main():
         if args.webgpu:
             from gpu_particles import shutter
             copy(HERE/"web-particles.mjs", root)
+            copy(HERE/"web-frames.mjs", root)
             (root/"moving.ass").write_bytes(shutter(5500))
         copy(HERE/"benchmark.mjs", root)
         for name in ["smoke.ass", "sand.ass", "splash.ass"]:

@@ -115,7 +115,7 @@ reg add HKCU\Software\Gabest\VSFilterMod\General /v GPUDevice /t REG_SZ /d "NVID
 
 ## GPU 画哪些内容
 
-**整帧。** CPU 生成每个字的形状、颜色和位置，然后一次性交给 GPU。GPU 按顺序把它们叠到画面上，计算光晕、光线、玻璃和镜头虚化，再把画面送回来。DaVinci Resolve 的分工与此相似：CPU 解压视频，图像处理全部由 GPU 完成（[配置指南](https://documents.blackmagicdesign.com/ConfigGuides/DaVinci_Resolve_15_Configuration_Guide.pdf)）。
+**整帧。** CPU 生成每个字的形状、颜色和位置，然后一次性交给 GPU。GPU 按顺序把它们叠到画面上，计算光晕、光线、玻璃和镜头虚化，再把画面送回来。DaVinci Resolve 的分工与此相似：CPU 解压视频，图像处理全部由 GPU 完成（[配置指南](https://documents.blackmagicdesign.com/ConfigGuides/DaVinci_Resolve_15_Configuration_Guide.pdf)）。在网页上，[libass-vmod 播放器](libass-vmod-web.zh-CN.md#整帧绘制)也可以这样绘制。
 
 - 一帧在 CPU 上要超过约 4 毫秒。低于这个值，来回传输的时间和省下的一样多。
 - 只传输有内容的方块，每块 32 × 32 像素。

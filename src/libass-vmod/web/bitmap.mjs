@@ -370,6 +370,14 @@ class BitmapPresenter {
     transfer(target, this.cpu);
   }
 
+  // A picture of the whole canvas from the GPU's memory
+  show({ width, height, bitmap }) {
+    const { canvas, target } = this;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    target.transferFromImageBitmap(bitmap);
+  }
+
   release() {
     this.gl?.getExtension('WEBGL_lose_context')?.loseContext();
     this.gl = this.source = null;

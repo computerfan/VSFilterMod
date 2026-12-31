@@ -70,9 +70,9 @@ console.log(subtitles.info);
 - 播放中优先使用视频帧的 `mediaTime`，暂停和跳转时读取 `currentTime`，两个时钟均与滤镜一样舍入到最接近的 100 纳秒，再叠加 `offsetMs`。`onFrame` 收到实际绘制时使用的时间。直接调用 `render` 时仍可传入小数毫秒。渲染跟不上时只保留最新待绘时间。暂停时换字幕、补字体、添加图片或更新流式对白会重绘。为避免循环，从 `onFrame` 同步发起的更新不会再次触发暂停重绘。
 - `script` 可传字符串或文件字节。`fonts` 和 `pictures` 是文件名到字节的映射。`defaultFont` 填写字体内部的家族名。找不到请求的家族且没有指定默认字体时，先用附件里第一个可用的家族。如果系统正好安装了请求的家族，仍可能与浏览器选到不同的字形。即使字体文件相同，字形边缘也可能与滤镜自己的渲染器略有不同，见[画面有什么不同](libass-vmod.zh-CN.md#画面有什么不同)。
 - 对于玻璃折射、混合模式和调用 `video(x,y)` 的自定义效果，透明帧的 `readsVideo` 会提示宿主需要背景。可用同一时间和 `{ background }` 重新调用 `render`，传入整帧不透明 RGBA。`attach` 默认不读取视频，预先知道脚本需要背景时请启用 `onVideo: true`。
-- `render(ms, width, height)` 输出整帧 RGBA。`renderRegion` 返回局部像素和边界，右、下边界不包含在区域内。手动显示时记得先擦除上一帧区域。同步版 `createRenderer` 来自 `web/libass-vmod.mjs`，保留像素时传 `{ copy: true }`。
-- `gpu` 可选 `'off'`、`'auto'`、`'on'` 和 Worker 专用的 `'webgpu'`。SDK 默认关闭，预览页默认“自动”。Worker 在自动模式下优先选择 WebGPU，其次尝试 WebGL 2。主线程自动模式使用 WebGL 2。自动模式根据有效区域、模糊遍数、公式计算量和数据传输开销选择是否交给 GPU。小任务留在 CPU，不计入回退。`'on'` 和 `'webgpu'` 分别优先用 WebGL 2 和 WebGPU 处理支持的任务。WebGPU 需要安全上下文、可用的设备和 WebAssembly JSPI，初始化失败时依次尝试 WebGL 2 和 CPU。
-- 两种 Web GPU 接口都能加速 `\blur`、`\xblur`、`\yblur` 和 `\be` 中符合条件的步骤。Worker 的 WebGPU 还可批量计算自定义标签的 `sim` 和 `pass` 网格，执行支持的单采样 `on shape` 和 `on layer` 公式，并合成符合条件的普通图层。用 `renderer.info.gpuFeatures.includes('grid')` 检查支持情况。文字排版、未支持的公式、遮罩和 HDR 等复杂合成使用 CPU。
+- `render(ms, width, height)` 输出整帧 RGBA。`renderRegion` 返回局部像素和边界，右、下边界不包含在区域内。手动显示时记得先擦除上一帧区域。传入 `{ bitmap: true }` 可以让画面留在显存里，见[整帧绘制](#整帧绘制)。同步版 `createRenderer` 来自 `web/libass-vmod.mjs`，保留像素时传 `{ copy: true }`。
+- `gpu` 可选 `'off'`、`'auto'`、`'on'` 和 Worker 专用的 `'webgpu'`。SDK 默认关闭，预览页默认“自动”。Worker 在自动模式下优先选择 WebGPU，其次尝试 WebGL 2。主线程自动模式使用 WebGL 2。自动模式根据有效区域、模糊遍数、公式计算量和数据传输开销选择是否交给 GPU，内容很多的画面可以[整帧](#整帧绘制)交给 WebGPU。小任务留在 CPU，不计入回退。`'on'` 和 `'webgpu'` 分别优先用 WebGL 2 和 WebGPU 处理支持的任务。WebGPU 需要安全上下文、可用的设备和 WebAssembly JSPI，初始化失败时依次尝试 WebGL 2 和 CPU。
+- 两种 Web GPU 接口都能加速 `\blur`、`\xblur`、`\yblur` 和 `\be` 中符合条件的步骤。Worker 的 WebGPU 还可批量计算自定义标签的 `sim` 和 `pass` 网格，执行支持的单采样 `on shape` 和 `on layer` 公式，并合成符合条件的普通图层。用 `renderer.info.gpuFeatures.includes('grid')` 检查支持情况。文字排版、未支持的公式和亮度超过白色的光（HDR）使用 CPU。`gpuFeatures` 包含 `'light'` 时，即使画面由 CPU 绘制，[`\bloom`](tags.md#glow-bloom) 的光晕、[`\rays`](tags.md#light-rays-rays) 的光线和[镜头虚化](tags.md#depth-of-field-dof)也由 WebGPU 计算。包含 `'frames'` 时可以[整帧绘制](#整帧绘制)。
 - 浏览器支持取决于设备、驱动、编解码器和浏览器版本。Windows 下的 Playwright WebKit 可能无法解码本地 Blob 视频。该情况下可使用静态预览，或在播放器中加载 HTTP 视频。
 - `render` 和 `renderRegion` 返回的 `frame.activity` 记录本次调用的 GPU 遍数 `gpuPasses`、直接运行的粒子步数 `compiledSteps` 和解释器步数 `interpretedSteps`。跳转时包含补算的步数。
 
@@ -101,6 +101,8 @@ console.log(worker.presentation, frame.bounds, frame.activity);
 
 要让 Worker 直接写入 WebGPU 画布，请给新的 OffscreenCanvas 传入 `{ accelerated: 'webgpu' }`。成功时 `worker.presentation` 为 `'webgpu'`。该模式需要安全上下文和可用的 WebGPU 设备。初始化失败会拒绝请求，重新选择其他后端时请使用新画布。设备丢失后请重建画布和渲染器。设备的其他错误也一样，此后 `present` 会一直拒绝。宽或高超过设备最大纹理（通常为 8192 像素）的画布也会被拒绝。提交完成仅表示命令已排入队列。
 
+由 [GPU 整帧绘制](#整帧绘制)的画面会从显存直接送到画布，三种呈现方式都是如此。以下内容说的是 CPU 绘制的画面。
+
 此模式支持完整像素、分块与蒙版包。Worker 在 GPU 端合成预乘颜色，画布结果不返回主线程。特效计算可独立选择 `gpu: 'off'`，这条路径由 CPU 执行特效，WebGPU 负责最终呈现。强制 `gpu: 'webgpu'` 时，部分特效仍需把中间结果读回 Wasm。
 
 首层铺满画布且不透明，或透明字幕区域较大且含多笔普通绘制时，Worker 可以上传单字节覆盖率和按绘制顺序排列的指令。透明区域以预乘透明黑为底，保留第一笔绘制。裁剪边界外的辅助片段不会读取指令表，每个 32 × 32 像素区域最多处理 128 笔。片段着色器沿用软件合成的不透明度、叠色及卡拉 OK 分界规则。大蒙版按 16 × 8 像素分块，完全空白或完全覆盖的块只传索引。不完整描边只读取已生成的边缘。过密、过大或不符合条件的批次沿用原有像素或分块路径。选择条件与脚本名称、字体无关。
@@ -108,6 +110,58 @@ console.log(worker.presentation, frame.bounds, frame.activity);
 在透明画布上，Worker 可以用一张双通道蒙版保存字形的填充和描边。仅颜色或卡拉 OK 分界变化时，可以只更新绘制指令。对符合条件且未加滤镜的描边，WebGPU 使用渲染器原有的笔形，在同一套 8 × 8 采样网格上扩展扫描区间。可选着色器编译期间沿用软件路径。直接请求像素时仍返回普通 RGBA 数据。
 
 强制 WebGPU 特效时，同一批串行绘制中，子像素位置、扫描线区间、尺寸和模糊参数一致的图层可以共享已计算的高斯蒙版，各自保留颜色与裁剪。普通高斯每个 32 位字传输 4 个样本，中间结果按 16 位保存。高精度覆盖率和不兼容的运行时沿用原格式。此优化减少了中间结果回读量，仍有同步开销。部署时请同时更新同一构建的 JavaScript 模块和 Wasm 文件。
+
+## 整帧绘制
+
+GPU 可以替 CPU 完成单个步骤，例如一次模糊、一个光晕、一个图层，每一步都要把数据送过去再取回来。一帧里这样的步骤多了，复制数据的时间会超过计算本身。因此，支持 WebGPU 的 Worker 可以把整帧交给 GPU，做法与[滤镜](graphics-card.zh-CN.md)相同：
+
+1. CPU 读取脚本，生成每个字的形状、颜色和位置。
+2. 这些内容一次性交给 GPU。GPU 按顺序叠放，并计算光晕、光线、玻璃和镜头虚化。
+3. 完成的画面留在显存里，不经过网页的内存就显示出来。
+
+浏览器绘制网页也是这样：Chrome 有一个专门的进程，[把绘制列表和视频帧画成显存里的图块](https://developer.chrome.com/docs/chromium/renderingng-architecture)，再在那里拼成网页。
+
+渲染器会自己判断这样是否更快，规则[与滤镜相同](graphics-card.zh-CN.md)：如果最近 8 帧里有 3 帧让 CPU 花了超过 4 毫秒，就由双方轮流绘制，之后由较快的一方继续。浏览器生成着色器大约需要一秒，在此之前由 CPU 绘制。`createWorkerRenderer` 的 `wholeFrames` 选项可以替它决定：`true` 表示每一帧都由 GPU 绘制，`false` 表示都不用。
+
+**能快多少**取决于画面内容。下面是在装有 GeForce RTX 5070 的电脑上每帧的用时，第一行为 960 × 540，示例脚本为 1920 × 1080：
+
+| 脚本 | CPU | GPU 单独步骤 | 整帧绘制 |
+|---|---|---|---|
+| 三处光晕、光线、玻璃和带抖动的模糊 | 232 ms | 24 ms | 5 ms |
+| [banner.ass](samples/banner.ass) | 570 ms | 523 ms | 478 ms |
+| [sparks.ass](samples/sparks.ass) | 44 ms | 32 ms | 36 ms |
+| [lettering.ass](samples/lettering.ass) | 14 ms | 10 ms | 13 ms |
+
+光的效果收益最大。如果时间主要花在脚本自带的标签或大量小图形上，整帧绘制差别不大；单独步骤更快时，渲染器会改回单独步骤。
+
+浏览器支持时 `info.gpuFeatures` 包含 `'frames'`，留在显存里的每一帧 `frame.activity.gpuFrame` 为 `true`。
+
+使用 `attach`、`drawRegion` 和 `present` 时网页不用做任何事。画面留在显存里时，`attach` 传给 `onFrame` 的帧没有 `data`。
+
+**自己显示画面的网页**可以要求返回 [`ImageBitmap`](https://developer.mozilla.org/zh-CN/docs/Web/API/ImageBitmap)，不取像素。它指向显存里的一幅画面，Worker 把它交给网页时不用复制：
+
+```js
+const { bitmap, bounds } = await worker.renderRegion(timeMs, width, height, { bitmap: true });
+context.clearRect(0, 0, width, height);
+if (bitmap) {
+  context.drawImage(bitmap, bounds.left, bounds.top);
+  bitmap.close();
+}
+```
+
+- 位图与 `bounds` 一样大，画面上没有内容时为 `null`。
+- CPU 绘制的帧同样以位图返回，网页只需要一种写法。
+- **用完后请调用 `close()`。** 一幅 1080p 画面占 8 MB。不调用时，要等[浏览器下一次回收垃圾](https://developer.mozilla.org/docs/Web/API/OffscreenCanvas/transferToImageBitmap)才会释放。
+- 传入 `background` 时没有位图。这样的帧也由 GPU 绘制，但完成的画面会以 `data` 返回。
+
+**实时绘制不过来的脚本**可以提前绘制：创建多个渲染器，各用一个 Worker，每个负责几帧，画好的位图留在显存里等待显示。每个渲染器有自己的内存。1920 × 1080 下，[示例脚本](samples/README.md)每个占 90 到 190 MB 内存；显存从普通文字的 3 MB 到大范围光晕的几十 MB 不等。网页[无法得知](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits)显存有多大，所以请限制等待显示的位图数量：120 幅 1920 × 1080 的画面占 1 GB。
+
+**需要知道的事：**
+
+- **末位可能不同。** WebGPU 的着色器[没有 64 位数字](https://www.w3.org/TR/WGSL/#floating-point-types)，而 CPU 有几处用到。柔和的光里，像素最多相差 3 级（共 255 级）。画面由 CPU 绘制、光由 GPU 计算时，亮度与 CPU 的相同，但很多光晕叠在一起的地方，[舍入图案](tags.md#fine-noise-instead-of-steps-dither)里的个别像素可能差得更多。对照画面时请用 `gpu: 'off'`。
+- **有些内容会让画面在中途返回 CPU，** 每次多一趟往返：用 `video(x,y)` 读取画面的自定义图层和填充、[卡片上的遮罩](tags.md#a-matte-on-the-card-card)、上面有阴影的玻璃、随 [`\shutter`](tags.md#motion-blur-shutter) 移动的文字上的 `\rays`，以及亮度超过白色的光。带[抖动](tags.md#fine-noise-instead-of-steps-dither)的行、`\mask` 和其他自定义图层不会。
+- **很宽的光晕每个要多跑一趟。** GPU 一次做的工作量有上限，否则较慢的显卡会失去响应。铺满整帧的光晕，1280 × 720 时半径可到 81 像素，1920 × 1080 时可到 36 像素；半径更大的光晕由单独的步骤计算。
+- **[多线程版播放器](#在网站启用多线程)**没有整帧绘制，GPU 只负责单个步骤。
 
 ## 在 Worker 中复用静态背景
 

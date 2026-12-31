@@ -1,6 +1,6 @@
 #pragma once
 #include "NativeBackend.h"
-#if VSFM_NATIVE_GPU
+#if VSFM_CANVAS
 #include "OverlayMix.h"
 #include "FrameChoice.h"
 #include <functional>
@@ -27,6 +27,9 @@ class CanvasHost
     bool disabled = false; // it failed: the processor draws from here on
     bool turn = false;     // this frame is the GPU's
     int64_t begun = 0;
+#if VSFM_WEB_CANVAS
+    unsigned device = 0;   // the number of the one that the choice was made for
+#endif
     bool Ready(const SubPicDesc& to); // for a picture of this size. If not, it is started
 public:
     CanvasHost();
@@ -50,10 +53,13 @@ public:
     // The rays of the piece that comes next, which goes through a lens: what LayRays would draw after it. card, colour: without
     // the lens. False: not here. Then the piece itself cannot go here either
     bool Smear(const RasterizerNfo& info, COverlayGetter& colour, COverlayGetter* clip, const COverlayLit* lit, const CRect& limit, const SharpCard& card);
+    // The pixels of a layer, r of `to`: four numbers each, as KeptRows has them. opacity: 0 to 1
+    bool AddPainted(const SubPicDesc& to, const CRect& r, const unsigned short* pixels, MOD_BLEND mode, float opacity, bool share);
     // What a group holds goes onto `to`, within r: over it, or by its mode. share: SetBlendShare. False: the processor lays it
     bool AddLayer(const SubPicDesc& to, const SubPicDesc& layer, const CRect& r, MOD_BLEND mode, bool over, bool share);
     // processor: draws the same pieces there, for when the GPU does not answer or is checked
-    void Draw(const std::function<void()>& processor);
+    // whole: these pieces are all that the frame has, so the picture may stay on the GPU
+    void Draw(const std::function<void()>& processor, bool whole = false);
     // The processor draws a piece instead. For the trace. NULL: Add refused it, for what refused says, or as it is too much
     void Left(const char* why);
     const char* refused = nullptr;

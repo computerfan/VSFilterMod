@@ -31,7 +31,8 @@ export interface RendererInfo {
   track: TrackInfo | null;
   warning: string;
   gpu: string;
-  gpuFeatures: ('blur' | 'be' | 'noise' | 'grid' | 'particles')[];
+  /** 'light' and 'frames' need the WebGPU of a worker. */
+  gpuFeatures: ('blur' | 'be' | 'noise' | 'grid' | 'particles' | 'light' | 'frames')[];
   /** Completed GPU passes since the last GPU selection. */
   passes: number;
   /** GPU jobs retried on the CPU. Excludes small jobs deliberately kept on the CPU. */
@@ -49,6 +50,8 @@ export interface Frame {
   /** Work completed for this request, including any simulation catch-up. */
   activity: {
     gpuPasses: number;
+    /** The GPU has drawn the whole frame, and the picture has stayed there. */
+    gpuFrame: boolean;
     /** Metered point steps executed by the host WebAssembly engine on CPU. */
     compiledSteps: number;
     /** Metered point steps executed in WAMR on CPU. */

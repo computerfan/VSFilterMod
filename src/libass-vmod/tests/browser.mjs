@@ -248,10 +248,20 @@ async function checkBitmap() {
   } finally { presenter.release(); }
 }
 
+// Light that WebGPU works out is rounded a little differently: up to 2 levels of 255, as the pixel is laid over a picture
+const lit = /\\(bloom|rays|dof|shutter)\b/;
+function near(a, b, most = 2) {
+  for (let i = 0; i < a.length; i += 4) {
+    if (Math.abs(a[i + 3] - b[i + 3]) > most) return false;
+    for (let c = i; c < i + 3; c++) if (Math.abs(a[c] * a[i + 3] - b[c] * b[i + 3]) > most * 255) return false;
+  }
+  return a.length === b.length;
+}
+
 async function checkWorker(options, cases, expected, width, height, direct, gpu = 'on') {
   const { createWorkerRenderer, VmodError } = await import('./worker.mjs');
   const wasmURL = options.workerURL ? './parallel/ass-vmod.wasm' : './ass-vmod.wasm';
-  const r = await createWorkerRenderer({ ...options, gpu, wasmURL });
+  const r = await createWorkerRenderer({ ...options, gpu, wasmURL, wholeFrames: false });
   try {
     check(r.info.threaded === !!options.workerURL, 'Unexpected worker module');
     const canvas = document.createElement('canvas'), full = document.createElement('canvas');
@@ -273,7 +283,8 @@ async function checkWorker(options, cases, expected, width, height, direct, gpu 
         check(again.readsVideo && same(again.data, first.data), 'Worker replay differs in ' + name);
       }
       const frame = await r.render(time, width, height, { background });
-      check(same(frame.data, expected[name]), 'Worker output differs in ' + name);
+      const alike = gpu === 'webgpu' && lit.test(script) ? near : same;
+      check(alike(frame.data, expected[name]), 'Worker output differs in ' + name);
       if (!kept) kept = frame.data;
     }
     check(same(kept, expected[cases[0].name]), 'Worker reused a returned frame');
@@ -740,7 +751,7 @@ async function checkEdgeJobs(gpu) {
 // a dispatch. Keep the transparent result identical to the CPU at each size.
 async function checkAutomatic(options, sample, direct, webgpu) {
   const { createWorkerRenderer } = await import('./worker.mjs');
-  const r = await createWorkerRenderer({ ...options, gpu: 'auto' });
+  const r = await createWorkerRenderer({ ...options, gpu: 'auto', wholeFrames: false });
   try {
     const header = sample.script.split('Dialogue:')[0] + 'Dialogue: 0,0:00:00.00,0:00:05.00,Bare,,0,0,0,,';
     const device = r.info.gpu;
@@ -908,7 +919,7 @@ async function checkLayerLoss(direct, item, WebGPUCoverage) {
 
 async function checkPoints(options, webgpu) {
   const { createWorkerRenderer } = await import('./worker.mjs');
-  const worker = await createWorkerRenderer({ ...options, gpu: webgpu ? 'webgpu' : 'off' });
+  const worker = await createWorkerRenderer({ ...options, gpu: webgpu ? 'webgpu' : 'off', wholeFrames: false });
   const ref = await createRenderer(options);
   const steps = {};
   try {
@@ -1028,6 +1039,7 @@ export async function verify({ gpu, workerGPU, webgpu, workerURL }) {
       const { WebGPUCoverage } = await import('./webgpu.mjs');
       const { checkParticles } = await import('./web-particles.mjs');
       stats.particles = await checkParticles(options, r, WebGPUCoverage);
+      if (!stats.worker.threaded) stats.frames = await (await import('./web-frames.mjs')).checkFrames(options);
       stats.grid = await checkGrids(options, r, WebGPUCoverage);
       stats.chain = await checkGridChain(r, cases.find(c => c.name === 'layer-chain'), WebGPUCoverage);
       stats.layerLost = await checkLayerLoss(r, cases.find(c => c.name === 'layer-dither'), WebGPUCoverage);

@@ -1,4 +1,6 @@
 import { WebGrid } from './grid.mjs';
+import { WebLight, send } from './light.mjs';
+import { WebFrame } from './frame.mjs';
 import { WebParticles } from './particles.mjs';
 
 // One Wasm Job is a chain of coverage passes. Keep intermediate planes
@@ -303,6 +305,8 @@ export class WebGPUCoverage {
   constructor(module, device, pipeline) {
     this.webgpu = true;
     this.grid = new WebGrid(device);
+    this.light = new WebLight(device);
+    this.frame = new WebFrame(device);
     this.particles = new WebParticles(device);
     this.pairedEdges = true;
     this.gaussianBytes = 1;
@@ -377,10 +381,10 @@ export class WebGPUCoverage {
       upload(storage,data,size) {
         let at=0;
         for (let i=0;i<gapWords;i+=2) {
-          device.queue.writeBuffer(storage,at,data.buffer,data.byteOffset+at,gaps[i]-at);
+          send(device.queue,storage,at,data.buffer,data.byteOffset+at,gaps[i]-at);
           at=gaps[i+1];
         }
-        device.queue.writeBuffer(storage,at,data.buffer,data.byteOffset+at,size-at);
+        send(device.queue,storage,at,data.buffer,data.byteOffset+at,size-at);
       },
       // The uploaded prefix contains the images, taps and job table.
       // The shared intermediate follows it on the GPU only.
@@ -494,7 +498,7 @@ export class WebGPUCoverage {
           const at = stream ? input[base * passWords + 2] : 0;
           const end = base + chunk < count ? input[(base+chunk) * passWords + 2] : words;
           const length = 4 * (end-at);
-          queue.writeBuffer(this.storage, 0, heap.buffer, data + 4*at, length);
+          send(queue, this.storage, 0, heap.buffer, data + 4*at, length);
           const encoder = device.createCommandEncoder();
           const pass = encoder.beginComputePass();
           pass.setPipeline(this.pipeline[input[4] >= 2 ? 1 : 0]);
@@ -530,6 +534,8 @@ export class WebGPUCoverage {
 
   destroy() {
     this.grid.destroy();
+    this.light.destroy();
+    this.frame.destroy();
     this.particles.destroy();
     this.uniform.destroy();
     this.storage?.destroy();

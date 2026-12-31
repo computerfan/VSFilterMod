@@ -28,7 +28,7 @@ static int Mode()
 DrawList* DrawList::Current() { return s_list; }
 bool DrawList::Wanted()
 {
-#if VSFM_NATIVE_GPU
+#if VSFM_CANVAS
     // (the GPU gets a frame's pieces from the list)
     const vsfm::gpu::CanvasHost* const canvas = vsfm::gpu::CurrentCanvasHost();
     if(canvas && canvas->Turn()) return true;
@@ -52,7 +52,7 @@ DrawList::Around DrawList::Around::Now()
 }
 
 DrawList::DrawList(std::function<void()> lineBegins)
-    : m_lineBegins(std::move(lineBegins)), m_newLine(false), m_madeOf(NULL), m_left(0), m_pieces(0), m_others(0), m_direct(0), m_was(s_list)
+    : m_lineBegins(std::move(lineBegins)), m_newLine(false), m_madeOf(NULL), m_left(0), m_pieces(0), m_others(0), m_direct(0), m_alone(true), m_was(s_list)
 {
     for(unsigned& n : m_early) n = 0;
     s_list = this;
@@ -97,6 +97,14 @@ bool DrawList::Put(Rasterizer& word, const SubPicDesc& to, const CRect& clip, BY
         m_direct++;
         return false;
     }
+#if VSFM_WEB_CANVAS
+    if(paint.maskOn == 2)
+    {
+        const void* const matte = Rasterizer::LayerOf(paint.matteName);
+        Early(matte);
+        if(matte && std::find(m_read.begin(), m_read.end(), matte) == m_read.end()) m_read.push_back(matte);
+    }
+#endif
     if(scene && scene != m_madeOf)
     {
         m_made = std::make_shared<vsfm::made::Scene>(*scene);
@@ -123,7 +131,7 @@ bool DrawList::Put(Rasterizer& word, const SubPicDesc& to, const CRect& clip, BY
     return true;
 }
 
-void DrawList::Then(std::function<void()> what, std::function<bool(vsfm::gpu::CanvasHost&)> onCanvas)
+void DrawList::Then(std::function<void()> what, std::function<bool(vsfm::gpu::CanvasHost&)> onCanvas, const SubPicDesc* onto)
 {
     // (it is not of the line that comes next)
     const bool newLine = m_newLine;
@@ -131,6 +139,7 @@ void DrawList::Then(std::function<void()> what, std::function<bool(vsfm::gpu::Ca
     Entry& e = Add();
     e.then = std::move(what);
     e.onCanvas = std::move(onCanvas);
+    if(onto) e.onto.reset(new SubPicDesc(*onto));
     m_newLine = newLine;
     m_others++;
 }
@@ -143,13 +152,15 @@ void DrawList::NextLine()
     else m_newLine = true;
 }
 
-#if VSFM_NATIVE_GPU
+#if VSFM_CANVAS
 // What of it the GPU cannot draw, or NULL where it is worth a look if it can
 const char* DrawList::Entry::OffCanvas() const
 {
     if(!piece) return onCanvas ? NULL : "a step of its own";
     const Piece& p = *piece;
+#if !VSFM_WEB_CANVAS
     if(p.paint.dither) return "dither";
+#endif
     // (it is read from the picture before the line)
     if(p.paint.maskOn == 2 && p.paint.matteCard) return "a matte on a card";
     return NULL;
@@ -160,16 +171,71 @@ vsfm::gpu::CanvasHost* DrawList::OnCanvas(const std::deque<Entry>& work)
 {
     for(const Entry& e : work)
     {
-        if(!e.piece || e.OffCanvas()) continue;
+        const SubPicDesc* const to = e.piece ? &e.piece->to : e.onto.get();
+        if(!to || e.OffCanvas()) continue;
         vsfm::gpu::CanvasHost* const canvas = vsfm::gpu::CurrentCanvasHost();
-        return canvas && canvas->Begin(e.piece->to) ? canvas : NULL;
+        return canvas && canvas->Begin(*to) ? canvas : NULL;
     }
     return NULL;
 }
 #endif
 
+#if VSFM_WEB_CANVAS
+void DrawList::Early(const void* matte)
+{
+    auto its = [=](const Entry& e) { const SubPicDesc* const to = e.piece ? &e.piece->to : e.onto.get(); return to && to->bits == matte; };
+    if(!matte || std::none_of(m_entries.begin(), m_entries.end(), its)) return;
+    if(std::find(m_read.begin(), m_read.end(), matte) != m_read.end())
+    {
+        WorkOff(Layers); // (somebody is still to read it as it was)
+        return;
+    }
+    const Around now = Around::Now();
+    const vsfm::made::Scene* const made = Rasterizer::s_madeScene;
+    const unsigned dither = Rasterizer::s_ditherAt;
+    std::deque<Entry> work, rest;
+    bool line = false;
+    for(Entry& e : m_entries)
+    {
+        const bool mine = its(e);
+        if(!mine && line) e.newLine = true;
+        line = mine && (line || e.newLine);
+        (mine ? work : rest).push_back(std::move(e));
+    }
+    if(line) m_newLine = true;
+    m_entries.swap(rest);
+    s_list = NULL;
+    for(Entry& e : work)
+    {
+        if(e.newLine) m_lineBegins();
+        e.around.Set();
+        if(!e.piece)
+        {
+            e.then();
+            continue;
+        }
+        Piece& p = *e.piece;
+        Rasterizer::s_madeScene = p.made.get();
+        const Rasterizer::Borrow with(*p.word, *p.stamp);
+        const CRect got = p.word->DrawNow(p.to, p.clip, p.mask, p.at.x, p.at.y, p.colours, p.body, p.border, p.typ, p.paint, p.maskAt, p.blend, p.dither);
+        *e.around.glow |= got;
+    }
+    DrawGlows();
+    work.clear();
+    m_lineBegins();
+    now.Set();
+    Rasterizer::s_madeScene = made;
+    Rasterizer::s_ditherAt = dither;
+    s_list = this;
+}
+#endif
+
 void DrawList::WorkOff(Reason why)
 {
+#if VSFM_WEB_CANVAS
+    m_read.clear();
+#endif
+    if(why != End) m_alone = false;
     if(!m_entries.empty())
     {
         if(why != End) m_early[why]++;
@@ -203,7 +269,7 @@ void DrawList::WorkOff(Reason why)
             e.around.Set();
             if(!e.piece)
             {
-#if VSFM_NATIVE_GPU
+#if VSFM_CANVAS
                 if(canvas) return e.onCanvas(*canvas);
 #endif
                 e.then();
@@ -218,13 +284,14 @@ void DrawList::WorkOff(Reason why)
             if(done) *e.around.glow |= got;
             return done;
         };
-#if VSFM_NATIVE_GPU
+#if VSFM_CANVAS
         // The pieces that the GPU can draw wait on the canvas until one comes that it cannot, or that looks at the picture
         vsfm::gpu::CanvasHost* const canvas = OnCanvas(back.work);
         size_t first = 0; // of those that wait there
         auto finish = [&](size_t end)
         {
-            if(canvas && !canvas->Empty()) canvas->Draw([&]() { for(size_t k = first; k < end; k++) draw(back.work[k], NULL); });
+            if(canvas && !canvas->Empty()) canvas->Draw([&]() { for(size_t k = first; k < end; k++) draw(back.work[k], NULL); }, m_alone && end == back.work.size());
+            m_alone = false;
             first = end;
         };
         for(size_t i = 0; i < back.work.size(); i++)
@@ -249,6 +316,7 @@ void DrawList::WorkOff(Reason why)
                 }
             }
             finish(i);
+            m_alone = false;
             if(canvas) canvas->Left(off);
             draw(e, NULL);
         }

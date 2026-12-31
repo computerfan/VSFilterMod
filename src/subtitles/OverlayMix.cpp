@@ -2,6 +2,13 @@
 #include "stdafx.h"
 #include <array>
 #include "OverlayMix.h"
+#ifdef __EMSCRIPTEN__
+#include "NativeBackend.h"
+#if VSFM_WEB_CANVAS
+#include "CanvasClient.h"
+#include "DrawList.h"
+#endif
+#endif
 #include "WebStroke.h"
 #include "MatteDepth.h"
 #include "StillNoise.h"
@@ -4838,7 +4845,7 @@ static __declspec(noinline) int ClipCoverage16(const MOD_MOVEVC& c, const byte* 
 }
 #endif
 
-#if VSFM_NATIVE_GPU
+#if VSFM_CANVAS
 static __forceinline DWORD CoverAt(const byte* s, bool body)
 {
     return body ? s[0] : s[1] > s[0] ? s[1] - s[0] : 0;
@@ -4863,8 +4870,12 @@ void PieceColours(const RasterizerNfo& I, COverlayGetter& Color, bool clipped, b
     if(g && !gran) slot = 1;
     const bool row = FillsRows(g, slot, gran, W, H, Body), corners = row && g->mode[slot] != 3;
     // (much noise has a GPU way of its own, here as in Mix)
+#if VSFM_WEB_CANVAS
+    const DWORD* const noise = NULL;
+#else
     vsfm::gpu::Fill device;
     const DWORD* const noise = row && !corners ? device.Get(*g, slot, W, H, base, (ptrdiff_t)2 * I.overlayp) : NULL;
+#endif
     auto rows = [&](int r0, int r1)
     {
         for(int r = r0; r < r1; r++)
@@ -6352,6 +6363,187 @@ void DrawBloom(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha
     glows[to].pieces.push_back(std::move(piece));
 }
 
+#ifdef __EMSCRIPTEN__
+// Light that the browser's GPU has worked out (libass-vmod/web/light.mjs): a word for each pixel, 1 - exp(-light) of its
+// blue, green and red in 10, 11 and 11 bits
+namespace
+{
+    struct LightPasses
+    {
+        std::vector<vmod::LightPass> list;
+        int n = 20;
+        LightPasses& next(uint32_t shader, uint32_t x, uint32_t y)
+        {
+            list.push_back(vmod::LightPass{ shader, x, y, 0, {} });
+            n = 0;
+            return *this;
+        }
+        LightPasses& over(uint32_t shader, int w, int h) { return next(shader, (w + 7) / 8, (h + 7) / 8); }
+        LightPasses& operator<<(int v) { list.back().values[n++] = (uint32_t)v; return *this; }
+        LightPasses& operator<<(float v) { memcpy(&list.back().values[n++], &v, 4); return *this; }
+        LightPasses& operator<<(const BloomBox& b) { return *this << b.x0 << b.y0 << b.x1 << b.y1; }
+    };
+    enum LightStep : uint32_t { LightHalf, LightBlur, LightSum, LightGlow, LightRays, LightBack, LightShine };
+
+    inline void LightOf(uint32_t w, float g[3])
+    {
+        g[0] = (w & 1023) * (1 / 1023.0f);
+        g[1] = (w >> 10 & 2047) * (1 / 2047.0f);
+        g[2] = (w >> 21) * (1 / 2047.0f);
+    }
+    template<int S> inline __m128i LightOver(__m128i px, __m128 g, __m128 d)
+    {
+        const __m128i v = _mm_and_si128(_mm_srli_epi32(px, S), _mm_set1_epi32(255));
+        const __m128 rest = _mm_cvtepi32_ps(_mm_sub_epi32(_mm_set1_epi32(255), v));
+        return _mm_slli_epi32(_mm_add_epi32(v, _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(g, rest), d))), S);
+    }
+    // a[x0 .. x1) screened onto dst[x0 .. x1), which begins at column X0 of the picture; bay: the dither of its row
+    void LayLight(DWORD* dst, const uint32_t* a, int x0, int x1, int X0, const float* bay, int& lo, int& hi)
+    {
+        int x = x0;
+        const int ph = X0 + x0;
+        const __m128 d = _mm_setr_ps(bay[ph & 3], bay[(ph + 1) & 3], bay[(ph + 2) & 3], bay[(ph + 3) & 3]);
+        for (; x + 4 <= x1; x += 4)
+        {
+            const __m128i w = _mm_loadu_si128((const __m128i*)(a + x));
+            const int am = ~_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(w, _mm_setzero_si128()))) & 15;
+            if (!am) continue;
+            const __m128i px = _mm_loadu_si128((const __m128i*)(dst + x));
+            const __m128 g0 = _mm_mul_ps(_mm_cvtepi32_ps(_mm_and_si128(w, _mm_set1_epi32(1023))), _mm_set1_ps(1 / 1023.0f));
+            const __m128 g1 = _mm_mul_ps(_mm_cvtepi32_ps(_mm_and_si128(_mm_srli_epi32(w, 10), _mm_set1_epi32(2047))), _mm_set1_ps(1 / 2047.0f));
+            const __m128 g2 = _mm_mul_ps(_mm_cvtepi32_ps(_mm_srli_epi32(w, 21)), _mm_set1_ps(1 / 2047.0f));
+            __m128i o = _mm_and_si128(px, _mm_set1_epi32((int)0xff000000));
+            o = _mm_or_si128(o, LightOver<0>(px, g0, d));
+            o = _mm_or_si128(o, LightOver<8>(px, g1, d));
+            o = _mm_or_si128(o, LightOver<16>(px, g2, d));
+            _mm_storeu_si128((__m128i*)(dst + x), o);
+            if (x < lo) lo = x;
+            if (x + 4 > hi) hi = x + 4;
+        }
+        for (; x < x1; x++)
+        {
+            if (!a[x]) continue;
+            float g[3];
+            LightOf(a[x], g);
+            DWORD o = dst[x] & 0xff000000;
+            for (int c = 0; c < 3; c++)
+            {
+                const int v = dst[x] >> (8 * c) & 0xff;
+                o |= (DWORD)(v + (int)(g[c] * (255 - v) + bay[(X0 + x) & 3])) << (8 * c);
+            }
+            dst[x] = o;
+            if (x < lo) lo = x;
+            if (x + 1 > hi) hi = x + 1;
+        }
+    }
+
+    // What was made last, with what it was made from: a word that stands still has the same glow in the next frame
+    struct LightKept
+    {
+        std::vector<float> in;
+        std::vector<uint32_t> out;
+        double key[20] = {};
+        bool valid = false;
+        // rows of n floats, pitch floats apart
+        bool same(const double (&k)[20], const float* from, size_t pitch, size_t n, int rows) const
+        {
+            if (!valid || memcmp(k, key, sizeof(key))) return false;
+            for (int y = 0; y < rows; y++) if (memcmp(&in[y * n], from + y * pitch, n * sizeof(float))) return false;
+            return true;
+        }
+        void take(const double (&k)[20], const float* from, size_t pitch, size_t n, int rows)
+        {
+            valid = false;
+            memcpy(key, k, sizeof(key));
+            in.resize(n * rows);
+            for (int y = 0; y < rows; y++) memcpy(&in[y * n], from + y * pitch, n * sizeof(float));
+        }
+        void done(bool ok)
+        {
+            valid = ok;
+            if (in.size() > (1u << 21)) { std::vector<float>().swap(in); valid = false; }
+        }
+    };
+    thread_local LightKept s_glowKept, s_raysKept;
+
+    // The light of a glow as DrawGlow makes it. light: w x h pixels, not 0 in the box lit. seen: which part of these the result is
+    const uint32_t* WebGlow(const BloomGlow& g, const float* light, int w0, int h0, const BloomBox& lit, float least, RECT& seen)
+    {
+        const int N = g.N, kr = g.kernel(), lw = lit.x1 - lit.x0, lh = lit.y1 - lit.y0;
+        int w[8], h[8];
+        BloomBox has[8], from[8];
+        w[0] = w0; h[0] = h0;
+        for (int k = 0; k < N; k++)
+        {
+            BloomBox b = lit;
+            if (k)
+            {
+                w[k] = (w[k - 1] + 1) / 2; h[k] = (h[k - 1] + 1) / 2;
+                const BloomBox& p = has[k - 1];
+                b.x0 = p.x0 / 2; b.y0 = p.y0 / 2; b.x1 = min(w[k], (p.x1 + 1) / 2); b.y1 = min(h[k], (p.y1 + 1) / 2);
+            }
+            from[k] = b;
+            has[k].x0 = max(0, b.x0 - kr); has[k].y0 = max(0, b.y0 - kr);
+            has[k].x1 = min(w[k], b.x1 + kr); has[k].y1 = min(h[k], b.y1 + kr);
+        }
+        BloomBox sums[8];
+        sums[N - 1] = has[N - 1];
+        for (int k = N - 2; k >= 0; k--)
+        {
+            const BloomBox& c = sums[k + 1];
+            sums[k].x0 = max(0, min(2 * c.x0 - 2, has[k].x0)); sums[k].y0 = max(0, min(2 * c.y0 - 2, has[k].y0));
+            sums[k].x1 = min(w[k], max(2 * c.x1 + 2, has[k].x1)); sums[k].y1 = min(h[k], max(2 * c.y1 + 2, has[k].y1));
+        }
+        const BloomBox& all = sums[0];
+        seen.left = all.x0; seen.top = all.y0; seen.right = all.x1; seen.bottom = all.y1;
+        const int sw = all.x1 - all.x0, sh = all.y1 - all.y0;
+        const float K = g.pieces[0]->K;
+        const double key[20] = { (double)w0, (double)h0, (double)lit.x0, (double)lit.y0, (double)lit.x1, (double)lit.y1, (double)N, g.R, g.F, K, least };
+        const float* const first = light + ((size_t)lit.y0 * w0 + lit.x0) * 3;
+        LightKept& kept = s_glowKept;
+        if (kept.same(key, first, (size_t)w0 * 3, (size_t)lw * 3, lh)) return kept.out.data();
+        double products = 0;
+        for (int k = 0; k < N; k++)
+            products += 3.0 * (2 * kr + 1) * ((double)(has[k].x1 - has[k].x0) * (from[k].y1 - from[k].y0) + (double)(has[k].x1 - has[k].x0) * (has[k].y1 - has[k].y0));
+        if (!vmod::webLightAvailable(products / 3000 + 0.012 * sw * sh)) return NULL;
+
+        // where things are in the device's storage: the light, the weights, the levels, one half of a blur, and what comes back
+        const std::vector<float> kw = g.weights();
+        double words = 3.0 * lw * lh + kw.size() + 3.0 * w0 * h0 + (double)sw * sh;
+        for (int k = 0; k < N; k++) words += 3.0 * w[k] * h[k];
+        if (words > (1 << 28)) return NULL;
+        const int weights = 3 * lw * lh;
+        int at[8], end = weights + (int)kw.size();
+        for (int k = 0; k < N; k++) { at[k] = end; end += 3 * w[k] * h[k]; }
+        const int between = end, out = between + 3 * w0 * h0;
+        LightPasses p;
+        for (int k = 0; k < N; k++)
+        {
+            const BloomBox& b = from[k];
+            BloomBox along = b;
+            along.x0 = has[k].x0; along.x1 = has[k].x1;
+            if (k) p.over(LightHalf, b.x1 - b.x0, b.y1 - b.y0) << at[k - 1] << w[k - 1] << h[k - 1] << has[k - 1] << at[k] << w[k] << b;
+            p.over(LightBlur, along.x1 - along.x0, along.y1 - along.y0) << (k ? at[k] : -3 * (lit.y0 * lw + lit.x0)) << (k ? w[k] : lw) << b
+                << between << w[k] << along << kr << weights << 0;
+            p.over(LightBlur, has[k].x1 - has[k].x0, has[k].y1 - has[k].y0) << between << w[k] << along << at[k] << w[k] << has[k] << kr << weights << 1;
+        }
+        for (int k = N - 2; k >= 0; k--)
+            p.over(LightSum, sums[k].x1 - sums[k].x0, sums[k].y1 - sums[k].y0) << at[k + 1] << w[k + 1] << h[k + 1] << sums[k + 1] << at[k] << w[k]
+                << has[k] << sums[k] << (k == N - 2 ? g.share(N - 1) : 1.0f) << g.share(k);
+        const float one = N == 1 ? g.share(0) : 1.0f;
+        p.over(LightGlow, sw, sh) << at[0] << w0 << all << out << K * one << least / one;
+
+        kept.take(key, first, (size_t)w0 * 3, (size_t)lw * 3, lh);
+        kept.out.resize((size_t)sw * sh);
+        const vmod::LightJob job = { { kept.in.data(), kw.data() }, { (uint32_t)weights, (uint32_t)kw.size() }, { 0, (uint32_t)weights },
+                                     (uint32_t)(out + sw * sh), p.list.data(), (uint32_t)p.list.size(), (uint32_t)out, (uint32_t)(sw * sh), kept.out.data() };
+        const bool ok = vmod::runWebLight(job);
+        kept.done(ok);
+        return ok ? kept.out.data() : NULL;
+    }
+}
+#endif
+
 static void DrawGlow(const BloomGlow& g, RECT& out)
 {
     out.left = out.top = out.right = out.bottom = 0;
@@ -6457,6 +6649,33 @@ static void DrawGlow(const BloomGlow& g, RECT& out)
             out.left = X0 + hitBox.x0; out.top = Y0 + hitBox.y0; out.right = X0 + hitBox.x1; out.bottom = Y0 + hitBox.y1;
         }
     };
+#ifdef __EMSCRIPTEN__
+    if (HK == 1)
+    {
+        RECT seen;
+        if (const uint32_t* const light = WebGlow(g, L0.p, bw, bh, litBox, least, seen))
+        {
+            const int sw = seen.right - seen.left;
+            hit.assign((seen.bottom - seen.top + BAND - 1) / BAND + 1, BloomBox());
+            vsfm::ParallelRows(seen.bottom - seen.top, sw, [&](int r0, int r1)
+            {
+                std::vector<DWORD> was;
+                for (int r = r0; r < r1; r++)
+                {
+                    const int y = seen.top + r;
+                    DWORD* const dst = (DWORD*)((char*)g.bits + (ptrdiff_t)(Y0 + y) * g.pitch) + X0 + seen.left;
+                    if (g.shares) was.assign(dst, dst + sw);
+                    int lo = INT_MAX, hi = INT_MIN;
+                    LayLight(dst, light + (size_t)r * sw, 0, sw, X0 + seen.left, s_bayer4[(Y0 + y) & 3], lo, hi);
+                    if (lo < hi) { hit[r0 / BAND].add(seen.left + lo, y); hit[r0 / BAND].add(seen.left + hi - 1, y); }
+                    if (g.shares) shareRow(was.data(), dst, sw);
+                }
+            }, BAND);
+            bounds();
+            return;
+        }
+    }
+#endif
     if(S.field.match(L0.p,bw,bh,litBox,N,R,F))
     {
         screenImage(N==1 ? S.acc : S.tmp,S.field.result);
@@ -7215,6 +7434,52 @@ namespace
         }
         return true;
     }
+#ifdef __EMSCRIPTEN__
+    // The same light by the browser's GPU, laid on by LayLight: sc.A to a word for each of the bw x bh pixels. su, sv: the source from
+    // the first of these
+    static const uint32_t* WebRays(RaysScratch& sc, const RaysPlace& at, double Z, float norm, double su, double sv)
+    {
+        const int cw = at.cw, ch = at.ch, cwp = cw + 2, aw = at.ax1 - at.ax0, ah = at.ay1 - at.ay0;
+        if (aw <= 0 || ah <= 0 || fabs(at.U) > 20000 || fabs(at.V) > 20000) return NULL;
+        const double key[20] = { at.U, at.V, Z, (double)cw, (double)ch, (double)at.ax0, (double)at.ay0, (double)at.ax1, (double)at.ay1,
+                                 (double)at.bw, (double)at.bh, (double)at.f, norm, su, sv };
+        const float* const first = &sc.A[((size_t)(at.ay0 + 1) * cwp + at.ax0 + 1) * 4];
+        LightKept& kept = s_raysKept;
+        if (kept.same(key, first, (size_t)cwp * 4, (size_t)aw * 4, ah)) return kept.out.data();
+        RaysPath path;
+        if (!path.make(cw, ch, at.ax0, at.ay0, at.ax1, at.ay1, at.U, at.V, Z)) return NULL;
+        const int nr = path.nr, nt = path.nt;
+        if (!vmod::webLightAvailable(0.008 * nr * nt + 0.03 * cw * ch + 0.006 * at.bw * at.bh)) return NULL;
+        const double words = 4.0 * aw * ah + 7.0 * nr + 3.0 * nr * nt + 3.0 * cw * ch + (double)at.bw * at.bh;
+        if (words > (1 << 28)) return NULL;
+        sc.co.resize((size_t)nr * 13);
+        sc.ci.assign(nr, 0);
+        float* const E = sc.co.data(), * const steps = E + 6 * (size_t)nr;
+        for (size_t i = 0; i < (size_t)nr * 13; i++) E[i] = 0;
+        path.steps(E, E + nr, E + 2 * nr, E + 3 * nr, E + 4 * nr, E + 5 * nr, sc.ci.data());
+        for (int k = 0; k < nr; k++)
+        {
+            for (int i = 0; i < 6; i++) steps[7 * k + i] = E[(size_t)i * nr + k];
+            memcpy(steps + 7 * k + 6, &sc.ci[k], 4);
+        }
+        const int in = 4 * aw * ah, rays = in + 7 * nr, back = rays + 3 * nr * nt, out = back + 3 * cw * ch;
+        BloomBox cells;
+        cells.x0 = at.ax0; cells.y0 = at.ay0; cells.x1 = at.ax1; cells.y1 = at.ay1;
+        LightPasses p;
+        p.next(LightRays, (nt + 63) / 64, 1) << 0 << aw << cells << (float)at.U << (float)at.V << (int)path.R0 << nr << nt
+            << (float)path.th0 << (float)path.dth << in << path.L0 << rays;
+        p.over(LightBack, cw, ch) << rays << back << cw << ch << (float)at.U << (float)at.V << (int)path.R0 << nr << nt
+            << (float)path.th0 << (float)path.dth << (path.inside ? 1 : 0);
+        p.over(LightShine, at.bw, at.bh) << back << cw << ch << at.f << at.bw << at.bh << (float)su << (float)sv << norm << out;
+        kept.take(key, first, (size_t)cwp * 4, (size_t)aw * 4, ah);
+        kept.out.resize((size_t)at.bw * at.bh);
+        const vmod::LightJob job = { { kept.in.data(), steps }, { (uint32_t)in, (uint32_t)(7 * nr) }, { 0, (uint32_t)in }, (uint32_t)(out + at.bw * at.bh),
+                                     p.list.data(), (uint32_t)p.list.size(), (uint32_t)out, (uint32_t)(at.bw * at.bh), kept.out.data() };
+        const bool ok = vmod::runWebLight(job);
+        kept.done(ok);
+        return ok ? kept.out.data() : NULL;
+    }
+#endif
 }
 
 void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha, bool Body, const RECT& lim,
@@ -7409,6 +7674,68 @@ void DrawRays(RasterizerNfo* Info, COverlayGetter* Color, COverlayGetter* Alpha,
         // the polar grid: the distances from the source that reach the box, and the angles of the light's support (all
         // round if the source is in it); a cell apart at the far end both ways
         const bool avx2 = vsfm::HasAVX2();
+#ifdef __EMSCRIPTEN__
+        if (const uint32_t* const light = HK == 1 ? WebRays(sc, at, Z, norm, S.u - X0, S.v - Y0) : NULL)
+        {
+            std::vector<DWORD> was;
+            for (int yy = 0; yy < bh; yy++)
+            {
+                const int Yfr = Y0 + yy, oy = Yfr - Info->fy;
+                const uint32_t* const a = light + (size_t)yy * bw;
+                const float* const covRow = oy >= 0 && oy < h ? &cov[(size_t)oy * w] : NULL;
+                // the columns that the letters may hide
+                const int l0 = covRow ? max(0, min(bw, Info->fx - X0)) : bw, l1 = covRow ? max(l0, min(bw, Info->fx + w - X0)) : bw;
+                if (To)
+                {
+                    const size_t to = (size_t)To->box.Width() * (Yfr - To->box.top) + X0 - To->box.left;
+                    for (int x = 0; x < bw; x++)
+                    {
+                        if (!a[x]) continue;
+                        const float hide = x >= l0 && x < l1 ? 1 - covRow[X0 + x - Info->fx] : 1.0f;
+                        if (hide <= 0) continue;
+                        float g[3];
+                        LightOf(a[x], g);
+                        for (int c = 0; c < 3; c++) { float& v = To->plane[c][to + x]; v += (hide - v) * g[c]; }
+                    }
+                    continue;
+                }
+                DWORD* const dst = (DWORD*)((char*)Info->fbits + (ptrdiff_t)Yfr * Info->pitch) + X0;
+                DWORD* const underRow = covRow && Under ? Under + (size_t)oy * w : NULL;
+                if (Info->share) was.assign(dst, dst + bw);
+                int lo = INT_MAX, hi = INT_MIN;
+                const float* const bay = s_bayer4[Yfr & 3];
+                LayLight(dst, a, 0, l0, X0, bay, lo, hi);
+                for (int x = l0; x < l1; x++)
+                {
+                    const int ox = X0 + x - Info->fx;
+                    const float hide = 1 - covRow[ox];
+                    if (!a[x] || hide <= 0) continue;
+                    float g[3];
+                    LightOf(a[x], g);
+                    const float d = bay[(X0 + x) & 3];
+                    const DWORD up = hide < 1 ? underRow[ox] : dst[x];
+                    DWORD o = dst[x] & 0xff000000, lit = 0;
+                    for (int c = 0; c < 3; c++)
+                    {
+                        const int dv = dst[x] >> (8 * c) & 0xff, uv = up >> (8 * c) & 0xff;
+                        o |= (DWORD)min(255, dv + (int)(hide * g[c] * (255 - uv) + d)) << (8 * c);
+                        lit |= (DWORD)min(255, uv + (int)(g[c] * (255 - uv) + d)) << (8 * c);
+                    }
+                    if (more && hide < 1) underRow[ox] = lit;
+                    if (o == dst[x]) continue;
+                    dst[x] = o;
+                    lo = min(lo, x);
+                    hi = max(hi, x + 1);
+                }
+                LayLight(dst, a, l1, bw, X0, bay, lo, hi);
+                if (Info->share) shareRow(was.data(), dst, bw);
+                if (lo >= hi) continue;
+                if (out.right <= out.left) { out.left = X0 + lo; out.top = Yfr; out.right = X0 + hi; out.bottom = Yfr + 1; }
+                else { out.left = min(out.left, (LONG)(X0 + lo)); out.top = min(out.top, (LONG)Yfr); out.right = max(out.right, (LONG)(X0 + hi)); out.bottom = max(out.bottom, (LONG)(Yfr + 1)); }
+            }
+            continue;
+        }
+#endif
         if(!ProjectRays(sc,cw,ch,at.ax0,at.ay0,at.ax1,at.ay1,at.U,at.V,Z,avx2)) continue;
 
         // Every full-resolution line uses the same pairs of light cells
@@ -8699,10 +9026,44 @@ static void LateLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::m
     }
 }
 
+// the pixels that were kept, onto what `to` draws on
+static void GiveKept(const KeptRows& kept, LayerRows& to)
+{
+    const CRect r = kept.at;
+    vsfm::ParallelRows(r.Height(), r.Width(), [&](int r0, int r1)
+    {
+        float c[4][256];
+        const float* const all[4] = { c[0], c[1], c[2], c[3] };
+        for (int y = r0; y < r1; y++)
+            for (int x = 0; x < r.Width(); x += 256)
+            {
+                const int n = min(256, r.Width() - x);
+                const unsigned short* const d = &kept.to[((size_t)r.Width() * y + x) * 4];
+                for (int i = 0; i < n; i++)
+                {
+                    const float by = d[4 * i + 3] ? 1.0f / d[4 * i + 3] : 0;
+                    for (int k = 0; k < 3; k++) c[k][i] = d[4 * i + k] * by;
+                    c[3][i] = d[4 * i + 3] * (1 / 65535.0f);
+                }
+                to.Run(r.left + x, r.top + y, n, all);
+            }
+    }, 8, 16384);
+}
+
 CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::made::Scene& scene, const vsfm::made::Word& word,
                     const CRect* clips, int nclips, BYTE* pAlphaMask, const MOD_MOVEVC& mod_vc, MOD_BLEND mode, int fade, float light,
                     const MOD_GRADIENT* matte, const Rasterizer* lens, CPoint at)
 {
+#if VSFM_WEB_CANVAS
+    // (what reads or knows more of the picture than where it lies on it is drawn at once, after what waits)
+    DrawList* wait = DrawList::Current();
+    if (wait && ((matte && matte->matteChan >= MOD_GRADIENT::Front) || light >= 0 || scene.late || use.tag->Reads(vsfm::made::pVideo) || Rasterizer::DepthOf(spd.bits) || mod_vc.tiles))
+    {
+        wait->WorkOff(DrawList::Layers);
+        wait = NULL;
+    }
+    if (!wait)
+#endif
     DrawGlows();
     if (light == 0 && (mode == BLEND_ADD || mode == BLEND_SCREEN)) return CRect(0, 0, 0, 0); // adds nothing
     int box[4];
@@ -8712,6 +9073,81 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     CRect r(box[0], box[1], box[2], box[3]);
     const Lit3D* const lens3d = lens && lens->mLit.geo ? &lens->mLit : NULL; // the card the line is
     if (lens && !lens->Softens()) lens = NULL;
+#if VSFM_WEB_CANVAS
+    // Its pixels wait in the list for the pieces before them, and go to the GPU with those
+    if (wait)
+    {
+        if (lens)
+        {
+            int w, h, x, y, across, down;
+            lens->Coverage(at.x, at.y, w, h, x, y);
+            lens->SoftReach(r.Width(), r.Height(), r.left - x, r.top - y, across, down);
+            r.InflateRect(across, down);
+        }
+        r &= seen;
+        if (r.IsRectEmpty() || fade >= 255) return CRect(0, 0, 0, 0);
+        const std::shared_ptr<KeptRows> kept = std::make_shared<KeptRows>(r);
+        const MOD_GRADIENT* const onCard = lens && matte && matte->matteCard && matte->matteOwn && matte->matteChan <= 5 ? matte : NULL;
+        if (lens ? !KeepSoft(use, scene, word, *lens, at, *kept, onCard)
+                 : !vsfm::made::PaintLayer(use, scene, word, r.left, r.top, r.Width(), r.Height(), *kept)) return CRect(0, 0, 0, 0);
+        if (matte && !onCard)
+            vsfm::ParallelRows(r.Height(), r.Width(), [&](int r0, int r1)
+            {
+                for (int y = r0; y < r1; y++)
+                    for (int x = 0; x < r.Width(); x++)
+                    {
+                        unsigned short* const d = &kept->to[4 * ((size_t)r.Width() * y + x)];
+                        if (!d[3]) continue;
+                        double t[3];
+                        const bool each = matte->groupMatte(r.left + x, r.top + y, t);
+                        for (int k = 0; k < 4; k++)
+                        {
+                            const double by = !each ? t[0] : k < 3 ? t[k] : 1;
+                            if (by < 1) d[k] = by > 0 ? (unsigned short)(d[k] * by + 0.5) : 0;
+                        }
+                    }
+            }, 4, 4096);
+        const bool one = nclips == 1 && (clips[0] & r) == r;
+        if (!one || pAlphaMask || mod_vc.feather)
+        {
+            MOD_MOVEVC vc = mod_vc;
+            vc.hfull = r.Height();
+            vc.curpos = r.TopLeft();
+            vc.alphamask = pAlphaMask ? pAlphaMask + (ptrdiff_t)spd.w * r.top + r.left : NULL;
+            for (int y = r.top; y < r.bottom; y++)
+                for (int x = r.left; x < r.right; x++)
+                {
+                    unsigned short* const d = &kept->to[4 * ((size_t)r.Width() * (y - r.top) + x - r.left)];
+                    if (!d[3]) continue;
+                    bool in = false;
+                    for (int k = 0; k < nclips && !in; k++) in = x >= clips[k].left && x < clips[k].right && y >= clips[k].top && y < clips[k].bottom;
+                    const int cover = !in ? 0 : pAlphaMask || vc.feather ? vc.GetAlphaValue(x - r.left, r.bottom - y) : kCovered;
+                    if (cover < kCovered) for (int k = 0; k < 4; k++) d[k] = (unsigned short)(d[k] * (cover * (1.0f / kCovered)) + 0.5f);
+                }
+        }
+        const float opacity = (255 - fade) * (1.0f / 255);
+        const bool share = BlendShare();
+        const SubPicDesc onto = spd;
+        wait->Then([=]()
+        {
+            SubPicDesc back = onto;
+            LayerRows to(back, MOD_MOVEVC());
+            to.clips = &kept->at;
+            to.nclips = 1;
+            to.mask = NULL;
+            to.at = r;
+            to.mode = mode;
+            to.opacity = opacity;
+            to.light = -1;
+            to.isolated = s_isolated;
+            to.share = share;
+            to.film = false;
+            if (mode != BLEND_NORMAL) NotePictureRead();
+            GiveKept(*kept, to);
+        }, [=](vsfm::gpu::CanvasHost& canvas) { return canvas.AddPainted(onto, r, kept->to.data(), mode, opacity, share); }, &onto);
+        return r;
+    }
+#endif
     if (lens)
     {
         int w, h, x, y, across, down;
@@ -8771,24 +9207,7 @@ CRect DrawMadeLayer(SubPicDesc& spd, const vsfm::made::Use& use, const vsfm::mad
     {
         KeptRows kept(r);
         if (!KeepSoft(use, scene, word, *lens, at, kept, onCard)) return CRect(0, 0, 0, 0);
-        vsfm::ParallelRows(r.Height(), r.Width(), [&](int r0, int r1)
-        {
-            float c[4][256];
-            const float* const all[4] = { c[0], c[1], c[2], c[3] };
-            for (int y = r0; y < r1; y++)
-                for (int x = 0; x < r.Width(); x += 256)
-                {
-                    const int n = min(256, r.Width() - x);
-                    const unsigned short* const d = &kept.to[((size_t)r.Width() * y + x) * 4];
-                    for (int i = 0; i < n; i++)
-                    {
-                        const float by = d[4 * i + 3] ? 1.0f / d[4 * i + 3] : 0;
-                        for (int k = 0; k < 3; k++) c[k][i] = d[4 * i + k] * by;
-                        c[3][i] = d[4 * i + 3] * (1 / 65535.0f);
-                    }
-                    to.Run(r.left + x, r.top + y, n, all);
-                }
-        }, 8, 16384);
+        GiveKept(kept, to);
         return r;
     }
     // If video() reads the actual destination, keep it immutable until every

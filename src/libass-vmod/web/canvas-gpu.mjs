@@ -594,6 +594,26 @@ class GPUCanvas {
     return jobs<0 ? 1 : 2*jobs;
   }
 
+  // A picture from the GPU's memory, which another device has drawn
+  show({ width, height, bounds, bitmap }) {
+    if (this.error) throw new Error(this.error);
+    const { canvas, target, device } = this;
+    if (Math.max(width, height) > device.limits.maxTextureDimension2D)
+      throw new RangeError('WebGPU canvas is too large');
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    if (!this.copies) {
+      target.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: 'premultiplied',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST });
+      this.copies = true;
+    }
+    const texture = target.getCurrentTexture(), encoder = device.createCommandEncoder();
+    encoder.beginRenderPass({ colorAttachments: [{ view: texture.createView(), clearValue: [0,0,0,0], loadOp: 'clear', storeOp: 'store' }] }).end();
+    device.queue.submit([encoder.finish()]);
+    if (bitmap) device.queue.copyExternalImageToTexture({ source: bitmap },
+      { texture, origin: [bounds.left, bounds.top], premultipliedAlpha: true }, [bitmap.width, bitmap.height]);
+  }
+
   release() {
     this.target.unconfigure();
     this.device.destroy();

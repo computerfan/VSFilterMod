@@ -28,6 +28,23 @@ namespace {
 #ifdef __EMSCRIPTEN__
 extern "C" int vmod_run_webgpu(uint32_t* data, size_t words, const Pass* passes, int count);
 extern "C" int vmod_run_grid(const void* batch, int background);
+extern "C" int vmod_run_light(const void* job, int background);
+extern "C" int vmod_run_frame(void* packet, int whole, int film);
+EM_JS(int, web_frames, (), {
+    const f = Module['vmodGpu']?.frame;
+    if(!f || f.error || f.lost || f.use === false) return 0;
+    f.kept = null;
+    return 2 * f.id + (f.use === true);
+});
+EM_JS(int, web_frames_ready, (), {
+    const f = Module['vmodGpu'].frame;
+    f.prepare();
+    return f.ready || f.use === true ? 1 : 0;
+});
+EM_JS(void, web_frames_rest, (), { Module['vmodGpu']?.frame?.rest(); });
+EM_JS(int, web_kept, (), { return Module['vmodGpu']?.frame?.kept ? 1 : 0; });
+EM_JS(int, web_log, (const char* text), { const f = Module['vmodFrameLog']; if(f && text) f(UTF8ToString(text)); return f ? 1 : 0; });
+EM_JS(int, web_light, (), { return Module['vmodGpu']?.light ? 1 : 0; });
 #ifdef VMOD_PARTICLES
 extern "C" int vmod_run_particles(const void* config, const void* jobs, const void* atlas,
                                   const void* bins, void* pixels, int background);
@@ -211,7 +228,7 @@ public:
     std::mutex busy;
     bool pairedEdges = false;
 #ifdef __EMSCRIPTEN__
-    bool grids = false, byteGaussian = false, batchGaussian = false;
+    bool lights = false, grids = false, byteGaussian = false, batchGaussian = false;
     int firstGpuEdge() const { return pairedEdges ? 24 : 48; }
 #endif
 
@@ -253,6 +270,7 @@ public:
             device.reset(new WebDevice(type));
             pairedEdges=type>=3;
             grids=type>=4;
+            lights=grids && web_light();
             byteGaussian=type>=6;
             batchGaussian=type>=7;
         }
@@ -702,8 +720,65 @@ bool runWebGaussians(const Job* jobs, int count)
     return false;
 }
 
+WebFrames webFrames()
+{
+#ifndef VMOD_WEB_HELPERS
+    const Gpu* gpu=currentGpu();
+    if(gpu && gpu->grids && !gpu->failed)
+    {
+        const uint32_t there=web_frames();
+        return {there>>1,(there&1)!=0};
+    }
+#endif
+    return {0,false};
+}
+bool webFramesReady() { return web_frames_ready()!=0; }
+void restWebFrames() { web_frames_rest(); }
+bool webFrameKept() { return web_kept()!=0; }
+bool webFrameLog(const char* text) { return web_log(text)!=0; }
+
+int runWebFrame(void* packet, uint32_t passes, bool whole, bool film)
+{
+    Gpu* gpu=currentGpu();
+    const int result=vmod_run_frame(packet,whole,film);
+    if(result>0) gpu->dispatched.fetch_add(passes,std::memory_order_relaxed);
+    else if(result<0)
+    {
+        gpu->fallback.fetch_add(1,std::memory_order_relaxed);
+        if(result==-2) gpu->failed=true;
+    }
+    return result;
+}
+
+bool webLightAvailable(double cost)
+{
+#ifdef VMOD_WEB_HELPERS
+    if(!emscripten_is_main_runtime_thread()) return false;
+#endif
+    const Gpu* gpu=currentGpu();
+    return gpu && gpu->lights && !gpu->failed && cost>=(gpu->mode==1 ? 3000. : 300.);
+}
+
+bool runWebLight(const LightJob& job)
+{
+    Gpu* gpu=currentGpu();
+    // (as with the grids: the shaders are made while the CPU goes on, unless the caller has asked for the GPU)
+    const int result=vmod_run_light(&job,gpu->mode==1);
+    if(result>0) gpu->dispatched.fetch_add(job.count,std::memory_order_relaxed);
+    else if(result<0)
+    {
+        gpu->fallback.fetch_add(1,std::memory_order_relaxed);
+        gpu->lights=false;
+        if(result==-2) gpu->failed=true;
+    }
+    return result>0;
+}
+
 bool webGridAvailable(uint64_t work)
 {
+#ifdef VMOD_WEB_HELPERS
+    if(!emscripten_is_main_runtime_thread()) return false;
+#endif
     Gpu* gpu=currentGpu();
     return gpu && gpu->grids && !gpu->failed &&
         (gpu->mode!=1 || work>=4u*1024*1024);

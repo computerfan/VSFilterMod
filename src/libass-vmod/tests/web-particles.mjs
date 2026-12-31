@@ -242,7 +242,7 @@ export async function checkParticles(options, direct, WebGPUCoverage) {
   const cpu = await createRenderer(options);
   const counts = {};
   try {
-    const worker = await createWorkerRenderer({ ...options, gpu: 'webgpu' });
+    const worker = await createWorkerRenderer({ ...options, gpu: 'webgpu', wholeFrames: false });
     try {
       check(worker.info.gpuFeatures.includes('particles'), 'Missing WebGPU particles');
       for (const [name, script, expected] of cases) {

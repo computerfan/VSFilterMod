@@ -6,6 +6,12 @@ addToLibrary({
     ? new WebAssembly.Suspending((cfg, jobs, atlas, bins, pixels, background) =>
         Module['vmodGpu'].particles.run(HEAPU8, cfg, jobs, atlas, bins, pixels, background))
     : () => 0`,
+  vmod_run_frame: `=typeof WebAssembly.Suspending === 'function'
+    ? new WebAssembly.Suspending((packet, whole, film) => Module['vmodGpu'].frame.run(HEAPU8, packet, whole, film))
+    : () => 0`,
+  vmod_run_light: `=typeof WebAssembly.Suspending === 'function'
+    ? new WebAssembly.Suspending((job, background) => Module['vmodGpu'].light.run(HEAPU8, job, background))
+    : () => 0`,
   vmod_run_grid: `=typeof WebAssembly.Suspending === 'function'
     ? new WebAssembly.Suspending((batch, background) => Module['vmodGpu'].grid.run(HEAPU8, batch, background))
     : () => 0`,

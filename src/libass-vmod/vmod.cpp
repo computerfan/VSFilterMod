@@ -926,6 +926,21 @@ static int renderFrame(Vmod* ctx, double time_ms, void* pixels, size_t bytes, in
             return VMOD_NO_FONT;
         }
         const CRect r=CRect(box)&CRect(pic.vidrect);
+#if defined(__EMSCRIPTEN__) && !defined(VMOD_WEB_HELPERS)
+        if(ctx->gpu && vmod::webFrameKept())
+        {
+            // The picture has stayed on the GPU, and nothing was drawn here
+            if(overlay)
+            {
+                ctx->packedBounds.SetRectEmpty();
+                ctx->packedWidth=width;
+                ctx->separate=true;
+            }
+            if(region) *region=nullptr;
+            if(rect) *rect={r.left,r.top,r.right,r.bottom};
+            return VMOD_OK;
+        }
+#endif
 #if defined(VMOD_NATIVE_REGION) && defined(VMOD_FRAME_ROWS)
         if(pic.overlayBatch && PlainBatch::Current()==&plain)
         {

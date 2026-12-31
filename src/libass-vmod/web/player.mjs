@@ -59,9 +59,21 @@ export function present(canvas, frame) {
   const g = canvas.getContext('2d');
   if (!g) throw new Error('A 2D canvas is required');
   const { width, height, bounds: b } = frame;
-  const data = canvasPixels(canvas, frame.data);
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
+  if (frame.bitmap !== undefined) {
+    // A picture from the GPU's memory
+    g.save();
+    g.resetTransform();
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'copy'; // (nothing of the last frame is left)
+    if (frame.bitmap) g.drawImage(frame.bitmap, b.left, b.top);
+    else g.clearRect(0, 0, width, height);
+    g.restore();
+    previous.set(canvas, { ...b });
+    return;
+  }
+  const data = canvasPixels(canvas, frame.data);
   if (frame.stride == null) {
     previous.delete(canvas);
     g.putImageData(new ImageData(data, width, height), 0, 0);

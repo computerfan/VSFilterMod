@@ -115,7 +115,7 @@ Nothing else has to be installed. Without such a GPU, or when it fails, the CPU 
 
 ## What the GPU draws
 
-**Whole frames.** The CPU makes the shape of each word, its colours and its place. Then all of them go to the GPU in one trip. It lays them over the picture in their order, works out glows, rays, glass and the blur of the lens, and sends the picture back. DaVinci Resolve divides its work in a similar way: the CPU unpacks the video, and all image processing is the GPU's ([configuration guide](https://documents.blackmagicdesign.com/ConfigGuides/DaVinci_Resolve_15_Configuration_Guide.pdf)).
+**Whole frames.** The CPU makes the shape of each word, its colours and its place. Then all of them go to the GPU in one trip. It lays them over the picture in their order, works out glows, rays, glass and the blur of the lens, and sends the picture back. DaVinci Resolve divides its work in a similar way: the CPU unpacks the video, and all image processing is the GPU's ([configuration guide](https://documents.blackmagicdesign.com/ConfigGuides/DaVinci_Resolve_15_Configuration_Guide.pdf)). On web pages [the player of libass-vmod](libass-vmod-web.md#whole-frames) can do the same.
 
 - A frame has to take the CPU more than about 4 ms. Below that, the way there and back costs as much as it saves.
 - Only the squares of the picture that something is drawn on travel, 32 by 32 pixels each.

@@ -55,6 +55,7 @@ public:
         std::unique_ptr<Piece> piece;  // or else
         std::function<void()> then;
         std::function<bool(vsfm::gpu::CanvasHost&)> onCanvas; // or that on the GPU, if it can. False: not now
+        std::unique_ptr<SubPicDesc> onto; // where that draws, if it can come first
         const char* OffCanvas() const;
     };
 
@@ -79,9 +80,14 @@ public:
     // false: the piece cannot wait; it is to be drawn now, and what was waiting has been
     bool Put(Rasterizer& word, const SubPicDesc& to, const CRect& clip, BYTE* mask, CPoint at, const DWORD* colours, bool body,
              bool border, int typ, const MOD_GRADIENT& paint, const MOD_MOVEVC& maskAt, MOD_BLEND blend, unsigned dither);
-    void Then(std::function<void()> what, std::function<bool(vsfm::gpu::CanvasHost&)> onCanvas = nullptr);
+    void Then(std::function<void()> what, std::function<bool(vsfm::gpu::CanvasHost&)> onCanvas = nullptr,
+              const SubPicDesc* onto = nullptr);
     void NextLine();
     void WorkOff(Reason why);
+#if VSFM_WEB_CANVAS
+    // A matte is about to be read: what waits for its picture alone is drawn now, and the frame goes on waiting
+    void Early(const void* matte);
+#endif
     void Drop(); // forgets all, as nothing of it is wanted any more
     void Left(long long bytes) { m_left += bytes; } // a word has left bitmaps of so many bytes to it
 
@@ -94,10 +100,14 @@ private:
     long long m_left;
     size_t m_pieces, m_others, m_direct;
     unsigned m_early[Reasons];
+    bool m_alone; // nothing of the frame has been drawn yet
     DrawList* const m_was;
 
     DrawList(const DrawList&);
     DrawList& operator=(const DrawList&);
     Entry& Add();
+#if VSFM_WEB_CANVAS
+    std::vector<const void*> m_read; // the mattes that waiting pieces will read
+#endif
     static vsfm::gpu::CanvasHost* OnCanvas(const std::deque<Entry>& work);
 };
