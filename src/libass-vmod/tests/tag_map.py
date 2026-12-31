@@ -38,7 +38,10 @@ def parser(text):
 
 
 def index(rts, presets):
+    # The helpers before ParseSSATag ask for single tags. Only the switch
+    # of the parser itself has a case for each.
     body = parser(rts)
+    body = body[body.index('bool CRenderedTextSubtitle::ParseSSATag('):]
     shift = rts.count('\n', 0, rts.index(body))
     cases = {}
     for n, source in enumerate(body.splitlines(), shift + 1):
