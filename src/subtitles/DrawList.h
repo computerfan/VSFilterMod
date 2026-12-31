@@ -11,7 +11,8 @@
 // The one rule: whoever is about to change or read what a waiting entry needs works the list off first. A word that is
 // painted again may leave its bitmaps to the list (Rasterizer::Lend), so that is no such change.
 //
-// The list is off. The environment variable VSFILTERMOD_LIST switches it on: 1 uses it, `trace` also writes for each frame
+// A frame has a list when the GPU draws it (CanvasClient.h). The others have none, as what stands ready early can then be drawn
+// early. The environment variable VSFILTERMOD_LIST gives one to all: 1 uses it, `trace` also writes for each frame
 // how many entries there were and how often and why it was worked off before the end.
 class DrawList
 {

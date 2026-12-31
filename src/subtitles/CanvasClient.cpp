@@ -7,6 +7,7 @@
 #include "Rasterizer.h"
 #include "ComputeSession.h"
 #include "Parallel.h"
+#include <bitset>
 #include <cstdarg>
 #include <new>
 #include <unordered_map>
@@ -95,6 +96,11 @@ struct CanvasClient : Channel<canvas::Header>
     bool ready = false, dead = false, waiting = false, trace = false, check = false, patient = false, tables = false;
     int64_t freq = 0, patience = 0; // how long a test still waits for another script to let go of the GPU
     unsigned samples = 0;
+    // What a trip asks of the GPU: the modes, the shaders, and the ways that rays, glass and a lens go. proven: those that
+    // the processor has drawn as well
+    typedef std::bitset<256> Kinds;
+    Kinds proven;
+    unsigned trips = 0, tests = 0;       // in this frame; tests: those that the processor has drawn as well
     SubPicDesc to;                       // the size of them all
     std::vector<SubPicDesc> pictures;    // the frame, and layers of groups
     int picture = 0;                     // the one that the next piece goes to
@@ -178,6 +184,7 @@ struct CanvasClient : Channel<canvas::Header>
         Close();
         ready = tables = false;
         samples = 0;
+        proven.reset();
     }
 
     // The session ended for want of work: the next one is checked anew
@@ -1039,6 +1046,40 @@ struct CanvasClient : Channel<canvas::Header>
         ParallelRows((int)squares.size(), canvas::SquarePixels, [&](int a, int b) { Rows(a, b, what); }, 16, 131072);
     }
 
+    Kinds Asked() const
+    {
+        using namespace canvas;
+        Kinds k;
+        for(const std::vector<Waiting>* list : { &pieces, &lights })
+            for(const Waiting& w : *list)
+            {
+                const uint32_t mode = w.piece.flags >> ModeAt;
+                k.set(min(mode, 127u));
+                for(int i = 0; i < (int)ModeAt; ++i)
+                    if(w.piece.flags >> i & 1) k.set(128 + i);
+                if(mode == Layer) k.set(200 + min(w.piece.colours, 55u));
+            }
+        for(const Pass& p : order) k.set(136 + p.shader);
+        for(const Rays& r : rays) k.set(160 + r.lamp);
+        for(const Smeared& s : smeared)
+        {
+            for(const Rays& r : s.rays) k.set(160 + r.lamp);
+            // (both irises of a soft lens, or one alone, each on a smaller picture or not)
+            const auto& parts = s.steps.parts;
+            for(size_t i = 0; i < parts.size(); ++i) k.set(164 + 8 * (parts.size() > 1) + 4 * (i > 0) + 2 * parts[i].even + parts[i].scaled);
+        }
+        for(const Glass& g : panes)
+        {
+            const GlassPiece& q = g.glass;
+            k.set(180 + max(0, min(g.lens, 7)));
+            const bool ways[] = { g.lit, q.bevel > 0, q.own != 0, q.group != 0, q.share != 0, q.hdr > 0 };
+            for(int i = 0; i < _countof(ways); ++i)
+                if(ways[i]) k.set(188 + i);
+        }
+        k.set(194, pictures.size() > 1);
+        return k;
+    }
+
     // False: the processor has to draw the pieces
     bool Draw(const std::function<void()>& processor)
     {
@@ -1072,10 +1113,14 @@ struct CanvasClient : Channel<canvas::Header>
             return false;
         }
         tables = true;
+        ++trips;
         const int64_t t2 = Now();
-        if(check || samples < 2)
+        const Kinds asked = Asked();
+        if(check || samples < 2 || (asked & ~proven).any())
         {
+            proven |= asked;
             ++samples;
+            ++tests;
             processor();
             DrawGlowsAlone();
             DrawGlass();
@@ -1132,28 +1177,54 @@ void CanvasHost::Left(const char* why)
 CanvasHost::CanvasHost() = default;
 CanvasHost::~CanvasHost() = default;
 
-bool CanvasHost::Wanted()
+void CanvasHost::Allow(bool on)
 {
-    wchar_t s[16];
-    const DWORD n = GetEnvironmentVariableW(L"VSFILTERMOD_CANVAS_BACKEND", s, _countof(s));
-    return n && n < _countof(s) && !_wcsicmp(s, L"vulkan");
+    client.reset();
+    choice = FrameChoice();
+    mode = Unknown;
+    allowed = on;
+    disabled = turn = false;
 }
 
-void CanvasHost::Tidy()
+void CanvasHost::Frame(const SubPicDesc& to)
 {
     if(client) client->Tidy();
+    turn = false;
+    if(mode == Unknown)
+    {
+        wchar_t s[16];
+        const DWORD n = Preference(L"VSFILTERMOD_CANVAS_BACKEND", allowed, s);
+        mode = !n || n >= _countof(s) ? Processor : !_wcsicmp(s, L"auto") ? Auto : !_wcsicmp(s, L"vulkan") ? Always : Processor;
+    }
+    if(mode == Processor || disabled) return;
+    if(mode == Always)
+    {
+        turn = true;
+        return;
+    }
+    const bool ready = choice.Wanted() && Ready(to);
+    if(disabled) return;
+    turn = choice.Next(ready);
+    if(client) client->trips = client->tests = 0;
+    begun = Now();
 }
 
-bool CanvasHost::Begin(const SubPicDesc& to)
+void CanvasHost::Done()
+{
+    if(mode != Auto || disabled) return;
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    const double ms = (Now() - begun) * 1000. / f.QuadPart;
+    const bool racing = choice.Racing();
+    choice.Done(ms, !turn || (client && client->trips && !client->tests));
+    if(racing && !choice.Racing() && client) client->Log(choice.Gpu() ? "selected" : "cpu");
+}
+
+bool CanvasHost::Ready(const SubPicDesc& to)
 {
     if(disabled || to.bpp != 32 || to.w <= 0 || to.h <= 0 || CanvasClient::SquaresOf(to) > canvas::MostSquares) return false;
-    if(!client)
-    {
-        if(!Wanted()) disabled = true;
-        else client.reset(new(std::nothrow) CanvasClient);
-        if(!client) return false;
-    }
-    client->Clear();
+    if(!client) client.reset(new(std::nothrow) CanvasClient);
+    if(!client) return false;
     client->Tidy();
     // (a picture larger than those before)
     if(client->hdr && client->frame < CanvasClient::SquaresOf(to)) client->Rest("resize");
@@ -1178,17 +1249,22 @@ bool CanvasHost::Begin(const SubPicDesc& to)
             return false;
         }
     }
-    if(client->Ready())
-    {
-        client->to = to;
-        return true;
-    }
+    if(client->Ready()) return true;
     if(client->dead)
     {
         disabled = true;
         client.reset();
     }
     return false;
+}
+
+bool CanvasHost::Begin(const SubPicDesc& to)
+{
+    if(!turn) return false;
+    if(client) client->Clear();
+    if(!Ready(to)) return false;
+    client->to = to;
+    return true;
 }
 
 bool CanvasHost::Holds(const void* bits) const

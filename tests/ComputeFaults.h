@@ -37,6 +37,9 @@ struct ComputeFaults
     static bool preparing(const formulas::Header& p) { return p.prepare != 0; }
     static bool vkNoise(const formulas::Header&) { return false; }
     static void spoil(formulas::Header& p) { memset(formulas::DataOf(&p), 0x3f, 4ull*p.data); }
+    // whole frames that have light in them: glows, rays or glass
+    template<class Packet> static bool light(const Packet&) { return false; }
+    static bool light(const canvas::Header& p) { return p.field != 0; }
     static void spoil(canvas::Header& p) { memset(canvas::PictureOf(&p), 0xff, 4ull*p.squares*canvas::SquarePixels); }
     static void spoil(glass::Header& p) { memset(glass::PictureOf(&p), 0xff, 4ull*p.picture); }
     static bool preparing(const particles::Packet& p) { return p.prepare != 0; }
@@ -48,6 +51,12 @@ struct ComputeFaults
     {
         if(preparing(packet)) return (strcmp(name, "no-gl") || !vkNoise(packet)) && draw();
         if(vkNoise(packet) && (!strcmp(name, "slow-vk") || !strcmp(name, "no-gl"))) Sleep(125);
+        if(!strcmp(name, "light-different"))
+        {
+            const bool ok = draw();
+            if(ok && light(packet)) spoil(packet);
+            return ok;
+        }
         const bool late = !strncmp(name, "late-", 5);
         const bool probe = !strncmp(name, "probe-", 6);
         // Make the concurrent sample uncompetitive, then fail while

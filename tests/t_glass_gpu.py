@@ -108,7 +108,7 @@ def child(part, log):
 
 
 def run(part, **more):
-    env = {k: v for k, v in os.environ.items() if not k.startswith('VSFILTERMOD_') or k == 'VSFILTERMOD_DLL'}; env.update(VSFILTERMOD_GLASS_TRACE='1', PYTHONIOENCODING='utf-8', **more)
+    env = {k: v for k, v in os.environ.items() if not k.startswith('VSFILTERMOD_') or k == 'VSFILTERMOD_DLL'}; env.update(VSFILTERMOD_GLASS_TRACE='1', VSFILTERMOD_CANVAS_BACKEND='cpu', PYTHONIOENCODING='utf-8', **more)
     n, log = tempfile.mkstemp(prefix='vsfm_t_glass_gpu_', suffix='.txt')
     try:
         r = subprocess.run([sys.executable, '-X', 'utf8', os.path.abspath(__file__), part, log], env=env, stdout=subprocess.PIPE, stderr=n, encoding='utf-8', errors='replace', timeout=300)

@@ -88,10 +88,13 @@ def child(dll, mode, cycles):
     for name in list(os.environ):
         if name.startswith('VSFILTERMOD_') or name in ('VULKAN_SDK', 'VK_SDK_PATH'):
             del os.environ[name]
-    os.environ.update(VSFILTERMOD_PARTICLE_TRACE='1', VSFILTERMOD_NOISE_TRACE='1', VSFILTERMOD_GLASS_TRACE='1')
+    os.environ.update(VSFILTERMOD_PARTICLE_TRACE='1', VSFILTERMOD_NOISE_TRACE='1', VSFILTERMOD_GLASS_TRACE='1', VSFILTERMOD_CANVAS_TRACE='1')
+    # each part by itself, but for one case: glass goes with the frame when that is drawn whole
+    if mode in ('auto', 'no-vulkan', 'staging', 'reuse', 'vulkan', 'opengl'):
+        os.environ['VSFILTERMOD_CANVAS_BACKEND'] = 'cpu'
     if mode == 'cpu':
         os.environ['VSFILTERMOD_GPU_BACKEND'] = 'cpu'
-    if mode == 'reuse':
+    if mode in ('reuse', 'frames'):
         os.environ['VSFILTERMOD_GPU_BACKEND'] = 'vulkan'
     if mode in ('auto', 'no-vulkan', 'staging', 'close'):
         os.environ['VSFILTERMOD_GPU_BACKEND'] = 'auto'
@@ -135,7 +138,8 @@ def child(dll, mode, cycles):
                     if fault == 'hold-init' and count == 1:
                         time.sleep(.1)  # let the worker enter the simulated driver
                     if i == 0 and count > 1 and mode not in ('cpu', 'off'):
-                        time.sleep(.55)
+                        # until the driver is there, or else a fault has no turn. A start of OpenGL can take longer than 0.55 s
+                        time.sleep(1.2 if fault else .55)
                     if i == 4 and mode in ('auto', 'staging') and (not fault or fault in (
                             'different', 'status', 'slow-vk', 'no-gl', 'probe-different', 'vulkan-runtime')):
                         time.sleep(.6)  # second backend starts in the background
@@ -221,7 +225,7 @@ def main():
         ap.error('--cpu-only is incompatible with --require-device and --faults')
     check_resources(args.dll, args.cpu_only)
     expected = None
-    cases = [(m, '') for m in ['reference', 'cpu', 'off', 'auto', 'no-vulkan', 'staging', 'reuse', 'close']]
+    cases = [(m, '') for m in ['reference', 'cpu', 'off', 'auto', 'no-vulkan', 'staging', 'reuse', 'frames', 'close']]
     if args.faults:
         if b'VSFM_TEST_FAULT' not in args.dll.read_bytes():
             ap.error('build the test DLL with /p:VSFMGpuFaultTest=true')
@@ -269,6 +273,8 @@ def main():
         rendered_vk_noise = 'VSFM noise render backend=1' in trace or 'VSFM noise render-split backend=1' in trace
         result['glass_gpu'] = trace.count('VSFM glass render ')
         rendered = {'noise': result['noise_gpu'], 'particles': result['particle_gpu'], 'glass': result['glass_gpu']}
+        result['whole_frames'] = trace.count('VSFM canvas render ')
+        assert mode == 'frames' or not result['whole_frames'], (mode, trace)
         result['gl_checked'] = trace.count('VSFM noise verified backend=2')
         result['deferred_gl'] = trace.count('VSFM noise probe-gl ')
         if mode == 'reuse':
@@ -329,11 +335,13 @@ def main():
             assert ' mismatch ' not in trace, (mode, trace)
         # ('off' leaves the choice to the setting GPU, which is 0 unless the user of this PC has changed it)
         if mode == 'cpu' or args.cpu_only or mode == 'off' and not setting():
-            assert 'VSFM particles' not in trace and 'VSFM noise' not in trace and 'VSFM glass' not in trace
+            assert not any('VSFM ' + e in trace for e in ('particles', 'noise', 'glass', 'canvas')), (mode, trace)
         if mode == 'no-vulkan':
             assert not result['particle_gpu'] and not result['glass_gpu'] and 'VSFM noise verified backend=1' not in trace
             if args.require_device:
                 assert 'VSFM particles unavailable' in trace and 'VSFM glass unavailable' in trace
+        if args.require_device and mode == 'frames':
+            assert result['whole_frames'], trace
         if args.require_device and not fault and mode in ('auto', 'staging'):
             # (both were timed, and the processor may have won. The forced cases above and below need the card)
             assert result['particle_gpu'] or 'VSFM particles cpu ' in trace, (mode, trace)

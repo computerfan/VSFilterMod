@@ -1,6 +1,7 @@
 """The graphics card draws only where it was asked to, for one script at a time, and is let go when there is nothing to do.
 
-Without a card that can do it (as on GitHub) the processor draws all of this, and only the pictures are compared."""
+Each part is tried by itself, then whole frames. Without a card that can do it (as on GitHub) the processor draws all of this,
+and only the pictures are compared."""
 import os, re, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -16,9 +17,13 @@ SCENES = {'particles': shutter(24000, 360), 'noise': script(W, H, 1).replace(b'3
 TIMES = [.33 + k * .039 for k in range(12)]
 
 
-def child(mode):
+def child(mode, kind):
     """draws, and leaves the filter's own words on standard error"""
     dll = Dll()
+    if kind == 'frames':
+        for name in ('particles', 'noise'): del SCENES[name]
+    elif mode != 'off':
+        os.environ['VSFILTERMOD_CANVAS_BACKEND'] = 'cpu'
     os.environ['VSFILTERMOD_GPU_BACKEND'] = 'cpu'
     want = {}
     for name, data in SCENES.items():
@@ -62,10 +67,10 @@ def child(mode):
     print('same' if same else 'OTHER')
 
 
-def run(mode):
+def run(mode, kind='parts'):
     env = {k: v for k, v in os.environ.items() if not k.startswith('VSFILTERMOD_') or k == 'VSFILTERMOD_DLL'}
-    env.update(VSFILTERMOD_PARTICLE_TRACE='1', VSFILTERMOD_NOISE_TRACE='1', VSFILTERMOD_GLASS_TRACE='1')
-    r = subprocess.run([sys.executable, '-X', 'utf8', __file__, mode], env=env, capture_output=True, encoding='utf-8', errors='replace')
+    env.update(VSFILTERMOD_PARTICLE_TRACE='1', VSFILTERMOD_NOISE_TRACE='1', VSFILTERMOD_GLASS_TRACE='1', VSFILTERMOD_CANVAS_TRACE='1')
+    r = subprocess.run([sys.executable, '-X', 'utf8', __file__, mode, kind], env=env, capture_output=True, encoding='utf-8', errors='replace')
     if r.returncode or 'same' not in r.stdout:
         print(r.stderr[-3000:])
     return r.returncode == 0 and r.stdout.strip() == 'same', r.stderr
@@ -82,18 +87,25 @@ def main():
         print('(the setting GPU is on here)')
     else:
         check('VSFM' not in said, 'without the setting: no word of the card')
+    # (not all at the same time: they would wait for each other's work on the card)
     with ThreadPoolExecutor(2) as pool:
-        (same, said), (alone, one) = pool.map(run, ('three', 'one'))
-    check(alone, 'a script of each kind, with long rests: the pictures of the processor')
-    check(same, 'three scripts of each kind at once: the pictures of the processor')
+        for kind in ('parts', 'frames'):
+            (same, said), (alone, one) = pool.map(run, ('three', 'one'), (kind, kind))
+            of = ' of each kind' if kind == 'parts' else ', whole frames'
+            check(alone, 'a script%s, with long rests: the pictures of the processor' % of)
+            check(same, 'three scripts%s at once: the pictures of the processor' % of)
+            look(list(SCENES) if kind == 'parts' else ['canvas'], said, one)
+
+
+def look(names, said, one):
     before, _, after = said.partition('---')
-    for name in SCENES:
+    for name in names:
         if not re.search('VSFM %s (ready|verified)' % name, before):
             print('(no card for %s here)' % name)
             continue
 
         def count(word, text):
-            return len(re.findall('VSFM %s %s ' % (name, word), text))
+            return len(re.findall(r'VSFM %s %s\b(?!-)' % (name, word), text))
         check(count('launch', before) == 1 and count('busy', before) == 2, name + ': one of three has the card')
         check(count('launch', after) == 1 and count('render', after), name + ': let go for one that waits, which takes it')
         check(count('released', after) == 1, name + ': the first one finds out')
@@ -104,4 +116,4 @@ def main():
 
 
 if __name__ == '__main__':
-    child(sys.argv[1]) if len(sys.argv) > 1 else main()
+    child(*sys.argv[1:]) if len(sys.argv) > 1 else main()

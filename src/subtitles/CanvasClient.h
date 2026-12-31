@@ -2,6 +2,7 @@
 #include "NativeBackend.h"
 #if VSFM_NATIVE_GPU
 #include "OverlayMix.h"
+#include "FrameChoice.h"
 #include <functional>
 #include <memory>
 struct SharpCard;
@@ -15,21 +16,28 @@ struct CanvasClient;
 // has them drawn, all in one go. The picture goes to the GPU and back for that, but only the squares of it that a piece
 // reaches into.
 //
-// Of one script. Its frames are drawn one at a time. For now this is only there where the environment variable
-// VSFILTERMOD_CANVAS_BACKEND says `vulkan`, whatever the setting: some of what a frame can hold still has to come back to
-// the processor in between.
+// Of one script. Its frames are drawn one at a time. With the setting of the script's host, the times of whole frames say who
+// draws the next one (FrameChoice.h). The environment variable VSFILTERMOD_CANVAS_BACKEND stands above it.
 class CanvasHost
 {
     std::unique_ptr<CanvasClient> client;
+    FrameChoice choice;
+    enum Mode : char { Unknown, Processor, Always, Auto } mode = Unknown;
+    bool allowed = false;  // by the setting
     bool disabled = false; // it failed: the processor draws from here on
+    bool turn = false;     // this frame is the GPU's
+    int64_t begun = 0;
+    bool Ready(const SubPicDesc& to); // for a picture of this size. If not, it is started
 public:
-    static bool Wanted();
     CanvasHost();
     ~CanvasHost();
     CanvasHost(const CanvasHost&) = delete;
     CanvasHost& operator=(const CanvasHost&) = delete;
 
-    void Tidy();                       // for every frame
+    void Allow(bool on);               // the setting was changed: begins anew, after a failure too
+    void Frame(const SubPicDesc& to);  // a frame begins
+    void Done();                       // ... and is drawn
+    bool Turn() const { return turn; } // its pieces go to the list, and from there to the GPU
     bool Begin(const SubPicDesc& to);  // the GPU is ready for pieces that go there
     bool Empty() const;
     bool Holds(const void* bits) const; // pieces that wait go to the picture there

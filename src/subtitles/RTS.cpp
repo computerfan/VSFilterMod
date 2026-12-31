@@ -4286,6 +4286,7 @@ void CRenderedTextSubtitle::UseGpu(bool use, bool anew)
     m_scene->nativeGpu.Allow(use);
     m_scene->glass.Allow(use);
     m_scene->formulas.Allow(use);
+    m_scene->canvas.Allow(use);
 #endif
 }
 #endif
@@ -11036,8 +11037,14 @@ HRESULT CRenderedTextSubtitle::RenderFrame(SubPicDesc& spd, REFERENCE_TIME rt, d
     m_scene->nativeGpu.Tidy();
     m_scene->glass.Tidy();
     m_scene->formulas.Tidy();
-    m_scene->canvas.Tidy();
     if(m_dynamic) m_dynamic->Tidy();
+    // from here to the end its time counts
+    struct Timed
+    {
+        vsfm::gpu::CanvasHost& canvas;
+        Timed(vsfm::gpu::CanvasHost& c, const SubPicDesc& to) : canvas(c) { canvas.Frame(to); }
+        ~Timed() { canvas.Done(); }
+    } timed(m_scene->canvas, spd);
 #endif
 
     FrameDraw frame(*this, spd, rt, fps);

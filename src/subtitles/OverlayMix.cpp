@@ -4862,6 +4862,9 @@ void PieceColours(const RasterizerNfo& I, COverlayGetter& Color, bool clipped, b
     MOD_GRADIENT* g = !clipped && (gran == W || !gran) && W >= 96 ? Color.gradient(slot) : NULL;
     if(g && !gran) slot = 1;
     const bool row = FillsRows(g, slot, gran, W, H, Body), corners = row && g->mode[slot] != 3;
+    // (much noise has a GPU way of its own, here as in Mix)
+    vsfm::gpu::Fill device;
+    const DWORD* const noise = row && !corners ? device.Get(*g, slot, W, H, base, (ptrdiff_t)2 * I.overlayp) : NULL;
     auto rows = [&](int r0, int r1)
     {
         for(int r = r0; r < r1; r++)
@@ -4869,6 +4872,11 @@ void PieceColours(const RasterizerNfo& I, COverlayGetter& Color, bool clipped, b
             const int h = H - 1 - r;
             const byte* s = base + (ptrdiff_t)2 * I.overlayp * r;
             DWORD* const to = out + (size_t)W * r;
+            if(noise)
+            {
+                for(int x = 0; x < W; x++) to[x] = CoverAt(s + 2 * x, Body) ? noise[(size_t)W * r + x] : 0;
+                continue;
+            }
             if(row)
             {
                 memset(to, 0, 4 * (size_t)W);

@@ -19,9 +19,6 @@ static int Mode()
         const DWORD n = GetEnvironmentVariableW(L"VSFILTERMOD_LIST", s, _countof(s));
         if(n && n < _countof(s) && !wcscmp(s, L"trace")) return 2;
         if(n && n < _countof(s) && !wcscmp(s, L"1")) return 1;
-#if VSFM_NATIVE_GPU
-        if(vsfm::gpu::CanvasHost::Wanted()) return 1; // which gets its pieces from the list
-#endif
         return 0;
     }();
     return mode;
@@ -29,7 +26,15 @@ static int Mode()
 }
 
 DrawList* DrawList::Current() { return s_list; }
-bool DrawList::Wanted() { return Mode() != 0; }
+bool DrawList::Wanted()
+{
+#if VSFM_NATIVE_GPU
+    // (the GPU gets a frame's pieces from the list)
+    const vsfm::gpu::CanvasHost* const canvas = vsfm::gpu::CurrentCanvasHost();
+    if(canvas && canvas->Turn()) return true;
+#endif
+    return Mode() != 0;
+}
 DrawList::Pause::Pause() : was(s_list) { s_list = NULL; }
 DrawList::Pause::~Pause() { s_list = was; }
 

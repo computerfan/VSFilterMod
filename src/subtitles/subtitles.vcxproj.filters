@@ -286,6 +286,9 @@
     <ClInclude Include="CanvasClient.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="FrameChoice.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="FormulaClient.h">
       <Filter>Header Files</Filter>
     </ClInclude>

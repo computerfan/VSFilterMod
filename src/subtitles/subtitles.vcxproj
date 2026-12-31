@@ -315,6 +315,7 @@
     <ClInclude Include="GlassClient.h" />
     <ClInclude Include="GlassProtocol.h" />
     <ClInclude Include="CanvasClient.h" />
+    <ClInclude Include="FrameChoice.h" />
     <ClInclude Include="CanvasPasses.h" />
     <ClInclude Include="LensSteps.h" />
     <ClInclude Include="CanvasProtocol.h" />
