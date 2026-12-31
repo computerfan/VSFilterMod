@@ -42,6 +42,8 @@ struct Formulas
             vk.create(Download, (size_t)packet->mostData * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk.host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         }
         vk.bind(3, 8);
+        const Shader dots(VSFM_DOTS);
+        Compute::check(vk.add(static_cast<const uint32_t*>(dots.code), dots.bytes) == formulas::DotsSlot, "dots");
     }
 
     bool make(formulas::Header& p)

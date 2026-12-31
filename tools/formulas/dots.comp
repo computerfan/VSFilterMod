@@ -1,0 +1,49 @@
+#version 450
+// The dots of a tag's particles, on planes that its formulas read. src/subtitles/MadeTags.cpp, Made::Dots, draws the same
+// on the processor. A dot is (1 - d * d)^2, where d is 1 at its radius, times its values.
+//
+// The picture is cut into tiles of 16 x 16. The filter lists the dots of each tile in the order of the program, so that
+// the sums are rounded here as they are there.
+
+layout(local_size_x = 16, local_size_y = 8) in;
+
+layout(std430, binding = 0) buffer Planes { uint plane[]; };
+layout(std430, binding = 0) readonly buffer Fours { uvec4 four[]; }; // the same, by fours
+layout(std430, binding = 1) readonly buffer Params { uint p[]; };
+layout(push_constant) uniform Push { uint at, first; }; // where this call's numbers begin in p; the first row of this part of it
+
+// src/subtitles/FormulaProtocol.h: DotsWord. A dot is three fours: columns, rows, x, y; ix, iy, amount; its values
+const uint Width = 0, Height = 1, Out = 2, Pitch = 6, Dots = 7, Tiles = 8, Across = 9, Zero = 10;
+
+// what goes into another product is worked out first: formula.comp says why
+float held(const in float v) { return uintBitsToFloat(floatBitsToUint(v) ^ p[at + Zero]); }
+
+void main()
+{
+    const uvec2 q = gl_GlobalInvocationID.xy + uvec2(0, first);
+    if(q.x >= p[at + Width] || q.y >= p[at + Height]) return;
+    const uint tile = p[at + Tiles] + (q.y >> 4) * p[at + Across] + (q.x >> 4);
+    const uint end = plane[tile + 1], dots = p[at + Dots];
+    precise vec4 sum = vec4(0);
+    for(uint i = plane[tile]; i < end; i++)
+    {
+        const uint d = dots + plane[i] * 3;
+        const uvec4 place = four[d];
+        if(q.x < (place.x & 0xffffu) || q.x > place.x >> 16 || q.y < (place.y & 0xffffu) || q.y > place.y >> 16) continue;
+        const vec4 size = uintBitsToFloat(four[d + 1]);
+        precise const float y = (float(q.y) - uintBitsToFloat(place.w)) * size.y;
+        const float down = held(y);
+        precise const float rest = 1.0 - down * down;
+        if(!(rest > 0.0)) continue;
+        precise const float x = (float(q.x) - uintBitsToFloat(place.z)) * size.x;
+        const float along = held(x);
+        precise const float left = rest - along * along;
+        precise float g = max(left, 0.0);
+        g = g * g;
+        g = held(g) * size.z;
+        precise const vec4 light = held(g) * uintBitsToFloat(four[d + 2]);
+        sum += light;
+    }
+    const uint to = q.y * p[at + Pitch] + q.x;
+    for(uint c = 0; c < 4; c++) if(p[at + Out + c] != 0) plane[p[at + Out + c] + to] = floatBitsToUint(sum[c]);
+}

@@ -26,6 +26,19 @@ enum PictureWord : uint32_t {
 };
 constexpr uint32_t Pictures = 16, PicturesAt = CallWords, ConstantsAt = PicturesAt + Pictures * PictureWords;
 
+// The dots of particles, by tools/formulas/dots.comp: the numbers of such a call, and those of a dot. Its slot is DotsSlot.
+// Tiles: for each tile of 16 x 16, where its list begins in the planes, and at the end where the last one ends. A list holds
+// the numbers of its dots, in the order in which they are added
+enum DotsWord : uint32_t { DotsWidth, DotsHeight, DotsOut, DotsPitch = DotsOut + 4, DotsAt, DotsTiles, DotsAcross, DotsZero, DotsWords }; // DotsZero: as Zero
+struct Dot
+{
+    uint32_t columns, rows; // the first and the last one that it is on, 16 bits each
+    float x, y, ix, iy;     // ix, iy: 1 / its radius
+    float amount, unused, value[4];
+};
+static_assert(sizeof(Dot) == 48, "the dot of tools/formulas/dots.comp");
+constexpr uint32_t DotsSlot = 0;
+
 struct Program
 {
     uint32_t at, length, mask; // its operations: whole numbers in params[]; which of the four results are wanted

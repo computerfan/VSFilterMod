@@ -1,6 +1,6 @@
 """t_formula_gpu.py: the formulas of a script's own tags give the same picture on the GPU as on the processor, bit for bit: layers
-with passes and simulations, fills of eight and of sixteen bits, shapes, blends, clips, the samples of the docs, and formulas made
-at random out of all that a formula can say.
+with passes and simulations, fills of eight and of sixteen bits, shapes, blends, clips, the dots of
+particles, the samples of the docs, and formulas made at random out of all that a formula can say.
 
     python tests/t_formula_gpu.py [how many of the random ones, times 12]
 
@@ -27,6 +27,9 @@ def tag(*f, tags=r'\an5\pos(480,270)', text='Formula', more=''):
     return T(*f), line('{%s\\~my~a()%s}%s' % (tags, more, text))
 
 
+# the program of the sample sparks
+CODE = ''.join(q + '\n' for q in re.findall(r'(?m)^vmoe code \S+: \S+', (SAMPLES / 'sparks.ass').read_text('utf-8-sig'))).replace('my~sparks', 'my~a')
+SPARKS = '; many = 100; speed = 420; gravity = 900; life = 900 fixed; particles dot %s'
 SCENES = {
     'layer': tag('on layer behind; reach = 40', 'out = rgba(x / width, y / height, 0.4 + 0.3 * sin(t / 300 + x / 40), 0.8 * noise(x / 60, y / 60, t / 900, 3) + 0.4)'),
     'layer over, faint': tag('on layer over; reach = 60; fades = 1', 'd = length(x - posx, y - posy); out = rgba(1, 0.8, 0.5, exp(-d * d / 60000) * 0.35)', tags=r'\an5\pos(480,270)\fad(900,2000)'),
@@ -53,10 +56,21 @@ SCENES = {
     'drawn clip': tag('on layer over; reach = 80', 'out = rgba(fract(x / 32), 0.6, 0.2, 0.7)', tags=r'\an5\pos(480,270)\clip(m 200 200 l 700 180 600 400 250 380)'),
     'off the screen': tag('on layer behind; reach = 90; pass g 1/3', 'out = rgba(1, 0.5, g(x, y).r, 0.6)', tags=r'\an5\pos(60,30)'),
     'one place': tag('on layer over; reach = 20', 'out = rgba(body(480, 270), outline(posx + 40 * sin(t / 200), posy), x / width, 0.7)'),
+    'dots': tag('on layer over; blend add; reach = 500' + SPARKS % '1 stateless', 'g = dot(x, y); out = rgba(1 - exp(-g.r), 1 - exp(-g.g), 1 - exp(-g.b), min(g.r, 1))'),
+    'dots in steps': tag('on layer behind; reach = 500' + SPARKS % '1 every 33', 'g = dot(x, y); out = rgba(1, g.g, g.b * 3, min(g.r, 1))'),
+    'wide dots': tag('on layer behind; reach = 500' + SPARKS % '1/4 stateless', 'g = dot(x + 3 * sin(y / 9), y); out = rgba(1, 0.6, fract(g.g * 9), min(g.r * 2, 1))'),
+    'dots, one value': tag('on layer over; reach = 500' + SPARKS % '1 stateless', 'out = rgba(0.3, 0.7, 1, min(dot(x, y).g, 1))'),
+    'dots and passes': tag('on layer behind; reach = 500' + SPARKS % '1 stateless' + '; pass soft 1/2', 'g = soft(x, y); out = rgba(g.r, g.g, dot(x + 1, y).r, min(g.r + g.g, 1))'),
+    'dots at one place too': tag('on layer over; reach = 500' + SPARKS % '1 stateless', 'g = dot(x, y); out = rgba(1, 0.5 + dot(posx, posy - 60).r, g.g, min(g.r + 0.1, 1))'),
+    'dots, samples': tag('on layer over; reach = 500; samples 4' + SPARKS % '1 stateless', 'out = rgba(1, 0.8, 0.3, step(0.4, dot(x, y).r))'),
+    'dots, fill': tag('on fill' + SPARKS % '1 stateless', 'g = dot(x, y); out = rgba(g.r, g.g, 0.4, 1)'),
+    'dots, shape': tag('on shape; reach = 300' + SPARKS % '1 stateless', 'out = max(body(x, y), dot(x, y).r * 2)'),
+    'dots off the screen': tag('on layer over; reach = 500' + SPARKS % '1 stateless', 'g = dot(x, y); out = rgba(1, g.g, g.b, min(g.r, 1))', tags=r'\an5\pos(30,520)'),
     'waves': tag('on layer behind; reach = 60; sim s 1/2 every 25', 'out = rgba(0.3, 0.6, 1, abs(s(x, y).r) * 0.8)'),
     'waves, twice a step': tag('on layer behind; reach = 60; sim s 1/3 every 40 repeat 3; sim v 1/3 every 40', 'out = rgba(s(x, y).r, v(x, y).g, 1, abs(v(x, y).r))'),
 }
 MORE = {  # the formulas of the passes
+    'dots and passes': ['soft: out = sum(i, -6, 6, dot(x + i, y - i)) / 6'],
     'passes': ['wide: ' + BLUR + '; out = rgba(gx, x / width, 0, 0)', 'soft: out = sum(i, -9, 9, wide(x, y + i * 2) * exp(-i * i / 30)) / 9.7'],
     'off the screen': ['g: out = sum(i, -9, 9, body(x + i, y + i)) / 10'],
     'waves': ['s: a = s(x, y); n = s(x - px, y).r + s(x + px, y).r + s(x, y - px).r + s(x, y + px).r; out = rgba((n / 2 - a.g) * 0.97 + outline(x, y) * 0.05, a.r, 0, 0)'],
@@ -68,6 +82,7 @@ MORE = {  # the formulas of the passes
 def body(name):
     tags, lines = SCENES[name]
     tags += ''.join('vmoe formula my~a %s\n' % f for f in MORE.get(name, ()))
+    if 'particles' in tags: tags += CODE
     film = ''.join(line(FILM % (x, y, (x * 7919 + y * 104729) % 0xffffff), -1) for x in range(0, W, 160) for y in range(0, H, 90))
     return (head(W, H, tags) + film + lines).encode('utf-8-sig')
 

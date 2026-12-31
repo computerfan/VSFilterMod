@@ -3394,7 +3394,7 @@ static inline float* AddPoint(float* to, const float* v)
 // however it was come to
 PointRun::Points PointRun::ShowFree(const Use& u, const Scene& s, const Word& word)
 {
-    const size_t kLast = 4; // frames at hand: a line with \shutter draws several
+    const size_t kLast = 4; // frames at hand: the GPU and the processor may draw the same one, or a line with \shutter several
     const float time = std::max(0.0f, s.t);
     size_t k = 0;
     while(k < frames.size() && frames[k].first != time) k++;
@@ -3742,13 +3742,42 @@ static PointRun::Points ShowPoints(const Use& u, const Scene& s, const Word& wor
     return points;
 }
 
+// The points of a tag for one drawing. Its code is asked for them once, also where the GPU and the processor both draw them
+class Flock
+{
+    PointRun::Points points;
+    bool asked = false;
+public:
+    const std::vector<float>* Get(const Use& u, const Scene& s, const Word& word)
+    {
+        if(!asked) points = ShowPoints(u, s, word);
+        asked = true;
+        return points.get();
+    }
+    // about how many operations it takes to draw them on a picture of so many pixels
+    double Work(const Use& u, const Scene& s, const Word& word, double pixels)
+    {
+        size_t i = 0;
+        while(i < u.tag->passes.size() && !u.tag->passes[i].points) i++;
+        if(i == u.tag->passes.size() || !Get(u, s, word)) return 0;
+        const double part = u.tag->passes[i].part, across = 2 * s.sx / part, down = 2 * s.sy / part;
+        double all = 0;
+        for(size_t k = 0; k < points->size(); k += kPoint)
+        {
+            const double r = (*points)[k + 2];
+            all += std::min(std::max(r * across, 3.0) * std::max(r * down, 3.0), pixels / (part * part));
+        }
+        return 20 * all; // (a dot at a pixel)
+    }
+};
+
 
 // ---- drawing
 // what a tag's formulas are given and read for a word: the values, the glyphs, the frame and the passes, which are made here
 class Made
 {
 public:
-    Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, bool layer = false
+    Made(const Use& u, const Scene& s, const Word& word, Flock& flock, const int area[4], int marginX, int marginY, bool layer = false
 #ifdef MADE_NATIVE_GRID
          , vsfm::gpu::FormulaBatch* gpu = nullptr, unsigned mask = 15 // which of the last results are wanted
 #endif
@@ -3774,17 +3803,18 @@ private:
     std::unique_ptr<Memory> still;
 #ifdef MADE_NATIVE_GRID
 public:
-    long long apart = 0; // ticks of the clock for what the processor does in any case: letters, sims, particles
+    long long apart = 0; // ticks of the clock for what the processor does in any case: letters, sims, the particles' program
 private:
     vsfm::gpu::FormulaBatch* gpu = nullptr;
+    long long drawn = 0; // ... and for the dots, which the GPU can draw
 #endif
     void Glyphs(int q, const Scene& s, const Word& word);
     void Distances(const Scene& s, const Word& word, const int area[4]);
     void Make(int i, const Use& u, const Scene& s, const int area[4], int marginX, int marginY, int wanted);
-    bool Dots(int i, const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, int wanted);
+    bool Dots(int i, const Use& u, const Scene& s, const Word& word, Flock& flock, const int area[4], int marginX, int marginY, int wanted);
 };
 
-Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, bool layer
+Made::Made(const Use& u, const Scene& s, const Word& word, Flock& flock, const int area[4], int marginX, int marginY, bool layer
 #ifdef MADE_NATIVE_GRID
            , vsfm::gpu::FormulaBatch* batch, unsigned mask
 #endif
@@ -3851,7 +3881,7 @@ Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], in
     for(int i = 0; i < n; i++) sims = sims || (u.tag->passes[i].sim && wanted[pPasses + i]);
     if(sims) ShowSims(u, s, word, wanted, stores, &pics[0]);
     for(int i = 0; i < n; i++)
-        if(wanted[pPasses + i] && u.tag->passes[i].points && !Dots(i, u, s, word, area, marginX, marginY, wanted[pPasses + i])) return;
+        if(wanted[pPasses + i] && u.tag->passes[i].points && !Dots(i, u, s, word, flock, area, marginX, marginY, wanted[pPasses + i])) return;
 #ifdef VMOD_WEB_GRID
     // Only the final formula may see an unmaterialized plane. Grid() rules
     // out reads in Start(), and WebArea uses just the picture geometry.
@@ -3863,7 +3893,7 @@ Made::Made(const Use& u, const Scene& s, const Word& word, const int area[4], in
 #endif
 #ifdef MADE_NATIVE_GRID
     QueryPerformanceCounter(&ready);
-    apart = ready.QuadPart - began.QuadPart;
+    apart = ready.QuadPart - began.QuadPart - drawn;
     if(gpu) gpu->Skip(apart);
 #endif
     for(int i = 0; i < n; i++)
@@ -4124,15 +4154,37 @@ void Made::Materialize(const Use& u, const Scene& s, const Word& word, const int
 
 // the picture of the tag's points, over the same area as a pass's. A point is a soft dot, (1 - d * d)^2 with d = 1 at its
 // radius, times its values; dots add up. One that is smaller than the pixels is drawn wider and as much fainter
-bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int area[4], int marginX, int marginY, int wanted)
+bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, Flock& flock, const int area[4], int marginX, int marginY, int wanted)
 {
-    const PointRun::Points all = ShowPoints(u, s, word);
+    const std::vector<float>* const all = flock.Get(u, s, word);
     if(!all) return false;
     const std::vector<float>& points = *all;
+#ifdef MADE_NATIVE_GRID
+    struct Clock
+    {
+        long long& to;
+        LARGE_INTEGER from;
+        explicit Clock(long long& t) : to(t) { QueryPerformanceCounter(&from); }
+        ~Clock() { LARGE_INTEGER now; QueryPerformanceCounter(&now); to += now.QuadPart - from.QuadPart; }
+    } clock(drawn);
+    // (a number that holds for all pixels is worked out here, so what it reads has to be here)
+    bool there = gpu && gpu->Open();
+    for(size_t k = 0; there && k <= u.tag->passes.size(); k++)
+    {
+        const Program* const p = u.tag->Code(k);
+        there = !p || !(p->gridStill >> (pPasses + i) & 1);
+    }
+    // (16 bits for a column or a row)
+    there = there && area[2] - area[0] <= 65535 && area[3] - area[1] <= 65535;
+#endif
     const float kLeast = 1.5f;
     struct Dot { float x, y, ix, iy, amount; int x0, x1, y0, y1; };
-    std::vector<Dot> dots;
     const size_t n = points.size() / kPoint;
+    std::vector<Dot> dots;
+#ifdef MADE_NATIVE_GRID
+    std::vector<vsfm::gpu::formulas::Dot>* const list = there ? &gpu->DotList(n) : NULL;
+    if(!there)
+#endif
     dots.reserve(n);
 #ifdef VMOD_WEB_GRID
     if(!n) return true;
@@ -4148,6 +4200,9 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
         if((c1 - c0) * (r1 - r0) > kMostPixels) continue;
         work = 0;
         dots.clear();
+#ifdef MADE_NATIVE_GRID
+        if(there) list->clear();
+#endif
         for(size_t k = 0; k < n; k++)
         {
             const float* const p = &points[k * kPoint];
@@ -4155,18 +4210,29 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
             const double rx = p[2] * s.sx / part, ry = p[2] * s.sy / part, wx = std::max(rx, (double)kLeast), wy = std::max(ry, (double)kLeast);
             const double x0 = std::max(0.0, ceil(x - wx)), x1 = std::min(c1 - c0 - 1, floor(x + wx));
             const double y0 = std::max(0.0, ceil(y - wy)), y1 = std::min(r1 - r0 - 1, floor(y + wy));
-            const Dot d = { (float)x, (float)y, (float)(1 / wx), (float)(1 / wy), (float)(rx / wx * (ry / wy)), 0, 0, 0, 0 };
-            dots.push_back(d);
-            if(x1 < x0 || y1 < y0)
+            const bool in = x1 >= x0 && y1 >= y0;
+            if(in) work += (x1 - x0 + 4) * (y1 - y0 + 1);
+            Dot d = { (float)x, (float)y, (float)(1 / wx), (float)(1 / wy), (float)(rx / wx * (ry / wy)), 0, 0, 0, -1 };
+            if(in)
             {
-                dots.back().y1 = -1;
+                d.x0 = (int)x0;
+                d.x1 = (int)x1;
+                d.y0 = (int)y0;
+                d.y1 = (int)y1;
+            }
+#ifdef MADE_NATIVE_GRID
+            if(there)
+            {
+                if(!in) continue;
+                // the processor does the last pixels of a row by fours, as long as there are four
+                const int w = (int)(c1 - c0), last = (d.x1 - d.x0) / 4 + 1 <= (w - d.x0) / 4 ? d.x0 + (d.x1 - d.x0) / 4 * 4 + 3 : d.x1;
+                const vsfm::gpu::formulas::Dot o = { (unsigned)(d.x0 | last << 16), (unsigned)(d.y0 | d.y1 << 16), d.x, d.y, d.ix, d.iy, d.amount, 0,
+                                                     { p[4], p[5], p[6], p[7] } };
+                list->push_back(o);
                 continue;
             }
-            dots.back().x0 = (int)x0;
-            dots.back().x1 = (int)x1;
-            dots.back().y0 = (int)y0;
-            dots.back().y1 = (int)y1;
-            work += (x1 - x0 + 4) * (y1 - y0 + 1);
+#endif
+            dots.push_back(d);
         }
         if(work <= kMostDots || part >= 4096) break;
     }
@@ -4200,6 +4266,17 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
             to[many] = store.get() + size * many;
             from[many++] = 4 + c;
         }
+#ifdef MADE_NATIVE_GRID
+    if(there)
+    {
+        // (its memory here stays untouched: the planes on the device are known by its place)
+        const float* out[4] = {};
+        for(int k = 0; k < many; k++) out[from[k] - 4] = to[k] + pitch + 1;
+        gpu->Dots(w, h, out);
+    }
+    if(!there)
+#endif
+    {
     ParallelRows(height + 2, width + 1 + (int)std::min(1e6, work / (height + 2)), [&](int a0, int a1)
     {
         Floats rules;
@@ -4214,12 +4291,13 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
                 const float dy = (r - d.y) * d.iy, rest = 1 - dy * dy;
                 if(!(rest > 0)) continue;
                 // (a row's last few pixels are done with the ones beside them; there is room, and those get nothing)
-                __m128 x = _mm_mul_ps(_mm_sub_ps(_mm_add_ps(_mm_set1_ps((float)d.x0), _mm_setr_ps(0, 1, 2, 3)), _mm_set1_ps(d.x)), _mm_set1_ps(d.ix));
-                const __m128 dx = _mm_mul_ps(four, _mm_set1_ps(d.ix)), top = _mm_set1_ps(rest), amount = _mm_set1_ps(d.amount);
+                __m128 at = _mm_add_ps(_mm_set1_ps((float)d.x0), _mm_setr_ps(0, 1, 2, 3));
+                const __m128 left = _mm_set1_ps(d.x), ix = _mm_set1_ps(d.ix), top = _mm_set1_ps(rest), amount = _mm_set1_ps(d.amount);
                 int q = d.x0;
                 for(; q + 3 < w; q += 4)
                 {
                     if(q > d.x1) break;
+                    const __m128 x = _mm_mul_ps(_mm_sub_ps(at, left), ix);
                     __m128 g = _mm_max_ps(_mm_sub_ps(top, _mm_mul_ps(x, x)), none);
                     g = _mm_mul_ps(_mm_mul_ps(g, g), amount);
                     for(int c = 0; c < many; c++)
@@ -4227,13 +4305,12 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
                         float* const t = to[c] + pitch * (r - oy + 1) + 1 + (q - ox);
                         _mm_storeu_ps(t, _mm_add_ps(_mm_loadu_ps(t), _mm_mul_ps(g, _mm_set1_ps(v[from[c]]))));
                     }
-                    x = _mm_add_ps(x, dx);
+                    at = _mm_add_ps(at, four);
                 }
-                float at[4];
-                _mm_storeu_ps(at, x);
-                for(int z = 0; q <= d.x1; q++, z++)
+                for(; q <= d.x1; q++)
                 {
-                    float g = std::max(rest - at[z] * at[z], 0.0f);
+                    const float x = (q - d.x) * d.ix;
+                    float g = std::max(rest - x * x, 0.0f);
                     g = g * g * d.amount;
                     for(int c = 0; c < many; c++) to[c][pitch * (r - oy + 1) + 1 + (q - ox)] += g * v[from[c]];
                 }
@@ -4241,6 +4318,7 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, const int
         }
     }, 16, 65536);
 
+    }
     Picture& q = pics[pPasses + i];
     for(int c = 0, k = 0; c < 4; c++) q.plane[c] = (wanted >> c & 1 ? to[k++] : to[0]) + pitch + 1;
     q.pitch = pitch;
@@ -4337,11 +4415,11 @@ static void Ask(const Tag& tag, const Made& made, float* m, const Scene& s, int 
 // ---- the same on the GPU
 // the last formulas of a layer. under: the picture that they go onto there; NULL: they come back as they are. Its pixels
 // are left with the batch where the processor is to draw them as well
-static bool LayerThere(vsfm::gpu::FormulaBatch& gpu, const Use& u, const Scene& s, const Word& word, const int area[4],
+static bool LayerThere(vsfm::gpu::FormulaBatch& gpu, const Use& u, const Scene& s, const Word& word, Flock& flock, const int area[4],
                        int x, int y, int w, int h, Rows& to, const Under* under)
 {
     const unsigned mask = u.tag->on == Tag::Shape ? 1 : 15;
-    const Made made(u, s, word, area, word.x - area[0], word.y - area[1], false, &gpu, mask);
+    const Made made(u, s, word, flock, area, word.x - area[0], word.y - area[1], false, &gpu, mask);
     if(!made.last) return false;
     const int samples = u.tag->samples;
     const signed char* const at = samples > 1 ? SamplePlaces(samples) : nullptr;
@@ -4372,10 +4450,10 @@ static bool LayerThere(vsfm::gpu::FormulaBatch& gpu, const Use& u, const Scene& 
 // the last formulas of a fill, in place of colours of eight or sixteen bits. covered: which pixels the processor works
 // out, a run at a time: the others stay as they are
 template<class Covered>
-static bool FillThere(vsfm::gpu::FormulaBatch& gpu, const Use& u, const Scene& s, const Word& word, const int area[4],
+static bool FillThere(vsfm::gpu::FormulaBatch& gpu, const Use& u, const Scene& s, const Word& word, Flock& flock, const int area[4],
                       int x, int y, int w, int h, void* colours, ptrdiff_t pitch, int bytes, Covered covered)
 {
-    const Made made(u, s, word, area, -1, -1, false, &gpu);
+    const Made made(u, s, word, flock, area, -1, -1, false, &gpu);
     if(!made.last) return false;
     const int samples = u.tag->samples;
     const signed char* const at = samples > 1 ? SamplePlaces(samples) : nullptr;
@@ -4418,15 +4496,17 @@ bool PaintLayer(const Use& u, const Scene& s, const Word& word, int x, int y, in
     if(u.tag->native) return u.tag->native->Paint(u, s, word, x, y, w, h, to);
     int area[4];
     LayerArea(u, s, word, area);
+    Flock flock;
 #ifdef MADE_NATIVE_GRID
     Under under;
     const bool plain = u.tag->on != Tag::Shape && to.Plain(x, y, w, h, under);
-    vsfm::gpu::FormulaBatch gpu(*u.tag, plain ? vsfm::gpu::FormulaBatch::Picture : vsfm::gpu::FormulaBatch::Layer, (double)w * h, (double)s.frameW * s.frameH);
-    if(gpu.Open() && LayerThere(gpu, u, s, word, area, x, y, w, h, to, plain ? &under : nullptr)) return true;
+    vsfm::gpu::FormulaBatch gpu(*u.tag, plain ? vsfm::gpu::FormulaBatch::Picture : vsfm::gpu::FormulaBatch::Layer, (double)w * h, (double)s.frameW * s.frameH,
+                                flock.Work(u, s, word, (double)w * h));
+    if(gpu.Open() && LayerThere(gpu, u, s, word, flock, area, x, y, w, h, to, plain ? &under : nullptr)) return true;
     const bool both = gpu.Checking() && !plain; // the GPU has them as well: they have to be the same
     volatile LONG other = 0;
 #endif
-    Made made(u, s, word, area, word.x - area[0], word.y - area[1], true);
+    Made made(u, s, word, flock, area, word.x - area[0], word.y - area[1], true);
     if(!made.last) return false;
     const Program* const last = made.last;
 #ifdef VMOD_WEB_GRID
@@ -4674,11 +4754,12 @@ void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int
         for(int q = 0; q < n * 2; q++) any |= k[q];
         return any != 0;
     };
+    Flock flock;
 #ifdef MADE_NATIVE_GRID
-    vsfm::gpu::FormulaBatch gpu(*u.tag, vsfm::gpu::FormulaBatch::Fill, (double)w * h, (double)s.frameW * s.frameH);
-    if(gpu.Open() && FillThere(gpu, u, s, word, area, x, y, w, h, colours, pitch, 4, covered)) return;
+    vsfm::gpu::FormulaBatch gpu(*u.tag, vsfm::gpu::FormulaBatch::Fill, (double)w * h, (double)s.frameW * s.frameH, flock.Work(u, s, word, (double)w * h));
+    if(gpu.Open() && FillThere(gpu, u, s, word, flock, area, x, y, w, h, colours, pitch, 4, covered)) return;
 #endif
-    const Made made(u, s, word, area, -1, -1);
+    const Made made(u, s, word, flock, area, -1, -1);
     if(!made.last) return;
     const Program* const last = made.last;
     ParallelRows(h, w, [&](int r0, int r1)
@@ -4745,12 +4826,13 @@ void PaintFill(const Use& u, const Scene& s, const Word& word, int x, int y, int
 {
     if(w <= 0 || h <= 0 || !u.tag || u.tag->on != Tag::Fill) return;
     const int area[4] = { word.x, word.y, word.x + word.w, word.y + word.h };
+    Flock flock;
 #ifdef MADE_NATIVE_GRID
     const auto all = [](int, int, int) { return true; };
-    vsfm::gpu::FormulaBatch gpu(*u.tag, vsfm::gpu::FormulaBatch::Fine, (double)w * h, (double)s.frameW * s.frameH);
-    if(gpu.Open() && FillThere(gpu, u, s, word, area, x, y, w, h, colours, pitch * 2, 8, all)) return;
+    vsfm::gpu::FormulaBatch gpu(*u.tag, vsfm::gpu::FormulaBatch::Fine, (double)w * h, (double)s.frameW * s.frameH, flock.Work(u, s, word, (double)w * h));
+    if(gpu.Open() && FillThere(gpu, u, s, word, flock, area, x, y, w, h, colours, pitch * 2, 8, all)) return;
 #endif
-    const Made made(u, s, word, area, -1, -1);
+    const Made made(u, s, word, flock, area, -1, -1);
     if(!made.last) return;
     ParallelRows(h, w, [&](int r0, int r1)
     {

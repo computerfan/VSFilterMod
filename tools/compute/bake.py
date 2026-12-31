@@ -13,6 +13,7 @@ NOISE = HERE.parent / 'noise/noise.comp'
 GLASS = HERE.parent / 'glass/glass.comp'
 CANVAS = HERE.parent / 'canvas'
 FORMULA = HERE.parent / 'formulas/formula.comp'
+DOTS = HERE.parent / 'formulas/dots.comp'
 OUT = HERE / 'spirv'
 VARIANTS = [('expose', 0, 0), ('composite', 0, 0), ('exposeLarge', 1, 0),
             ('exposeRotated', 1, 1), ('exposeSmallRotated', 0, 1), ('exposeExtended', 2, 1)]
@@ -21,11 +22,12 @@ LIGHTS = {'glow.comp': ['glowLight', 'glowHalf', 'glowBlur', 'glowSum'], 'rays.c
           'lens.comp': ['lensScale', 'lensRun', 'lensEven', 'lensFall']}
 PANES = ['paneBlur', 'paneSlope', 'paneDraw', 'panePut']
 CANVASES = ['canvas'] + sum(LIGHTS.values(), []) + PANES
+FORMULAS = ['formula', 'dots']
 
 
 def sources():
     shared = HERE.parents[1] / 'src/libass-vmod/gpu/exposure.glsl'
-    return [NOISE, GLASS, FORMULA, shared, *sorted(p for p in CANVAS.iterdir() if p.suffix in ('.glsl', '.comp')), *sorted(p for p in PARTICLES.iterdir() if p.suffix in ('.glsl', '.comp', '.inc'))]
+    return [NOISE, GLASS, FORMULA, DOTS, shared, *sorted(p for p in CANVAS.iterdir() if p.suffix in ('.glsl', '.comp')), *sorted(p for p in PARTICLES.iterdir() if p.suffix in ('.glsl', '.comp', '.inc'))]
 
 
 def digest(folder):
@@ -33,7 +35,7 @@ def digest(folder):
         return hashlib.sha256(data).hexdigest()
     return {'glsl': {p.name: sha(p.read_bytes().replace(b'\r\n', b'\n')) for p in sources()},
             'spirv': {name: sha((folder / (name + '.spv')).read_bytes())
-                      for name in ['noise', 'formula'] + CANVASES + PASSES + [v[0] for v in VARIANTS]}}
+                      for name in ['noise'] + FORMULAS + CANVASES + PASSES + [v[0] for v in VARIANTS]}}
 
 
 def runner(folder, sdk):
@@ -66,7 +68,9 @@ def bake_formula(folder, sdk):
     # With its names and nothing taken out: src/subtitles/gpu/FormulaCode.h looks for its functions by name
     run = runner(folder, sdk)
     run('glslc', '--target-env=vulkan1.1', '-O0', '-fshader-stage=compute', FORMULA, '-o', 'formula.spv')
-    run('spirv-val', '--target-env', 'vulkan1.1', 'formula.spv')
+    run('glslc', '--target-env=vulkan1.1', DOTS, '-O', '-o', 'dots.spv')
+    for name in FORMULAS:
+        run('spirv-val', '--target-env', 'vulkan1.1', name + '.spv')
 
 
 def bake(folder, sdk):
@@ -106,7 +110,7 @@ def main():
     ap.add_argument('--headers', action='store_true', help='also refresh the bundled Vulkan declarations')
     ap.add_argument('--glass', action='store_true', help='only the shaders of glass: glslc and spirv-val are enough')
     ap.add_argument('--canvas', action='store_true', help='only the shaders of the canvas, likewise')
-    ap.add_argument('--formula', action='store_true', help='only what the formulas of a script have in common, likewise')
+    ap.add_argument('--formula', action='store_true', help='only the shaders for the formulas of a script, likewise')
     args = ap.parse_args()
     manifest = OUT / 'sha256.json'
     if args.check or args.verify:
@@ -120,7 +124,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='vsfm-shaders-') as tmp:
         folder = Path(tmp)
         if args.glass or args.canvas or args.formula:
-            rest = ['noise'] + [v[0] for v in VARIANTS] + (PASSES if not args.glass else []) + (CANVASES if not args.canvas else []) + (['formula'] if not args.formula else [])
+            rest = ['noise'] + [v[0] for v in VARIANTS] + (PASSES if not args.glass else []) + (CANVASES if not args.canvas else []) + (FORMULAS if not args.formula else [])
             for name in rest:
                 (folder / (name + '.spv')).write_bytes((OUT / (name + '.spv')).read_bytes())
             if args.glass:

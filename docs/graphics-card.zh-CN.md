@@ -18,6 +18,7 @@
 | 用了 [`\glass`](tags.md#glass-glass) 的整行文字，或很大的玻璃字 | 有。带 `\rays` 的字等情况[收益较小](#gpu-画哪些内容) |
 | 同样的粒子，但没有 `\motionblur` | 没有。来回传输比 CPU 直接画更慢 |
 | [脚本自带标签](made-tags.md)，公式对每个像素要算很多，例如多层噪声或很宽的模糊 | 有。公式很短时收益很小 |
+| 脚本自带标签，带有几万个[粒子](made-tags.md#particles-tags-with-a-program)，或者粒子很大 | 有，粒子由 GPU 绘制。移动粒子的程序仍在 CPU 上运行。只有几千个小粒子时，CPU 同样快 |
 
 逐帧绘制的场合收益最大，例如 Aegisub，以及用 AviSynth 或 VapourSynth 压制。使用 [madVR](install.md#mpc-be-and-other-directshow-players) 的播放器也是逐帧绘制。其他播放器会用多个线程同时画好几帧，其中只有一个线程能用 GPU，收益很小。
 

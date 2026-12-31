@@ -453,7 +453,8 @@ So this section is only for a tag that is too slow.
 | `on layer`, `on fill`, and every `pass` and `sim` | on the GPU, where that is faster |
 | `on shape` | on the GPU, where that is faster. The CPU then draws the outline from it |
 | `on curve` | on the CPU. It is a few numbers for a whole line |
-| the program of [`particles`](#particles-tags-with-a-program), and the dots it moves | on the CPU. The formulas that read the dots can still run on the GPU |
+| the dots of [`particles`](#particles-tags-with-a-program) | on the GPU together with the formulas that read them, where that is faster |
+| the program that moves the particles | on the CPU. With [`stateless`](#particles-that-need-only-the-time-stateless) it runs only once a frame |
 
 All that a formula can say, the GPU can do: `video`, `body`, noise, random numbers, `sum`, powers, sines, `samples`.
 
@@ -467,6 +468,7 @@ All that a formula can say, the GPU can do: `video`, `body`, noise, random numbe
 
 - **A tag that reads a pass at one place for all pixels**, as `glow(0, 0)` or `mean(w / 2, h / 2)`. The filter needs that number before it can start on the pixels. `glow(x, y)` and `glow(x + 5, y)` are fine, and so is a `sim` read at one place by the last formulas.
 - **Small pictures, and formulas with little to do.** The CPU is through before the GPU has begun. Below 2 million operations (the pixels times what the formulas do for each) the GPU is not asked. For more it is measured while the script plays, for each tag and size.
+- **The dots of `particles`, where a formula reads them at one place for all pixels**, for the same reason. The formulas can still run on the GPU then.
 - **The longest formulas,** those that come close to [the limit](#limits-and-mistakes) on the work for a pixel.
 - Everything, while [another script has the GPU](graphics-card.md#what-to-know-before-you-use-it), in the 32-bit filter, and with the [libass](install.md#libass) renderer. The [web version](libass-vmod-web.md#the-gpu) has rules of its own.
 

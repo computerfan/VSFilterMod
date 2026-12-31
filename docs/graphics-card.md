@@ -18,6 +18,7 @@ It is **off** until you switch it on. All else is always drawn by the CPU: text,
 | [`\glass`](tags.md#glass-glass) on lines of many letters, or on large ones | yes. [Less for some](#what-the-gpu-draws), such as letters with `\rays` |
 | the same particles without `\motionblur` | no. The CPU is quicker than the way to the GPU and back |
 | [a tag of its own](made-tags.md) whose formulas have much to do for each pixel, such as layers of noise or a wide blur | yes. Little when they are short |
+| a tag of its own with tens of thousands of [particles](made-tags.md#particles-tags-with-a-program), or with very large ones | yes, for drawing them. The program that moves them runs on the CPU. With a few thousand small ones the CPU is as quick |
 
 It pays most where one frame is drawn after the other: in Aegisub, and when you burn a script into a video with AviSynth or VapourSynth. A player with [madVR](install.md#mpc-be-and-other-directshow-players) draws that way too. In other players several frames are drawn at once, each on a thread of its own, and only one of these threads has the GPU. There the gain is small.
 
@@ -179,4 +180,4 @@ How it chooses, in detail:
 - While a driver does not answer, no other script tries it.
 - All calls to the driver come from threads of the filter's own, one for each kind of work. Only one of them at a time makes its device or ends. Each holds the DLL until it is through, up to a second after the script was closed.
 
-The shaders are in `tools/particles`, `tools/noise` and `tools/glass`. What all shaders for formulas have in common is in `tools/formulas`, and `src/subtitles/gpu/FormulaCode.h` puts the formula into it. [Building](building.md#compute-resources) says how to change them, and [the tests](../tests/README.md#gpu-comparisons) how to compare two builds.
+The shaders are in `tools/particles`, `tools/noise` and `tools/glass`. What all shaders for formulas have in common is in `tools/formulas/formula.comp`, and `src/subtitles/gpu/FormulaCode.h` puts the formula into it. `dots.comp` beside it draws the dots of a script's own particles. [Building](building.md#compute-resources) says how to change them, and [the tests](../tests/README.md#gpu-comparisons) how to compare two builds.

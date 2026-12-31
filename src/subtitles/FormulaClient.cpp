@@ -84,6 +84,8 @@ struct FormulaClient : Channel<Header>
     std::map<std::pair<Key128, unsigned>, uint32_t> ready; // the programs, by their operations and the results wanted
     std::vector<std::pair<Key128, unsigned> > asked;
     std::map<std::pair<Key128, unsigned>, FormulaKind> kinds;     // by the tag, and by what it does and how much of it
+    std::vector<formulas::Dot> dots;
+    std::vector<uint32_t> tiles;
 
     // (a batch works with them)
     using Session::Touch;
@@ -289,12 +291,12 @@ void FormulaHost::Drop()
     disabled = true;
 }
 
-FormulaBatch::FormulaBatch(const made::Tag& tag, What what, double n, double frame)
+FormulaBatch::FormulaBatch(const made::Tag& tag, What what, double n, double frame, double dots)
     : pixels(n)
 {
     FormulaHost* const h = CurrentFormulaHost();
     if(!h || h->disabled || !(pixels > 0) || tag.native) return;
-    const double work = pixels * tag.Work(what == Steps);
+    const double each = tag.Work(what == Steps), work = each > 0 ? pixels * each + dots : 0;
     if(InterlockedCompareExchange(&h->taken, 1, 0))
     {
         if(what != Steps || h->thread != GetCurrentThreadId() || h->now->ups || h->now->calls || h->now->checking) return;
@@ -308,8 +310,8 @@ FormulaBatch::FormulaBatch(const made::Tag& tag, What what, double n, double fra
         h->Tell(tag, what == Steps);
         return;
     }
-    // (pixels: by half of an octave)
-    const auto kindOf = std::make_pair(tag.Key(), what | (unsigned)(2 * std::log2(pixels)) << 3);
+    // (pixels: by half of an octave; dots: by a whole one)
+    const auto kindOf = std::make_pair(tag.Key(), what | (unsigned)(2 * std::log2(pixels)) << 3 | (dots > 1 ? (unsigned)std::log2(dots) + 1 : 0) << 16);
     if(h->client)
     {
         const auto known = h->client->kinds.find(kindOf);
@@ -515,6 +517,66 @@ uint32_t* FormulaBatch::More(size_t words)
     uint32_t* const to = Params() + params;
     params += (uint32_t)words;
     return to;
+}
+
+std::vector<Dot>& FormulaBatch::DotList(size_t room)
+{
+    client->dots.clear();
+    client->dots.reserve(room);
+    return client->dots;
+}
+
+void FormulaBatch::Dots(int w, int h, const float* const out[4])
+{
+    if(!open) return;
+    const std::vector<Dot>& dots = client->dots;
+    const size_t pitch = (size_t)w + 2;
+    uint32_t to[4] = {};
+    for(int c = 0; c < 4; ++c) if(out[c]) to[c] = Plane(out[c], pitch + 1, pitch * (h + 2), false);
+    if(dots.empty() || !open) return;
+
+    // the dots, and then the lists: how long each is, then where it begins, then what is on it
+    const int across = (w + 15) / 16, down = (h + 15) / 16;
+    const size_t tiles = (size_t)across * down;
+    std::vector<uint32_t>& begin = client->tiles;
+    begin.assign(tiles + 1, 0);
+    auto each = [&](const Dot& d, auto f)
+    {
+        for(uint32_t y = (d.rows & 0xffff) / 16; y <= (d.rows >> 16) / 16; ++y)
+            for(uint32_t x = (d.columns & 0xffff) / 16; x <= (d.columns >> 16) / 16; ++x) f(begin[(size_t)y * across + x]);
+    };
+    size_t all = 0;
+    for(const Dot& d : dots) each(d, [&](uint32_t& n) { ++n; ++all; });
+    const size_t numbers = dots.size() * (sizeof(Dot) / 4), words = 3 + numbers + tiles + 1 + all;
+    if(all > MostPlanes || ups == MostMoves || calls == MostCalls || words > client->hdr->mostData - data) return Large();
+    // (the shader reads a dot by fours)
+    const uint32_t room = Room(words), first = (room + 3) & ~3u, at = first + (uint32_t)numbers;
+    uint32_t* const q = More(DotsWords);
+    if(!open || !q) return;
+    memcpy(DataOf(client->hdr) + data, dots.data(), numbers * 4);
+    uint32_t* const table = DataOf(client->hdr) + data + numbers;
+    uint32_t place = at + (uint32_t)(tiles + 1);
+    for(size_t t = 0; t <= tiles; ++t)
+    {
+        const uint32_t n = begin[t];
+        table[t] = begin[t] = place;
+        place += n;
+    }
+    for(size_t k = 0; k < dots.size(); ++k) each(dots[k], [&](uint32_t& n) { table[n++ - at] = (uint32_t)k; });
+    TablesOf(client->hdr)->ups[ups++] = {first, data, (uint32_t)(words - 3)};
+    data += (uint32_t)(words - 3);
+
+    q[DotsWidth] = (uint32_t)w;
+    q[DotsHeight] = (uint32_t)h;
+    memcpy(q + DotsOut, to, sizeof to);
+    q[DotsPitch] = (uint32_t)pitch;
+    q[DotsAt] = first / 4;
+    q[DotsTiles] = at;
+    q[DotsAcross] = (uint32_t)across;
+    q[DotsZero] = 0;
+    // (about 25 operations for a dot at a pixel)
+    const uint32_t cost = (uint32_t)(std::min)(1e6, 10 + 25. * 256 * all / ((double)w * h));
+    TablesOf(client->hdr)->calls[calls++] = {DotsSlot, (uint32_t)(q - Params()), (uint32_t)w, (uint32_t)h, cost};
 }
 
 uint32_t* FormulaBatch::Call(const made::Program& p, unsigned mask, const float* whole, const made::Picture* pics, int w, int h,

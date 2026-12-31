@@ -46,8 +46,8 @@ class FormulaBatch
 public:
     enum What { Layer, Picture, Fill, Fine, Steps };
 
-    // pixels, operations: how many, and about how many for each of them. frame: pixels of the whole video
-    FormulaBatch(const made::Tag& tag, What what, double pixels, double frame);
+    // pixels: how many. frame: those of the whole video. dots: about how many operations it takes to draw the tag's particles
+    FormulaBatch(const made::Tag& tag, What what, double pixels, double frame, double dots = 0);
     ~FormulaBatch();
     FormulaBatch(const FormulaBatch&) = delete;
     FormulaBatch& operator=(const FormulaBatch&) = delete;
@@ -128,6 +128,10 @@ public:
         Origins(q, w, h, samples, x, y);
         Back(to, (size_t)w * h * bytes / 4);
     }
+
+    // The dots of particles, onto planes with a pixel of nothing around them. columns and rows of a dot: up to 65535
+    void Dots(int w, int h, const float* const out[4]);
+    std::vector<formulas::Dot>& DotList(size_t room); // empty, for the dots that Dots() draws
 
     // The plane that is known by this address now comes back too: Result() counts them in this order. A later pass that
     // writes there gets another place on the device
