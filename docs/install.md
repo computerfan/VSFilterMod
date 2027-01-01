@@ -112,7 +112,7 @@ If the letters of an old script are still wrong, look at the `Encoding` of its s
 |---|---|
 | `General\RenderAhead` | how many frames are drawn at once. By default a quarter of the processor's threads, 2 to 8. The video then has to come as RGB32. 0: off. The video can then stay NV12, P010 or P016, with all its 10 or 16 bits and with what it says of its HDR mastering, but blend modes, glass, bloom and rays do not see it |
 | `General\MadVR` | 0: do not draw beside madVR |
-| `General\GPU` | *(r5.3.1-vmod.1)* 1: [the GPU](graphics-card.md) may draw particles, noise and glass. *Use the GPU where it is faster* on the page *Misc*. For Aegisub too, and in the 64-bit filter only |
+| `General\GPU` | *(r5.3.1-vmod.1)* 1: [the GPU](graphics-card.md) may draw. *Use the GPU where it is faster* on the page *Misc*. For Aegisub too, and in the 64-bit filter only |
 | `General\GPUDevice` | *(r5.3.1-vmod.1)* a string, for every program that uses the filter: the name of the GPU to use, [when there is more than one](graphics-card.md#more-than-one-gpu). Empty: the filter chooses |
 | `Text\Libass` | 1: [libass](#libass) draws the scripts |
 
@@ -162,7 +162,7 @@ VapourSynth talks to its filters in one of two ways, API 3 and API 4. The filter
 | `blend_video` | false | *(r5.3.1-vmod)* blend modes, glass, bloom and rays see the video. Needs an RGB clip (RGB32 in AviSynth) |
 | `hdr` | 0 | *(r5.3.1-vmod)* draws one of the passes of an [HDR render](hdr.md#burning-into-a-video): 203 or more the light that colours have beyond white, where the number is the brightest light the script names, in cd/m², -1 what the lines hide |
 | `renderer` | `"vsfiltermod"` | *(r5.3.1-vmod)* `"libass"`: [libass](#libass) draws the script. *(r5.3.1-vmod.1)* `"libass-vmod"`: [the letters of libass with this filter's tags](#libass-vmod). `MaskSubMod`: r5.3.1-vmod.1 |
-| `gpu` | false | *(r5.3.1-vmod.1)* [the GPU](graphics-card.md) may draw particles, noise and glass, where it is faster. 64-bit only |
+| `gpu` | false | *(r5.3.1-vmod.1)* [the GPU](graphics-card.md) may draw where it is faster. 64-bit only |
 
 ### Timecode files
 

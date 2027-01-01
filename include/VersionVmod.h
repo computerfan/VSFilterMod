@@ -3,5 +3,5 @@
 // Read by the resource compiler too, so nothing but #define lines here.
 #ifndef VSFILTERMOD_VERSION_TEXT
 #define VSFILTERMOD_VERSION_NUMBERS 2,5,3,1
-#define VSFILTERMOD_VERSION_TEXT "2.5.3.1-vmod"
+#define VSFILTERMOD_VERSION_TEXT "2.5.3.1-vmod.1"
 #endif

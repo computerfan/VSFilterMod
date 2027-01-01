@@ -8,7 +8,7 @@ Several programs draw ASS subtitles. They agree on most tags, and a plain script
 
 | Name on this page | Version compared | Where you meet it |
 |---|---|---|
-| Vmoe mod r5.3.1-vmod.1 | the coming release | this filter |
+| Vmoe mod r5.3.1-vmod.1 | [the release](https://github.com/computerfan/VSFilterMod/releases/tag/r5.3.1-vmod.1) of 2027-01-01 | this filter |
 | Vmoe mod r5.3.1-vmod | [the release](https://github.com/computerfan/VSFilterMod/releases/tag/r5.3.1-vmod) of 2026-12-25 | this filter |
 | Masaiki's VSFilterMod, branch `main` | after that release, [1837efae](https://github.com/Masaiki/VSFilterMod/commit/1837efae) | builds of the newest source |
 | Masaiki's VSFilterMod r5.3.1 | [the release](https://github.com/Masaiki/VSFilterMod/releases/tag/r5.3.1) of 2026-07-20 | Aegisub, players, AviSynth, VapourSynth |

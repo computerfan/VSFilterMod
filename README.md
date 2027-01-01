@@ -26,7 +26,7 @@ The picture at the top is drawn by the filter itself, from the script [docs/samp
 
 **About softsubs:** only this filter draws all of these tags. Other players leave them out or misread them. Give a softsub with such tags only to people who play it with this filter, and offer everyone else a plain script or a hardsub. Heavy effects may also be too slow to play in real time.
 
-These pages describe r5.3.1-vmod.1, which is not released yet. They say since which version each thing is there. The pages of the released r5.3.1-vmod are in [its own branch](https://github.com/computerfan/VSFilterMod/tree/release/r5.3.1-vmod).
+These pages describe r5.3.1-vmod.1. What came with it or with r5.3.1-vmod is marked with that version, and is not in the versions before.
 
 ## Install
 
