@@ -554,6 +554,7 @@ public:
             }
             case 10:
             {
+                if(q.Left() > kMostInstructions) throw Wrong("the code has more than 1 MB of instructions");
                 work = (unsigned)globals.size();
                 spare = work + 1;
                 const unsigned n = q.U();

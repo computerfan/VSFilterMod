@@ -2183,7 +2183,7 @@ bool Library::Add(const std::string& key, const std::string& text)
     {
         if(w.size() > 3) t->error = "cannot read \"" + Shown(w[3], 0) + "\"";
         modules += text.size();
-        if(modules > kMostModules) t->error = "more than 1 MB of modules in the script";
+        if(modules > kMostModules) t->error = "more than 16 MB of programs in the script";
         else t->module += text;
         return true;
     }

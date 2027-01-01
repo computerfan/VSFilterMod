@@ -485,7 +485,8 @@ To see what a script does, set `VSFILTERMOD_FORMULA_TRACE` to 1 ([Looking closer
 | steps of a sim or of particles | 1800; then it stays as it is. `stateless` has no such end |
 | formulas in a script | 256 KB, each line counting 2 more |
 | a formula written in a line, [`\~vmoe~curve(...)`](tags.md#the-way-a-t-goes-vmoecurve) | 2000 characters |
-| programs in a script | 1 MB as base64 |
+| programs in a script | 16 MB as base64, with the data they carry; 1 MB in r5.3.1-vmod |
+| instructions of a program | 1 MB |
 | memory of a program | 16 MB, of a fixed size |
 | work of a program | 500 million instructions in a step, 50 billion in a line |
 | particles | 65,536 |

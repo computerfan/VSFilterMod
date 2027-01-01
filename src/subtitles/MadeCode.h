@@ -19,7 +19,8 @@ namespace vsfm
 namespace made
 {
     // the limits
-    const size_t kMostModules = 1024 * 1024;  // in a script, characters
+    const size_t kMostModules = 16 << 20;     // in a script, characters: with the data that the programs carry
+    const size_t kMostInstructions = 1 << 20; // of a program, bytes: its functions, without its data
     const int kMostPages = 256;               // of a module's memory, 64 KB each
     const long long kMostWork = 500000000;    // of a step: instructions, the slow ones more than once
     const long long kMostLine = 50000000000;  // of all steps of a line
