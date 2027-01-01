@@ -2495,7 +2495,8 @@ struct Lock
 
 // the cells' cover at the line's start
 struct Glyphs { int part, w, h; double x0, y0; std::vector<float> body, edge; };
-static void Cover(Glyphs& g, const Scene& s, const Piece* pieces, int npieces);
+// (most: with more cells than that only their number is found out)
+static void Cover(Glyphs& g, const Scene& s, const Piece* pieces, int npieces, double most = 1e30);
 
 // Short effects can fit more than one checkpoint per second. Space them
 // over the whole event using the actual state size and the old 64 MiB cap.
@@ -2639,7 +2640,7 @@ SimRun::SimRun(const Use& u, const Scene& s, const Word& word, const Piece* piec
 }
 
 // how much of each cell the glyphs cover where they are at the line's start
-static void Cover(Glyphs& g, const Scene& s, const Piece* pieces, int npieces)
+static void Cover(Glyphs& g, const Scene& s, const Piece* pieces, int npieces, double most)
 {
     g.w = g.h = 0;
     const double cx = g.part * s.sx, cy = g.part * s.sy; // a cell, pixels
@@ -2656,6 +2657,7 @@ static void Cover(Glyphs& g, const Scene& s, const Piece* pieces, int npieces)
     const double c0 = floor(x0 / cx) - 1, r0 = floor(y0 / cy) - 1;
     g.w = (int)(ceil(x1 / cx) - c0) + 1;
     g.h = (int)(ceil(y1 / cy) - r0) + 1;
+    if((double)g.w * g.h > most) return;
     g.x0 = (c0 + 0.5) * g.part;
     g.y0 = (r0 + 0.5) * g.part;
     g.body.assign((size_t)g.w * g.h, 0.0f);
@@ -3302,7 +3304,7 @@ PointRun::PointRun(const Use& u, const Scene& s, const Word& word, const Piece* 
         glyphs.part = part;
         glyphs.body.clear();
         glyphs.edge.clear();
-        Cover(glyphs, s, pieces, npieces);
+        Cover(glyphs, s, pieces, npieces, kMostCells);
         if(!glyphs.w || (double)glyphs.w * glyphs.h > kMostCells) continue;
         mover.reset(new Mover(u.tag->Points()));
         told = mover->Cells(glyphs.w, glyphs.h, allowance);
@@ -4282,37 +4284,59 @@ bool Made::Dots(int i, const Use& u, const Scene& s, const Word& word, Flock& fl
         Floats rules;
         for(int c = 0; c < many; c++) memset(to[c] + pitch * a0, 0, pitch * (a1 - a0) * sizeof(float));
         const __m128 none = _mm_setzero_ps(), four = _mm_set1_ps(4);
-        for(size_t k = 0; k < dots.size(); k++)
+        // so many rows at a time that they stay in the cache
+        const int band = std::max(8, (int)std::min((size_t)(a1 - a0), ((size_t)384 << 10) / (pitch * std::max(1, planes) * sizeof(float)) + 1));
+        for(int b0 = a0; b0 < a1; b0 += band)
         {
-            const Dot& d = dots[k];
-            const float* const v = &points[k * kPoint];
-            for(int r = std::max(d.y0, oy + a0 - 1), e = std::min(d.y1, oy + a1 - 2); r <= e; r++)
+            const int first = oy + b0 - 1, last = oy + std::min(a1, b0 + band) - 2;
+            for(size_t k = 0; k < dots.size(); k++)
             {
-                const float dy = (r - d.y) * d.iy, rest = 1 - dy * dy;
-                if(!(rest > 0)) continue;
-                // (a row's last few pixels are done with the ones beside them; there is room, and those get nothing)
-                __m128 at = _mm_add_ps(_mm_set1_ps((float)d.x0), _mm_setr_ps(0, 1, 2, 3));
-                const __m128 left = _mm_set1_ps(d.x), ix = _mm_set1_ps(d.ix), top = _mm_set1_ps(rest), amount = _mm_set1_ps(d.amount);
-                int q = d.x0;
-                for(; q + 3 < w; q += 4)
-                {
-                    if(q > d.x1) break;
-                    const __m128 x = _mm_mul_ps(_mm_sub_ps(at, left), ix);
-                    __m128 g = _mm_max_ps(_mm_sub_ps(top, _mm_mul_ps(x, x)), none);
-                    g = _mm_mul_ps(_mm_mul_ps(g, g), amount);
-                    for(int c = 0; c < many; c++)
+                const Dot& d = dots[k];
+                if(d.y1 < first || d.y0 > last) continue;
+                // (the planes that the dot has light in)
+                const float* const v = &points[k * kPoint];
+                float value[4];
+                float* plane[4];
+                int lit = 0;
+                for(int c = 0; c < many; c++)
+                    if(v[from[c]] != 0)
                     {
-                        float* const t = to[c] + pitch * (r - oy + 1) + 1 + (q - ox);
-                        _mm_storeu_ps(t, _mm_add_ps(_mm_loadu_ps(t), _mm_mul_ps(g, _mm_set1_ps(v[from[c]]))));
+                        value[lit] = v[from[c]];
+                        plane[lit++] = to[c];
                     }
-                    at = _mm_add_ps(at, four);
-                }
-                for(; q <= d.x1; q++)
+                if(!lit) continue;
+                const __m128 left = _mm_set1_ps(d.x), ix = _mm_set1_ps(d.ix), amount = _mm_set1_ps(d.amount);
+                for(int r = std::max(d.y0, first), e = std::min(d.y1, last); r <= e; r++)
                 {
-                    const float x = (q - d.x) * d.ix;
-                    float g = std::max(rest - x * x, 0.0f);
-                    g = g * g * d.amount;
-                    for(int c = 0; c < many; c++) to[c][pitch * (r - oy + 1) + 1 + (q - ox)] += g * v[from[c]];
+                    const float dy = (r - d.y) * d.iy, rest = 1 - dy * dy;
+                    if(!(rest > 0)) continue;
+                    // the part of the row that lies in the circle; a pixel more on both sides, for what rounding does
+                    const float half = sqrtf(rest) / d.ix + 1;
+                    const int begin = std::max(d.x0, (int)(d.x - half)), end = std::min(d.x1, (int)(d.x + half) + 1);
+                    // (a row's last few pixels are done with the ones beside them; there is room, and those get nothing)
+                    int q = d.x0 + (begin - d.x0) / 4 * 4;
+                    __m128 at = _mm_add_ps(_mm_set1_ps((float)q), _mm_setr_ps(0, 1, 2, 3));
+                    const __m128 top = _mm_set1_ps(rest);
+                    const size_t row = pitch * (r - oy + 1) + 1;
+                    for(; q + 3 < w && q <= end; q += 4)
+                    {
+                        const __m128 x = _mm_mul_ps(_mm_sub_ps(at, left), ix);
+                        __m128 g = _mm_max_ps(_mm_sub_ps(top, _mm_mul_ps(x, x)), none);
+                        g = _mm_mul_ps(_mm_mul_ps(g, g), amount);
+                        for(int c = 0; c < lit; c++)
+                        {
+                            float* const t = plane[c] + row + (q - ox);
+                            _mm_storeu_ps(t, _mm_add_ps(_mm_loadu_ps(t), _mm_mul_ps(g, _mm_set1_ps(value[c]))));
+                        }
+                        at = _mm_add_ps(at, four);
+                    }
+                    for(; q <= end; q++)
+                    {
+                        const float x = (q - d.x) * d.ix;
+                        float g = std::max(rest - x * x, 0.0f);
+                        g = g * g * d.amount;
+                        for(int c = 0; c < lit; c++) plane[c][row + (q - ox)] += g * value[c];
+                    }
                 }
             }
         }
