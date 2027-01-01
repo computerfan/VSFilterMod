@@ -30,6 +30,11 @@ tests = [
     r'{\pos(215,90)' + colors + r'}Two Words',
     r'{\pos(215,90)\embolden(5,-1)' + colors + r'}Weight',
     r'{\pos(215,90)' + colors + r'\t(0,2000,\embolden(6))}Weight',
+    # A fade with a curve, and another transform behind the first letters
+    r'{\pos(150,90)\alpha&H20&\blur2\t(0,2500,\alpha&HE0&\~vmoe~curve(ease))}Pulse',
+    r'{\pos(150,90)\alpha&H20&\blur2\t(0,2500,\alpha&HE0&\~vmoe~curve(ease))}A{\t()}B',
+    r'{\pos(150,90)\1a&H20&\blur2\t(0,2500,\1a&HE0&\~vmoe~curve(p))}A{\t(0,900,)}B',
+    r'{\pos(150,90)\alpha&H20&\blur2\t(0,2500,\alpha&HE0&\~vmoe~curve(p))}A{\t(0,3000,\fs50)}B',
 ]
 
 

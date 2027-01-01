@@ -7307,7 +7307,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                         }
                 }
                 const auto inner = GetSSATagBlock(p);
-                if(r.pulse) r.primaryPulse = inner->tags.front().id == Tag_1a;
+                if(r.pulse) r.primaryPulse = !inner->tags.empty() && inner->tags.front().id == Tag_1a;
                 for(const SSATagSplit& t : inner->tags)
                     if(t.id == Tag_clip || t.id == Tag_iclip) r.updateClip = true;
                 int channel = -1;
