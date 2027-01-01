@@ -3472,10 +3472,15 @@ PointRun::Points PointRun::Show(const Use& u, const Scene& s, const Word& word)
             for(size_t i = 1; i < marks.size(); i++)
                 if(marks[i].first <= k - 1 && marks[i].first > marks[best].first) best = i;
         }
-        if(!marks.empty() && (step > k - 1 || marks[best].first > step + 1))
+        const bool load = !marks.empty() && (step > k - 1 || marks[best].first > step + 1);
+        if(load)
         {
             step = marks[best].first;
             mover->Load(marks[best].second);
+        }
+        // the steps at hand are those up to the one it goes on from. After a failure (below) they are later ones
+        if(load || (!seen.empty() && seen.back().first != step))
+        {
             seen.clear();
             seen.push_back(std::make_pair(step, Floats1()));
             mover->Points(seen.back().second);

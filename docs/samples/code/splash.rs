@@ -66,7 +66,9 @@ impl All {
         let m = self.nx * self.ny;
         self.first[..=m].fill(0);
         for i in 0..n {
-            let k = ((self.y[i] - self.gy) / c) as usize * self.nx + ((self.x[i] - self.gx) / c) as usize;
+            // (rounding can put the topmost one just outside row 1, and row 0 has none above it to look at)
+            let row = (((self.y[i] - self.gy) / c) as usize).max(1);
+            let k = row * self.nx + ((self.x[i] - self.gx) / c) as usize;
             self.cell[i] = k as u32;
             self.first[k + 1] += 1;
         }

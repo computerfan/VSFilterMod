@@ -1,6 +1,7 @@
 r"""t_particles.py: tags whose own program moves particles (docs/made-tags.md). The samples sand and splash with the names of r5.3.1-vmod, points
 and vmoe_points, against the same scripts with those of today, particles and vmoe_particles; and a tag that has both, which is a mistake. Then programs
-that need only the time (stateless): the sample sparks, and small ones that are put together here."""
+that need only the time (stateless): the sample sparks, and small ones that are put together here. And programs that stop partway: what came before is
+drawn in any order."""
 import base64, os, re
 import numpy as np
 from csri import Dll
@@ -35,8 +36,8 @@ def older(text):
     text = re.sub(r'(?m)^vmoe code .*\r?\n', '', text)
     text, n = re.subn(r'\bparticles (?=\w+ 1)', 'points ', text); assert n == 1, n
     return text.replace('[V4+ Styles]', lines[0][0] + base64.b64encode(renamed(code, b'vmoe_particles', b'vmoe_points')).decode() + '\r\n\r\n[V4+ Styles]', 1)
-def draw(text, times):
-    s = dll.open(text.encode('utf-8-sig'), w=SIZE[0], h=SIZE[1]); r = [s.draw(t, BACK)[..., :3].astype(int) for t in times]; s.close(); return r
+def draw(text, times, size=SIZE):
+    s = dll.open(text.encode('utf-8-sig'), w=size[0], h=size[1]); r = [s.draw(t, BACK)[..., :3].astype(int) for t in times]; s.close(); return r
 
 for name in ('sand', 'splash'):
     with open(os.path.join(SAMPLES, name + '.ass'), encoding='utf-8-sig', newline='') as f: text = f.read()
@@ -85,5 +86,24 @@ say(where(count + place, 'stateless', (1.5, 3, 2, 1, 65)) == [120] * 5, 'a progr
 say(where(count + place, 'every 1000', (1.001, 3.001)) == [60, 180], 'with steps it goes on from the last one: %s' % where(count + place, 'every 1000', (1.001, 3.001)))
 got = where(late(1500) + count + place, 'stateless', (2, 2.4, 3, 2))
 say(got[:3] == [120, 120, None], 'a program that breaks down is off: %s' % got)
+
+# one that stops partway, step by step: 12 pixels a call, a step every 100 ms. The frames before are drawn from any other, those after without it
+slow = place.replace(b'\x43' + np.float32(60).tobytes(), b'\x43' + np.float32(12).tobytes(), 1).replace(number(24, 40), number(24, 8)); rng = np.random.default_rng(27)
+for stop in (2, 5, 7, 8, 9, 10, 15, 30):
+    after = [1 + stop / 10 + .05, 1 + stop / 10 + .3]; before = [1.001] + [1 + k / 10 + .05 for k in range(stop - 1)]
+    order = [before[-1], after[0], before[0], after[1], before[-1]] + list(rng.permutation(before)[:6]) + [after[0], before[0]]
+    text = HEAD % ('every 100', base64.b64encode(module(late(stop * 100 - 50) + count + slow)).decode())
+    good = True
+    for t, p in zip(order, draw(text, order)):
+        x = np.nonzero((p[60:140] != BACK).any((0, 2)))[0]; want = 12 * (1 + (t - 1) * 10)
+        good = good and (not len(x) if t in after else len(x) and abs(x[0] + x[-1] + 1 - 2 * want) <= 2) # (the dot is as wide to both sides)
+    say(good, 'a program that stops at step %d: its dot in %d frames, back and forth' % (stop, len(order)))
+
+# the water of splash on a word at other places: it falls to the end of the line, and the letters are not whole again
+with open(os.path.join(SAMPLES, 'splash.ass'), encoding='utf-8-sig', newline='') as f: text = f.read()
+text = text[:text.index('Dialogue:')] + 'Dialogue: 0,0:00:01.00,0:00:05.00,Splash,,0,0,0,,{\\an5\\pos(640,%d)%s}Word\r\n'
+for y in (120, 160, 200):
+    (late_, first), (whole, _) = (draw(text % (y, use), (4.9, 1.001)) for use in ('\\~my~splash(800,900,1800,20,200)', ''))
+    say((late_ != whole).any(-1).sum() > 300 and (first == whole).all(), 'splash on a word at %d: %d pixels are not the letters at the end, and none at the start' % (y, (late_ != whole).any(-1).sum()))
 print('%d wrong' % bad)
 raise SystemExit(bad > 0)

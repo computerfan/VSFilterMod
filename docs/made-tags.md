@@ -376,7 +376,7 @@ rustc --edition 2021 --target wasm32-unknown-unknown --crate-type cdylib -C opt-
 - The program reaches nothing but its own memory. The filter refuses one that asks for anything from outside, and stops one that runs too long.
 - It has no clock and no chance, so the same letters and values always give the same picture, in every player.
 - The 64-bit filter turns the program into machine code when the script is opened, which takes some 10 milliseconds. The 32-bit filter reads it instruction by instruction, which is ten times slower or more.
-- If the program fails, its tag is off from that step on, and a `stateless` one for good. [DebugView](https://learn.microsoft.com/sysinternals/downloads/debugview) shows the reason.
+- If the program fails, its tag is off from that step on, and a `stateless` one for good. The frames before that step keep their particles, in whatever order they are drawn. [DebugView](https://learn.microsoft.com/sysinternals/downloads/debugview) shows the reason.
 
 How many particles there may be, and how much work and memory, is in the [limits](#limits-and-mistakes).
 
