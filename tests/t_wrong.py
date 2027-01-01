@@ -13,5 +13,7 @@ for f in ('out = 1 / 0','out = 0 / 0 + 1','out = sqrt(-1) + log(0) + (-8) ^ 0.5'
 print('ok    ten formulas with impossible values drawn, no fault')
 for u in ('\\~my~a(','\\~my~a','\\~my~a(,,,,,,,,,,,,,,,,,,,,,,)','\\~my~(1)','\\~~a(1)','\\~my~a((((1)','\\~my~a(1e999,nan,inf)','\\~my~a(&HZZ&)','\\t(\\~my~a(','\\t(0,0,\\~my~a(1))','\\~'+'q'*5000+'~a(1)'): draw(H.T('on fill; k = 1 in 0..1; c = &H0000FF&','out = mix(out, c, k)'),u)
 print('ok    eleven broken uses of a tag drawn, no fault')
+def glass(b): s=d.open(H.script(10,10,'','{\\an7\\pos(0,0)\\bord0\\1c&HFFC080&\\1a&H60&\\glass(.5,60,%s)\\p1}m 0 0 l 10 0 10 10 0 10'%b),None,1280,720); a=s.draw(2.6)[...,:3].astype(int); s.close(); return a
+flat=glass('1000'); say(all((glass(b)==flat).all() for b in ('1e7','59652320','59652323','1e9','1e30')) and (glass('.5')!=flat).any(),'a glass bevel much wider than the line, however wide, is a flat face')
 s=draw(H.T('on fill','out = &H00FF00&'),'\\~my~a(1'); v=draw(H.T('on fill','out = &H00FF00&').replace('vmoe tag','Vmoe Tag'),'\\~my~a()'); print('      not closed: drawn',(s!=base).any(),'| "Vmoe Tag" in capitals read as a tag:',(v!=base).any())
 print('WRONG:' if bad else 'all as wanted',bad or '')

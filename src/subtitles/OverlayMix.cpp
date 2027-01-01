@@ -5142,8 +5142,9 @@ static __declspec(noinline) void GlassColumns(float* line, float* scratch, float
 // takes their mean.
 int GlassPiece::box() const
 {
-    const double sg = max(0.5, bevel / 2.0);
-    return max(1, (int)(sqrt(sg * sg + 0.25) - 0.5 + 0.5));
+    // (the width of a pass, twice this and one, fits in 32 bits, here and on the GPU)
+    const double sg = max(0.5, bevel / 2.0), most = (1 << 30) - 1;
+    return max(1, (int)min(sqrt(sg * sg + 0.25) - 0.5 + 0.5, most));
 }
 
 float GlassPiece::rise() const
